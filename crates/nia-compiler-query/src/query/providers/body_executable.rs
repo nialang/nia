@@ -1217,7 +1217,7 @@ fn body_check_with_inputs(
     let filtered_inputs = match resolution_inputs {
         Some(inputs) => inputs,
         None => {
-            let input_filter = if executable_reachable_filter {
+            let input_filter = if executable_reachable_filter && editor_methods.is_none() {
                 nia_body_check::BodyCheckFilter::All
             } else {
                 filter
