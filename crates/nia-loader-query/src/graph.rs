@@ -1237,35 +1237,64 @@ impl QueryKey<LoaderContext> for TraitProviderModulesQuery {
         let mut modules = Vec::new();
         let mut sources = BTreeSet::new();
         let mut visited = HashSet::new();
-        for root in &self.0 {
-            let mut pending = vec![root.clone()];
-            while let Some((path, module_path)) = pending.pop() {
-                sources.insert(path.as_str().to_owned());
-                let summary = db.get(provider_summary_query(db, &path)?)?;
-                let declarations = db.get(GraphModuleDeclarationsQuery(
-                    module_declarations_query(db, &path)?,
-                ))?;
-                for declaration in declarations.declarations.iter().rev() {
-                    let child_path = nia_imports::declared_child_source_path_for_with_symbols(
-                        &db.context().symbols,
-                        &path,
-                        &module_path,
-                        declaration.name,
-                    );
-                    if visited.insert(child_path.identity()) {
-                        pending.push((child_path, module_path.child(declaration.name)));
+        for (root_index, root) in self.0.iter().enumerate() {
+            let mut level = vec![(vec![root_index], root.clone())];
+            while !level.is_empty() {
+                // Siblings and their descendants have independent source facts.
+                // Read one level together, then restore depth-first provider order.
+                let tasks = level
+                    .iter()
+                    .map(|(_, (path, _))| {
+                        let summary = provider_summary_query(db, path)?;
+                        let declarations =
+                            GraphModuleDeclarationsQuery(module_declarations_query(db, path)?);
+                        Ok(move |db: QueryDb<LoaderContext>| {
+                            Ok((db.get(summary)?, db.get(declarations)?))
+                        })
+                    })
+                    .collect::<QueryResult<Vec<_>>>()?;
+                let facts = db.map_tasks(tasks)?;
+                let mut next = Vec::new();
+                for ((order, (path, module_path)), (summary, declarations)) in
+                    level.into_iter().zip(facts)
+                {
+                    sources.insert(path.as_str().to_owned());
+                    if summary.has_providers() {
+                        modules.push((
+                            order.clone(),
+                            TraitProviderModule {
+                                path: module_path.clone(),
+                                summary,
+                            },
+                        ));
                     }
+                    let start = next.len();
+                    for (child_index, declaration) in
+                        declarations.declarations.iter().enumerate().rev()
+                    {
+                        let child_path = nia_imports::declared_child_source_path_for_with_symbols(
+                            &db.context().symbols,
+                            &path,
+                            &module_path,
+                            declaration.name,
+                        );
+                        if visited.insert(child_path.identity()) {
+                            let mut child_order = order.clone();
+                            child_order.push(child_index);
+                            next.push((
+                                child_order,
+                                (child_path, module_path.child(declaration.name)),
+                            ));
+                        }
+                    }
+                    next[start..].reverse();
                 }
-                if summary.has_providers() {
-                    modules.push(TraitProviderModule {
-                        path: module_path,
-                        summary,
-                    });
-                }
+                level = next;
             }
         }
+        modules.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         Ok(TraitProviderModules {
-            providers: modules,
+            providers: modules.into_iter().map(|(_, module)| module).collect(),
             sources,
         })
     }
