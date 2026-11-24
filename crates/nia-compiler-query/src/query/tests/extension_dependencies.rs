@@ -157,17 +157,20 @@ fn extension_queries_use_module_semantic_queries() {
                 )
         }));
     }
-    assert!(trace.dependencies.iter().any(|dependency| {
-        dependency.from.name == "extension_provider_module_facts"
-            && dependency.to.name == "module_defs"
-    }));
+    for dependency in [
+        "extension_trait_signature_index",
+        "module_defs",
+        "signature_type_lowering",
+    ] {
+        assert!(!trace_has_dependency(
+            &trace,
+            "extension_provider_module_facts",
+            dependency,
+        ));
+    }
     assert!(trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "extension_provider_module_facts"
             && dependency.to.name == "signature_item_signatures"
-    }));
-    assert!(trace.dependencies.iter().any(|dependency| {
-        dependency.from.name == "extension_provider_module_facts"
-            && dependency.to.name == "signature_type_lowering"
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "extension_provider_module_facts"

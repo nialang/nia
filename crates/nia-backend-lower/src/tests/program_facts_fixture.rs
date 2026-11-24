@@ -89,12 +89,10 @@ impl<'a> TestBackendProgramFacts<'a> {
             &nia_program_signatures::ExtensionMethodIndexModuleInput {
                 module_id,
                 type_store,
-                defs,
-                lowering,
                 signatures,
                 normalization,
             },
-            &facts.trait_defs,
+            &|id| facts.trait_defs.contains(&id),
         );
         self.functions = facts.functions;
         self.structs = facts.structs;

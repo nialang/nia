@@ -72,10 +72,6 @@ pub struct ExtensionMethodIndexModuleInput<'a> {
     pub module_id: nia_ids::ModuleId,
     /// Type store used to inspect targets.
     pub type_store: &'a TypeStore,
-    /// Definition table for method metadata.
-    pub defs: &'a DefCollection,
-    /// Type-lowering context.
-    pub lowering: &'a TypeLowering,
     /// Module-local signatures.
     pub signatures: &'a ItemSignatures,
     /// Canonical normalization for module-owned types.
@@ -562,7 +558,7 @@ fn report_duplicate_trait_impl(
 /// Builds the extension-method index for one module.
 pub fn collect_extension_method_index_for_module(
     module: &ExtensionMethodIndexModuleInput<'_>,
-    trait_defs: &HashSet<GlobalDefId>,
+    is_trait: &dyn Fn(GlobalDefId) -> bool,
 ) -> ExtensionMethods {
     let mut extensions = ExtensionMethods::default();
     for impl_signature in &module.signatures.trait_impls {
@@ -570,7 +566,7 @@ pub fn collect_extension_method_index_for_module(
         if !is_extendable_target(module.type_store, target_ty) {
             continue;
         }
-        let trait_id = impl_trait_id_for_index(module, impl_signature, trait_defs);
+        let trait_id = impl_trait_id_for_index(module, impl_signature, is_trait);
         let trait_args =
             impl_trait_args_for_index(module, impl_signature, trait_id).unwrap_or_default();
         let trait_const_args = impl_signature
@@ -655,13 +651,13 @@ fn normalize_where_predicates(
 /// Builds the associated-value index for one module.
 pub fn collect_extension_associated_value_index_for_module(
     module: &ExtensionMethodIndexModuleInput<'_>,
-    trait_defs: &HashSet<GlobalDefId>,
+    is_trait: &dyn Fn(GlobalDefId) -> bool,
 ) -> (ExtensionAssociatedValues, Vec<Diagnostic>) {
     let mut values = ExtensionAssociatedValues::default();
     let mut diagnostics = Vec::new();
     for impl_signature in &module.signatures.trait_impls {
         let target_ty = module.normalization.normalize(impl_signature.target_ty);
-        let trait_id = impl_trait_id_for_index(module, impl_signature, trait_defs);
+        let trait_id = impl_trait_id_for_index(module, impl_signature, is_trait);
         if !is_extendable_target(module.type_store, target_ty) {
             diagnostics.push(
                 Diagnostic::user_error(
@@ -744,14 +740,12 @@ fn impl_trait_id(
 fn impl_trait_id_for_index(
     module: &ExtensionMethodIndexModuleInput<'_>,
     impl_signature: &TraitImplSignature,
-    trait_defs: &HashSet<GlobalDefId>,
+    is_trait: &dyn Fn(GlobalDefId) -> bool,
 ) -> Option<TraitId> {
     let trait_ty = impl_signature.trait_ty?;
     let ty = module.normalization.normalize(trait_ty);
     match module.type_store.get(ty).cloned() {
-        Some(TyKind::Nominal { def_id, .. }) => trait_defs
-            .contains(&def_id)
-            .then_some(TraitId::Source(def_id)),
+        Some(TyKind::Nominal { def_id, .. }) => is_trait(def_id).then_some(TraitId::Source(def_id)),
         Some(TyKind::BuiltinTrait { trait_id, .. }) => Some(TraitId::Builtin(trait_id)),
         _ => None,
     }

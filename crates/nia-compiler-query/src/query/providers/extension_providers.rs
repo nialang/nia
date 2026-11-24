@@ -235,11 +235,6 @@ pub(super) fn provide_extension_provider_module_facts(
             });
         }
 
-        let defs = module_defs_semantic(db, module_id)?;
-        let lowering = db.get(SignatureTypeLoweringQuery(
-            module_id,
-            nia_item_tree::SignatureItemSet::Traits,
-        ))?;
         let signatures = db.get(SignatureItemSignaturesQuery(
             module_id,
             nia_item_tree::SignatureItemSet::Traits,
@@ -251,15 +246,37 @@ pub(super) fn provide_extension_provider_module_facts(
         let module = ExtensionMethodIndexModuleInput {
             module_id,
             type_store: &db.context().type_store,
-            defs: &defs,
-            lowering: &lowering.semantic,
             signatures: &signatures.semantic,
             normalization: &normalization.semantic,
         };
-        let trait_index = db.get(ExtensionTraitSignatureIndexQuery)?;
-        let methods = collect_extension_method_index_for_module(&module, &trait_index.trait_defs);
+        let query_failure = RefCell::new(None);
+        let foreign_signatures = RefCell::new(HashMap::new());
+        let is_trait = |id: GlobalDefId| {
+            if id.module_id == module_id {
+                return signatures.semantic.traits.contains_key(&id.def_id);
+            }
+            foreign_signatures
+                .borrow_mut()
+                .entry(id.module_id)
+                .or_insert_with(|| {
+                    capture_query_failure(
+                        &query_failure,
+                        signature_item_signatures_semantic(
+                            db,
+                            id.module_id,
+                            nia_item_tree::SignatureItemSet::Traits,
+                        ),
+                    )
+                })
+                .as_ref()
+                .is_some_and(|signatures| signatures.traits.contains_key(&id.def_id))
+        };
+        let methods = collect_extension_method_index_for_module(&module, &is_trait);
         let (associated_values, associated_value_diagnostics) =
-            collect_extension_associated_value_index_for_module(&module, &trait_index.trait_defs);
+            collect_extension_associated_value_index_for_module(&module, &is_trait);
+        if let Some(error) = query_failure.into_inner() {
+            return Err(error);
+        }
         Ok(ExtensionProviderModuleFactsQueryValue {
             methods,
             associated_values,
