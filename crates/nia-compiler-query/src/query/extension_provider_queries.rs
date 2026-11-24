@@ -145,12 +145,18 @@ pub(super) struct ExtensionProviderDiscoveryIndexQuery;
 impl QueryKey<CompilerContext> for ExtensionProviderDiscoveryIndexQuery {
     type Value = ExtensionProviderDiscoveryIndexValue;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "extension_provider_discovery_index"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.extension_provider_discovery_index)(db)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
@@ -347,12 +353,18 @@ pub(super) struct ExtensionTraitSignatureIndexQuery;
 impl QueryKey<CompilerContext> for ExtensionTraitSignatureIndexQuery {
     type Value = ExtensionTraitSignatureIndexValue;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "extension_trait_signature_index"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.extension_trait_signature_index)(db)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
