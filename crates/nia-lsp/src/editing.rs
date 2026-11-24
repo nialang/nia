@@ -4,9 +4,9 @@
 use std::{collections::BTreeMap, path::Path};
 
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation, InlayHint,
-    InlayHintKind, ParameterInformation, ParameterLabel, Position, Range, SignatureHelp,
-    SignatureInformation, TextEdit,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionTextEdit,
+    Documentation, InlayHint, InlayHintKind, ParameterInformation, ParameterLabel, Position, Range,
+    SignatureHelp, SignatureInformation, TextEdit,
 };
 use nia_defs::DefKind;
 use nia_lexer::{LosslessTokenKind, TokenKind, tokenize_lossless};
@@ -655,6 +655,31 @@ impl<'a> CallableDeclaration<'a> {
     pub(crate) fn describe_completion(self, item: &mut CompletionItem) {
         item.detail = Some(self.signature.to_owned());
         item.documentation = self.documentation.map(Documentation::String);
+    }
+
+    pub(crate) fn describe_receiver_completion(self, item: &mut CompletionItem) {
+        if let Some(parameters) = self.function.child(&SyntaxKind::ParamList) {
+            let mut names: Vec<_> = parameters
+                .child_nodes()
+                .filter(|param| {
+                    param.kind() == &SyntaxKind::Param
+                        && param.token(&TokenKind::SelfValue).is_none()
+                })
+                .map(|param| {
+                    param
+                        .token(&TokenKind::Ident)
+                        .map_or("_", |token| token.text())
+                })
+                .collect();
+            if parameters.token(&TokenKind::Ellipsis).is_some() {
+                names.push("...");
+            }
+            item.label_details = Some(CompletionItemLabelDetails {
+                detail: Some(format!("({})", names.join(", "))),
+                description: None,
+            });
+        }
+        self.describe_completion(item);
     }
 }
 

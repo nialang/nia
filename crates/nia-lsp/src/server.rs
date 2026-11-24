@@ -154,7 +154,10 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
                 "documentRangeFormattingProvider": true,
                 "codeActionProvider": if code_actions { json!({ "codeActionKinds": ["quickfix", "source.organizeImports"] }) } else { json!(false) },
                 "semanticTokensProvider": { "legend": highlight::legend(), "full": { "delta": true }, "range": true },
-                "completionProvider": { "triggerCharacters": [":", "."] },
+                "completionProvider": {
+                    "triggerCharacters": [":", "."],
+                    "completionItem": { "labelDetailsSupport": true }
+                },
                 "signatureHelpProvider": { "triggerCharacters": ["(", ","], "retriggerCharacters": [","] }
             },
             "serverInfo": { "name": "nia-lsp", "version": nia_compat::COMPILER_VERSION },

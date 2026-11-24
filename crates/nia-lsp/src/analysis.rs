@@ -2349,7 +2349,7 @@ impl Analysis {
                 )
                 && callable.name == item.label
             {
-                callable.describe_completion(&mut item);
+                callable.describe_receiver_completion(&mut item);
             }
             Some(item)
         }));
@@ -5255,6 +5255,12 @@ mod tests {
         );
         let item = items.iter().find(|item| item.label == "score").unwrap();
         assert_eq!(item.detail.as_deref(), Some("fun score(&self) i32"));
+        assert_eq!(
+            item.label_details
+                .as_ref()
+                .and_then(|label| label.detail.as_deref()),
+            Some("()"),
+        );
         assert_eq!(
             item.documentation,
             Some(lsp_types::Documentation::String(
