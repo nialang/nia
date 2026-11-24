@@ -721,36 +721,41 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
         let cache_input = frontend_cache_input(db, version)?;
-        let module_map = frontend_module_map_fingerprint(&db.context().module_map);
-        let cached = cache_input.as_ref().and_then(|input| {
-            let cache = db.context().frontend_cache.as_ref()?;
-            let key = FrontendModuleDependenciesCacheKey::new(
-                input.namespace,
-                &input.module,
-                input.source,
-                module_map,
-            );
-            match cache
-                .load_module_dependencies(
-                    key,
+        let module_map = cache_input
+            .as_ref()
+            .map(|_| frontend_module_map_fingerprint(&db.context().module_map));
+        let cached = cache_input
+            .as_ref()
+            .zip(module_map)
+            .and_then(|(input, module_map)| {
+                let cache = db.context().frontend_cache.as_ref()?;
+                let key = FrontendModuleDependenciesCacheKey::new(
                     input.namespace,
                     &input.module,
-                    crate::frontend_cache::ModuleDependenciesSource::new(
-                        input.source,
-                        input.source_len,
-                    ),
+                    input.source,
                     module_map,
-                    &db.context().symbols,
-                )
-                .ok()?
-            {
-                crate::frontend_cache::ModuleDependenciesCacheLookup::Hit(declarations) => {
-                    Some(declarations)
+                );
+                match cache
+                    .load_module_dependencies(
+                        key,
+                        input.namespace,
+                        &input.module,
+                        crate::frontend_cache::ModuleDependenciesSource::new(
+                            input.source,
+                            input.source_len,
+                        ),
+                        module_map,
+                        &db.context().symbols,
+                    )
+                    .ok()?
+                {
+                    crate::frontend_cache::ModuleDependenciesCacheLookup::Hit(declarations) => {
+                        Some(declarations)
+                    }
+                    crate::frontend_cache::ModuleDependenciesCacheLookup::NotFound
+                    | crate::frontend_cache::ModuleDependenciesCacheLookup::Corrupt => None,
                 }
-                crate::frontend_cache::ModuleDependenciesCacheLookup::NotFound
-                | crate::frontend_cache::ModuleDependenciesCacheLookup::Corrupt => None,
-            }
-        });
+            });
         if let Some(cached) = &cached
             && !db.context().verify_frontend_cache
         {
@@ -809,7 +814,7 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
             diagnostics: diagnostic_bundles.into(),
             readable: parsed.read_error.is_none(),
         };
-        if let Some(input) = cache_input
+        if let Some((input, module_map)) = cache_input.zip(module_map)
             && parsed.read_error.is_none()
             && parsed.semantic.parse_errors.is_empty()
             && parsed.prune_diagnostics.is_empty()
@@ -976,6 +981,9 @@ fn frontend_cache_input(
     db: &QueryDb<LoaderContext>,
     version: SourceVersion,
 ) -> QueryResult<Option<FrontendCacheInput>> {
+    if db.context().frontend_cache.is_none() {
+        return Ok(None);
+    }
     let source = db.get(SourceTextQuery(version.id))?;
     Ok(source
         .file
@@ -1025,13 +1033,15 @@ fn fresh_item_signature(
     version: SourceVersion,
     input: Option<&FrontendCacheInput>,
     cached: Option<ItemSignatureFingerprint>,
-) -> QueryResult<(Arc<ParsedModuleValue>, ItemSignatureFingerprint)> {
-    let parse = db.get(SyntaxModuleQuery(version))?;
+) -> QueryResult<(Arc<ParsedModuleValue>, Option<ItemSignatureFingerprint>)> {
     let parsed = db.get(ParsedModuleQuery(version))?;
+    let Some(input) = input else {
+        return Ok((parsed, None));
+    };
+    let parse = db.get(SyntaxModuleQuery(version))?;
     let item_signature =
         item_signature_fingerprint(parse.tree.source(), &parsed.semantic.item_tree);
-    if let Some(input) = input
-        && let Some(cache) = &db.context().frontend_cache
+    if let Some(cache) = &db.context().frontend_cache
         && cached != Some(item_signature)
     {
         if cached.is_some() {
@@ -1045,7 +1055,7 @@ fn fresh_item_signature(
             item_signature,
         );
     }
-    Ok((parsed, item_signature))
+    Ok((parsed, Some(item_signature)))
 }
 
 impl QueryKey<LoaderContext> for ProviderSummaryQuery {
@@ -1105,7 +1115,7 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
         let (parsed, item_signature) =
             fresh_item_signature(db, version, cache_input.as_ref(), cached_item_signature)?;
         let mut cached_for_item_signature = None;
-        if let Some(input) = &cache_input
+        if let Some((input, item_signature)) = cache_input.as_ref().zip(item_signature)
             && let Some(cache) = &db.context().frontend_cache
         {
             let key = FrontendProviderSummaryCacheKey::new(
@@ -1135,7 +1145,7 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
         }
 
         let fresh = ProviderSummary::from_active_item_tree(&parsed.semantic.active_item_tree);
-        if let Some(input) = cache_input
+        if let Some((input, item_signature)) = cache_input.zip(item_signature)
             && let Some(cache) = &db.context().frontend_cache
         {
             let key = FrontendProviderSummaryCacheKey::new(
@@ -1189,35 +1199,37 @@ impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
             return Ok(ModuleFacadeFacts::default());
         }
         let cached_item_signature = cached_item_signature(db, cache_input.as_ref());
-        let module_map = frontend_module_map_fingerprint(&db.context().module_map);
-        let cached =
-            cache_input
-                .as_ref()
-                .zip(cached_item_signature)
-                .and_then(|(input, item_signature)| {
-                    let cache = db.context().frontend_cache.as_ref()?;
-                    let key = FrontendFacadeFactsCacheKey::new(
+        let module_map = cache_input
+            .as_ref()
+            .map(|_| frontend_module_map_fingerprint(&db.context().module_map));
+        let cached = cache_input
+            .as_ref()
+            .zip(cached_item_signature)
+            .zip(module_map)
+            .and_then(|((input, item_signature), module_map)| {
+                let cache = db.context().frontend_cache.as_ref()?;
+                let key = FrontendFacadeFactsCacheKey::new(
+                    input.namespace,
+                    &input.module,
+                    item_signature,
+                    module_map,
+                );
+                match cache
+                    .load_facade_facts(
+                        key,
                         input.namespace,
                         &input.module,
                         item_signature,
                         module_map,
-                    );
-                    match cache
-                        .load_facade_facts(
-                            key,
-                            input.namespace,
-                            &input.module,
-                            item_signature,
-                            module_map,
-                            &db.context().symbols,
-                        )
-                        .ok()?
-                    {
-                        crate::frontend_cache::FacadeFactsCacheLookup::Hit(facts) => Some(facts),
-                        crate::frontend_cache::FacadeFactsCacheLookup::NotFound
-                        | crate::frontend_cache::FacadeFactsCacheLookup::Corrupt => None,
-                    }
-                });
+                        &db.context().symbols,
+                    )
+                    .ok()?
+                {
+                    crate::frontend_cache::FacadeFactsCacheLookup::Hit(facts) => Some(facts),
+                    crate::frontend_cache::FacadeFactsCacheLookup::NotFound
+                    | crate::frontend_cache::FacadeFactsCacheLookup::Corrupt => None,
+                }
+            });
         if let Some(cached) = &cached
             && !db.context().verify_frontend_cache
         {
@@ -1227,7 +1239,8 @@ impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
         let (parsed, item_signature) =
             fresh_item_signature(db, version, cache_input.as_ref(), cached_item_signature)?;
         let mut cached_for_item_signature = None;
-        if let Some(input) = &cache_input
+        if let (Some(input), Some(item_signature), Some(module_map)) =
+            (&cache_input, item_signature, module_map)
             && let Some(cache) = &db.context().frontend_cache
         {
             let key = FrontendFacadeFactsCacheKey::new(
@@ -1266,7 +1279,8 @@ impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
             &parsed.semantic.active_item_tree,
             &visible_module_map,
         );
-        if let Some(input) = cache_input
+        if let (Some(input), Some(item_signature), Some(module_map)) =
+            (cache_input, item_signature, module_map)
             && let Some(cache) = &db.context().frontend_cache
         {
             let key = FrontendFacadeFactsCacheKey::new(
