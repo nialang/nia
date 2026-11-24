@@ -181,13 +181,24 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
     }
     let (work_tx, work_rx) = unbounded();
     let (workspace_tx, workspace_rx) = unbounded();
+    let (syntax_tx, syntax_rx) = unbounded();
     let (reply_tx, reply_rx) = unbounded();
     let toolchain = Arc::new(toolchain);
     let editor = toolchain.clone();
     let reply = reply_tx.clone();
     let worker = thread::spawn(move || analyze(editor, Lane::Editor, work_rx, reply));
-    let workspace_worker =
-        thread::spawn(move || analyze(toolchain, Lane::Workspace, workspace_rx, reply_tx));
+    let workspace_reply = reply_tx.clone();
+    let workspace_toolchain = Arc::clone(&toolchain);
+    let workspace_worker = thread::spawn(move || {
+        analyze(
+            workspace_toolchain,
+            Lane::Workspace,
+            workspace_rx,
+            workspace_reply,
+        );
+    });
+    let syntax_worker =
+        thread::spawn(move || analyze(toolchain, Lane::Syntax, syntax_rx, reply_tx));
     let mut server = Server {
         structure: StructureOptions {
             hierarchical_symbols,
@@ -201,15 +212,23 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
         resource_rename,
         ..Server::default()
     };
-    let result = server.serve(&connection, &work_tx, &workspace_tx, &reply_rx);
+    let result = server.serve(
+        &connection,
+        [&work_tx, &workspace_tx, &syntax_tx],
+        &reply_rx,
+    );
     server.cancel_active();
     drop(connection);
     drop(work_tx);
     drop(workspace_tx);
+    drop(syntax_tx);
     worker.join().map_err(|_| "Nia analysis thread panicked")?;
     workspace_worker
         .join()
         .map_err(|_| "Nia workspace thread panicked")?;
+    syntax_worker
+        .join()
+        .map_err(|_| "Nia syntax thread panicked")?;
     io.join()?;
     result
 }
@@ -399,11 +418,14 @@ fn install_analysis_sources(
 enum Lane {
     Editor,
     Workspace,
+    Syntax,
 }
 
 impl Lane {
     fn for_request(request: &Request) -> Self {
-        if matches!(
+        if syntax_request(&request.method) {
+            Self::Syntax
+        } else if matches!(
             request.method.as_str(),
             REFERENCES
                 | RENAME
@@ -528,10 +550,8 @@ impl AnalysisWorker {
                 configuration_changed: false,
             };
         }
-        if let Some(request) = work
-            .request
-            .take_if(|request| syntax_request(&request.method))
-        {
+        if lane == Lane::Syntax {
+            let request = work.request.take().expect("syntax request");
             let response = work.structure.query(&work.documents[&work.path], request);
             return Reply {
                 lane,
@@ -1122,6 +1142,7 @@ struct Server {
     pending: VecDeque<(PathBuf, u64, Request)>,
     editor: Option<Active>,
     workspace: Option<Active>,
+    syntax: Option<Active>,
     revision: u64,
     editor_disk_changes: DiskChanges,
     workspace_disk_changes: DiskChanges,
@@ -1211,8 +1232,7 @@ impl Server {
     fn serve(
         &mut self,
         connection: &Connection,
-        work: &Sender<WorkerMessage>,
-        workspace: &Sender<WorkerMessage>,
+        workers: [&Sender<WorkerMessage>; 3],
         replies: &Receiver<Reply>,
     ) -> Result<(), Error> {
         loop {
@@ -1250,7 +1270,7 @@ impl Server {
             let diagnostics = self
                 .diagnostics_after
                 .is_some_and(|deadline| deadline <= Instant::now());
-            self.schedule(connection, work, workspace, diagnostics)?;
+            self.schedule(connection, workers, diagnostics)?;
             self.refresh_highlights(connection)?;
         }
         Ok(())
@@ -1472,7 +1492,7 @@ impl Server {
             }),
             "$/cancelRequest" => match decode::<Cancel>(notification.params) {
                 Ok(params) => {
-                    for active in [&mut self.editor, &mut self.workspace]
+                    for active in [&mut self.editor, &mut self.workspace, &mut self.syntax]
                         .into_iter()
                         .flatten()
                     {
@@ -1587,7 +1607,7 @@ impl Server {
                 *revision = self.revision;
             }
         }
-        for active in [&mut self.editor, &mut self.workspace]
+        for active in [&mut self.editor, &mut self.workspace, &mut self.syntax]
             .into_iter()
             .flatten()
         {
@@ -1623,7 +1643,10 @@ impl Server {
     }
 
     fn cancel_active(&self) {
-        for active in [&self.editor, &self.workspace].into_iter().flatten() {
+        for active in [&self.editor, &self.workspace, &self.syntax]
+            .into_iter()
+            .flatten()
+        {
             active.cancel.cancel();
         }
     }
@@ -1693,8 +1716,7 @@ impl Server {
     fn schedule(
         &mut self,
         connection: &Connection,
-        editor: &Sender<WorkerMessage>,
-        workspace: &Sender<WorkerMessage>,
+        [editor, workspace, syntax]: [&Sender<WorkerMessage>; 3],
         diagnostics: bool,
     ) -> Result<(), Error> {
         if std::mem::take(&mut self.release_analysis) {
@@ -1708,14 +1730,15 @@ impl Server {
                 Lane::Editor,
                 &mut self.editor,
                 editor,
-                &mut self.editor_disk_changes,
+                Some(&mut self.editor_disk_changes),
             ),
             (
                 Lane::Workspace,
                 &mut self.workspace,
                 workspace,
-                &mut self.workspace_disk_changes,
+                Some(&mut self.workspace_disk_changes),
             ),
+            (Lane::Syntax, &mut self.syntax, syntax, None),
         ] {
             if active.is_some() {
                 continue;
@@ -1788,7 +1811,7 @@ impl Server {
                 dispatched_at,
                 diagnostics_pending: self.dirty.contains(&path),
                 revision: self.revision,
-                disk_changes: std::mem::take(disk_changes),
+                disk_changes: disk_changes.map(std::mem::take).unwrap_or_default(),
                 documents: Arc::clone(&self.documents),
                 path,
                 request,
@@ -1805,6 +1828,7 @@ impl Server {
         let active = match reply.lane {
             Lane::Editor => self.editor.take(),
             Lane::Workspace => self.workspace.take(),
+            Lane::Syntax => self.syntax.take(),
         };
         let canceled = active
             .as_ref()
@@ -1996,7 +2020,7 @@ mod tests {
         let (editor, jobs) = unbounded();
         let (workspace, _) = unbounded();
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(work) = jobs.try_recv().unwrap() else {
             panic!("expected analysis");
@@ -2026,7 +2050,7 @@ mod tests {
         }
         server.dirty.insert(active_path.clone());
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(background) = jobs.try_recv().unwrap() else {
             panic!("expected diagnostic analysis");
@@ -2057,7 +2081,7 @@ mod tests {
             )
             .unwrap();
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(next) = jobs.try_recv().unwrap() else {
             panic!("expected definition analysis");
@@ -2323,7 +2347,7 @@ mod tests {
             .send(Notification::new("exit".into(), ()).into())
             .unwrap();
         let error = Server::default()
-            .serve(&server, &work, &work, &replies)
+            .serve(&server, [&work, &work, &work], &replies)
             .unwrap_err();
         assert!(error.to_string().contains("exit before shutdown"));
     }
@@ -2428,7 +2452,7 @@ mod tests {
                 event == 2
             );
             server
-                .schedule(&connection, &editor, &workspace, true)
+                .schedule(&connection, [&editor, &workspace, &editor], true)
                 .unwrap();
             let WorkerMessage::Analyze(work) = jobs.try_recv().unwrap() else {
                 panic!("expected diagnostics")
@@ -2479,7 +2503,7 @@ mod tests {
             Request::new(1.into(), COMPLETION.into(), ()),
         ));
         server
-            .schedule(&connection, &editor, &workspace, false)
+            .schedule(&connection, [&editor, &workspace, &editor], false)
             .unwrap();
         let WorkerMessage::Analyze(active) = editor_work.try_recv().unwrap() else {
             panic!("expected editor analysis");
@@ -2501,7 +2525,7 @@ mod tests {
             Message::Notification(_)
         ));
         server
-            .schedule(&connection, &editor, &workspace, false)
+            .schedule(&connection, [&editor, &workspace, &editor], false)
             .unwrap();
         for work in [&editor_work, &workspace_work] {
             assert!(matches!(
@@ -2617,7 +2641,7 @@ mod tests {
             )
             .unwrap();
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(diagnosing) = editor_work.try_recv().unwrap() else {
             panic!("expected background diagnostics");
@@ -2650,7 +2674,7 @@ mod tests {
             )
             .unwrap();
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(completing) = editor_work.try_recv().unwrap() else {
             panic!("expected completion work");
@@ -2680,7 +2704,7 @@ mod tests {
         assert!(client.receiver.is_empty());
         assert!(server.highlights.is_empty());
         server
-            .schedule(&connection, &editor, &workspace, true)
+            .schedule(&connection, [&editor, &workspace, &editor], true)
             .unwrap();
         let WorkerMessage::Analyze(retry) = editor_work.try_recv().unwrap() else {
             panic!("expected diagnostics to be rescheduled");
@@ -2729,7 +2753,7 @@ mod tests {
                 ));
                 server.invalidate_edit(&other);
                 server
-                    .schedule(&connection, &editor, &workspace, false)
+                    .schedule(&connection, [&editor, &workspace, &editor], false)
                     .unwrap();
                 let WorkerMessage::Analyze(first) = jobs.try_recv().unwrap() else {
                     panic!("expected request")
@@ -2755,7 +2779,7 @@ mod tests {
                 if outcome == "success" {
                     assert!(client.receiver.is_empty());
                     server
-                        .schedule(&connection, &editor, &workspace, false)
+                        .schedule(&connection, [&editor, &workspace, &editor], false)
                         .unwrap();
                     let WorkerMessage::Analyze(retry) = jobs.try_recv().unwrap() else {
                         panic!("expected retry")
@@ -2808,7 +2832,7 @@ mod tests {
             )
             .unwrap();
         server
-            .schedule(&connection, &editor, &workspace, false)
+            .schedule(&connection, [&editor, &workspace, &editor], false)
             .unwrap();
         let WorkerMessage::Analyze(work) = jobs.recv().unwrap() else {
             panic!("expected formatting request")
@@ -2852,7 +2876,8 @@ mod tests {
         let path = analysis::path(&uri).unwrap();
         let other = path.with_file_name("other.nia");
         let (connection, client) = Connection::memory();
-        let (editor, jobs) = unbounded();
+        let (syntax, jobs) = unbounded();
+        let (editor, semantic_jobs) = unbounded();
         let (workspace, _) = unbounded();
         let mut server = Server::default();
         Arc::make_mut(&mut server.documents).insert(
@@ -2862,6 +2887,13 @@ mod tests {
                 document: Document::new(1, "fun f() i32 { 1 }".into()),
             },
         );
+        server.dirty.insert(path.clone());
+        server
+            .schedule(&connection, [&editor, &workspace, &syntax], true)
+            .unwrap();
+        let WorkerMessage::Analyze(diagnostics) = semantic_jobs.try_recv().unwrap() else {
+            panic!("expected diagnostic analysis");
+        };
         for method in [
             FORMATTING,
             RANGE_FORMATTING,
@@ -2878,7 +2910,7 @@ mod tests {
             assert!(client.receiver.is_empty());
             server.invalidate_edit(&other);
             server
-                .schedule(&connection, &editor, &workspace, false)
+                .schedule(&connection, [&editor, &workspace, &syntax], false)
                 .unwrap();
             let WorkerMessage::Analyze(work) = jobs.try_recv().unwrap() else {
                 panic!("expected document request")
@@ -2887,13 +2919,16 @@ mod tests {
             assert!(work.cancel.check().is_ok());
             let revision = work.revision;
             server
-                .reply(&connection, finished_request(work, Lane::Editor))
+                .reply(&connection, finished_request(work, Lane::Syntax))
                 .unwrap();
             let Message::Response(response) = client.receiver.try_recv().unwrap() else {
                 panic!("expected response")
             };
             assert_eq!(response.response_result.unwrap(), json!(revision));
         }
+        assert!(server.editor.is_some());
+        assert!(diagnostics.cancel.check().is_err());
+        assert!(semantic_jobs.is_empty());
     }
 
     #[test]
@@ -2906,7 +2941,7 @@ mod tests {
         let references = Request::new(1.into(), REFERENCES.into(), ());
         server.pending.push_back((path.clone(), 0, references));
         server
-            .schedule(&server_connection, &editor, &workspace, false)
+            .schedule(&server_connection, [&editor, &workspace, &editor], false)
             .unwrap();
         let WorkerMessage::Analyze(scanning) = workspace_work.try_recv().unwrap() else {
             panic!("expected workspace analysis");
@@ -2922,7 +2957,7 @@ mod tests {
         let completion = Request::new(2.into(), COMPLETION.into(), ());
         server.pending.push_back((path.clone(), 0, completion));
         server
-            .schedule(&server_connection, &editor, &workspace, false)
+            .schedule(&server_connection, [&editor, &workspace, &editor], false)
             .unwrap();
         let WorkerMessage::Analyze(completing) = editor_work.try_recv().unwrap() else {
             panic!("expected completion analysis");
