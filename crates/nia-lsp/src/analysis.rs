@@ -1093,6 +1093,7 @@ pub(crate) struct Analysis {
     db: CompilerDatabase,
     graph: ModuleGraphSnapshot,
     defs: HashMap<ModuleId, Arc<DefCollection>>,
+    method_names: OnceLock<Vec<(Arc<str>, SymbolId)>>,
     types: Arc<TypeStore>,
 }
 
@@ -1249,6 +1250,7 @@ impl Analysis {
                 .iter()
                 .map(|module| (module.id, module.defs.clone()))
                 .collect(),
+            method_names: OnceLock::new(),
             types: db.type_store(),
         };
         let modules: HashMap<_, _> = program
@@ -2265,19 +2267,27 @@ impl Analysis {
     }
 
     fn method_names(&self, prefix: &str) -> Vec<SymbolId> {
-        let mut names: Vec<_> = self
-            .defs
-            .values()
-            .flat_map(|defs| defs.defs.iter())
-            .filter_map(|(_, def)| {
-                (matches!(def.kind, DefKind::Method | DefKind::TraitMethod)
-                    && self.db.source_symbol_text(def.name)?.starts_with(prefix))
-                .then_some(def.name)
+        self.method_names
+            .get_or_init(|| {
+                let mut names: Vec<_> = self
+                    .defs
+                    .values()
+                    .flat_map(|defs| defs.defs.iter())
+                    .filter_map(|(_, def)| {
+                        matches!(def.kind, DefKind::Method | DefKind::TraitMethod)
+                            .then_some(def.name)
+                    })
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                names
+                    .into_iter()
+                    .filter_map(|name| Some((self.db.source_symbol_text(name)?, name)))
+                    .collect()
             })
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names
+            .iter()
+            .filter_map(|(text, name)| text.starts_with(prefix).then_some(*name))
+            .collect()
     }
 
     fn receiver_fields(&self, ty: &TyKind) -> Vec<lsp_types::CompletionItem> {
