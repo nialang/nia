@@ -24,7 +24,7 @@ use crate::grammar::parser::{GrammarOutput, Iteration, Parser, RawError};
 use crate::tree::shift_element;
 use crate::{
     Alternate, GreenBuildError, GreenElement, GreenNode, GreenToken, Parse, SyntaxTree, TextEdit,
-    finish_parse, grammar, parse, shift_span,
+    finish_parse, grammar, has_lexical_errors, parse, shift_span,
 };
 
 mod block;
@@ -50,6 +50,7 @@ impl Parse {
         if let Some(parse) = crate::check_nesting(&source, version, &tokens)? {
             return Ok(parse);
         }
+        let has_lexical_errors = has_lexical_errors(&tokens);
         let mut old_tokens = Vec::new();
         collect_tokens(self.tree.green_root(), &mut old_tokens);
         let equal = |old: &&GreenToken, new: &LosslessToken| token_matches(old, new, &source);
@@ -66,6 +67,7 @@ impl Parse {
             )?;
             return Ok(finish_parse(
                 tree,
+                has_lexical_errors,
                 self.grammar_errors.clone(),
                 self.alternates.clone(),
                 self.iterations.clone(),
@@ -85,7 +87,9 @@ impl Parse {
         let suffix_start = old_tokens
             .get(old_tokens.len() - suffix)
             .map(|token| token.span().start);
-        if let Some(reparsed) = self.reparse_block(edit, version, &source, &tokens)? {
+        if !has_lexical_errors
+            && let Some(reparsed) = self.reparse_block(edit, version, &source, &tokens)?
+        {
             return Ok(reparsed);
         }
         let mut first = self
@@ -219,6 +223,7 @@ impl Parse {
         }
         Ok(finish_parse(
             tree,
+            has_lexical_errors,
             grammar_errors,
             all_alternates,
             all_iterations,

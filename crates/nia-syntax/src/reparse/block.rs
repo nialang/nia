@@ -13,14 +13,7 @@ impl Parse {
         source: &str,
         tokens: &[LosslessToken],
     ) -> Result<Option<Self>, GreenBuildError> {
-        if !self.errors.is_empty()
-            || tokens.iter().any(|token| {
-                matches!(
-                    token.kind,
-                    LosslessTokenKind::Token(nia_lexer::TokenKind::Error(_))
-                )
-            })
-        {
+        if !self.errors.is_empty() {
             return Ok(None);
         }
         let mut candidates = Vec::new();
@@ -131,6 +124,7 @@ impl Parse {
             all_blocks.splice(at..at, blocks);
             return Ok(Some(finish_parse(
                 tree,
+                false,
                 errors,
                 all_alternates,
                 iterations,

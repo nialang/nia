@@ -334,6 +334,7 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
     if let Some(parse) = check_nesting(source, version, &tokens)? {
         return Ok(parse);
     }
+    let has_lexical_errors = has_lexical_errors(&tokens);
     let mut parser = Parser::new(source, tokens);
     parser.start_root();
     let mut iterations = Vec::new();
@@ -348,6 +349,7 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
     let tree = SyntaxTree::from_green_events(source, version, events)?;
     Ok(finish_parse(
         tree,
+        has_lexical_errors,
         grammar_errors,
         alternates,
         iterations,
@@ -387,6 +389,7 @@ fn check_nesting(
     };
     Ok(Some(finish_parse(
         tree,
+        has_lexical_errors(tokens),
         vec![error],
         vec![],
         vec![],
@@ -394,13 +397,36 @@ fn check_nesting(
     )))
 }
 
+fn has_lexical_errors(tokens: &[LosslessToken]) -> bool {
+    tokens
+        .iter()
+        .any(|token| matches!(token.kind, LosslessTokenKind::Token(TokenKind::Error(_))))
+}
+
 fn finish_parse(
     tree: SyntaxTree,
+    has_lexical_errors: bool,
     grammar_errors: Vec<RawError>,
     alternates: Vec<Alternate>,
     iterations: Vec<Iteration>,
     blocks: Vec<BlockRegion>,
 ) -> Parse {
+    let errors = if has_lexical_errors || !grammar_errors.is_empty() {
+        parse_errors(&tree, &grammar_errors)
+    } else {
+        Vec::new()
+    };
+    Parse {
+        tree,
+        errors,
+        alternates,
+        iterations,
+        grammar_errors,
+        blocks,
+    }
+}
+
+fn parse_errors(tree: &SyntaxTree, grammar_errors: &[RawError]) -> Vec<ParseError> {
     let tokens = tree.tokens();
     let mut errors = tokens
         .iter()
@@ -427,14 +453,7 @@ fn finish_parse(
                 .flatten()
         }),
     }));
-    Parse {
-        tree,
-        errors,
-        alternates,
-        iterations,
-        grammar_errors,
-        blocks,
-    }
+    errors
 }
 
 /// Token kinds that begin a top-level declaration.
