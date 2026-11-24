@@ -1249,44 +1249,60 @@ impl<'a> BodyChecker<'a> {
         let mut trait_ids = self
             .program_signature_scope
             .trait_ids_with_method_named(name);
+        if self.local_and_witness_traits_by_method.is_none() {
+            self.local_and_witness_traits_by_method = Some(std::sync::Arc::new(
+                self.index_local_and_witness_trait_methods(),
+            ));
+        }
         trait_ids.extend(
-            self.signatures
-                .traits
-                .iter()
-                .filter_map(|(def_id, signature)| {
-                    signature
-                        .methods
-                        .iter()
-                        .any(|method| method.name == *name)
-                        .then_some(self.global_def_id(*def_id))
-                }),
+            self.local_and_witness_traits_by_method
+                .as_ref()
+                .and_then(|index| index.get(name))
+                .into_iter()
+                .flatten()
+                .copied(),
         );
+        trait_ids.sort_unstable();
+        trait_ids.dedup();
+        self.traits_by_method_name.insert(*name, trait_ids.clone());
+        trait_ids
+    }
+
+    fn index_local_and_witness_trait_methods(&mut self) -> SymbolMap<Vec<GlobalDefId>> {
+        let mut index: SymbolMap<Vec<GlobalDefId>> = SymbolMap::default();
+        for (def_id, signature) in self.signatures.traits.iter() {
+            let trait_id = self.global_def_id(*def_id);
+            for method in &signature.methods {
+                index.entry(method.name).or_default().push(trait_id);
+            }
+        }
         let extensions = self.extensions.methods();
-        let visible_impl_trait_ids = self
+        // A witness can make a trait available even when its declaration
+        // is outside the program's signature lookup scope.
+        let mut visible_impl_trait_ids = self
             .program_trait_impls
             .iter()
             .filter(|implementation| {
                 extensions.has_trait_witness_impl(implementation.module_id, implementation.impl_id)
             })
             .filter_map(|implementation| match implementation.trait_id {
-                TraitId::Source(trait_id) => Some(trait_id),
+                TraitId::Source(trait_id) if trait_id.module_id != self.defs.module_id => {
+                    Some(trait_id)
+                }
+                TraitId::Source(_) => None,
                 TraitId::Builtin(_) => None,
             })
             .collect::<Vec<_>>();
+        visible_impl_trait_ids.sort_unstable();
+        visible_impl_trait_ids.dedup();
         for trait_id in visible_impl_trait_ids {
-            if self
-                .resolved_trait_signature(trait_id)
-                .is_some_and(|signature| {
-                    signature.methods.iter().any(|method| method.name == *name)
-                })
-            {
-                trait_ids.push(trait_id);
+            if let Some(signature) = self.resolved_trait_signature(trait_id) {
+                for method in signature.methods {
+                    index.entry(method.name).or_default().push(trait_id);
+                }
             }
         }
-        trait_ids.sort_unstable();
-        trait_ids.dedup();
-        self.traits_by_method_name.insert(*name, trait_ids.clone());
-        trait_ids
+        index
     }
 
     pub(in crate::calls::methods) fn dynamic_trait_method_candidates_for_receiver(

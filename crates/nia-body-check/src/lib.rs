@@ -274,6 +274,7 @@ struct BodyChecker<'a> {
     const_types: HashMap<DefId, InternedTyId>,
     method_receiver_kinds: HashMap<GlobalDefId, Option<ReceiverKind>>,
     traits_by_method_name: SymbolMap<Vec<GlobalDefId>>,
+    local_and_witness_traits_by_method: Option<Arc<SymbolMap<Vec<GlobalDefId>>>>,
     trait_impls_by_trait: FastHashMap<nia_ty::TraitId, Vec<usize>>,
     def_trait_obligations_cache: FastHashMap<DefId, Vec<TraitObligation>>,
     trait_obligation_resolution_cache:

@@ -222,6 +222,7 @@ fn check_bodies<'a>(
         const_types: HashMap::new(),
         method_receiver_kinds: HashMap::new(),
         traits_by_method_name: SymbolMap::default(),
+        local_and_witness_traits_by_method: None,
         trait_impls_by_trait: FastHashMap::default(),
         def_trait_obligations_cache: FastHashMap::default(),
         trait_obligation_resolution_cache: FastHashMap::default(),

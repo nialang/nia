@@ -1583,13 +1583,19 @@ fn body_check_with_inputs(
         .cloned()
         .map(|signature| ProgramTypeAliasSignature { signature })
     };
+    let trait_method_index = std::cell::OnceCell::new();
+    let load_trait_method_index = || {
+        trait_method_index
+            .get_or_init(|| capture_query_failure(&query_failure, fact_mode.trait_method_index(db)))
+            .as_ref()
+    };
     let program_traits_by_method_name = |name: &SymbolId| {
-        capture_query_failure(&query_failure, fact_mode.trait_method_index(db))
+        load_trait_method_index()
             .map(|index| index.trait_ids_with_method_named(name))
             .unwrap_or_default()
     };
     let program_trait_owning_method = |method_id: GlobalDefId| {
-        capture_query_failure(&query_failure, fact_mode.trait_method_index(db))?
+        load_trait_method_index()?
             .trait_owning_method_id(method_id)
             .and_then(|trait_id| {
                 program_trait_signature(trait_id).map(|signature| (trait_id, signature))
