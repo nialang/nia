@@ -32,6 +32,16 @@ impl<'a> BodyChecker<'a> {
         }
         for stmt in &block.stmts {
             self.check_stmt(stmt);
+            // Contextual inference has already visited the entire function. The
+            // editor only needs the checked scopes up to the receiver site.
+            if let Some(probe) = self.editor_methods
+                && matches!(probe.lookup, EditorMemberLookup::Receiver { .. })
+                && stmt.span.start <= probe.receiver.start
+                && probe.receiver.end <= stmt.span.end
+                && probe.result.borrow().is_some()
+            {
+                return self.error();
+            }
         }
         if let Some(tail) = &block.tail {
             self.check_expr_with_expected(tail, expected_tail)

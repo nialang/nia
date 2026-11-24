@@ -5245,6 +5245,39 @@ mod tests {
     }
 
     #[test]
+    fn member_completion_uses_closure_constraints_after_the_receiver() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-member-closure-context");
+        let entry = root.join("root.nia");
+        let source = r#"struct Widget {}
+extend Widget { fun read(&self) i32 { 42 } }
+fun apply(callback: &Fun(Widget) i32, value: Widget) i32 { callback(value) }
+fun main() i32 {
+    let inspect = \value -> {
+        { _ = value.re; };
+        0
+    };
+    apply(&inspect, Widget {})
+}
+"#;
+        std::fs::write(&entry, source).unwrap();
+        let documents = Documents::from([(
+            entry.clone(),
+            OpenDocument {
+                uri: uri(&entry).unwrap(),
+                document: Document::new(1, source.into()),
+            },
+        )]);
+        let cursor = source.find("value.re").unwrap() + "value.re".len();
+        let member = MemberCompletion::at(source, cursor).unwrap();
+        let items = test_session()
+            .complete_members(&documents, &entry, &member, None, &Cancellation::default())
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "read");
+    }
+
+    #[test]
     fn type_definition_visits_each_named_component_once() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-composite-type");
