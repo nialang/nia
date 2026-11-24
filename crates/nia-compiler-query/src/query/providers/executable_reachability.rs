@@ -1727,14 +1727,17 @@ fn const_declaration_demands(
     db: &QueryDb<CompilerContext>,
     modules: impl IntoIterator<Item = ModuleId>,
 ) -> QueryResult<Vec<crate::ProviderDemand>> {
-    let mut demands = Vec::new();
+    let mut checks = Vec::new();
     for module_id in modules {
         if super::body_executable::module_has_const_declarations(db, module_id)? {
-            let check = db.get(ConstDeclarationCheckQuery(module_id))?;
-            demands.extend(check.provider_demands.iter().cloned());
+            checks.push(ConstDeclarationCheckQuery(module_id));
         }
     }
-    Ok(demands)
+    Ok(db
+        .get_many(checks)?
+        .iter()
+        .flat_map(|check| check.provider_demands.iter().cloned())
+        .collect())
 }
 
 /// The functions and globals reachability starts from; see `RootScope`.
