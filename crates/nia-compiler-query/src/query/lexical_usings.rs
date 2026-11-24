@@ -67,6 +67,9 @@ fn lexical_using_scopes(
             }
         }
     }
+    if !db.get(ModuleParseErrorsQuery(module_id))?.is_empty() {
+        return recover_lexical_using_scopes(db, module_id, items);
+    }
     let scope = db.get(ModuleUsingScopeQuery(module_id))?;
     let mut presence = ImportPresence(false);
     for item in items.items.iter() {
@@ -86,6 +89,42 @@ fn lexical_using_scopes(
     let graph = db.get(ModuleGraphQuery)?;
     let surfaces = db.get(PublicSurfacesQuery)?;
     let symbols = db.context().symbols();
+    let (mut scopes, diagnostics) = nia_public_surface::compute_lexical_using_scopes_with_symbols(
+        items,
+        &current,
+        &defs,
+        &graph,
+        &surfaces.surfaces,
+        &scope,
+        &symbols,
+    );
+    attach_loader_causes(db, &graph, scopes.unresolved_usings_mut())?;
+    Ok(LexicalUsingScopesValue {
+        scopes,
+        diagnostics: db.context().diagnostic_store.bundle(diagnostics)?,
+    })
+}
+
+fn recover_lexical_using_scopes(
+    db: &QueryDb<CompilerContext>,
+    module_id: ModuleId,
+    items: &ActiveModuleItemTree,
+) -> QueryResult<LexicalUsingScopesValue> {
+    // The program surface excludes modules with parse errors. Add the
+    // current module's recovered declarations for its own lookup only.
+    let current = full_module_defs_semantic(db, module_id)?;
+    let mut defs = shared_public_surface_defs_by_module(db)?;
+    defs.push(Arc::clone(&current));
+    let graph = db.get(ModuleGraphQuery)?;
+    let symbols = db.context().symbols();
+    let surfaces = compute_exported_public_surfaces_with_symbols(&defs, &graph, &symbols);
+    let mut resolved = compute_using_scopes_from_surfaces_with_symbols(
+        &defs,
+        &graph,
+        &surfaces.surfaces,
+        &symbols,
+    );
+    let scope = resolved.using_scopes.remove(&module_id).unwrap_or_default();
     let (mut scopes, diagnostics) = nia_public_surface::compute_lexical_using_scopes_with_symbols(
         items,
         &current,

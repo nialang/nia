@@ -312,7 +312,7 @@ fn postfix_until(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
                     tuple_field_index(p)?;
                     SyntaxKind::TupleFieldExpr
                 } else {
-                    p.expect_name("expected field name")?;
+                    p.expect_name("expected field name");
                     SyntaxKind::FieldExpr
                 };
                 Done::new(kind, Span::new(start, p.previous_end()))
@@ -680,15 +680,12 @@ fn tuple_or_paren(p: &mut Parser<'_>) -> Option<Parsed> {
     })
 }
 
-/// `.{ fields }` or `.name`; rewinds when `.` is not followed by either.
+/// `.{ fields }` or `.name`. Keeps an incomplete member for recovery.
 pub(crate) fn omitted_constructor(p: &mut Parser<'_>) -> Option<Parsed> {
     if !p.at(TokenKind::Dot) {
         return None;
     }
-    let checkpoint = p.checkpoint();
-    let errors = p.errors_len();
-    let mut not_constructor = false;
-    let parsed = p.node(|p| {
+    p.node(|p| {
         let start = p.bump().start;
         if p.at(TokenKind::LBrace) {
             field_init_list(
@@ -701,21 +698,12 @@ pub(crate) fn omitted_constructor(p: &mut Parser<'_>) -> Option<Parsed> {
                 Span::new(start, p.previous_end()),
             );
         }
-        if p.expect_name("expected name after omitted `.`").is_none() {
-            not_constructor = true;
-            return None;
-        }
+        p.expect_name("expected name after omitted `.`");
         Done::new(
             SyntaxKind::OmittedMemberExpr,
             Span::new(start, p.previous_end()),
         )
-    });
-    if not_constructor {
-        p.rewind(checkpoint);
-        p.truncate_errors(errors);
-        return None;
-    }
-    parsed
+    })
 }
 
 fn qualified_struct_literal(p: &mut Parser<'_>) -> Option<Parsed> {

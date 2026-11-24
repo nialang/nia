@@ -368,7 +368,7 @@ impl Session {
         let edits = Edits::from([(source, BTreeMap::from([(at, import.clone())]))]);
         let offsets = EditOffsets::new(&edits);
         let mut updated = documents.clone();
-        let mut probe = member.probe(&file.text);
+        let mut probe = member.without_member_name(&file.text);
         probe.insert_str(at.start, &import);
         updated.get_mut(path)?.document = Document::new(open.document.version, probe);
         let analyzed = self

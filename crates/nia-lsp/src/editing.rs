@@ -42,9 +42,9 @@ impl MemberCompletion {
         })
     }
 
-    pub(crate) fn probe(&self, source: &str) -> String {
+    pub(crate) fn without_member_name(&self, source: &str) -> String {
         let mut text = source.to_owned();
-        text.replace_range(self.replace.start..self.replace.end, "__nia_lsp_member");
+        text.replace_range(self.replace.start..self.replace.end, "");
         text
     }
 

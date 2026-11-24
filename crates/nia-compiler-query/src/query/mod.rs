@@ -252,33 +252,6 @@ impl CompilerDatabase {
 
     /// Returns module and block import scopes from one source snapshot.
     pub fn source_import_scopes(&self, module: ModuleId) -> QueryResult<LexicalUsingScopes> {
-        let errors = self.db.get(ModuleParseErrorsQuery(module))?;
-        if !errors.is_empty() {
-            let current = self.source_definitions(module)?;
-            let mut defs = shared_public_surface_defs_by_module(&self.db)?;
-            defs.push(Arc::clone(&current));
-            let graph = self.current_graph()?;
-            let symbols = self.db.context().symbols();
-            let surfaces = compute_exported_public_surfaces_with_symbols(&defs, &graph, &symbols);
-            let mut resolved = compute_using_scopes_from_surfaces_with_symbols(
-                &defs,
-                &graph,
-                &surfaces.surfaces,
-                &symbols,
-            );
-            let scope = resolved.using_scopes.remove(&module).unwrap_or_default();
-            let items = self.db.get(FullActiveModuleItemTreeQuery(module))?;
-            let (lexical, _) = nia_public_surface::compute_lexical_using_scopes_with_symbols(
-                &items,
-                &current,
-                &defs,
-                &graph,
-                &surfaces.surfaces,
-                &scope,
-                &symbols,
-            );
-            return Ok(lexical);
-        }
         let lexical = self.db.get(ModuleLexicalUsingScopesQuery(module))?;
         Ok(lexical.scopes.clone())
     }

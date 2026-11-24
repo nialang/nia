@@ -295,10 +295,10 @@ impl Session {
         });
         let prefix = member.prefix(&document.text);
         let mut overlay = documents.clone();
-        if fields.is_none() {
-            // A placeholder makes the receiver available even at a bare dot.
+        if fields.is_none() && !member.replacement().is_empty() {
+            // Check the same incomplete member as the user narrows the prefix.
             overlay.get_mut(path)?.document =
-                Document::new(document.version, member.probe(&document.text));
+                Document::new(document.version, member.without_member_name(&document.text));
         }
         let previous = self.member_probe.take();
         let previous_analysis = previous
