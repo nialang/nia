@@ -1281,15 +1281,42 @@ impl Analyzer<'_> {
         match ty {
             ConstValueType::Runtime(ty) => self.normalize_runtime_typed_const_value(value, *ty),
             ConstValueType::Array { elem, .. } => match value {
-                ConstValue::Array(values) => ConstValue::Array(
-                    values
-                        .into_iter()
-                        .map(|value| self.normalize_typed_const_value(value, elem))
-                        .collect(),
-                ),
+                ConstValue::Array(values) if self.const_value_needs_normalization(elem) => {
+                    ConstValue::Array(
+                        values
+                            .into_iter()
+                            .map(|value| self.normalize_typed_const_value(value, elem))
+                            .collect(),
+                    )
+                }
                 value => value,
             },
             ConstValueType::Int | ConstValueType::Bool | ConstValueType::String => value,
+        }
+    }
+
+    fn const_value_needs_normalization(&self, ty: &ConstValueType) -> bool {
+        match ty {
+            ConstValueType::Runtime(ty) => self.runtime_value_needs_normalization(*ty),
+            ConstValueType::Array { elem, .. } => self.const_value_needs_normalization(elem),
+            ConstValueType::Int | ConstValueType::Bool | ConstValueType::String => false,
+        }
+    }
+
+    fn runtime_value_needs_normalization(&self, ty: InternedTyId) -> bool {
+        match self.ty_kind(ty) {
+            Some(TyKind::Array { elem, .. }) => {
+                self.ty_kind(elem) == Some(TyKind::Primitive(PrimitiveTy::Char))
+                    || self.runtime_value_needs_normalization(elem)
+            }
+            Some(
+                TyKind::Pointer { .. }
+                | TyKind::Slice { .. }
+                | TyKind::Optional { .. }
+                | TyKind::ErrorUnion { .. }
+                | TyKind::Nominal { .. },
+            ) => true,
+            _ => false,
         }
     }
 
@@ -1306,12 +1333,14 @@ impl Analyzer<'_> {
                     return ConstValue::Array(const_string_to_char_array(&value));
                 }
                 match value {
-                    ConstValue::Array(values) => ConstValue::Array(
-                        values
-                            .into_iter()
-                            .map(|value| self.normalize_runtime_typed_const_value(value, elem))
-                            .collect(),
-                    ),
+                    ConstValue::Array(values) if self.runtime_value_needs_normalization(elem) => {
+                        ConstValue::Array(
+                            values
+                                .into_iter()
+                                .map(|value| self.normalize_runtime_typed_const_value(value, elem))
+                                .collect(),
+                        )
+                    }
                     value => value,
                 }
             }
@@ -1427,9 +1456,7 @@ impl Analyzer<'_> {
                 {
                     self.push_const_array_length_mismatch(span, values.len(), expected_len);
                 }
-                for value in values {
-                    self.validate_runtime_typed_value(span, value, elem);
-                }
+                self.validate_runtime_array_elements(span, values, elem);
             }
             Some(TyKind::Vector { elem, lanes }) => {
                 let ConstValue::Vector(values) = value else {
@@ -1506,6 +1533,23 @@ impl Analyzer<'_> {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    fn validate_runtime_array_elements(
+        &mut self,
+        span: Span,
+        values: &[ConstValue],
+        elem: InternedTyId,
+    ) {
+        if let Some(TyKind::Primitive(primitive)) = self.ty_kind(elem) {
+            for value in values {
+                self.validate_primitive_typed_value(span, value, primitive);
+            }
+        } else {
+            for value in values {
+                self.validate_runtime_typed_value(span, value, elem);
+            }
         }
     }
 

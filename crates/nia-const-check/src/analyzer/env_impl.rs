@@ -2955,7 +2955,6 @@ impl Analyzer<'_> {
                 });
             }
             let previous_ty = self.call_locals[index].local_types.get(&local_id).cloned();
-            let previous_value = self.call_locals[index].locals.get(&local_id).cloned();
             let value = if let Some(previous_ty) = previous_ty.as_ref() {
                 let value = match previous_ty {
                     ConstValueType::Runtime(runtime_ty) => {
@@ -2969,7 +2968,7 @@ impl Analyzer<'_> {
             } else {
                 value
             };
-            if let Some(previous_value) = previous_value.as_ref() {
+            if let Some(previous_value) = self.call_locals[index].locals.get(&local_id) {
                 let resolver = self.input.symbols.resolver();
                 let symbol_name = |symbol| resolver.display(symbol).to_string();
                 validate_assignment_shape(
@@ -2981,7 +2980,7 @@ impl Analyzer<'_> {
                 );
             }
             let frame = &mut self.call_locals[index];
-            frame.locals.insert(local_id, value.clone());
+            frame.locals.insert(local_id, value);
             return Ok(());
         }
         Err(ConstError {
