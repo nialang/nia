@@ -3,8 +3,8 @@
 
 use crate::facade_facts::ModuleFacadeFacts;
 use crate::queries::{
-    ModuleDeclarationsQuery, ModuleDeclarationsValue, ModuleFacadeFactsQuery, ProviderSummaryQuery,
-    SyntaxModuleQuery,
+    ModuleDeclarationsQuery, ModuleDeclarationsValue, ModuleFacadeFactsQuery, ParsedModuleQuery,
+    ParsedModuleValue, ProviderSummaryQuery, SyntaxModuleQuery,
 };
 use crate::{LoaderContext, ModuleMap, SymbolTable};
 use nia_provider_summary::ProviderSummary;
@@ -44,6 +44,7 @@ struct FrontendConfiguration {
 #[derive(Clone)]
 pub(crate) struct SourceFacts {
     syntax: Weak<Parse>,
+    pub(crate) parsed: Option<Weak<ParsedModuleValue>>,
     pub(crate) declarations: Option<Weak<ModuleDeclarationsValue>>,
     pub(crate) providers: Option<Weak<ProviderSummary>>,
     pub(crate) facade: Option<Weak<ModuleFacadeFacts>>,
@@ -75,10 +76,12 @@ impl SourceFrontendSnapshot {
                 .filter(|declarations| declarations.diagnostics.is_empty());
             let providers = retirement.cached(&ProviderSummaryQuery(file.id))?;
             let facade = retirement.cached(&ModuleFacadeFactsQuery(file.id))?;
+            let parsed = retirement.cached(&ParsedModuleQuery(file.version()))?;
             snapshot.sources.insert(
                 file.path.identity(),
                 SourceFacts {
                     syntax: Arc::downgrade(&parse),
+                    parsed: parsed.as_ref().map(Arc::downgrade),
                     declarations: declarations.as_ref().map(Arc::downgrade),
                     providers: providers.as_ref().map(Arc::downgrade),
                     facade: facade.as_ref().map(Arc::downgrade),

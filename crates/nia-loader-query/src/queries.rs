@@ -360,7 +360,21 @@ impl QueryKey<LoaderContext> for LoadedModuleQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct ParsedModuleQuery(SourceVersion);
+pub(crate) struct ParsedModuleQuery(pub(crate) SourceVersion);
+
+pub(crate) fn extension_function_names(
+    db: &QueryDb<LoaderContext>,
+    source: SourceId,
+) -> QueryResult<Vec<nia_symbol::SymbolId>> {
+    let version = source_version(db, source)?;
+    // Names can cross loader sessions. The lowered tree's node handles stay
+    // with the source revision and node store that created them.
+    let parsed = match borrowed_source_fact(db, version, |facts| &facts.parsed)? {
+        Some(parsed) => parsed,
+        None => db.get(ParsedModuleQuery(version))?,
+    };
+    Ok(parsed.semantic.active_item_tree.extension_function_names())
+}
 
 impl QueryKey<LoaderContext> for ParsedModuleQuery {
     type Value = ParsedModuleValue;

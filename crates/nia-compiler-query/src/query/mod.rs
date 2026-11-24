@@ -442,35 +442,20 @@ impl CompilerDatabase {
                             if !seen.insert(id) {
                                 continue;
                             }
-                            let items = database.db.get(SignatureItemTreeQuery(
-                                id,
-                                nia_item_tree::SignatureItemSet::ExtensionFunctions,
-                            ))?;
-                            use nia_item_tree::ItemTreeNodeKind;
-                            let mut add = |name| {
-                                if prefix.is_empty()
+                            let methods = database
+                                .db
+                                .context()
+                                .loader_facts()
+                                .module_extension_function_names(id)?
+                                .ok_or_else(|| {
+                                    QueryError::internal(format!("missing loaded module {id:?}"))
+                                })?;
+                            names.extend(methods.into_iter().filter(|&name| {
+                                prefix.is_empty()
                                     || database
                                         .source_symbol_text(name)
                                         .is_some_and(|name| name.starts_with(prefix))
-                                {
-                                    names.push(name);
-                                }
-                            };
-                            for item in items.items.iter() {
-                                match &item.kind {
-                                    ItemTreeNodeKind::Trait(item) => {
-                                        item.methods
-                                            .iter()
-                                            .for_each(|method| add(method.function.name));
-                                    }
-                                    ItemTreeNodeKind::Extend(item) => {
-                                        item.methods
-                                            .iter()
-                                            .for_each(|method| add(method.function.name));
-                                    }
-                                    _ => {}
-                                }
-                            }
+                            }));
                         }
                         names.sort_unstable();
                         names.dedup();

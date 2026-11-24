@@ -34,7 +34,12 @@ fn isolated_loader_reuses_syntax_only_for_matching_text() {
 #[test]
 fn isolated_loader_reuses_discovery_facts_for_matching_inputs() {
     let path = SourcePath::new("main.nia");
-    let original = "pub module child;\n@[release] pub module release_only;\n";
+    let original = concat!(
+        "pub module child;\n",
+        "@[release] pub module release_only;\n",
+        "pub trait Visible { fun display(&self) (); }\n",
+        "@[release] extend i32 { fun optimized(&self) () {} }\n",
+    );
     let warm = LoaderDatabase::new_for_test(test_request(path.as_str()));
     warm.set_source_path(path.clone(), original).unwrap();
     let original_declarations = warm
@@ -81,6 +86,23 @@ fn isolated_loader_reuses_discovery_facts_for_matching_inputs() {
         probe
             .db
             .expect_get(module_facade_facts_query(&probe.db, &path));
+        let source_id = probe.sources.id_for_path(&path).unwrap();
+        let method_names = queries::extension_function_names(&probe.db, source_id).unwrap();
+        let method_names = method_names
+            .into_iter()
+            .map(|name| probe.db.context().symbols.resolve(name).unwrap())
+            .collect::<Vec<_>>();
+        let expected_methods: &[&str] = match expected_name {
+            "release_only" => &["display", "optimized"],
+            "replacement" => &[],
+            _ => &["display"],
+        };
+        assert!(
+            method_names
+                .iter()
+                .map(AsRef::as_ref)
+                .eq(expected_methods.iter().copied())
+        );
         assert!(
             declarations
                 .semantic

@@ -25,6 +25,7 @@ use nia_ast::{
     type_refs_decl_eq, where_clause_decl_eq,
 };
 use nia_span::Span;
+use nia_symbol::SymbolId;
 use std::{collections::HashSet, ops::Index, sync::Arc};
 
 pub use nia_ast::{Item as ItemTreeNode, ItemKind as ItemTreeNodeKind};
@@ -180,6 +181,23 @@ impl ActiveModuleItemTree {
             self.items.project(|item| signature_item(item, set)),
             Arc::clone(&self.inactive_spans),
         )
+    }
+
+    /// Collects the names of functions declared by active traits and extensions.
+    pub fn extension_function_names(&self) -> Vec<SymbolId> {
+        let mut names = Vec::new();
+        for item in self.items.iter() {
+            match &item.kind {
+                ItemTreeNodeKind::Trait(item) => {
+                    names.extend(item.methods.iter().map(|method| method.function.name));
+                }
+                ItemTreeNodeKind::Extend(item) => {
+                    names.extend(item.methods.iter().map(|method| method.function.name));
+                }
+                _ => {}
+            }
+        }
+        names
     }
 
     /// Filters items to declarations relevant to const signature collection.

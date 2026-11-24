@@ -22,6 +22,7 @@ use nia_node_id::{NodeOriginTable, NodeStore};
 use nia_provider_summary::ProviderSummary;
 use nia_query::{QueryResult, QuerySession};
 use nia_source::{SourceIdentity, SourcePath, SourceVersion};
+use nia_symbol::SymbolId;
 use nia_symbol_table::SymbolTable;
 use nia_syntax::ParseError;
 use nia_target::TargetConfig;
@@ -155,6 +156,15 @@ pub trait LoaderFactProvider: Send + Sync {
         &self,
         module_id: nia_ids::ModuleId,
     ) -> QueryResult<Option<ProviderSummary>>;
+    /// Returns the active trait and extension function names of one module.
+    fn module_extension_function_names(
+        &self,
+        module_id: nia_ids::ModuleId,
+    ) -> QueryResult<Option<Vec<SymbolId>>> {
+        Ok(self
+            .active_module_item_tree(module_id, ActiveModuleItemTreeFactKind::Full)?
+            .map(|tree| tree.extension_function_names()))
+    }
     fn module_public_surface_facts(
         &self,
         module_id: nia_ids::ModuleId,

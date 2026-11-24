@@ -780,6 +780,15 @@ impl LoaderFactProvider for LoaderDatabase {
         Ok(Some(self.db.get(key)?.as_ref().clone()))
     }
 
+    fn module_extension_function_names(
+        &self,
+        module_id: nia_imports::ModuleId,
+    ) -> QueryResult<Option<Vec<nia_symbol::SymbolId>>> {
+        self.source_id_for_module(module_id)?
+            .map(|source| queries::extension_function_names(&self.db, source))
+            .transpose()
+    }
+
     fn module_public_surface_facts(
         &self,
         module_id: nia_imports::ModuleId,

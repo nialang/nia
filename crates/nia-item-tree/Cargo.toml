@@ -9,11 +9,11 @@ license.workspace = true
 nia-ast.workspace = true
 nia-node-id.workspace = true
 nia-span.workspace = true
+nia-symbol.workspace = true
 
 [dev-dependencies]
 nia-parser.workspace = true
 nia-source.workspace = true
-nia-symbol.workspace = true
 nia-symbol-table.workspace = true
 nia-syntax.workspace = true
 
