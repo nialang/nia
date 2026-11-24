@@ -2304,12 +2304,20 @@ impl Analysis {
             scope
                 .variants
                 .entries()
-                .filter_map(|(&name, _)| {
-                    Some(lsp_types::CompletionItem {
+                .filter_map(|(&name, def_id)| {
+                    let mut item = lsp_types::CompletionItem {
                         label: self.db.source_symbol_text(name)?.to_string(),
                         kind: Some(CompletionItemKind::ENUM_MEMBER),
                         ..Default::default()
-                    })
+                    };
+                    self.describe_declaration_completion(
+                        Symbol::Global(GlobalDefId {
+                            module_id: owner.module_id,
+                            def_id,
+                        }),
+                        &mut item,
+                    );
+                    Some(item)
                 })
                 .collect(),
         )
@@ -2342,11 +2350,8 @@ impl Analysis {
             if let Some((source, span)) = method.declaration
                 && let Some(source) = self.loader.sources().source_for_path(&source)
                 && let Some(source) = DeclarationSource::load(&self.loader, source)
-                && let Some(callable) = crate::editing::CallableDeclaration::in_tree(
-                    source.syntax.tree.green_root(),
-                    &source.text,
-                    span,
-                )
+                && let Some(callable) =
+                    crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, span)
                 && callable.name == item.label
             {
                 callable.describe_receiver_completion(&mut item);
@@ -2364,7 +2369,7 @@ impl Analysis {
     }
 
     fn receiver_fields(&self, ty: &TyKind) -> Vec<lsp_types::CompletionItem> {
-        let names: Vec<String> = match ty {
+        match ty {
             TyKind::Nominal { def_id, .. } => {
                 let Some(defs) = self.member_definitions(def_id.module_id) else {
                     return Vec::new();
@@ -2372,24 +2377,32 @@ impl Analysis {
                 nominal_fields(&defs, def_id.def_id)
                     .into_iter()
                     .flat_map(nia_defs::NameTable::entries)
-                    .filter_map(|(name, _)| {
-                        self.db
-                            .source_symbol_text(*name)
-                            .map(|name| name.to_string())
+                    .filter_map(|(&name, field)| {
+                        let mut item = lsp_types::CompletionItem {
+                            label: self.db.source_symbol_text(name)?.to_string(),
+                            kind: Some(CompletionItemKind::FIELD),
+                            ..Default::default()
+                        };
+                        self.describe_declaration_completion(
+                            Symbol::Global(GlobalDefId {
+                                module_id: def_id.module_id,
+                                def_id: field,
+                            }),
+                            &mut item,
+                        );
+                        Some(item)
                     })
                     .collect()
             }
-            TyKind::Tuple(elems) => (0..elems.len()).map(|index| index.to_string()).collect(),
+            TyKind::Tuple(elems) => (0..elems.len())
+                .map(|index| lsp_types::CompletionItem {
+                    label: index.to_string(),
+                    kind: Some(CompletionItemKind::FIELD),
+                    ..Default::default()
+                })
+                .collect(),
             _ => Vec::new(),
-        };
-        names
-            .into_iter()
-            .map(|label| lsp_types::CompletionItem {
-                label,
-                kind: Some(CompletionItemKind::FIELD),
-                ..lsp_types::CompletionItem::default()
-            })
-            .collect()
+        }
     }
 
     pub(crate) fn field_uses<'a>(&self, file: &'a File) -> &'a [(Span, GlobalDefId)] {
@@ -2954,11 +2967,47 @@ impl Analysis {
             return None;
         };
         let (source, name) = self.foreign_declaration(id)?;
-        crate::editing::CallableDeclaration::in_tree(
-            source.syntax.tree.green_root(),
-            &source.text,
-            name,
-        )
+        crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, name)
+    }
+
+    pub(crate) fn describe_declaration_completion(
+        &self,
+        symbol: Symbol,
+        item: &mut lsp_types::CompletionItem,
+    ) {
+        if let Some((header, Some(documentation))) = self.declaration_details(symbol) {
+            item.detail = Some(header);
+            item.documentation = Some(lsp_types::Documentation::String(documentation));
+        }
+    }
+
+    fn declaration_details(&self, symbol: Symbol) -> Option<(String, Option<String>)> {
+        if let Some((file, span)) = self.declaration_file(symbol) {
+            return crate::editing::declaration_header(&file.syntax().tree, span);
+        }
+        match symbol {
+            Symbol::Global(id) => {
+                if let Some((source, span)) = self.foreign_declaration(id) {
+                    return crate::editing::declaration_header(&source.syntax.tree, span);
+                }
+                let node = self.graph.get(id.module_id)?;
+                let defs = self.member_definitions(id.module_id)?;
+                let def = defs.defs.get(id.def_id)?;
+                if def.kind == DefKind::Module && node.children.contains_key(&def.name) {
+                    return None;
+                }
+                let source = self.loader.sources().source_for_id(node.source_id)?;
+                let syntax = self.loader.source_syntax(source.version()).ok()?;
+                let span = declaration_name_in_tree(syntax.tree.green_root(), def.span, def.name)?;
+                crate::editing::declaration_header(&syntax.tree, span)
+            }
+            Symbol::Module(id) => {
+                let (_, span) = self.definitions.get(&symbol)?;
+                let source = self.foreign_source(self.graph.get(id)?.parent?)?;
+                crate::editing::declaration_header(&source.syntax.tree, *span)
+            }
+            _ => None,
+        }
     }
 
     fn foreign_declaration(&self, id: GlobalDefId) -> Option<(&DeclarationSource, Span)> {
@@ -3072,28 +3121,13 @@ impl Analysis {
         let symbol = self.symbol_at(path, position)?;
         let (header, documentation) = if let Some(callable) = self.callable_declaration(symbol) {
             (callable.signature.to_owned(), callable.documentation)
-        } else if let Some((file, span)) = self.declaration_file(symbol) {
-            if matches!(symbol, Symbol::Local(..))
-                && let Some(ty) = self.local_type_hint(file, span)
-            {
-                (format!("{}: {ty}", &file.text[span.start..span.end]), None)
-            } else {
-                crate::editing::declaration_header(
-                    file.syntax().tree.green_root(),
-                    &file.text,
-                    span,
-                )?
-            }
+        } else if matches!(symbol, Symbol::Local(..))
+            && let Some((file, span)) = self.declaration_file(symbol)
+            && let Some(ty) = self.local_type_hint(file, span)
+        {
+            (format!("{}: {ty}", &file.text[span.start..span.end]), None)
         } else {
-            let (source, span) = match symbol {
-                Symbol::Global(id) => self.foreign_declaration(id)?,
-                Symbol::Module(id) => {
-                    let (_, span) = self.definitions.get(&symbol)?;
-                    (self.foreign_source(self.graph.get(id)?.parent?)?, *span)
-                }
-                _ => return None,
-            };
-            crate::editing::declaration_header(source.syntax.tree.green_root(), &source.text, span)?
+            self.declaration_details(symbol)?
         };
         let signature = lsp_types::MarkedString::LanguageString(lsp_types::LanguageString {
             language: "nia".into(),
@@ -5330,7 +5364,14 @@ fun main() i32 {
         let types = root.join("shapes.nia");
         std::fs::write(
             &types,
-            "pub struct Point { width: i32, weight: i32 }\npub struct Other { width: i32 }\n",
+            concat!(
+                "pub struct Point {\n",
+                "    width: i32,\n",
+                "    /// Weight in grams.\n",
+                "    weight: i32,\n",
+                "}\n",
+                "pub struct Other { width: i32 }\n",
+            ),
         )
         .unwrap();
         let source = concat!(
@@ -5360,7 +5401,7 @@ fun main() i32 {
         );
         let target = checked.definition(&main, Position::new(3, 8)).unwrap();
         assert_eq!(target.uri, uri(&types).unwrap());
-        assert_eq!(target.range.start, Position::new(0, 19));
+        assert_eq!(target.range.start, Position::new(1, 4));
         for position in [Position::new(1, 12), Position::new(3, 4)] {
             let target = &checked.type_definition(&main, position).unwrap()[0];
             assert_eq!(target.uri, uri(&types).unwrap());
@@ -5400,6 +5441,11 @@ fun main() i32 {
                 &["weight"]
             };
             assert_eq!(labels, expected, "{typed:?}");
+            assert_eq!(completion[0].detail.as_deref(), Some("weight: i32"));
+            assert_eq!(
+                completion[0].documentation,
+                Some(lsp_types::Documentation::String("Weight in grams.".into()))
+            );
             let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &completion[0].text_edit else {
                 panic!("expected replacement edit");
             };

@@ -734,9 +734,7 @@ impl WorkspaceIndex {
                 });
             let Some(other) = parsed
                 .as_ref()
-                .and_then(|parsed| {
-                    CallableDeclaration::in_tree(parsed.tree.green_root(), other_text, site.span)
-                })
+                .and_then(|parsed| CallableDeclaration::in_tree(&parsed.tree, site.span))
                 .and_then(|callable| callable.hierarchy_item(other_lines, uri, site.span, context))
             else {
                 continue;

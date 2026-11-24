@@ -22,8 +22,9 @@ your project, and how to set it up in VS Code, Neovim, and Vim.
   When an unqualified name has no visible completion, the server searches the
   available modules and declared dependencies, and offers the name together
   with the `using` it needs; each such pair is checked against the compiler
-  before it is offered. Callable items show their signature and adjacent
-  `///` documentation.
+  before it is offered. Callable items show their signature. Documented
+  declarations, including types, fields, and enum variants, show their
+  `///` comments.
 - **Signature help.** The signature, documentation, and active parameter for
   calls of source functions, associated functions, and resolved methods.
 - **Hover.** Hover shows the signature or declaration header and adjacent

@@ -11,7 +11,7 @@ use lsp_types::{
 use nia_defs::DefKind;
 use nia_lexer::{LosslessTokenKind, TokenKind, tokenize_lossless};
 use nia_span::Span;
-use nia_syntax::{GreenNode, SyntaxKind};
+use nia_syntax::{GreenNode, SyntaxKind, SyntaxTree};
 
 use crate::analysis::{Analysis, File, Symbol};
 use crate::workspace::Cancellation;
@@ -324,6 +324,8 @@ impl Analysis {
                         symbol.and_then(|symbol| self.callable_declaration(symbol))
                     {
                         callable.describe_completion(&mut item);
+                    } else if let Some(symbol) = symbol {
+                        self.describe_declaration_completion(symbol, &mut item);
                     }
                     Some(item)
                 })
@@ -599,12 +601,12 @@ pub(crate) struct CallableDeclaration<'a> {
 
 impl<'a> CallableDeclaration<'a> {
     pub(crate) fn at(file: &'a File, declaration: Span) -> Option<Self> {
-        let root = file.syntax().tree.green_root();
-        Self::in_tree(root, &file.text, declaration)
+        Self::in_tree(&file.syntax().tree, declaration)
     }
 
-    pub(crate) fn in_tree(root: &'a GreenNode, source: &'a str, declaration: Span) -> Option<Self> {
-        let (function, container) = enclosing_function(root, declaration, None)?;
+    pub(crate) fn in_tree(tree: &'a SyntaxTree, declaration: Span) -> Option<Self> {
+        let source = tree.source();
+        let (function, container) = enclosing_function(tree.green_root(), declaration, None)?;
         let name = function.token(&TokenKind::Ident)?.text();
         let start = function.first_token()?.span().start;
         let declaration_start = container
@@ -624,7 +626,7 @@ impl<'a> CallableDeclaration<'a> {
             start: declaration_start,
             name,
             signature: source[start..end].trim().trim_end_matches(';'),
-            documentation: leading_documentation(source, declaration_start),
+            documentation: tree.leading_documentation(declaration_start),
         })
     }
 
@@ -711,11 +713,11 @@ fn enclosing_function<'a>(
 
 /// Extracts the declaration containing a resolved name, stopping before its body.
 pub(crate) fn declaration_header(
-    root: &GreenNode,
-    source: &str,
+    tree: &SyntaxTree,
     name: Span,
 ) -> Option<(String, Option<String>)> {
-    let mut node = root;
+    let source = tree.source();
+    let mut node = tree.green_root();
     let mut wrapper = None;
     loop {
         if matches!(node.kind(), SyntaxKind::Item | SyntaxKind::Member) {
@@ -738,7 +740,8 @@ pub(crate) fn declaration_header(
                     )
                 })
                 .and_then(GreenNode::first_token)
-                .map_or(node.last_token()?.span().end, |token| token.span().start);
+                .map(|token| token.span().start)
+                .or_else(|| node.last_token().map(|token| token.span().end))?;
             let owner = wrapper.filter(|parent| {
                 parent
                     .child_nodes()
@@ -753,34 +756,13 @@ pub(crate) fn declaration_header(
                 .map_or(start, |token| token.span().start);
             return Some((
                 source[start..end].trim().trim_end_matches(';').to_owned(),
-                leading_documentation(source, docs),
+                tree.leading_documentation(docs),
             ));
         }
         node = node
             .child_nodes()
             .find(|child| child.span().start <= name.start && name.end <= child.span().end)?;
     }
-}
-
-fn leading_documentation(source: &str, start: usize) -> Option<String> {
-    let mut preceding = source[..start].rsplit('\n');
-    if !preceding.next()?.trim().is_empty() {
-        return None;
-    }
-    let mut lines: Vec<_> = preceding
-        .map_while(|line| {
-            let doc = line
-                .trim_end_matches('\r')
-                .trim_start()
-                .strip_prefix("///")?;
-            Some(doc.strip_prefix(' ').unwrap_or(doc))
-        })
-        .collect();
-    if lines.is_empty() {
-        return None;
-    }
-    lines.reverse();
-    Some(lines.join("\n"))
 }
 
 struct Call {

@@ -2,6 +2,34 @@
 use crate::{AlternateKind, GreenElement, GreenNode, SyntaxKind, parse};
 
 #[test]
+fn declaration_documentation_uses_adjacent_full_line_comment_tokens() {
+    for (source, expected) in [
+        (
+            "/// First line\r\n///\r\n///     code\r\n@[debug]\r\npub fun f() () {}",
+            Some("First line\n\n    code"),
+        ),
+        ("/// Separate paragraph\n\n@[debug] fun f() () {}", None),
+        ("//// A divider\n@[debug] fun f() () {}", None),
+        (
+            "fun earlier() () {} /// Trailing\n@[debug] fun f() () {}",
+            None,
+        ),
+        (
+            "/// Unrelated\n// Ordinary comment\n@[debug] fun f() () {}",
+            None,
+        ),
+    ] {
+        let tree = parse(source, None).unwrap().tree;
+        let start = source.find("@[debug]").unwrap();
+        assert_eq!(
+            tree.leading_documentation(start).as_deref(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn runtime_integer_value_edits_exclude_const_and_type_changes() {
     for (template, old, new, expected) in [
         ("fun f() i32 { VALUE }", "2", "3", true),

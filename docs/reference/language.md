@@ -124,6 +124,13 @@ block comments. Whitespace separates tokens and is otherwise insignificant,
 with one exception: in a type, generic arguments must follow the type name
 directly, so `Pair[i32]` is a type while `Pair [i32]` is not.
 
+Consecutive full-line comments beginning with `///` document the declaration
+immediately below them. Place them before any attributes or visibility marker.
+A blank line or another kind of comment ends the group. Use a line containing
+only `///` for a paragraph break within the documentation. The language server
+shows these comments with the declaration in hovers and completions and with
+function signatures at calls.
+
 ### Identifiers
 
 An identifier starts with an ASCII letter or `_` and continues with ASCII

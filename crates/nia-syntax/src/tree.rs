@@ -273,6 +273,49 @@ impl SyntaxTree {
         &self.source
     }
 
+    /// Returns the consecutive full-line `///` comments immediately before a
+    /// declaration's first token (including any attributes or visibility).
+    pub fn leading_documentation(&self, start: usize) -> Option<String> {
+        let mut cursor = start;
+        let mut lines = Vec::new();
+        while let Some(token) = self.root.token_before(cursor) {
+            if token.kind() != &SyntaxKind::Whitespace
+                || token.span().end != cursor
+                || token.text().bytes().filter(|&byte| byte == b'\n').count() != 1
+            {
+                break;
+            }
+            let Some(comment) = self.root.token_before(token.span().start) else {
+                break;
+            };
+            if comment.kind() != &SyntaxKind::LineComment {
+                break;
+            }
+            let Some(line) = comment
+                .text()
+                .strip_prefix("///")
+                .filter(|line| !line.starts_with('/'))
+            else {
+                break;
+            };
+            let start = comment.span().start;
+            if !self.source[..start]
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+            {
+                break;
+            }
+            let line = line.trim_end_matches('\r');
+            lines.push(line.strip_prefix(' ').unwrap_or(line));
+            cursor = start;
+        }
+        lines.reverse();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// Returns the optional source version attached to this tree.
     pub fn version(&self) -> Option<SourceVersion> {
         self.version
@@ -444,6 +487,23 @@ impl GreenNode {
         self.children().iter().filter_map(|child| match child {
             GreenElement::Token(token) if !token.kind.is_trivia() => Some(token),
             _ => None,
+        })
+    }
+
+    fn token_before(&self, offset: usize) -> Option<&GreenToken> {
+        let children = self.children();
+        let end = children.partition_point(|child| {
+            (match child {
+                GreenElement::Node(node) => node.span(),
+                GreenElement::Token(token) => token.span(),
+            })
+            .start
+                < offset
+        });
+        children[..end].iter().rev().find_map(|child| match child {
+            GreenElement::Node(node) => node.token_before(offset),
+            GreenElement::Token(token) if token.span().end <= offset => Some(token),
+            GreenElement::Token(_) => None,
         })
     }
 
