@@ -21,7 +21,7 @@ use nia_driver::{CheckRequest, Driver, DriverConfig};
 use nia_ids::{GlobalDefId, InternedTyId, LocalId, ModuleId};
 use nia_imports::{ModuleGraphSnapshot, ModuleRootSegment};
 use nia_lexer::TokenKind;
-use nia_loader_query::{LoaderDatabase, SourceSyntaxSnapshot};
+use nia_loader_query::{LoaderDatabase, SourceFrontendSnapshot};
 use nia_sema_ir::{ResolvedCall, SemanticValueUse};
 use nia_source::SourcePath;
 use nia_span::Span;
@@ -85,7 +85,7 @@ pub(crate) fn normalized(path: &Path) -> String {
 pub(crate) struct Session {
     pub(crate) toolchain: Arc<ToolchainLayout>,
     drivers: RefCell<VecDeque<CompilationEntry>>,
-    syntax_snapshot: RefCell<SourceSyntaxSnapshot>,
+    frontend_snapshot: RefCell<SourceFrontendSnapshot>,
     overlays: BTreeMap<PathBuf, Arc<str>>,
     source_revision: u64,
     configuration_changed: bool,
@@ -150,7 +150,7 @@ impl Session {
     pub(crate) fn new(toolchain: Arc<ToolchainLayout>) -> Self {
         Self {
             drivers: RefCell::default(),
-            syntax_snapshot: RefCell::default(),
+            frontend_snapshot: RefCell::default(),
             toolchain,
             overlays: BTreeMap::new(),
             source_revision: 0,
@@ -165,9 +165,9 @@ impl Session {
     pub(crate) fn isolated_probe(&self) -> Self {
         let probe = Self::new(self.toolchain.clone());
         if let Some(entry) = self.drivers.borrow().front()
-            && let Ok(snapshot) = entry.driver.source_syntax_snapshot()
+            && let Ok(snapshot) = entry.driver.source_frontend_snapshot()
         {
-            probe.syntax_snapshot.replace(snapshot);
+            probe.frontend_snapshot.replace(snapshot);
         }
         probe
     }
@@ -324,7 +324,7 @@ impl Session {
                 toolchain: &self.toolchain,
                 drivers: &self.drivers,
                 overlays: &self.overlays,
-                syntax_snapshot: &self.syntax_snapshot,
+                frontend_snapshot: &self.frontend_snapshot,
                 source_revision: self.source_revision,
             }
             .analyze(
@@ -442,7 +442,7 @@ impl Session {
             toolchain: &self.toolchain,
             drivers: &self.drivers,
             overlays: &self.overlays,
-            syntax_snapshot: &self.syntax_snapshot,
+            frontend_snapshot: &self.frontend_snapshot,
             source_revision: self.source_revision,
         };
         let mut analyze = |request, warning: Option<&str>| {
@@ -589,7 +589,7 @@ impl Session {
             &self.toolchain,
             &self.drivers,
             &self.overlays,
-            &self.syntax_snapshot,
+            &self.frontend_snapshot,
             request,
             Some(cancel),
             AnalysisMode::Workspace,
@@ -609,7 +609,7 @@ impl Session {
             &self.toolchain,
             &self.drivers,
             &self.overlays,
-            &self.syntax_snapshot,
+            &self.frontend_snapshot,
             request.clone(),
             Some(cancel),
             mode,
@@ -867,7 +867,7 @@ struct EditorCompilation<'a> {
     toolchain: &'a Arc<ToolchainLayout>,
     drivers: &'a RefCell<VecDeque<CompilationEntry>>,
     overlays: &'a BTreeMap<PathBuf, Arc<str>>,
-    syntax_snapshot: &'a RefCell<SourceSyntaxSnapshot>,
+    frontend_snapshot: &'a RefCell<SourceFrontendSnapshot>,
     source_revision: u64,
 }
 
@@ -915,7 +915,7 @@ impl EditorCompilation<'_> {
             self.toolchain,
             self.drivers,
             self.overlays,
-            self.syntax_snapshot,
+            self.frontend_snapshot,
             request,
             cancel,
             mode,
@@ -931,7 +931,7 @@ fn analyze_editor_request(
     toolchain: &Arc<ToolchainLayout>,
     drivers: &RefCell<VecDeque<CompilationEntry>>,
     overlays: &BTreeMap<PathBuf, Arc<str>>,
-    syntax_snapshot: &RefCell<SourceSyntaxSnapshot>,
+    frontend_snapshot: &RefCell<SourceFrontendSnapshot>,
     request: EditorRequest,
     cancel: Option<&Cancellation>,
     mode: AnalysisMode<'_>,
@@ -947,7 +947,7 @@ fn analyze_editor_request(
         let config = DriverConfig::new(toolchain.clone())
             .with_artifact_target(context.target)
             .with_cpu(context.cpu);
-        let driver = Driver::with_config(config).with_source_syntax(syntax_snapshot.take());
+        let driver = Driver::with_config(config).with_source_frontend(frontend_snapshot.take());
         drivers.truncate(overlays.len().max(MIN_RETAINED_COMPILATION_ENTRIES) - 1);
         CompilationEntry {
             request: request.clone(),

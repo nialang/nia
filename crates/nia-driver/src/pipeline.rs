@@ -11,7 +11,7 @@ use nia_compiler_query::{
     has_error_diagnostics, query_error_diagnostic,
 };
 use nia_diagnostic::Diagnostic;
-use nia_loader_query::{LoadRequest, LoaderDatabase, SourceInputManifest, SourceSyntaxSnapshot};
+use nia_loader_query::{LoadRequest, LoaderDatabase, SourceFrontendSnapshot, SourceInputManifest};
 use nia_opt::OptimizationPolicy;
 use nia_source::{SourceDatabase, SourceIdentity, SourcePath};
 use nia_toolchain::ToolchainLayout;
@@ -50,7 +50,7 @@ pub struct Driver {
     sources: SourceDatabase,
     loader: std::sync::Arc<Mutex<Option<SessionLoader>>>,
     compiler: std::sync::Arc<Mutex<Option<SessionCompiler>>>,
-    syntax_snapshot: Mutex<SourceSyntaxSnapshot>,
+    frontend_snapshot: Mutex<SourceFrontendSnapshot>,
     object_cache: Option<std::sync::Arc<crate::object_cache::PersistentObjectWorkProductCache>>,
     lto_module_cache:
         Option<std::sync::Arc<crate::object_cache::PersistentLtoModuleWorkProductCache>>,
@@ -101,7 +101,7 @@ impl Driver {
             sources: SourceDatabase::new(),
             loader: std::sync::Arc::new(Mutex::new(None)),
             compiler: std::sync::Arc::new(Mutex::new(None)),
-            syntax_snapshot: Mutex::default(),
+            frontend_snapshot: Mutex::default(),
             object_cache,
             lto_module_cache,
             thin_lto_backend_cache_directory,
@@ -235,13 +235,14 @@ impl Driver {
                 if key.timings.enabled() {
                     nia_timing::emit_counter("driver.loader_session.created", 1);
                 }
-                let snapshot = std::mem::take(&mut *self.syntax_snapshot.lock().map_err(|_| {
-                    nia_query::QueryError::internal("driver syntax snapshot lock is poisoned")
-                })?);
+                let snapshot =
+                    std::mem::take(&mut *self.frontend_snapshot.lock().map_err(|_| {
+                        nia_query::QueryError::internal("driver frontend snapshot lock is poisoned")
+                    })?);
                 let load_request = LoadRequest::from_source_path(key.entry_path.clone())
                     .with_module_map(key.module_map.clone())
                     .with_sources(self.sources.clone())
-                    .with_syntax_snapshot(snapshot)
+                    .with_frontend_snapshot(snapshot)
                     .with_target(key.target)
                     .with_cpu_features(key.cpu_features)
                     .with_profile(key.profile)
@@ -264,21 +265,21 @@ impl Driver {
         Ok(database)
     }
 
-    /// Seeds the first loader session with syntax from another driver.
-    pub fn with_source_syntax(mut self, snapshot: SourceSyntaxSnapshot) -> Self {
-        self.syntax_snapshot = Mutex::new(snapshot);
+    /// Seeds the first loader session with immutable source facts from another driver.
+    pub fn with_source_frontend(mut self, snapshot: SourceFrontendSnapshot) -> Self {
+        self.frontend_snapshot = Mutex::new(snapshot);
         self
     }
 
-    /// Borrows parsed sources from the current loader session, if initialized.
-    pub fn source_syntax_snapshot(&self) -> nia_query::QueryResult<SourceSyntaxSnapshot> {
+    /// Captures reusable source facts from the current loader, if initialized.
+    pub fn source_frontend_snapshot(&self) -> nia_query::QueryResult<SourceFrontendSnapshot> {
         let loader = self
             .loader
             .lock()
             .map_err(|_| nia_query::QueryError::internal("driver loader state lock is poisoned"))?;
         loader.as_ref().map_or_else(
-            || Ok(SourceSyntaxSnapshot::default()),
-            |loader| loader.database.source_syntax_snapshot(),
+            || Ok(SourceFrontendSnapshot::default()),
+            |loader| loader.database.source_frontend_snapshot(),
         )
     }
 

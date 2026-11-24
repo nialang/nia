@@ -25,12 +25,13 @@
 //! execute the same grammar, while edits may publish an equivalent prepared
 //! value into an empty slot. Unparsed sources stay lazy, and there is no
 //! loader-owned syntax cache outside the query graph. An isolated editor
-//! session can borrow immutable syntax from a previous session and reuse it
-//! after verifying the source text.
+//! session can reuse immutable syntax and source-local discovery facts from
+//! another session after checking the source text and the facts' configuration.
 
 mod cache_fs;
 mod facade_facts;
 mod frontend_cache;
+mod frontend_snapshot;
 mod graph;
 mod provider_facts;
 mod provider_loading;
@@ -41,6 +42,7 @@ mod used_paths;
 #[cfg(test)]
 mod tests;
 
+pub use frontend_snapshot::SourceFrontendSnapshot;
 use nia_imports::{ModuleGraphSession, ModuleMap, StableModuleKey};
 use nia_loader_contract::{
     FrontendCacheNamespace, FrontendProgramSourceFingerprint, FrontendProviderDemandPlanCacheKey,
@@ -49,22 +51,16 @@ use nia_loader_contract::{
     source_content_fingerprint,
 };
 use nia_query::{QueryDb, QueryError, QueryResult, QueryRetirement, QuerySession};
-use nia_source::{
-    SourceDatabase, SourceFile, SourceIdentity, SourcePath, SourceRevision, SourceVersion,
-};
+use nia_source::{SourceDatabase, SourceFile, SourcePath, SourceRevision, SourceVersion};
 use nia_symbol_table::SymbolTable;
 use nia_target::TargetConfig;
-use nia_target_config::{BuildProfile, CompilationMode};
+use nia_target_config::{BuildProfile, CompilationMode, ConditionContext};
 use nia_toolchain::ToolchainLayout;
 use nia_toolchain::{RuntimeSpec, SourceRuntimeSpec};
 use parking_lot::Mutex;
 use provider_facts::{ProviderDemandsQuery, ProviderFactStore};
 use queries::{LoadedProgramQuery, SourceTextQuery};
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::{Arc, Weak},
-};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 /// Returns the physical and relocation-independent identity of the selected
 /// private runtime source package.
@@ -155,19 +151,6 @@ pub fn load_program_request(request: LoadRequest) -> QueryResult<LoadedProgram> 
 pub struct LoaderDatabase {
     db: QueryDb<LoaderContext>,
     sources: SourceDatabase,
-}
-
-/// Already parsed sources available to seed an isolated loader.
-#[derive(Debug, Clone, Default)]
-pub struct SourceSyntaxSnapshot(HashMap<SourceIdentity, Weak<nia_syntax::Parse>>);
-
-impl SourceSyntaxSnapshot {
-    fn take_matching(&mut self, source: &SourceFile) -> Option<Arc<nia_syntax::Parse>> {
-        self.0
-            .remove(&source.path.identity())
-            .and_then(|parse| parse.upgrade())
-            .filter(|parse| parse.tree.source() == source.text.as_ref())
-    }
 }
 
 /// Presence and stable content identity of one loaded source input.
@@ -297,7 +280,7 @@ impl LoaderDatabase {
             request.toolchain.as_deref(),
         );
         let sources = request.sources;
-        let symbols = SymbolTable::new();
+        let mut frontend_snapshot = request.frontend_snapshot;
         let frontend_cache = request
             .frontend_cache_dir
             .filter(|_| !request.recover_declarations)
@@ -310,6 +293,19 @@ impl LoaderDatabase {
         let cpu_features = request
             .cpu_features
             .unwrap_or_else(|| nia_target::CpuFeatures::baseline(target));
+        let symbols = frontend_snapshot
+            .bind(
+                ConditionContext {
+                    target,
+                    cpu: cpu_features,
+                    profile: request.profile,
+                    mode: request.compilation_mode,
+                },
+                &module_map,
+                request.recover_declarations,
+                request.verify_frontend_cache,
+            )
+            .unwrap_or_default();
         // Computed once: every frontend cache entry of this loader, including
         // the provider-demand plan it looks up now and publishes later, uses
         // this value, so a lookup and a publication cannot disagree.
@@ -366,7 +362,7 @@ impl LoaderDatabase {
                 sources: sources.clone(),
                 module_graph_session: ModuleGraphSession::new(sources.source_table())?,
                 source_grammar_revision: Mutex::new(0),
-                syntax_snapshot: Mutex::new(request.syntax_snapshot),
+                frontend_snapshot,
                 node_store: nia_node_id::NodeStore::new(),
                 diagnostic_store: Arc::new(nia_diagnostic::DiagnosticStore::new()?),
                 symbols,
@@ -467,18 +463,10 @@ impl LoaderDatabase {
         self.db.get(queries::SyntaxModuleQuery(version))
     }
 
-    /// Captures already-computed parses without loading additional files.
-    pub fn source_syntax_snapshot(&self) -> QueryResult<SourceSyntaxSnapshot> {
+    /// Captures reusable source facts without loading additional files.
+    pub fn source_frontend_snapshot(&self) -> QueryResult<SourceFrontendSnapshot> {
         self.db.with_retirement(|retirement| {
-            let mut entries = HashMap::new();
-            for file in self.sources.source_files() {
-                if let Some(parse) =
-                    retirement.cached(&queries::SyntaxModuleQuery(file.version()))?
-                {
-                    entries.insert(file.path.identity(), Arc::downgrade(&parse));
-                }
-            }
-            Ok(SourceSyntaxSnapshot(entries))
+            SourceFrontendSnapshot::capture(retirement, self.db.context(), &self.sources)
         })
     }
 
@@ -923,8 +911,8 @@ pub struct LoadRequest {
     pub module_map: ModuleMap,
     /// Initial in-memory source database.
     pub sources: SourceDatabase,
-    /// Optional immutable parses used to initialize this loader's syntax queries.
-    pub syntax_snapshot: SourceSyntaxSnapshot,
+    /// Optional immutable source facts used to seed this loader's queries.
+    pub frontend_snapshot: SourceFrontendSnapshot,
     /// Artifact target used for conditional frontend selection; `None` uses
     /// the attached toolchain's artifact target.
     pub target: Option<TargetConfig>,
@@ -963,7 +951,7 @@ impl LoadRequest {
             entry_path,
             module_map: ModuleMap::default(),
             sources: SourceDatabase::new(),
-            syntax_snapshot: SourceSyntaxSnapshot::default(),
+            frontend_snapshot: SourceFrontendSnapshot::default(),
             target: None,
             cpu_features: None,
             profile: BuildProfile::default(),
@@ -996,9 +984,9 @@ impl LoadRequest {
         self
     }
 
-    /// Supplies immutable syntax to reuse when the current source text matches.
-    pub fn with_syntax_snapshot(mut self, snapshot: SourceSyntaxSnapshot) -> Self {
-        self.syntax_snapshot = snapshot;
+    /// Supplies immutable source facts eligible for reuse in this loader.
+    pub fn with_frontend_snapshot(mut self, snapshot: SourceFrontendSnapshot) -> Self {
+        self.frontend_snapshot = snapshot;
         self
     }
 
@@ -1100,7 +1088,7 @@ fn load_program_trace(
             sources,
             module_graph_session,
             source_grammar_revision: Mutex::new(0),
-            syntax_snapshot: Mutex::default(),
+            frontend_snapshot: SourceFrontendSnapshot::default(),
             node_store: nia_node_id::NodeStore::new(),
             diagnostic_store: Arc::new(
                 nia_diagnostic::DiagnosticStore::new().expect("create diagnostic store"),
@@ -1175,7 +1163,7 @@ pub(crate) struct LoaderContext {
     pub(crate) sources: SourceDatabase,
     pub(crate) module_graph_session: ModuleGraphSession,
     pub(crate) source_grammar_revision: Mutex<u64>,
-    syntax_snapshot: Mutex<SourceSyntaxSnapshot>,
+    frontend_snapshot: SourceFrontendSnapshot,
     pub(crate) node_store: nia_node_id::NodeStore,
     pub(crate) diagnostic_store: Arc<nia_diagnostic::DiagnosticStore>,
     pub(crate) symbols: SymbolTable,
@@ -1198,6 +1186,15 @@ pub(crate) struct LoaderContext {
 }
 
 impl LoaderContext {
+    pub(crate) fn conditions(&self) -> ConditionContext {
+        ConditionContext {
+            target: self.target,
+            cpu: self.cpu_features,
+            profile: self.profile,
+            mode: self.compilation_mode,
+        }
+    }
+
     /// The namespace of every frontend cache entry this loader reads or
     /// writes, derived once from all of its loading inputs.
     pub(crate) fn frontend_cache_namespace(&self) -> FrontendCacheNamespace {

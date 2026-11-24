@@ -12,7 +12,7 @@ fn isolated_loader_reuses_syntax_only_for_matching_text() {
     for (text, shares_structure) in [(original, true), ("fun main() i32 { 1 }", false)] {
         let probe = LoaderDatabase::new_for_test(
             test_request(path.as_str())
-                .with_syntax_snapshot(warm.source_syntax_snapshot().unwrap()),
+                .with_frontend_snapshot(warm.source_frontend_snapshot().unwrap()),
         );
         let source = probe.set_source(path.as_str(), text).unwrap();
         assert_ne!(file.version(), source.version());
@@ -27,6 +27,81 @@ fn isolated_loader_reuses_syntax_only_for_matching_text() {
                 .green_root()
                 .shares_structure(parsed.tree.green_root()),
             shares_structure,
+        );
+    }
+}
+
+#[test]
+fn isolated_loader_reuses_discovery_facts_for_matching_inputs() {
+    let path = SourcePath::new("main.nia");
+    let original = "pub module child;\n@[release] pub module release_only;\n";
+    let warm = LoaderDatabase::new_for_test(test_request(path.as_str()));
+    warm.set_source_path(path.clone(), original).unwrap();
+    let original_declarations = warm
+        .db
+        .expect_get(module_declarations_query(&warm.db, &path));
+    warm.db.expect_get(provider_summary_query(&warm.db, &path));
+    warm.db
+        .expect_get(module_facade_facts_query(&warm.db, &path));
+
+    let snapshot = warm.source_frontend_snapshot().unwrap();
+    let mut different_map = ModuleMap::new();
+    different_map
+        .insert("dependency", SourcePath::new("dependency/root.nia"))
+        .unwrap();
+    for (text, request, expected_name, reuses_facts) in [
+        (original, test_request(path.as_str()), "child", true),
+        (
+            "pub module replacement;",
+            test_request(path.as_str()),
+            "replacement",
+            false,
+        ),
+        (
+            original,
+            test_request(path.as_str()).with_profile(BuildProfile::Release),
+            "release_only",
+            false,
+        ),
+        (
+            original,
+            test_request(path.as_str()).with_module_map(different_map),
+            "child",
+            false,
+        ),
+    ] {
+        let probe = LoaderDatabase::new_for_test(request.with_frontend_snapshot(snapshot.clone()));
+        probe.set_source_path(path.clone(), text).unwrap();
+        let declarations = probe
+            .db
+            .expect_get(module_declarations_query(&probe.db, &path));
+        probe
+            .db
+            .expect_get(provider_summary_query(&probe.db, &path));
+        probe
+            .db
+            .expect_get(module_facade_facts_query(&probe.db, &path));
+        assert!(
+            declarations
+                .semantic
+                .declarations
+                .iter()
+                .any(|declaration| {
+                    probe
+                        .db
+                        .context()
+                        .symbols
+                        .resolve(declaration.name)
+                        .as_deref()
+                        == Some(expected_name)
+                })
+        );
+        if reuses_facts {
+            assert_eq!(*declarations, *original_declarations);
+        }
+        assert_eq!(
+            query_executions(&probe.query_trace().unwrap(), "parsed_module"),
+            usize::from(!reuses_facts),
         );
     }
 }

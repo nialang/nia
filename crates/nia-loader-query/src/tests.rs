@@ -272,7 +272,7 @@ fn test_loader_context(
         sources,
         module_graph_session,
         source_grammar_revision: Mutex::new(0),
-        syntax_snapshot: Mutex::default(),
+        frontend_snapshot: SourceFrontendSnapshot::default(),
         node_store: nia_node_id::NodeStore::new(),
         diagnostic_store: Arc::new(
             nia_diagnostic::DiagnosticStore::new().expect("create diagnostic store"),

@@ -387,16 +387,8 @@ impl QueryKey<LoaderContext> for ParsedModuleQuery {
         );
         let item_tree = ModuleItemTree::from_owned_module(raw_module);
         let context = db.context();
-        let prune_result = prune_item_tree(
-            &item_tree,
-            &nia_target_config::ConditionContext {
-                target: context.target,
-                cpu: context.cpu_features,
-                profile: context.profile,
-                mode: context.compilation_mode,
-            },
-            Some(&context.symbols),
-        );
+        let prune_result =
+            prune_item_tree(&item_tree, &context.conditions(), Some(&context.symbols));
         Ok(ParsedModuleValue {
             semantic: ParsedModule {
                 source_version: self.0,
@@ -435,7 +427,7 @@ impl QueryKey<LoaderContext> for SyntaxModuleQuery {
         let source = db.get(SourceTextQuery(self.0.id))?;
         let file = source.file.as_ref().filter(|file| file.version() == self.0);
         if let Some(file) = file
-            && let Some(parse) = db.context().syntax_snapshot.lock().take_matching(file)
+            && let Some(parse) = db.context().frontend_snapshot.syntax(file)
         {
             return Ok(parse.for_source_version(self.0));
         }
@@ -677,7 +669,7 @@ impl QueryKey<LoaderContext> for SourceStatusQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct ModuleDeclarationsQuery(SourceId);
+pub(crate) struct ModuleDeclarationsQuery(pub(crate) SourceId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PublicSurfaceModuleFactsQuery(SourceVersion);
@@ -720,6 +712,10 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
+        if let Some(declarations) = borrowed_source_fact(db, version, |facts| &facts.declarations)?
+        {
+            return Ok((*declarations).clone());
+        }
         let cache_input = frontend_cache_input(db, version)?;
         let module_map = cache_input
             .as_ref()
@@ -969,6 +965,24 @@ impl QueryKey<LoaderContext> for PublicSurfaceModuleFactsQuery {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ProviderSummaryQuery(pub(crate) SourceId);
 
+fn borrowed_source_fact<T>(
+    db: &QueryDb<LoaderContext>,
+    version: SourceVersion,
+    fact: impl FnOnce(&crate::frontend_snapshot::SourceFacts) -> &Option<std::sync::Weak<T>>,
+) -> QueryResult<Option<Arc<T>>> {
+    let snapshot = &db.context().frontend_snapshot;
+    if !snapshot.has_facts() {
+        return Ok(None);
+    }
+    let source = db.get(SourceTextQuery(version.id))?;
+    Ok(source
+        .file
+        .as_ref()
+        .filter(|file| file.version() == version)
+        .and_then(|file| snapshot.matching_facts(file))
+        .and_then(|facts| fact(facts).as_ref()?.upgrade()))
+}
+
 struct FrontendCacheInput {
     namespace: FrontendCacheNamespace,
     module: StableModuleKey,
@@ -1073,6 +1087,9 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
+        if let Some(summary) = borrowed_source_fact(db, version, |facts| &facts.providers)? {
+            return Ok((*summary).clone());
+        }
         let cache_input = frontend_cache_input(db, version)?;
         if cache_input.is_none() && db.get(SourceTextQuery(self.0))?.file.is_none() {
             return Ok(ProviderSummary::default());
@@ -1177,7 +1194,7 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct ModuleFacadeFactsQuery(SourceId);
+pub(crate) struct ModuleFacadeFactsQuery(pub(crate) SourceId);
 
 impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
     type Value = ModuleFacadeFacts;
@@ -1194,6 +1211,9 @@ impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
+        if let Some(facade) = borrowed_source_fact(db, version, |facts| &facts.facade)? {
+            return Ok((*facade).clone());
+        }
         let cache_input = frontend_cache_input(db, version)?;
         if cache_input.is_none() && db.get(SourceTextQuery(self.0))?.file.is_none() {
             return Ok(ModuleFacadeFacts::default());
