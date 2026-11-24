@@ -469,16 +469,35 @@ impl CompilerDatabase {
                             if !seen.insert(id) {
                                 continue;
                             }
-                            let defs = database.source_definitions(id)?;
-                            names.extend(defs.defs.iter().filter_map(|(_, def)| {
-                                (matches!(
-                                    def.kind,
-                                    nia_defs::DefKind::Method | nia_defs::DefKind::TraitMethod
-                                ) && database
-                                    .source_symbol_text(def.name)
-                                    .is_some_and(|name| name.starts_with(prefix)))
-                                .then_some(def.name)
-                            }));
+                            let items = database.db.get(SignatureItemTreeQuery(
+                                id,
+                                nia_item_tree::SignatureItemSet::ExtensionFunctions,
+                            ))?;
+                            use nia_item_tree::ItemTreeNodeKind;
+                            let mut add = |name| {
+                                if prefix.is_empty()
+                                    || database
+                                        .source_symbol_text(name)
+                                        .is_some_and(|name| name.starts_with(prefix))
+                                {
+                                    names.push(name);
+                                }
+                            };
+                            for item in items.items.iter() {
+                                match &item.kind {
+                                    ItemTreeNodeKind::Trait(item) => {
+                                        item.methods
+                                            .iter()
+                                            .for_each(|method| add(method.function.name));
+                                    }
+                                    ItemTreeNodeKind::Extend(item) => {
+                                        item.methods
+                                            .iter()
+                                            .for_each(|method| add(method.function.name));
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                         names.sort_unstable();
                         names.dedup();
