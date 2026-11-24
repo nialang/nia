@@ -183,6 +183,10 @@ of the session from later ones and lists each prefix and diagnostic latency.
 `--repeat 3` gives a short run. `--revision` and `--configuration` only label
 the report with the commit and build settings of the server.
 
+With `--member` or `--syntax`, use `--request-delay-ms 100` to give diagnostics
+time to start before the editor request. The report gives the request round
+trip separately from the time since the edit.
+
 Set `NIA_LSP_TIMINGS=summary` to make the server print a JSON timing report
 on stderr at shutdown; `NIA_LSP_TIMINGS=detail` adds individual compiler query
 timings.

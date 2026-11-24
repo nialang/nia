@@ -124,7 +124,7 @@ def position_at(text, offset):
     return dict(line=head.count("\n"), character=len(line.encode("utf-16-le")) // 2)
 
 
-def benchmark_members(client, source, root, repeat, member):
+def benchmark_members(client, source, root, repeat, member, request_delay_ms=0):
     original, receiver, name = member
     text = source.read_text(encoding="utf-8")
     if not original or text.count(original) != 1 or not receiver or not name:
@@ -152,6 +152,8 @@ def benchmark_members(client, source, root, repeat, member):
                 "textDocument": dict(**document, version=version),
                 "contentChanges": [dict(text=edited)],
             })
+            if request_delay_ms:
+                sleep(request_delay_ms / 1000)
             elapsed, response = client.wait(client.request("textDocument/completion", {
                 "textDocument": document,
                 "position": position_at(edited, len(before) + len(expression)),
@@ -192,7 +194,7 @@ def initialize_syntax_client(client, root):
     client.notify("initialized", {})
 
 
-def benchmark_syntax(client, source, root, repeat, replacement):
+def benchmark_syntax(client, source, root, repeat, replacement, request_delay_ms=0):
     original = source.read_text(encoding="utf-8")
     alternate = replacement_text(original, replacement)
     initialize_syntax_client(client, root)
@@ -210,6 +212,7 @@ def benchmark_syntax(client, source, root, repeat, replacement):
     client.wait_diagnostics(document["uri"], 1)
     report = {"first_highlight": summary([first_highlight])}
     samples = {name: [] for name, _, _ in methods}
+    request_samples = {name: [] for name, _, _ in methods}
     version = 1
     for _ in range(repeat):
         for name, method, request_params in methods:
@@ -220,15 +223,23 @@ def benchmark_syntax(client, source, root, repeat, replacement):
                 "textDocument": dict(**document, version=version),
                 "contentChanges": [dict(text=text)],
             })
+            if request_delay_ms:
+                sleep(request_delay_ms / 1000)
             ident = client.request(method, request_params)
             queued_ms = 1000 * (client.started[ident] - started)
             elapsed, response = client.wait(ident)
             if "error" in response:
                 raise RuntimeError(f"{method}: {response['error']}")
             samples[name].append(elapsed + queued_ms)
+            if request_delay_ms:
+                request_samples[name].append(elapsed)
+                client.wait_diagnostics(document["uri"], version)
     for name, values in samples.items():
         report[f"{name}_after_edit"] = summary(values)
-    client.wait_diagnostics(document["uri"], version)
+        if request_delay_ms:
+            report[f"{name}_request"] = summary(request_samples[name])
+    if not request_delay_ms:
+        client.wait_diagnostics(document["uri"], version)
     report["semantic_highlight_after_diagnostics"] = summary([
         client.measure("textDocument/semanticTokens/full", params),
     ])
@@ -541,6 +552,8 @@ def main():
                         help="alternate one exact source replacement with the original text")
     parser.add_argument("--cancel-delay-ms", type=float, default=0,
                         help="wait this long after sending a reference request before canceling it")
+    parser.add_argument("--request-delay-ms", type=float, default=0,
+                        help="wait after each edit before requesting member completion or syntax")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
@@ -548,6 +561,10 @@ def main():
         parser.error("--reopen-cycles must be nonnegative")
     if not math.isfinite(args.cancel_delay_ms) or args.cancel_delay_ms < 0:
         parser.error("--cancel-delay-ms must be finite and nonnegative")
+    if not math.isfinite(args.request_delay_ms) or args.request_delay_ms < 0:
+        parser.error("--request-delay-ms must be finite and nonnegative")
+    if args.request_delay_ms and not (args.member or args.syntax):
+        parser.error("--request-delay-ms requires --member or --syntax")
     if args.member and (args.replace or args.reopen_cycles or args.cancel_delay_ms):
         parser.error("--member cannot be combined with --replace, --reopen-cycles, or --cancel-delay-ms")
     if (args.syntax or args.semantic_refresh) and (not args.replace or args.reopen_cycles or args.cancel_delay_ms):
@@ -559,9 +576,11 @@ def main():
         try:
             client = Client(process, args.timeout)
             if args.member:
-                report = benchmark_members(client, source, root, args.repeat, args.member)
+                report = benchmark_members(client, source, root, args.repeat, args.member,
+                                           args.request_delay_ms)
             elif args.syntax:
-                report = benchmark_syntax(client, source, root, args.repeat, args.replace)
+                report = benchmark_syntax(client, source, root, args.repeat, args.replace,
+                                          args.request_delay_ms)
             elif args.semantic_refresh:
                 report = benchmark_semantic_refresh(client, source, root, args.repeat, args.replace)
             else:
@@ -591,6 +610,7 @@ def main():
         syntax=args.syntax,
         semantic_refresh=args.semantic_refresh,
         cancel_delay_ms=args.cancel_delay_ms,
+        request_delay_ms=args.request_delay_ms,
     )
     print(json.dumps(report, indent=2))
 
