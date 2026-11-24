@@ -753,12 +753,20 @@ pub(super) fn provide_visible_extensions(
     if let Ok(index) = fact_modules.binary_search(&module_id) {
         fact_modules[..=index].rotate_right(1);
     }
-    let mut providers = Vec::with_capacity(fact_modules.len());
-    for provider in fact_modules {
-        let facts = db.get(ExtensionProviderModuleFactsQuery(provider))?;
-        let in_scope = visible_modules.binary_search(&provider).is_ok();
-        providers.push((provider, facts, in_scope));
-    }
+    let facts = db.get_many(
+        fact_modules
+            .iter()
+            .copied()
+            .map(ExtensionProviderModuleFactsQuery),
+    )?;
+    let providers: Vec<_> = fact_modules
+        .into_iter()
+        .zip(facts)
+        .map(|(provider, facts)| {
+            let in_scope = visible_modules.binary_search(&provider).is_ok();
+            (provider, facts, in_scope)
+        })
+        .collect();
     // A module brought in solely as a witness contributes its trait members.
     let methods = providers
         .iter()
