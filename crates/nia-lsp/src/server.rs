@@ -575,6 +575,8 @@ impl AnalysisWorker {
                         | DEFINITION
                         | TYPE_DEFINITION
                         | DOCUMENT_HIGHLIGHT
+                        | INLAY_HINT
+                        | "textDocument/signatureHelp"
                 )
             });
         let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
@@ -1308,9 +1310,17 @@ impl Server {
             )?;
             return Ok(());
         };
-        if request.method == COMPLETION
-            && let Some(active) = &self.editor
+        if let Some(active) = &self.editor
             && active.request.is_none()
+            && (request.method == COMPLETION
+                || (active.path != path
+                    && matches!(
+                        request.method.as_str(),
+                        DEFINITION
+                            | TYPE_DEFINITION
+                            | "textDocument/hover"
+                            | "textDocument/signatureHelp"
+                    )))
         {
             active.cancel.cancel();
         }
@@ -1981,6 +1991,69 @@ mod tests {
             panic!("expected analysis");
         };
         assert_eq!(work.path, edited);
+    }
+
+    #[test]
+    fn navigation_interrupts_diagnostics_for_another_document() {
+        let (connection, _) = Connection::memory();
+        let (editor, jobs) = unbounded();
+        let (workspace, _) = unbounded();
+        let mut server = Server::default();
+        let root = std::env::current_dir().unwrap();
+        let active_uri = analysis::uri(&root.join("active.nia")).unwrap();
+        let other_uri = analysis::uri(&root.join("other.nia")).unwrap();
+        let active_path = analysis::path(&active_uri).unwrap();
+        let other_path = analysis::path(&other_uri).unwrap();
+        for (path, uri) in [(&active_path, active_uri), (&other_path, other_uri.clone())] {
+            Arc::make_mut(&mut server.documents).insert(
+                path.clone(),
+                OpenDocument {
+                    uri,
+                    document: Document::new(1, String::new()),
+                },
+            );
+        }
+        server.dirty.insert(active_path.clone());
+        server
+            .schedule(&connection, &editor, &workspace, true)
+            .unwrap();
+        let WorkerMessage::Analyze(background) = jobs.try_recv().unwrap() else {
+            panic!("expected diagnostic analysis");
+        };
+        server
+            .request(
+                &connection,
+                Request::new(
+                    1.into(),
+                    DEFINITION.into(),
+                    json!({"textDocument": {"uri": other_uri}}),
+                ),
+            )
+            .unwrap();
+        assert!(background.cancel.check().is_err());
+        server
+            .reply(
+                &connection,
+                Reply {
+                    lane: Lane::Editor,
+                    revision: background.revision,
+                    path: background.path,
+                    publication: None,
+                    response: None,
+                    reference_coverage: None,
+                    configuration_changed: false,
+                },
+            )
+            .unwrap();
+        server
+            .schedule(&connection, &editor, &workspace, true)
+            .unwrap();
+        let WorkerMessage::Analyze(next) = jobs.try_recv().unwrap() else {
+            panic!("expected definition analysis");
+        };
+        assert_eq!(next.path, other_path);
+        assert_eq!(next.request.unwrap().method, DEFINITION);
+        assert!(server.dirty.contains(&active_path));
     }
 
     #[test]

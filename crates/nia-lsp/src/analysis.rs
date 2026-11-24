@@ -389,7 +389,7 @@ impl Session {
                     }
                     return Ok(Arc::clone(previous));
                 }
-                if mode == AnalysisMode::Full
+                if matches!(mode, AnalysisMode::Full | AnalysisMode::Publication(_))
                     && let Some(snapshot) = &previous.publication
                     && self
                         .drivers
@@ -397,7 +397,9 @@ impl Session {
                         .front()
                         .is_some_and(|entry| entry.request == request)
                 {
-                    return previous.project_navigation(snapshot, cancel).map(Arc::new);
+                    return previous
+                        .project_snapshot(snapshot, mode, cancel)
+                        .map(Arc::new);
                 }
             }
             analyze_editor_request(
@@ -1148,16 +1150,17 @@ impl Analysis {
         self.publication.is_none()
     }
 
-    fn project_navigation(
+    fn project_snapshot(
         &self,
         snapshot: &PublicationSnapshot,
+        mode: AnalysisMode<'_>,
         cancel: Option<&Cancellation>,
     ) -> Result<Self, String> {
         let cancel = cancel.map(Cancellation::token);
         let mut analysis = nia_timing::time_stage(
             crate::timing_mode(),
             nia_timing::TimingLevel::Summary,
-            "lsp.project_navigation",
+            "lsp.project_snapshot",
             || {
                 nia_query::with_cancellation(cancel, || {
                     Self::from_program(
@@ -1169,7 +1172,7 @@ impl Analysis {
                             modules: snapshot.modules.clone(),
                             diagnostics: self.diagnostics.clone(),
                             consulted_sources: self.consulted_sources.clone(),
-                            mode: AnalysisMode::Full,
+                            mode,
                         },
                         cancel,
                     )
@@ -4535,6 +4538,12 @@ mod tests {
                 .unwrap();
             assert!(full.supports_navigation());
             assert!(Arc::ptr_eq(&full.diagnostics, &publication.diagnostics));
+            let other = session
+                .analyze_publication(&documents, &measurements, &cancel, cached)
+                .unwrap();
+            assert!(Arc::ptr_eq(&other.diagnostics, &publication.diagnostics));
+            assert!(other.file(&measurements).is_some());
+            assert!(other.file(&active).is_none());
             assert_eq!(session.source_revision(), revision);
             assert_eq!(session.drivers.borrow().len(), 1);
 
