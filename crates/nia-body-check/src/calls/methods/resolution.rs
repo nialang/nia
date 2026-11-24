@@ -516,7 +516,7 @@ impl<'a> BodyChecker<'a> {
     pub(in crate::calls) fn record_method_provider_demand(
         &mut self,
         receiver_ty: InternedTyId,
-        method_name: SymbolId,
+        method_name: Option<SymbolId>,
     ) -> bool {
         if self.provider_demand_target_is_error(receiver_ty) {
             return false;

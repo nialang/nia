@@ -1087,7 +1087,7 @@ fn apply_trait_demand(
             target_type_name,
             target_package,
             target_module_segments,
-            method_name,
+            method_name: Some(method_name),
         } => (
             *target_type_name,
             target_module_segments,
@@ -1096,7 +1096,10 @@ fn apply_trait_demand(
                 method_name: *method_name,
             },
         ),
-        nia_loader_contract::ProviderRequest::ModuleSemantic { .. }
+        nia_loader_contract::ProviderRequest::Method {
+            method_name: None, ..
+        }
+        | nia_loader_contract::ProviderRequest::ModuleSemantic { .. }
         | nia_loader_contract::ProviderRequest::ModuleBody { .. } => return Ok(()),
     };
     let mut packages = packages;

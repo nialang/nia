@@ -565,7 +565,7 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
                 target_type_name: Some(target),
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: method,
+                method_name: Some(method),
             },
         },
         ProviderDemand {
@@ -686,7 +686,7 @@ fn provider_demand_plan_verification_replaces_semantically_wrong_artifact() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: fake_method,
+            method_name: Some(fake_method),
         },
     };
     seeded.load_program().expect("seed program load");
@@ -755,7 +755,7 @@ fn corrupt_provider_demand_plan_is_physically_retired() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name,
+            method_name: Some(method_name),
         },
     };
     seeded.load_program().expect("seed program load");

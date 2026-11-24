@@ -101,7 +101,12 @@ pub(super) fn provider_demand_fingerprint(demand: &crate::ProviderDemand) -> Que
             for segment in target_module_segments {
                 builder.write_u64(segment.raw());
             }
-            builder.write_u64(method_name.raw());
+            if let Some(method_name) = method_name {
+                builder.write_u8(1);
+                builder.write_u64(method_name.raw());
+            } else {
+                builder.write_u8(0);
+            }
         }
         crate::ProviderRequest::TraitImpl {
             target_type_name,

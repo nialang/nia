@@ -166,7 +166,7 @@ fn source_edit_preserves_demands_for_comments_and_retires_them_for_grammar_chang
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: sym("missing"),
+            method_name: Some(sym("missing")),
         },
     };
     database.update_provider_demands([demand.clone()]).unwrap();
@@ -208,7 +208,7 @@ fn provider_demand_update_keeps_unmatched_and_known_demands_graph_stable() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: sym("missing"),
+            method_name: Some(sym("missing")),
         },
     };
 

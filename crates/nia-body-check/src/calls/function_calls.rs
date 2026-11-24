@@ -263,7 +263,7 @@ impl<'a> BodyChecker<'a> {
                         Vec::new()
                     };
                     if candidates.is_empty() && inaccessible.is_empty() {
-                        self.record_method_provider_demand(target_ty, *name);
+                        self.record_method_provider_demand(target_ty, Some(*name));
                         self.report_unknown_associated_function(expr.span, name, target_ty);
                         return None;
                     }

@@ -209,7 +209,7 @@ fn provider_changes_discard_affected_executable_fact_caches() {
         .executable_provider_demands()
         .unwrap()
         .into_iter()
-        .find(|demand| matches!(&demand.request, crate::ProviderRequest::Method { method_name, .. } if *method_name == sym("missing")))
+        .find(|demand| matches!(&demand.request, crate::ProviderRequest::Method { method_name, .. } if *method_name == Some(sym("missing"))))
         .expect("method provider requested by both the function and the initializer");
     {
         let session = database.db.context().executable_fact_session.lock();
@@ -275,7 +275,7 @@ fn provider_fact_snapshot_deduplicates_demands() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: SymbolId::default(),
+            method_name: Some(SymbolId::default()),
         },
     };
     let facts = provider_fact_snapshot(revision, revision, [demand.clone(), demand]);
@@ -454,7 +454,7 @@ fn provider_worklist_fingerprint_is_deterministic_and_order_independent() {
             target_type_name: Some(sym("Thing")),
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: sym("run"),
+            method_name: Some(sym("run")),
         },
     };
     let trait_impl = crate::ProviderDemand {
@@ -555,7 +555,7 @@ fn executable_fact_epoch_defers_full_reset_to_query_boundary() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: SymbolId::default(),
+            method_name: Some(SymbolId::default()),
         },
     };
     {
@@ -648,7 +648,7 @@ fn provider_worklist_accumulates_until_consumed() {
             target_type_name: None,
             target_package: nia_symbol::known::STD,
             target_module_segments: Vec::new(),
-            method_name: SymbolId::default(),
+            method_name: Some(SymbolId::default()),
         },
     };
     let second_demand = crate::ProviderDemand {

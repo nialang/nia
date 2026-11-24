@@ -88,12 +88,15 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if let Some(probe) = self.editor_methods
-            && let EditorMemberLookup::Receiver(names) = probe.lookup
+            && let EditorMemberLookup::Receiver {
+                names,
+                discover_providers,
+            } = probe.lookup
             && probe.receiver == expr.span
             && !self.is_error_recovery_ty(ty)
             && probe.result.borrow().is_none()
         {
-            let methods = self.editor_method_candidates(expr, ty, names);
+            let methods = self.editor_method_candidates(expr, ty, names, discover_providers);
             probe.result.replace(Some(EditorReceiver {
                 ty: self.normalize_aliases_in_type(ty),
                 methods,

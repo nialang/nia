@@ -67,6 +67,14 @@ pub struct SourceReceiverMembers {
     /// Applicable methods with declaration locations where resolvable.
     pub methods: Vec<SourceReceiverMethod>,
 }
+
+/// Names to resolve at an editor receiver.
+pub enum SourceReceiverLookup<'a> {
+    /// Resolve a fixed list of methods, for example to verify an import edit.
+    Named(&'a [SymbolId]),
+    /// Discover applicable methods beginning with the typed prefix.
+    Completion(&'a str),
+}
 use nia_public_surface::{
     TypeExposureIndex, compute_exported_public_surfaces_with_symbols,
     compute_using_scopes_from_surfaces_with_symbols,
@@ -428,19 +436,59 @@ impl CompilerDatabase {
         &self,
         module: ModuleId,
         receiver: nia_span::Span,
-        names: &[SymbolId],
+        lookup: SourceReceiverLookup<'_>,
         cancel: Option<&CancellationToken>,
     ) -> QueryResult<Option<SourceReceiverMembers>> {
+        let discoveries = std::cell::RefCell::new((Vec::new(), HashSet::new()));
         let (receiver, _) = settlement::settle_provider_worklist(
             self,
             None,
             |database| {
-                editor_receiver_methods(
-                    &database.db,
-                    module,
-                    receiver,
-                    nia_body_check::EditorMemberLookup::Receiver(names),
-                )
+                let mut discoveries = discoveries.borrow_mut();
+                let (names, seen) = &mut *discoveries;
+                let lookup = match lookup {
+                    SourceReceiverLookup::Named(names) => {
+                        nia_body_check::EditorMemberLookup::Receiver {
+                            names,
+                            discover_providers: false,
+                        }
+                    }
+                    SourceReceiverLookup::Completion(prefix) => {
+                        let graph = database.current_graph()?;
+                        // A settlement round can select additional providers for the
+                        // requesting module. Their names are now available to lookup.
+                        let modules = if seen.is_empty() {
+                            graph.modules().map(|node| node.id).collect::<Vec<_>>()
+                        } else {
+                            graph
+                                .get(module)
+                                .map(|node| node.provider_dependencies.clone())
+                                .unwrap_or_default()
+                        };
+                        for id in modules {
+                            if !seen.insert(id) {
+                                continue;
+                            }
+                            let defs = database.source_definitions(id)?;
+                            names.extend(defs.defs.iter().filter_map(|(_, def)| {
+                                (matches!(
+                                    def.kind,
+                                    nia_defs::DefKind::Method | nia_defs::DefKind::TraitMethod
+                                ) && database
+                                    .source_symbol_text(def.name)
+                                    .is_some_and(|name| name.starts_with(prefix)))
+                                .then_some(def.name)
+                            }));
+                        }
+                        names.sort_unstable();
+                        names.dedup();
+                        nia_body_check::EditorMemberLookup::Receiver {
+                            names,
+                            discover_providers: true,
+                        }
+                    }
+                };
+                editor_receiver_methods(&database.db, module, receiver, lookup)
             },
             |(_, demands)| demands.clone(),
             cancel,

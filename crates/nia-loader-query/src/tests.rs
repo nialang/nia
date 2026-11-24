@@ -589,7 +589,7 @@ fn loader_with_provider_demand(
                 target_type_name: target_type_name.map(sym),
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: sym(method_name),
+                method_name: Some(sym(method_name)),
             },
         }])
         .expect("provider graph update");

@@ -109,7 +109,11 @@ impl<'a> BodyChecker<'a> {
         receiver: &Expr,
         ty: InternedTyId,
         names: &[SymbolId],
+        discover_providers: bool,
     ) -> Vec<EditorMethodCandidate> {
+        if discover_providers {
+            self.record_method_provider_demand(ty, None);
+        }
         names
             .iter()
             .copied()
@@ -119,7 +123,7 @@ impl<'a> BodyChecker<'a> {
                     && resolution.trait_candidates.is_empty()
                     && resolution.dynamic_candidates.is_empty()
                 {
-                    self.record_method_provider_demand(resolution.receiver_ty, name);
+                    self.record_method_provider_demand(resolution.receiver_ty, Some(name));
                 }
                 let mut declarations = Vec::new();
                 for candidate in &resolution.candidates {
@@ -617,7 +621,7 @@ impl<'a> BodyChecker<'a> {
             // A builtin or imported trait candidate does not rule out an
             // inherent provider for the same spelling. Keep provider loading
             // orthogonal to the first candidate family we inspect.
-            self.record_method_provider_demand(receiver_ty, *call.name);
+            self.record_method_provider_demand(receiver_ty, Some(*call.name));
             return self.profile_stage("body_check.profile.method.trait_call", |this| {
                 this.check_trait_method_call_with_receiver_ty(call, visible_trait_candidates)
             });
@@ -687,7 +691,8 @@ impl<'a> BodyChecker<'a> {
             && !self.is_error_recovery_ty(receiver_ty)
             && !matches!(self.interner.get(receiver_ty), Some(TyKind::ConstOnly))
         {
-            provider_demand_recorded = self.record_method_provider_demand(receiver_ty, *call.name);
+            provider_demand_recorded =
+                self.record_method_provider_demand(receiver_ty, Some(*call.name));
             // Method lookup and field-call fallback are independent. A
             // nominal receiver can still expose a callable field even when
             // no extension candidate is loaded. Fall back only if that field
@@ -731,7 +736,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if viable_candidates.is_empty() && !provider_demand_recorded {
-            self.record_method_provider_demand(receiver_ty, *call.name);
+            self.record_method_provider_demand(receiver_ty, Some(*call.name));
         }
         let candidate = self.profile_stage("body_check.profile.method.single_candidate", |this| {
             this.single_method_candidate(call.span, call.name, &viable_candidates)

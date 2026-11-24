@@ -64,7 +64,7 @@ fn provider_reset_reuses_initial_graph_after_a_body_edit() {
                 target_type_name: None,
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: sym("missing"),
+                method_name: Some(sym("missing")),
             },
         }])
         .unwrap();
@@ -127,7 +127,7 @@ fn provider_updates_preserve_the_graphs_existing_source_dependencies() {
                 target_type_name: None,
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: sym("unmatched"),
+                method_name: Some(sym("unmatched")),
             },
         }])
         .expect("settle an unrelated provider demand");

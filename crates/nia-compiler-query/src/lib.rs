@@ -78,8 +78,8 @@ pub use nia_backend_ir::BackendFunctionStats;
 pub use nia_backend_lower::{BackendOptimizationChange, BackendOptimizationReport};
 pub use nia_timing::TimingMode;
 pub use query::{
-    CompileRequest, CompilerDatabase, LexicalUsingScopes, SourceReceiverMembers,
-    SourceReceiverMethod, SourceTraitImplementations, StableDefinitionIndex,
+    CompileRequest, CompilerDatabase, LexicalUsingScopes, SourceReceiverLookup,
+    SourceReceiverMembers, SourceReceiverMethod, SourceTraitImplementations, StableDefinitionIndex,
     StableDefinitionPackageResolver, StableDefinitionResolver, StableModuleIdentity,
     StableModuleIndex, StableModulePackageResolver,
 };

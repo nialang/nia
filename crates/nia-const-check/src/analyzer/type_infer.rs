@@ -1205,7 +1205,7 @@ impl Analyzer<'_> {
                 // std, the builtin traits' package.
                 target_package: target.package.unwrap_or(nia_symbol::known::STD),
                 target_module_segments: target.module_segments,
-                method_name,
+                method_name: Some(method_name),
             },
         });
     }

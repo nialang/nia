@@ -325,7 +325,7 @@ impl ProviderSummary {
         &self,
         facade_exposes_type: impl Fn(&SymbolId) -> bool,
         target_type_name: Option<&SymbolId>,
-        associated_name: &SymbolId,
+        associated_name: Option<&SymbolId>,
     ) -> bool {
         self.providers.iter().any(|provider| {
             if let Some(target_type_name) = target_type_name {
@@ -350,12 +350,18 @@ impl ProviderSummary {
                     return false;
                 }
             }
-            provider.has_associated_item(associated_name)
+            provider.matches_method_demand(associated_name)
         })
     }
 }
 
 impl Provider {
+    fn matches_method_demand(&self, name: Option<&SymbolId>) -> bool {
+        name.map_or(!self.associated_methods.is_empty(), |name| {
+            self.has_associated_item(name)
+        })
+    }
+
     fn has_associated_item(&self, name: &SymbolId) -> bool {
         self.associated_methods
             .iter()
@@ -867,12 +873,12 @@ extend fs::File {
         assert!(!summary.defines_public_extension_method_for_facade(
             |_| false,
             None,
-            &sym("writer")
+            Some(&sym("writer"))
         ));
         assert!(!summary.defines_public_extension_method_for_facade(
             |_| false,
             None,
-            &sym("reader")
+            Some(&sym("reader"))
         ));
     }
 
@@ -894,12 +900,12 @@ extend Widget : Hash {
         assert!(summary.defines_public_extension_method_for_facade(
             |name| *name == sym("Hash"),
             Some(&sym("Widget")),
-            &sym("hash"),
+            Some(&sym("hash")),
         ));
         assert!(!summary.defines_public_extension_method_for_facade(
             |_| false,
             Some(&sym("Widget")),
-            &sym("hash"),
+            Some(&sym("hash")),
         ));
     }
 

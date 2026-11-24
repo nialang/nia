@@ -274,7 +274,7 @@ impl Session {
             &overlay,
             &analysis.request,
             cancel,
-            AnalysisMode::Declarations,
+            AnalysisMode::Declarations(None),
         ) && let Some(discovered) = discovery
             .file(path)
             .and_then(|file| collect(&discovery, file, Some(&aliases)))
@@ -376,7 +376,7 @@ impl Session {
                 &updated,
                 &analysis.request,
                 cancel,
-                AnalysisMode::Declarations,
+                AnalysisMode::Declarations(None),
             )
             .ok()?;
         let probed = analyzed.file(path)?;
@@ -390,7 +390,12 @@ impl Session {
             .collect();
         let checked = analyzed
             .db
-            .source_receiver_members(probed.module, receiver, &names, Some(cancel.token()))
+            .source_receiver_members(
+                probed.module,
+                receiver,
+                nia_compiler_query::SourceReceiverLookup::Named(&names),
+                Some(cancel.token()),
+            )
             .ok()??;
         let applicable: Vec<_> = candidates
             .into_iter()

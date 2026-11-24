@@ -110,8 +110,8 @@ pub enum ProviderRequest {
         target_package: SymbolId,
         /// Module path below the target package that defines the receiver.
         target_module_segments: Vec<SymbolId>,
-        /// Method display identity.
-        method_name: SymbolId,
+        /// Method display identity, or all methods for editor completion.
+        method_name: Option<SymbolId>,
     },
     /// Trait implementation lookup facts.
     TraitImpl {

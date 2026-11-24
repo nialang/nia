@@ -28,11 +28,11 @@ fn facade_facts_cache_round_trips_all_path_processing_modes() {
         UsedModulePathProcessing::IfProvidesExtensions,
         UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name: None,
-            associated_name: sym("first"),
+            associated_name: Some(sym("first")),
         },
         UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name: Some(sym("Widget")),
-            associated_name: sym("second"),
+            associated_name: Some(sym("second")),
         },
     ];
     let mut paths = processing
@@ -173,7 +173,7 @@ extend types::Widget {
                 target_type_name: Some(sym("Widget")),
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: sym("score"),
+                method_name: Some(sym("score")),
             },
         }])
         .expect("provider graph update");

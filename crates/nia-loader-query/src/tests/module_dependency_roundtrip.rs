@@ -55,7 +55,7 @@ fn module_dependencies_cache_round_trips_all_stable_fields() {
             include_declared_children: false,
             processing: UsedModulePathProcessing::IfProvidesTraitMethod {
                 target_type_name: None,
-                associated_name: sym("Trait"),
+                associated_name: Some(sym("Trait")),
             },
         },
     ];

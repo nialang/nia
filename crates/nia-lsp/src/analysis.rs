@@ -122,7 +122,8 @@ struct MemberProbe {
     source_revision: u64,
     analysis: Arc<Analysis>,
     receiver: (ModuleId, Span),
-    names: Vec<SymbolId>,
+    prefix: String,
+    graph: ModuleGraphSnapshot,
     candidates: Vec<lsp_types::CompletionItem>,
 }
 
@@ -130,12 +131,15 @@ struct MemberProbe {
 enum AnalysisMode<'a> {
     Full,
     Workspace,
-    Declarations,
+    Declarations(Option<&'a str>),
     Publication(&'a str),
 }
 
 impl AnalysisMode<'_> {
     fn can_reuse(self, analysis: &Analysis) -> bool {
+        if let Some(focus) = &analysis.declaration_focus {
+            return matches!(self, Self::Declarations(Some(path)) if focus == path);
+        }
         analysis.supports_navigation()
             || matches!(self, Self::Publication(path) if analysis.publication.as_ref().is_some_and(|snapshot| snapshot.focus == path))
     }
@@ -241,8 +245,13 @@ impl Session {
         position: Position,
         cancel: &Cancellation,
     ) -> Result<Option<Vec<lsp_types::CompletionItem>>, String> {
-        let analysis =
-            self.analyze_installed(path, Some(cancel), AnalysisMode::Declarations, None, |_| {})?;
+        let analysis = self.analyze_installed(
+            path,
+            Some(cancel),
+            AnalysisMode::Declarations(None),
+            None,
+            |_| {},
+        )?;
         nia_query::with_cancellation(Some(cancel.token()), || {
             let items = analysis.complete(path, position);
             if items.as_ref().is_some_and(Vec::is_empty)
@@ -285,12 +294,6 @@ impl Session {
                 .map(|ty| analysis.receiver_fields(ty))
         });
         let prefix = member.prefix(&document.text);
-        let known_names = known.map(|analysis| analysis.method_names(prefix));
-        if let Some(fields) = &fields
-            && known_names.as_ref().is_some_and(Vec::is_empty)
-        {
-            return Some(member.items(&document.text, &document.lines, fields.clone()));
-        }
         let mut overlay = documents.clone();
         if fields.is_none() {
             // A placeholder makes the receiver available even at a bare dot.
@@ -302,6 +305,8 @@ impl Session {
             .as_ref()
             .map(|probe| (probe.source_revision, &probe.analysis));
         self.install_analysis_sources(&overlay, Some(cancel)).ok()?;
+        let focus = normalized(path);
+        let mode = AnalysisMode::Declarations(Some(&focus));
         let analysis = if let Some(known) = known {
             EditorCompilation {
                 toolchain: &self.toolchain,
@@ -313,17 +318,11 @@ impl Session {
                 known.request.clone(),
                 known.configuration_warning.as_deref(),
                 Some(cancel),
-                AnalysisMode::Declarations,
+                mode,
                 previous_analysis,
             )
         } else {
-            self.analyze_installed(
-                path,
-                Some(cancel),
-                AnalysisMode::Declarations,
-                previous_analysis,
-                |_| {},
-            )
+            self.analyze_installed(path, Some(cancel), mode, previous_analysis, |_| {})
         };
         let Some((analysis, file)) = analysis
             .as_ref()
@@ -339,13 +338,7 @@ impl Session {
         let candidates = member
             .receiver(file)
             .and_then(|receiver| {
-                let mut names = analysis.method_names(prefix);
-                if let Some(known_names) = known_names {
-                    names.extend(known_names);
-                    names.sort_unstable();
-                    names.dedup();
-                }
-                self.receiver_candidates(analysis, file, receiver, names, previous, cancel)
+                self.receiver_candidates(analysis, file, receiver, prefix, previous, cancel)
             })
             .or(fields)?;
         let items = member.items(&document.text, &document.lines, candidates);
@@ -357,44 +350,39 @@ impl Session {
         analysis: &Arc<Analysis>,
         file: &File,
         receiver: Span,
-        names: Vec<SymbolId>,
+        prefix: &str,
         previous: Option<MemberProbe>,
         cancel: &Cancellation,
     ) -> Option<Vec<lsp_types::CompletionItem>> {
         let previous = previous.filter(|probe| Arc::ptr_eq(&probe.analysis, analysis));
         if let Some(probe) = previous
             && probe.receiver == (file.module, receiver)
-            && names
-                .iter()
-                .all(|name| probe.names.binary_search(name).is_ok())
+            && prefix.starts_with(&probe.prefix)
+            && analysis
+                .db
+                .module_graph()
+                .is_ok_and(|graph| graph.ptr_eq(&probe.graph))
         {
             let items = probe.candidates.clone();
             self.member_probe = Some(probe);
             return Some(items);
         }
 
-        let provider_revision = analysis.db.provider_fact_revision().ok();
         let candidates = nia_timing::time_stage(
             crate::timing_mode(),
             nia_timing::TimingLevel::Summary,
             "lsp.member_receiver_check",
-            || analysis.receiver_members(file, receiver, &names, cancel),
+            || analysis.receiver_members(file, receiver, prefix, cancel),
         )?;
-        // Resolving methods can load providers. Retain the declaration snapshot
-        // only when it still describes the graph used to resolve the receiver.
         if cancel.check().is_ok()
-            && provider_revision.is_some()
-            && analysis.db.provider_fact_revision().ok() == provider_revision
-            && analysis
-                .db
-                .module_graph()
-                .is_ok_and(|graph| graph.ptr_eq(&analysis.graph))
+            && let Ok(graph) = analysis.db.module_graph()
         {
             self.member_probe = Some(MemberProbe {
                 source_revision: self.source_revision,
                 receiver: (file.module, receiver),
                 analysis: Arc::clone(analysis),
-                names,
+                prefix: prefix.to_owned(),
+                graph,
                 candidates: candidates.clone(),
             });
         }
@@ -840,7 +828,7 @@ impl Session {
                     &overlay,
                     &analysis.request,
                     cancel,
-                    AnalysisMode::Declarations,
+                    AnalysisMode::Declarations(None),
                 )
                 .ok()?;
             let mut items = checked.complete(path, position)?;
@@ -1041,7 +1029,7 @@ fn analyze_request(
                     cancel,
                 )
             }),
-        AnalysisMode::Declarations => driver.inspect_for_editor(check, cancel, |db, loader| {
+        AnalysisMode::Declarations(_) => driver.inspect_for_editor(check, cancel, |db, loader| {
             nia_timing::time_stage(
                 crate::timing_mode(),
                 nia_timing::TimingLevel::Summary,
@@ -1143,6 +1131,7 @@ impl File {
 pub(crate) struct Analysis {
     request: EditorRequest,
     publication: Option<PublicationSnapshot>,
+    declaration_focus: Option<String>,
     pub(crate) files: BTreeMap<String, File>,
     pub(crate) definitions: HashMap<Symbol, (String, Span)>,
     hover_constants: HashMap<ModuleId, HoverConstants>,
@@ -1157,8 +1146,16 @@ pub(crate) struct Analysis {
     db: CompilerDatabase,
     graph: ModuleGraphSnapshot,
     defs: HashMap<ModuleId, Arc<DefCollection>>,
-    method_names: OnceLock<Vec<(Arc<str>, SymbolId)>>,
     types: Arc<TypeStore>,
+}
+
+fn nominal_fields(defs: &DefCollection, id: nia_ids::DefId) -> Option<&nia_defs::NameTable> {
+    let scope = defs
+        .scopes
+        .struct_members
+        .get(&id)
+        .or_else(|| defs.scopes.union_members.get(&id))?;
+    Some(&scope.fields)
 }
 
 impl Analysis {
@@ -1279,6 +1276,10 @@ impl Analysis {
         let mut result = Self {
             request: program.request,
             publication,
+            declaration_focus: match program.mode {
+                AnalysisMode::Declarations(Some(path)) => Some(path.to_owned()),
+                _ => None,
+            },
             files: BTreeMap::new(),
             definitions: HashMap::new(),
             hover_constants: program
@@ -1314,7 +1315,6 @@ impl Analysis {
                 .iter()
                 .map(|module| (module.id, module.defs.clone()))
                 .collect(),
-            method_names: OnceLock::new(),
             types: db.type_store(),
         };
         let modules: HashMap<_, _> = program
@@ -1328,6 +1328,9 @@ impl Analysis {
         for node in program.graph.modules() {
             checkpoint()?;
             let path = node.path.as_str();
+            if matches!(program.mode, AnalysisMode::Declarations(Some(focus)) if path != focus) {
+                continue;
+            }
             let Some(file) = loader.sources().source_for_id(node.source_id) else {
                 continue;
             };
@@ -1631,7 +1634,7 @@ impl Analysis {
                     );
                 }
             }
-            if program.mode != AnalysisMode::Declarations
+            if !matches!(program.mode, AnalysisMode::Declarations(_))
                 && tokens
                     .iter()
                     .any(|token| token.kind().token_kind() == Some(&TokenKind::Using))
@@ -1708,7 +1711,7 @@ impl Analysis {
                 },
             );
         }
-        if program.mode == AnalysisMode::Declarations {
+        if matches!(program.mode, AnalysisMode::Declarations(_)) {
             return Ok(result);
         }
         for (path, span, trait_id, name, kind) in projections {
@@ -2263,13 +2266,7 @@ impl Analysis {
     }
 
     fn nominal_fields(&self, id: GlobalDefId) -> Option<&nia_defs::NameTable> {
-        let defs = self.defs.get(&id.module_id)?;
-        let scope = defs
-            .scopes
-            .struct_members
-            .get(&id.def_id)
-            .or_else(|| defs.scopes.union_members.get(&id.def_id))?;
-        Some(&scope.fields)
+        nominal_fields(self.defs.get(&id.module_id)?, id.def_id)
     }
 
     fn omitted_variants(
@@ -2282,7 +2279,7 @@ impl Analysis {
             .db
             .source_omitted_enum(file.module, member, Some(cancel.token()))
             .ok()??;
-        let defs = self.defs.get(&owner.module_id)?;
+        let defs = self.member_definitions(owner.module_id)?;
         let scope = defs.scopes.enum_members.get(&owner.def_id)?;
         Some(
             scope
@@ -2303,12 +2300,17 @@ impl Analysis {
         &self,
         file: &File,
         receiver: Span,
-        names: &[SymbolId],
+        prefix: &str,
         cancel: &Cancellation,
     ) -> Option<Vec<lsp_types::CompletionItem>> {
         let checked = self
             .db
-            .source_receiver_members(file.module, receiver, names, Some(cancel.token()))
+            .source_receiver_members(
+                file.module,
+                receiver,
+                nia_compiler_query::SourceReceiverLookup::Completion(prefix),
+                Some(cancel.token()),
+            )
             .ok()??;
         let mut members = self.receiver_fields(self.dereferenced_type(checked.ty)?);
         members.extend(checked.methods.into_iter().filter_map(|method| {
@@ -2335,42 +2337,29 @@ impl Analysis {
         Some(members)
     }
 
-    fn method_names(&self, prefix: &str) -> Vec<SymbolId> {
-        self.method_names
-            .get_or_init(|| {
-                let mut names: Vec<_> = self
-                    .defs
-                    .values()
-                    .flat_map(|defs| defs.defs.iter())
-                    .filter_map(|(_, def)| {
-                        matches!(def.kind, DefKind::Method | DefKind::TraitMethod)
-                            .then_some(def.name)
-                    })
-                    .collect();
-                names.sort_unstable();
-                names.dedup();
-                names
-                    .into_iter()
-                    .filter_map(|name| Some((self.db.source_symbol_text(name)?, name)))
-                    .collect()
-            })
-            .iter()
-            .filter_map(|(text, name)| text.starts_with(prefix).then_some(*name))
-            .collect()
+    fn member_definitions(&self, module: ModuleId) -> Option<Arc<DefCollection>> {
+        self.defs
+            .get(&module)
+            .cloned()
+            .or_else(|| self.db.source_definitions(module).ok())
     }
 
     fn receiver_fields(&self, ty: &TyKind) -> Vec<lsp_types::CompletionItem> {
         let names: Vec<String> = match ty {
-            TyKind::Nominal { def_id, .. } => self
-                .nominal_fields(*def_id)
-                .into_iter()
-                .flat_map(nia_defs::NameTable::entries)
-                .filter_map(|(name, _)| {
-                    self.db
-                        .source_symbol_text(*name)
-                        .map(|name| name.to_string())
-                })
-                .collect(),
+            TyKind::Nominal { def_id, .. } => {
+                let Some(defs) = self.member_definitions(def_id.module_id) else {
+                    return Vec::new();
+                };
+                nominal_fields(&defs, def_id.def_id)
+                    .into_iter()
+                    .flat_map(nia_defs::NameTable::entries)
+                    .filter_map(|(name, _)| {
+                        self.db
+                            .source_symbol_text(*name)
+                            .map(|name| name.to_string())
+                    })
+                    .collect()
+            }
             TyKind::Tuple(elems) => (0..elems.len()).map(|index| index.to_string()).collect(),
             _ => Vec::new(),
         };
@@ -3488,12 +3477,12 @@ mod tests {
                 .complete_members(&documents, &path, &member, None, &cancel)
                 .unwrap();
             let probe = session.member_probe.as_ref().unwrap();
-            (items, probe.analysis.clone(), probe.names.clone())
+            (items, probe.analysis.clone(), probe.prefix.clone())
         };
-        let (first, before, broad_names) = complete(1, "height", "he");
-        let (second, after, retained_names) = complete(2, "height", "hei");
-        assert_eq!(broad_names.len(), 1);
-        assert_eq!(retained_names, broad_names);
+        let (first, before, broad_prefix) = complete(1, "height", "he");
+        let (second, after, retained_prefix) = complete(2, "height", "hei");
+        assert_eq!(broad_prefix, "he");
+        assert_eq!(retained_prefix, broad_prefix);
         assert!(Arc::ptr_eq(&before, &after));
         assert_eq!(first.len(), 2);
         assert_eq!(first[0].label, "height");
@@ -5173,20 +5162,49 @@ mod tests {
     }
 
     #[test]
-    fn member_completion_describes_a_provider_outside_the_file_projection() {
+    fn member_completion_describes_a_provider_loaded_during_lookup() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-lazy-method-description");
-        let entry = root.join("root.nia");
-        let provider = root.join("provider.nia");
+        let app = root.join("app");
+        let dependency = root.join("dep");
+        let entry = app.join("root.nia");
+        let provider = dependency.join("facade/providers.nia");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(dependency.join("facade")).unwrap();
+        std::fs::write(
+            root.join("nia.toml"),
+            "[workspace]\nmembers = ['app', 'dep']\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("nia.toml"),
+            "[package]\nname = 'app'\nversion = '0.1.0'\n[library]\npath = 'root.nia'\n[dependencies]\ndep = { path = '../dep' }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dependency.join("nia.toml"),
+            "[package]\nname = 'dep'\nversion = '0.1.0'\n[library]\npath = 'root.nia'\n",
+        )
+        .unwrap();
+        std::fs::write(dependency.join("root.nia"), "pub module facade;\n").unwrap();
+        std::fs::write(
+            dependency.join("facade.nia"),
+            "pub(root) module providers;\npub(root) module types;\npub using self::providers;\npub using types::Widget;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dependency.join("facade/types.nia"),
+            "pub struct Widget {}\n",
+        )
+        .unwrap();
         std::fs::write(
             &provider,
-            "extend root::Widget {\n    /// Returns the widget score.\n    pub fun score(&self) i32 { 42 }\n}\n",
+            "using root::facade::types;\nextend types::Widget {\n    /// Returns the widget score.\n    pub fun score(&self) i32 { 42 }\n}\n",
         )
         .unwrap();
         let source = concat!(
-            "module provider;\nusing root::provider;\n",
-            "pub struct Widget {}\n",
-            "fun read(value: Widget) i32 { value.score() }\n",
+            "using dep::facade;\n",
+            "fun read(value: facade::Widget) i32 { value.sco }\n",
         );
         std::fs::write(&entry, source).unwrap();
         let documents = Documents::new();
@@ -5196,22 +5214,26 @@ mod tests {
                 &documents,
                 &entry,
                 Some(&cancel),
-                AnalysisMode::Publication(&normalized(&entry)),
+                AnalysisMode::Declarations(None),
                 None,
             )
             .unwrap();
-        assert!(!analysis.files.contains_key(&normalized(&provider)));
+        let provider_path = normalized(&provider);
+        assert!(analysis.graph.module_id_for_path(&provider_path).is_none());
         let file = analysis.file(&entry).unwrap();
         let cursor = source.find("value.sco").unwrap() + "value.sco".len();
         let member = MemberCompletion::at(source, cursor).unwrap();
         let items = analysis
-            .receiver_members(
-                file,
-                member.receiver(file).unwrap(),
-                &analysis.method_names("sco"),
-                &cancel,
-            )
+            .receiver_members(file, member.receiver(file).unwrap(), "sco", &cancel)
             .unwrap();
+        assert!(
+            analysis
+                .db
+                .module_graph()
+                .unwrap()
+                .module_id_for_path(&provider_path)
+                .is_some()
+        );
         let item = items.iter().find(|item| item.label == "score").unwrap();
         assert_eq!(item.detail.as_deref(), Some("fun score(&self) i32"));
         assert_eq!(

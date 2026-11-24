@@ -202,7 +202,7 @@ mod tests {
                 target_type_name: None,
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: SymbolId::default(),
+                method_name: Some(SymbolId::default()),
             },
         };
         let initial = store.snapshot();

@@ -102,7 +102,7 @@ fn write_used_module_path_processing(encoded: &mut Vec<u8>, processing: &UsedMod
         } => {
             encoded.push(6);
             write_optional_symbol(encoded, *target_type_name);
-            encoded.extend_from_slice(&associated_name.raw().to_le_bytes());
+            write_optional_symbol(encoded, *associated_name);
         }
     }
 }
@@ -117,7 +117,7 @@ fn read_used_module_path_processing(
         3 => Some(UsedModulePathProcessing::IfProvidesExtensions),
         6 => Some(UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name: read_optional_symbol(cursor)?,
-            associated_name: read_symbol(cursor)?,
+            associated_name: read_optional_symbol(cursor)?,
         }),
         _ => None,
     }
@@ -162,7 +162,7 @@ pub(super) fn collect_used_module_path_symbols(
             associated_name,
         } => {
             symbols.extend(*target_type_name);
-            symbols.insert(*associated_name);
+            symbols.extend(*associated_name);
         }
     }
 }

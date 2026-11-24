@@ -13,7 +13,10 @@ pub struct EditorMethodCandidate {
 #[derive(Clone, Copy)]
 pub enum EditorMemberLookup<'a> {
     /// Check the receiver and the listed method candidates.
-    Receiver(&'a [SymbolId]),
+    Receiver {
+        names: &'a [SymbolId],
+        discover_providers: bool,
+    },
     /// Capture the expected enum at an omitted variant expression or pattern.
     OmittedVariant,
 }

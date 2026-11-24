@@ -251,7 +251,7 @@ pub(super) fn encode_provider_demand_plan(
                 demand_symbols.extend(target_type_name);
                 demand_symbols.insert(target_package);
                 demand_symbols.extend(target_module_segments.iter().copied());
-                demand_symbols.insert(method_name);
+                demand_symbols.extend(method_name);
             }
             ProviderRequest::TraitImpl {
                 target_type_name,
@@ -298,7 +298,7 @@ pub(super) fn encode_provider_demand_plan(
                 for segment in target_module_segments {
                     payload.extend_from_slice(&segment.raw().to_le_bytes());
                 }
-                payload.extend_from_slice(&method_name.raw().to_le_bytes());
+                write_optional_symbol(&mut payload, *method_name);
             }
             ProviderRequest::TraitImpl {
                 target_type_name,
@@ -401,11 +401,11 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
                 for _ in 0..target_module_len {
                     target_module_segments.push(read_symbol(&mut cursor)?);
                 }
-                let method_name = read_symbol(&mut cursor)?;
+                let method_name = read_optional_symbol(&mut cursor)?;
                 demand_symbols.extend(target_type_name);
                 demand_symbols.insert(target_package);
                 demand_symbols.extend(target_module_segments.iter().copied());
-                demand_symbols.insert(method_name);
+                demand_symbols.extend(method_name);
                 ProviderRequest::Method {
                     target_type_name,
                     target_package,
@@ -651,7 +651,7 @@ fn compare_provider_requests(
                         .map(|symbol| symbol.raw())
                         .cmp(right_segments.iter().map(|symbol| symbol.raw()))
                 })
-                .then_with(|| left_method.raw().cmp(&right_method.raw())),
+                .then_with(|| left_method.cmp(right_method)),
             (
                 ProviderRequest::TraitImpl {
                     target_type_name: left_target,

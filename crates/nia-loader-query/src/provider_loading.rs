@@ -26,7 +26,7 @@ pub(crate) fn process_reexport_provider_request(
             requesting_module,
             facade_module,
             target_type_name.as_ref(),
-            associated_name,
+            associated_name.as_ref(),
             fact_memo,
         ),
         _ => Ok(()),
@@ -54,7 +54,7 @@ pub(crate) fn process_provider_request(
             requesting_module,
             module_id,
             target_type_name.as_ref(),
-            associated_name,
+            associated_name.as_ref(),
             fact_memo,
         ),
         UsedModulePathProcessing::Never
@@ -82,7 +82,7 @@ fn direct_provider_module_matches_request(
             Ok(summary.defines_public_extension_method_for_facade(
                 |_| true,
                 target_type_name.as_ref(),
-                associated_name,
+                associated_name.as_ref(),
             ))
         }
         UsedModulePathProcessing::Never
@@ -148,7 +148,7 @@ fn add_public_reexport_trait_method_provider_modules(
     requesting_module: nia_imports::ModuleId,
     facade_module: nia_imports::ModuleId,
     target_type_name: Option<&SymbolId>,
-    associated_name: &SymbolId,
+    associated_name: Option<&SymbolId>,
     fact_memo: &mut ModuleGraphFactMemo<'_>,
 ) -> TraversalResult<()> {
     let Some(node) = graph.get(facade_module).cloned() else {
@@ -429,7 +429,7 @@ fn provider_candidate_has_public_extension_method_for_facade(
     path: SourcePath,
     facade_facts: &crate::facade_facts::ModuleFacadeFacts,
     target_type_name: Option<&SymbolId>,
-    associated_name: &SymbolId,
+    associated_name: Option<&SymbolId>,
 ) -> TraversalResult<bool> {
     let summary = fact_memo.provider_summary(&path)?;
     Ok(summary.defines_public_extension_method_for_facade(

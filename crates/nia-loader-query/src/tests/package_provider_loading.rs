@@ -357,7 +357,7 @@ pub fun score(&self) i32 {
                 target_type_name: Some(sym("Widget")),
                 target_package: nia_symbol::known::STD,
                 target_module_segments: Vec::new(),
-                method_name: sym("score"),
+                method_name: Some(sym("score")),
             },
         }])
         .expect("provider graph update");

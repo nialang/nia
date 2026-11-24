@@ -1001,7 +1001,7 @@ pub(crate) enum UsedModulePathProcessing {
     IfProvidesExtensions,
     IfProvidesTraitMethod {
         target_type_name: Option<SymbolId>,
-        associated_name: SymbolId,
+        associated_name: Option<SymbolId>,
     },
 }
 
