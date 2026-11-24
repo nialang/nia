@@ -345,6 +345,9 @@ def benchmark(client, source, root, symbol, repeat, replacement=None, cancel_del
     first_diagnostics, _ = client.wait_diagnostics(document["uri"], 1)
     client.measure("textDocument/semanticTokens/full", text_document)
     cold_semantic = 1000 * (perf_counter() - opened)
+    first_hover, hover_response = client.wait(client.request("textDocument/hover", cursor))
+    if "error" in hover_response:
+        raise RuntimeError(hover_response["error"]["message"])
     report = {
         "initialize": summary([initialize]),
         "first_highlight": summary([first_highlight]),
@@ -353,6 +356,8 @@ def benchmark(client, source, root, symbol, repeat, replacement=None, cancel_del
         "folding": summary([client.measure("textDocument/foldingRange", text_document) for _ in range(repeat)]),
         "cold_definition": dict(summary([cold_definition]), resolved=bool(definition_response["result"])),
         "warm_definition": summary([client.measure("textDocument/definition", cursor) for _ in range(repeat)]),
+        "first_hover_after_diagnostics": dict(summary([first_hover]), resolved=bool(hover_response["result"])),
+        "warm_hover": summary([client.measure("textDocument/hover", cursor) for _ in range(repeat)]),
         "cold_references": summary([client.measure("textDocument/references", references)]),
         "warm_references": summary([client.measure("textDocument/references", references) for _ in range(repeat)]),
     }

@@ -164,9 +164,10 @@ edited name and clears on recovery. Both workloads write their samples to
 `cargo test --release -p nia-lsp --test incremental edit_latency_by_open_documents -- --ignored --exact --nocapture`.
 
 `tools/lsp-latency.py` is a local benchmark, not part of any gate; it needs
-Python 3.9 or later. It measures request round trips, versioned diagnostic
-arrival, and a semantic-token fetch after diagnostics, plus rename,
-cancellation, and peak resident memory. Use a release server. Benchmark edits
+Python 3.9 or later. It measures request round trips, including the first
+hover after diagnostics and repeated hovers. The report also covers versioned
+diagnostic arrival, semantic tokens, rename, cancellation, and peak resident
+memory. Use a release server. Benchmark edits
 stay in the editor session and are never written to disk:
 
 ```sh
