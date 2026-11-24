@@ -365,6 +365,7 @@ pub(super) struct SignatureTypeNormalizationQuery(
 
 impl QueryKey<CompilerContext> for SignatureTypeNormalizationQuery {
     type Value = SignatureTypeNormalization;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "signature_type_normalization"
@@ -380,6 +381,10 @@ impl QueryKey<CompilerContext> for SignatureTypeNormalizationQuery {
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.signature_type_normalization)(db, self.0, self.1)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 

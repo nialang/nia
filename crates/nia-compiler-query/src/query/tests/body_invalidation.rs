@@ -268,7 +268,7 @@ fn tuple_element_order_and_type_updates_invalidate_signature_lowering() {
 }
 
 #[test]
-fn function_body_type_update_refreshes_signature_program_type_context() {
+fn function_body_type_update_reuses_signature_normalization() {
     let mut fixture =
         LoadedProgramFixture::new("main.nia", "fun main() i32 { let value: i32 = 0; value }");
     let entry_id = fixture.entry_id();
@@ -286,13 +286,13 @@ fn function_body_type_update_refreshes_signature_program_type_context() {
     database.update(CompileRequest::new(fixture.program()));
     let before_second_check = database.query_trace().expect("query trace");
 
-    let second = database.check_program();
+    let second = database.analyze_program();
     assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
     let after_second_check = database.query_trace().expect("query trace");
 
-    assert!(
-        query_executions(&before_second_check, "signature_type_normalization")
-            < query_executions(&after_second_check, "signature_type_normalization")
+    assert_eq!(
+        query_executions(&before_second_check, "signature_type_normalization"),
+        query_executions(&after_second_check, "signature_type_normalization"),
     );
 }
 

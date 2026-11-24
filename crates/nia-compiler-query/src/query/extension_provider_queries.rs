@@ -72,6 +72,7 @@ pub(super) struct ExtensionSignatureModuleInputQuery(pub(super) ModuleId);
 
 impl QueryKey<CompilerContext> for ExtensionSignatureModuleInputQuery {
     type Value = ExtensionSignatureModuleInputValue;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "extension_signature_module_input"
@@ -84,6 +85,10 @@ impl QueryKey<CompilerContext> for ExtensionSignatureModuleInputQuery {
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.extension_signature_module_input)(db, self.0)
     }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +96,7 @@ pub(super) struct ExtensionTraitSolvingModuleFactsQuery(pub(super) ModuleId);
 
 impl QueryKey<CompilerContext> for ExtensionTraitSolvingModuleFactsQuery {
     type Value = ExtensionTraitSolvingModuleFactsValue;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "extension_trait_solving_module_facts"
@@ -103,6 +109,10 @@ impl QueryKey<CompilerContext> for ExtensionTraitSolvingModuleFactsQuery {
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.extension_trait_solving_module_facts)(db, self.0)
     }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -110,6 +120,7 @@ pub(super) struct ExtensionTraitImplsForTraitQuery(pub(super) nia_ty::TraitId);
 
 impl QueryKey<CompilerContext> for ExtensionTraitImplsForTraitQuery {
     type Value = ExtensionTraitImplsForTraitValue;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "extension_trait_impls_for_trait"
@@ -121,6 +132,10 @@ impl QueryKey<CompilerContext> for ExtensionTraitImplsForTraitQuery {
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.extension_trait_impls_for_trait)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 

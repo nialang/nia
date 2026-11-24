@@ -6,6 +6,7 @@ pub(super) struct ConstModuleQuery(pub(super) ModuleId);
 
 impl QueryKey<CompilerContext> for ConstModuleQuery {
     type Value = ConstModuleLowering;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "const_module"
@@ -13,6 +14,10 @@ impl QueryKey<CompilerContext> for ConstModuleQuery {
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.const_module)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
@@ -44,6 +49,7 @@ pub(super) struct ConstDeclarationCheck {
 
 impl QueryKey<CompilerContext> for ConstDeclarationCheckQuery {
     type Value = ConstDeclarationCheck;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "const_declaration_check"
@@ -51,6 +57,10 @@ impl QueryKey<CompilerContext> for ConstDeclarationCheckQuery {
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.const_declaration_check)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
