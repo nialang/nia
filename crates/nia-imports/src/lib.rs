@@ -219,6 +219,17 @@ impl ModuleMap {
             .or_default();
     }
 
+    /// Opens an isolated package namespace with the caller's explicit roots.
+    pub fn add_scope_with_explicit_roots(&mut self, directory: &SourceIdentity) {
+        let scope = self
+            .scopes
+            .entry(directory.normalized_path().trim_end_matches('/').to_owned())
+            .or_default();
+        for (name, binding) in &self.entries {
+            scope.entry(*name).or_insert_with(|| binding.clone());
+        }
+    }
+
     /// Binds the runtime's `program` dependency to the program's entry file.
     ///
     /// The runtime reaches the program it starts the way a package reaches a

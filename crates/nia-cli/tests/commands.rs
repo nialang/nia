@@ -283,12 +283,15 @@ fn relative_check_and_emit_paths_find_the_package_library_from_both_directories(
         "pub static greeting = \"hello\";\n",
     )
     .expect("write package library");
+    let dependency = root.join("extra.nia");
+    std::fs::write(&dependency, "pub static answer = 42;\n").expect("write mapped library");
     std::fs::write(
         root.join("src/main.nia"),
-        "using std::process;\nusing relative_library;\n\n\
+        "using std::process;\nusing relative_library;\nusing extra;\n\n\
          pub fun main(init: process::Init) process::ExitCode!() {\n\
              _ = init;\n\
              _ = relative_library::greeting;\n\
+             _ = extra::answer;\n\
              !()\n\
          }\n",
     )
@@ -302,6 +305,8 @@ fn relative_check_and_emit_paths_find_the_package_library_from_both_directories(
         let check = support::nia_command()
             .current_dir(directory)
             .args(["check", "--runtime", "freestanding", path])
+            .arg("-M")
+            .arg(format!("extra={}", dependency.display()))
             .output_timeout_for_compiler("check relative source importing its package library");
         assert!(
             check.status.success(),
@@ -313,6 +318,8 @@ fn relative_check_and_emit_paths_find_the_package_library_from_both_directories(
         let emit = support::nia_command()
             .current_dir(directory)
             .args(["emit", "--checked", "--runtime", "freestanding", path])
+            .arg("-M")
+            .arg(format!("extra={}", dependency.display()))
             .output_timeout_for_compiler("emit relative source importing its package library");
         assert!(
             emit.status.success(),

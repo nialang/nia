@@ -470,7 +470,7 @@ impl SourceEntry {
             && module_map.get(&own_library.name).is_none()
         {
             let scope = SourceIdentity::new(own_library.root.to_string_lossy());
-            module_map.add_scope(&scope);
+            module_map.add_scope_with_explicit_roots(&scope);
             module_map
                 .insert_scoped(
                     &scope,
