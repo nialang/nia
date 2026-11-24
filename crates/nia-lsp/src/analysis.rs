@@ -268,41 +268,109 @@ impl Session {
         documents: &Documents,
         path: &Path,
         member: &MemberCompletion,
+        known: Option<&Analysis>,
         cancel: &Cancellation,
     ) -> Option<Vec<lsp_types::CompletionItem>> {
         let document = &documents.get(path)?.document;
+        let known = known.filter(|analysis| {
+            analysis
+                .file(path)
+                .is_some_and(|file| file.text == document.text)
+        });
+        let fields = known.and_then(|analysis| {
+            let file = analysis.file(path)?;
+            member
+                .receiver(file)
+                .and_then(|receiver| analysis.receiver_type(file, receiver))
+                .map(|ty| analysis.receiver_fields(ty))
+        });
+        let prefix = member.prefix(&document.text);
+        let known_names = known.map(|analysis| analysis.method_names(prefix));
+        if let Some(fields) = &fields
+            && known_names.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Some(member.items(&document.text, &document.lines, fields.clone()));
+        }
         let mut overlay = documents.clone();
-        overlay.get_mut(path)?.document =
-            Document::new(document.version, member.probe(&document.text));
+        if fields.is_none() {
+            // A placeholder makes the receiver available even at a bare dot.
+            overlay.get_mut(path)?.document =
+                Document::new(document.version, member.probe(&document.text));
+        }
         let previous = self.member_probe.take();
-        let analysis = self
-            .analyze_mode(
-                &overlay,
+        let previous_analysis = previous
+            .as_ref()
+            .map(|probe| (probe.source_revision, &probe.analysis));
+        self.install_analysis_sources(&overlay, Some(cancel)).ok()?;
+        let analysis = if let Some(known) = known {
+            EditorCompilation {
+                toolchain: &self.toolchain,
+                drivers: &self.drivers,
+                overlays: &self.overlays,
+                source_revision: self.source_revision,
+            }
+            .analyze(
+                known.request.clone(),
+                known.configuration_warning.as_deref(),
+                Some(cancel),
+                AnalysisMode::Declarations,
+                previous_analysis,
+            )
+        } else {
+            self.analyze_installed(
                 path,
                 Some(cancel),
                 AnalysisMode::Declarations,
-                previous
-                    .as_ref()
-                    .map(|probe| (probe.source_revision, &probe.analysis)),
+                previous_analysis,
+                |_| {},
             )
-            .ok()?;
-        let file = analysis.file(path)?;
+        };
+        let Some((analysis, file)) = analysis
+            .as_ref()
+            .ok()
+            .and_then(|analysis| Some((analysis, analysis.file(path)?)))
+        else {
+            return Some(member.items(&document.text, &document.lines, fields?));
+        };
         if let Some(span) = member.omitted(file) {
             let candidates = analysis.omitted_variants(file, span, cancel)?;
             return Some(member.items(&document.text, &document.lines, candidates));
         }
-        let receiver = member.receiver(file)?;
-        let names = analysis.method_names(member.prefix(&document.text));
-        let previous = previous.filter(|probe| Arc::ptr_eq(&probe.analysis, &analysis));
+        let candidates = member
+            .receiver(file)
+            .and_then(|receiver| {
+                let mut names = analysis.method_names(prefix);
+                if let Some(known_names) = known_names {
+                    names.extend(known_names);
+                    names.sort_unstable();
+                    names.dedup();
+                }
+                self.receiver_candidates(analysis, file, receiver, names, previous, cancel)
+            })
+            .or(fields)?;
+        let items = member.items(&document.text, &document.lines, candidates);
+        (!items.is_empty()).then_some(items)
+    }
+
+    fn receiver_candidates(
+        &mut self,
+        analysis: &Arc<Analysis>,
+        file: &File,
+        receiver: Span,
+        names: Vec<SymbolId>,
+        previous: Option<MemberProbe>,
+        cancel: &Cancellation,
+    ) -> Option<Vec<lsp_types::CompletionItem>> {
+        let previous = previous.filter(|probe| Arc::ptr_eq(&probe.analysis, analysis));
         if let Some(probe) = previous
             && probe.receiver == (file.module, receiver)
             && names
                 .iter()
                 .all(|name| probe.names.binary_search(name).is_ok())
         {
-            let items = member.items(&document.text, &document.lines, probe.candidates.clone());
+            let items = probe.candidates.clone();
             self.member_probe = Some(probe);
-            return (!items.is_empty()).then_some(items);
+            return Some(items);
         }
 
         let provider_revision = analysis.db.provider_fact_revision().ok();
@@ -312,7 +380,6 @@ impl Session {
             "lsp.member_receiver_check",
             || analysis.receiver_members(file, receiver, &names, cancel),
         )?;
-        let items = member.items(&document.text, &document.lines, candidates.clone());
         // Resolving methods can load providers. Retain the declaration snapshot
         // only when it still describes the graph used to resolve the receiver.
         if cancel.check().is_ok()
@@ -326,12 +393,12 @@ impl Session {
             self.member_probe = Some(MemberProbe {
                 source_revision: self.source_revision,
                 receiver: (file.module, receiver),
-                analysis,
+                analysis: Arc::clone(analysis),
                 names,
-                candidates,
+                candidates: candidates.clone(),
             });
         }
-        (!items.is_empty()).then_some(items)
+        Some(candidates)
     }
 
     fn analyze_mode(
@@ -367,57 +434,17 @@ impl Session {
         entry: &Path,
         cancel: Option<&Cancellation>,
         mode: AnalysisMode<'_>,
-        previous: Option<(u64, &Arc<Analysis>)>,
+        mut previous: Option<(u64, &Arc<Analysis>)>,
         mut observe: impl FnMut(&Result<Arc<Analysis>, String>),
     ) -> Result<Arc<Analysis>, String> {
-        let mut previous = previous
-            .filter(|(revision, _)| *revision == self.source_revision)
-            .map(|(_, analysis)| analysis);
-        let mut analyze = |request, warning: Option<&str>| {
-            if let Some(cancel) = cancel {
-                cancel.check()?;
-            }
-            // Reuse an unchanged source revision after the normal entry
-            // selection reaches its exact compilation request. A different
-            // request may update the DB.
-            if let Some(previous) = previous.take()
-                && previous.request == request
-                && previous.configuration_warning.as_deref() == warning
-            {
-                if mode.can_reuse(previous) {
-                    if crate::timing_mode().enabled() {
-                        nia_timing::emit_counter("lsp.editor_entries_reused", 1);
-                    }
-                    return Ok(Arc::clone(previous));
-                }
-                if matches!(mode, AnalysisMode::Full | AnalysisMode::Publication(_))
-                    && let Some(snapshot) = &previous.publication
-                    && self
-                        .drivers
-                        .borrow()
-                        .front()
-                        .is_some_and(|entry| entry.request == request)
-                {
-                    return previous
-                        .project_snapshot(snapshot, mode, cancel)
-                        .map(Arc::new);
-                }
-            }
-            analyze_editor_request(
-                &self.toolchain,
-                &self.drivers,
-                &self.overlays,
-                request,
-                cancel,
-                mode,
-            )
-            .map(|mut analysis| {
-                analysis.configuration_warning = warning.map(str::to_owned);
-                Arc::new(analysis)
-            })
+        let compilation = EditorCompilation {
+            toolchain: &self.toolchain,
+            drivers: &self.drivers,
+            overlays: &self.overlays,
+            source_revision: self.source_revision,
         };
         let mut analyze = |request, warning: Option<&str>| {
-            let result = analyze(request, warning);
+            let result = compilation.analyze(request, warning, cancel, mode, previous.take());
             observe(&result);
             result
         };
@@ -825,44 +852,72 @@ impl Session {
             }
             return Some(items);
         };
-        let names = analysis.method_names(member.prefix(&file.text));
-        let fields = member
-            .receiver(file)
-            .and_then(|receiver| analysis.receiver_type(file, receiver))
-            .map(|ty| analysis.receiver_fields(ty));
-        let candidates = if names.is_empty() && fields.is_some() {
-            fields
-        } else {
-            let mut overlay = documents.clone();
-            if fields.is_none() {
-                let document = &mut overlay.get_mut(path)?.document;
-                *document = Document::new(document.version, member.probe(&file.text));
+        Some(
+            self.complete_members(documents, path, &member, Some(analysis), cancel)
+                .unwrap_or_default(),
+        )
+    }
+}
+
+struct EditorCompilation<'a> {
+    toolchain: &'a Arc<ToolchainLayout>,
+    drivers: &'a RefCell<VecDeque<CompilationEntry>>,
+    overlays: &'a BTreeMap<PathBuf, Arc<str>>,
+    source_revision: u64,
+}
+
+impl EditorCompilation<'_> {
+    fn analyze(
+        &self,
+        request: EditorRequest,
+        warning: Option<&str>,
+        cancel: Option<&Cancellation>,
+        mode: AnalysisMode<'_>,
+        previous: Option<(u64, &Arc<Analysis>)>,
+    ) -> Result<Arc<Analysis>, String> {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
+        }
+        // Reuse an unchanged source revision after the normal entry
+        // selection reaches its exact compilation request. A different
+        // request may update the DB.
+        if let Some(previous) = previous
+            .filter(|(revision, _)| *revision == self.source_revision)
+            .map(|(_, analysis)| analysis)
+            && previous.request == request
+            && previous.configuration_warning.as_deref() == warning
+        {
+            if mode.can_reuse(previous) {
+                if crate::timing_mode().enabled() {
+                    nia_timing::emit_counter("lsp.editor_entries_reused", 1);
+                }
+                return Ok(Arc::clone(previous));
             }
-            nia_timing::time_stage(
-                crate::timing_mode(),
-                nia_timing::TimingLevel::Summary,
-                "lsp.member_completion_analysis",
-                || {
-                    self.analyze_snapshot(
-                        &overlay,
-                        &analysis.request,
-                        cancel,
-                        AnalysisMode::Declarations,
-                    )
-                    .ok()
-                    .and_then(|checked| {
-                        let source = checked.file(path)?;
-                        if let Some(span) = member.omitted(source) {
-                            return checked.omitted_variants(source, span, cancel);
-                        }
-                        let receiver = member.receiver(source)?;
-                        checked.receiver_members(source, receiver, &names, cancel)
-                    })
-                    .or(fields)
-                },
-            )
-        };
-        Some(member.items(&file.text, &file.lines, candidates.unwrap_or_default()))
+            if matches!(mode, AnalysisMode::Full | AnalysisMode::Publication(_))
+                && let Some(snapshot) = &previous.publication
+                && self
+                    .drivers
+                    .borrow()
+                    .front()
+                    .is_some_and(|entry| entry.request == request)
+            {
+                return previous
+                    .project_snapshot(snapshot, mode, cancel)
+                    .map(Arc::new);
+            }
+        }
+        analyze_editor_request(
+            self.toolchain,
+            self.drivers,
+            self.overlays,
+            request,
+            cancel,
+            mode,
+        )
+        .map(|mut analysis| {
+            analysis.configuration_warning = warning.map(str::to_owned);
+            Arc::new(analysis)
+        })
     }
 }
 
@@ -3420,7 +3475,7 @@ mod tests {
                 },
             )]);
             let items = session
-                .complete_members(&documents, &path, &member, &cancel)
+                .complete_members(&documents, &path, &member, None, &cancel)
                 .unwrap();
             let probe = session.member_probe.as_ref().unwrap();
             (items, probe.analysis.clone(), probe.names.clone())

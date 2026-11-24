@@ -963,7 +963,7 @@ fn probe_members(
     member: &crate::editing::MemberCompletion,
 ) -> Option<lsp_types::CompletionResponse> {
     let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
-    let items = probe.complete_members(&work.documents, &work.path, member, &work.cancel)?;
+    let items = probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)?;
     Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {
             is_incomplete: true,
