@@ -53,12 +53,18 @@ pub(super) struct ExecutableCheckedModuleFacts {
 impl QueryKey<CompilerContext> for ExecutableCheckedModuleFactsQuery {
     type Value = ExecutableCheckedModuleFacts;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "executable_checked_module_facts"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         provide_executable_checked_module_facts(db)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 

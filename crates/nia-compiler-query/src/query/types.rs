@@ -559,6 +559,8 @@ impl QueryKey<CompilerContext> for TypeNormalizationQuery {
 impl QueryKey<CompilerContext> for LayoutTypeNormalizationQuery {
     type Value = TypeNormalization;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "layout_type_normalization"
     }
@@ -569,5 +571,9 @@ impl QueryKey<CompilerContext> for LayoutTypeNormalizationQuery {
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.layout_type_normalization)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }

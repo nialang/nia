@@ -42,6 +42,7 @@ final_input!(
     "final_trait_method_index"
 );
 
+#[derive(PartialEq)]
 pub(in crate::query) struct ExecutableReachabilityPlan {
     pub(super) reachable: nia_executable_reachability::ExecutableReachability,
     pub(super) selected: HashMap<ModuleId, ExecutableFinalSelection>,
@@ -55,6 +56,8 @@ pub(in crate::query) struct ExecutableReachabilityPlan {
 pub(in crate::query) struct ExecutableReachabilityPlanQuery;
 impl QueryKey<CompilerContext> for ExecutableReachabilityPlanQuery {
     type Value = ExecutableReachabilityPlan;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "executable_reachability_plan"
     }
@@ -65,6 +68,10 @@ impl QueryKey<CompilerContext> for ExecutableReachabilityPlanQuery {
                 "reachability returned finalized modules",
             )),
         }
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
