@@ -1080,7 +1080,6 @@ struct ProgramSources<'a> {
 
 struct PublicationSnapshot {
     focus: String,
-    loader: LoaderDatabase,
     modules: Vec<Arc<CheckedModule>>,
     foreign_sources: HashMap<ModuleId, OnceLock<DeclarationSource>>,
 }
@@ -1088,6 +1087,15 @@ struct PublicationSnapshot {
 struct DeclarationSource {
     text: Arc<str>,
     syntax: Arc<nia_syntax::Parse>,
+}
+
+impl DeclarationSource {
+    fn load(loader: &LoaderDatabase, source: nia_source::SourceFile) -> Option<Self> {
+        Some(Self {
+            syntax: loader.source_syntax(source.version()).ok()?,
+            text: source.text,
+        })
+    }
 }
 
 struct HoverConstants {
@@ -1145,6 +1153,7 @@ pub(crate) struct Analysis {
     trait_implementations: Vec<(GlobalDefId, String, Span)>,
     trait_members: HashMap<GlobalDefId, GlobalDefId>,
     calls: Vec<(GlobalDefId, GlobalDefId, Span)>,
+    loader: LoaderDatabase,
     db: CompilerDatabase,
     graph: ModuleGraphSnapshot,
     defs: HashMap<ModuleId, Arc<DefCollection>>,
@@ -1227,7 +1236,7 @@ impl Analysis {
             || {
                 nia_query::with_cancellation(cancel, || {
                     Self::from_program(
-                        &snapshot.loader,
+                        &self.loader,
                         &self.db,
                         ProgramSources {
                             request: self.request.clone(),
@@ -1257,7 +1266,6 @@ impl Analysis {
         let publication = match program.mode {
             AnalysisMode::Publication(focus) => Some(PublicationSnapshot {
                 focus: focus.to_owned(),
-                loader: loader.clone(),
                 modules: program.modules.clone(),
                 foreign_sources: program
                     .graph
@@ -1298,6 +1306,7 @@ impl Analysis {
             trait_implementations: Vec::new(),
             trait_members: HashMap::new(),
             calls: Vec::new(),
+            loader: loader.clone(),
             db: db.clone(),
             graph: program.graph.clone(),
             defs: program
@@ -1761,14 +1770,14 @@ impl Analysis {
         if let Some(file) = self.files.get(&path) {
             return Some(file.text.clone());
         }
-        let snapshot = self.publication.as_ref()?;
+        self.publication.as_ref()?;
         let source = self
             .graph
             .modules()
             .filter(|node| node.path.as_str() == path)
             .last()?
             .source_id;
-        Some(snapshot.loader.sources().source_for_id(source)?.text)
+        Some(self.loader.sources().source_for_id(source)?.text)
     }
 
     pub(crate) fn rename_symbol_at(&self, file: &File, offset: usize) -> Option<(Symbol, Span)> {
@@ -2310,8 +2319,13 @@ impl Analysis {
                 ..lsp_types::CompletionItem::default()
             };
             if let Some((source, span)) = method.declaration
-                && let Some(source) = self.files.get(source.as_str())
-                && let Some(callable) = crate::editing::CallableDeclaration::at(source, span)
+                && let Some(source) = self.loader.sources().source_for_path(&source)
+                && let Some(source) = DeclarationSource::load(&self.loader, source)
+                && let Some(callable) = crate::editing::CallableDeclaration::in_tree(
+                    source.syntax.tree.green_root(),
+                    &source.text,
+                    span,
+                )
                 && callable.name == item.label
             {
                 callable.describe_completion(&mut item);
@@ -2955,12 +2969,8 @@ impl Analysis {
         let cached = snapshot.foreign_sources.get(&module)?;
         let node = self.graph.get(module)?;
         if cached.get().is_none() {
-            let source = snapshot.loader.sources().source_for_id(node.source_id)?;
-            let syntax = snapshot.loader.source_syntax(source.version()).ok()?;
-            let _ = cached.set(DeclarationSource {
-                text: source.text,
-                syntax,
-            });
+            let source = self.loader.sources().source_for_id(node.source_id)?;
+            let _ = cached.set(DeclarationSource::load(&self.loader, source)?);
         }
         cached.get()
     }
@@ -5160,6 +5170,56 @@ mod tests {
                 [expected]
             );
         }
+    }
+
+    #[test]
+    fn member_completion_describes_a_provider_outside_the_file_projection() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-lazy-method-description");
+        let entry = root.join("root.nia");
+        let provider = root.join("provider.nia");
+        std::fs::write(
+            &provider,
+            "extend root::Widget {\n    /// Returns the widget score.\n    pub fun score(&self) i32 { 42 }\n}\n",
+        )
+        .unwrap();
+        let source = concat!(
+            "module provider;\nusing root::provider;\n",
+            "pub struct Widget {}\n",
+            "fun read(value: Widget) i32 { value.score() }\n",
+        );
+        std::fs::write(&entry, source).unwrap();
+        let documents = Documents::new();
+        let cancel = Cancellation::default();
+        let analysis = test_session()
+            .analyze_mode(
+                &documents,
+                &entry,
+                Some(&cancel),
+                AnalysisMode::Publication(&normalized(&entry)),
+                None,
+            )
+            .unwrap();
+        assert!(!analysis.files.contains_key(&normalized(&provider)));
+        let file = analysis.file(&entry).unwrap();
+        let cursor = source.find("value.sco").unwrap() + "value.sco".len();
+        let member = MemberCompletion::at(source, cursor).unwrap();
+        let items = analysis
+            .receiver_members(
+                file,
+                member.receiver(file).unwrap(),
+                &analysis.method_names("sco"),
+                &cancel,
+            )
+            .unwrap();
+        let item = items.iter().find(|item| item.label == "score").unwrap();
+        assert_eq!(item.detail.as_deref(), Some("fun score(&self) i32"));
+        assert_eq!(
+            item.documentation,
+            Some(lsp_types::Documentation::String(
+                "Returns the widget score.".into(),
+            )),
+        );
     }
 
     #[test]
