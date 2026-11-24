@@ -699,6 +699,7 @@ impl<'a> BodyChecker<'a> {
         if nominal.module_id == self.defs.module_id {
             return self
                 .layouts
+                .get()?
                 .field_offset_with_const_args(nominal, args, const_args, field);
         }
         let layouts = (self.program.layouts?)(nominal.module_id)?;

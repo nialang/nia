@@ -312,7 +312,7 @@ pub struct BodyCheckInput<'a> {
     /// Resolved const module for local initializers.
     pub const_module: &'a ResolvedConstModule,
     /// Computed layouts.
-    pub layouts: &'a Layouts,
+    pub layouts: &'a dyn nia_layout::LocalLayouts,
     /// Visible extension methods.
     pub extensions: &'a VisibleExtensionMethods,
     /// Optional lazy extension refresh.

@@ -267,7 +267,9 @@ impl Analyzer<'_> {
             normalization: normalization.as_ref(),
             trait_impls: &trait_impls,
             trait_impl_index: Some(&trait_impl_index),
-            layouts: layouts.as_deref(),
+            layouts: layouts
+                .as_deref()
+                .map(|layouts| layouts as &dyn nia_layout::LocalLayouts),
             program_layouts: Some(&program_layouts),
             type_layout: Some(&type_layout),
             local_module_id: module_id,

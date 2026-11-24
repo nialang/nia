@@ -2723,8 +2723,8 @@ impl<'a> BodyChecker<'a> {
     pub(crate) fn layout_of(&self, ty: InternedTyId) -> Option<nia_layout::TypeLayout> {
         let ty = self.normalization.normalize(ty);
         self.layouts
-            .types
-            .get(&ty)
+            .get()
+            .and_then(|layouts| layouts.types.get(&ty))
             .cloned()
             .or_else(|| self.nominal_layout_of(ty))
     }
@@ -2742,6 +2742,7 @@ impl<'a> BodyChecker<'a> {
         if def_id.module_id == self.defs.module_id {
             return self
                 .layouts
+                .get()?
                 .nominal_type_layout_with_const_args(*def_id, args, const_args);
         }
         let layouts = (self.program.layouts?)(def_id.module_id)?;

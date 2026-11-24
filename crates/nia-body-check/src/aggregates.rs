@@ -700,7 +700,12 @@ impl<'a> BodyChecker<'a> {
             TyKind::Vector { elem, lanes } => {
                 elem.is_vector_element()
                     && lanes > 0
-                    && nia_layout::vector_layout(elem, lanes, self.layouts.target).is_some()
+                    && nia_layout::vector_layout(
+                        elem,
+                        lanes,
+                        nia_layout::TargetDataLayout::for_target(*self.target),
+                    )
+                    .is_some()
             }
             TyKind::Pointer { .. } => true,
             TyKind::Nominal {

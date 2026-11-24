@@ -1326,9 +1326,18 @@ fn body_check_with_inputs(
             }
         }
     };
-    let layouts = match layouts {
+    let layouts = match (layouts, editor_methods) {
+        (None, None) => Some(Arc::clone(&db.get(LayoutsQuery(module_id))?.semantic)),
+        (layouts, _) => layouts,
+    };
+    // A receiver probe can finish using signatures and intrinsic sizedness.
+    let deferred_layouts = std::cell::LazyCell::new(|| {
+        capture_query_failure(&query_failure, db.get(LayoutsQuery(module_id)))
+            .map(|layouts| Arc::clone(&layouts.semantic))
+    });
+    let layouts: &dyn nia_layout::LocalLayouts = match layouts.as_deref() {
         Some(layouts) => layouts,
-        None => Arc::clone(&db.get(LayoutsQuery(module_id))?.semantic),
+        None => &deferred_layouts,
     };
     let program_layouts = |module_id| {
         if let Some(program_layouts) = program_layouts_override {
@@ -1861,7 +1870,7 @@ fn body_check_with_inputs(
                 cpu_features,
                 const_eval: body_const,
                 const_module,
-                layouts: &layouts,
+                layouts,
                 extensions: &empty_extensions,
                 lazy_extensions: Some(&lazy_extensions),
                 program_extension_methods,

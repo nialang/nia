@@ -27,6 +27,7 @@
 //! once that context is concrete.
 
 use std::{
+    cell::LazyCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -188,6 +189,24 @@ pub struct EnumFieldLayout {
     pub offset: u64,
     /// Concrete field representation.
     pub layout: TypeLayout,
+}
+
+/// Access to a module's layout product during semantic checking.
+pub trait LocalLayouts {
+    /// The module's layout product, if available.
+    fn get(&self) -> Option<&Layouts>;
+}
+
+impl LocalLayouts for Layouts {
+    fn get(&self) -> Option<&Layouts> {
+        Some(self)
+    }
+}
+
+impl<F: FnOnce() -> Option<Arc<Layouts>>> LocalLayouts for LazyCell<Option<Arc<Layouts>>, F> {
+    fn get(&self) -> Option<&Layouts> {
+        LazyCell::force(self).as_deref()
+    }
 }
 
 /// Module-local layout product consumed by semantic and backend queries.

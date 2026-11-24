@@ -1765,7 +1765,7 @@ impl MonoCollector<'_> {
             normalization,
             trait_impls: self.trait_impls,
             trait_impl_index: Some(self.trait_impl_index),
-            layouts,
+            layouts: layouts.map(|layouts| layouts as &dyn nia_layout::LocalLayouts),
             program_layouts: None,
             type_layout: None,
             local_module_id: module_id,

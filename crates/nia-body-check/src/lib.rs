@@ -95,7 +95,7 @@ use nia_item_signatures::{
     TraitImplSignature, TraitSignature, TypeAliasSignature, UnionSignature,
 };
 use nia_item_tree::{ActiveModuleItemTree, ItemTreeNode, ItemTreeNodeKind};
-use nia_layout::Layouts;
+use nia_layout::{Layouts, LocalLayouts};
 use nia_local_resolve::LocalResolution;
 use nia_mangle::mangle_symbol_id;
 use nia_node_id::{NodeOriginTable, VersionedNodeKey};
@@ -225,7 +225,7 @@ struct BodyChecker<'a> {
     cpu_features: nia_target::CpuFeatures,
     const_eval: BodyConst<'a>,
     const_module: &'a ResolvedConstModule,
-    layouts: &'a Layouts,
+    layouts: &'a dyn LocalLayouts,
     extensions: BodyVisibleExtensionSource<'a>,
     program_extension_methods: &'a ExtensionMethods,
     program_signature_scope: ProgramSignatureScope<'a>,

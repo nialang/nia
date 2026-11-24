@@ -1109,7 +1109,7 @@ impl TraitSolver<'_> {
         ty: nia_ids::InternedTyId,
     ) -> Option<u64> {
         let ty = self.normalize(ty);
-        let layouts = self.layouts?;
+        let layouts = self.layouts?.get()?;
         let layout = layouts.types.get(&ty).cloned().or_else(|| {
             layouts.types.iter().find_map(|(candidate, layout)| {
                 self.types_equivalent_in_layout_interner(

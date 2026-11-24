@@ -9,7 +9,8 @@ impl TraitSolver<'_> {
         if self.intrinsic_sized_shape(ty) {
             return true;
         }
-        if let Some(layouts) = self.layouts {
+        let local_layouts = self.layouts.and_then(LocalLayouts::get);
+        if let Some(layouts) = local_layouts {
             if layouts.types.contains_key(&ty) || self.layout_types_contain_equivalent(ty, layouts)
             {
                 return true;
@@ -34,9 +35,7 @@ impl TraitSolver<'_> {
             args,
             const_args,
         }) = self.kind(ty)
-            && self
-                .layouts
-                .is_none_or(|layouts| layouts.module_id != def_id.module_id)
+            && local_layouts.is_none_or(|layouts| layouts.module_id != def_id.module_id)
             && self
                 .program_layouts
                 .and_then(|query| query(def_id.module_id))

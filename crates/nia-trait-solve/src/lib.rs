@@ -48,7 +48,7 @@ use nia_ids::{
     ModuleId, TraitId, TraitImplId,
 };
 use nia_item_signatures::{EnumSignature, ProgramTraitImplIndex, ProgramTraitImplSignature};
-use nia_layout::Layouts;
+use nia_layout::{Layouts, LocalLayouts};
 use nia_symbol::{SymbolId, SymbolMap, known};
 use nia_ty::{
     ArrayLenTy, ConstGenericArg, ConstGenericValue, PrimitiveTy, RangeTyKind, TyKind,
@@ -293,7 +293,7 @@ pub struct TraitSolver<'a> {
     assumptions: &'a [TraitGoal],
     associated_type_assumptions: &'a [AssociatedTypeProjectionEq],
     callable_assumptions: &'a [CallableAssumption],
-    layouts: Option<&'a Layouts>,
+    layouts: Option<&'a dyn LocalLayouts>,
     program_layouts: Option<&'a dyn Fn(ModuleId) -> Option<std::sync::Arc<Layouts>>>,
     type_layout: Option<&'a dyn Fn(InternedTyId) -> bool>,
     const_expr_value:
@@ -338,7 +338,7 @@ pub struct TraitSolverContext<'a> {
     /// Optional trait-to-impl acceleration index for `trait_impls`.
     pub trait_impl_index: Option<&'a ProgramTraitImplIndex>,
     /// Concrete layouts used by `Sized` and layout-backed const matching.
-    pub layouts: Option<&'a Layouts>,
+    pub layouts: Option<&'a dyn LocalLayouts>,
     /// Loads layout facts from a nominal type's defining module on demand.
     /// A missing local root is not evidence that a foreign type is unsized.
     pub program_layouts: Option<&'a dyn Fn(ModuleId) -> Option<std::sync::Arc<Layouts>>>,
