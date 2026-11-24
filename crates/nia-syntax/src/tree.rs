@@ -278,6 +278,10 @@ impl SyntaxTree {
         self.version
     }
 
+    pub(crate) fn set_version(&mut self, version: SourceVersion) {
+        self.version = Some(version);
+    }
+
     /// Returns the borrowed red root node.
     pub fn root(&self) -> SyntaxNode<'_> {
         SyntaxNode {

@@ -208,6 +208,25 @@ fn edited_integer(expr: &GreenNode, edit: Span) -> Option<(usize, u128, Option<&
 }
 
 impl Parse {
+    /// Rebinds an immutable parse of the same text to another source revision.
+    pub fn for_source_version(&self, version: SourceVersion) -> Self {
+        let mut parse = self.clone();
+        parse.tree.set_version(version);
+        for key in parse
+            .errors
+            .iter_mut()
+            .filter_map(|error| error.node_key.as_mut())
+        {
+            key.site.source_id = version.id;
+            key.revision = version.revision;
+        }
+        // A parse created without a source version has no diagnostic keys.
+        if self.tree.version().is_none() && !parse.errors.is_empty() {
+            parse.errors = parse_errors(&parse.tree, &parse.grammar_errors);
+        }
+        parse
+    }
+
     /// True when the entire edit stays inside one representable integer
     /// literal returned directly from an ordinary integer function.
     pub fn changes_runtime_integer_return(&self, other: &Self, edit: &TextEdit) -> bool {

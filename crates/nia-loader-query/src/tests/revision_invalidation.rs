@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn isolated_loader_reuses_syntax_only_for_matching_text() {
+    let path = SourcePath::new("main.nia");
+    let original = "fun main() i32 { value. }";
+    let warm = LoaderDatabase::new_for_test(test_request(path.as_str()));
+    let file = warm.set_source(path.as_str(), original).unwrap();
+    let parsed = warm.source_syntax(file.version()).unwrap();
+    assert!(!parsed.errors.is_empty());
+
+    for (text, shares_structure) in [(original, true), ("fun main() i32 { 1 }", false)] {
+        let probe = LoaderDatabase::new_for_test(
+            test_request(path.as_str())
+                .with_syntax_snapshot(warm.source_syntax_snapshot().unwrap()),
+        );
+        let source = probe.set_source(path.as_str(), text).unwrap();
+        assert_ne!(file.version(), source.version());
+        let result = probe.source_syntax(source.version()).unwrap();
+        assert_eq!(
+            *result,
+            nia_syntax::parse(text, Some(source.version())).unwrap()
+        );
+        assert_eq!(
+            result
+                .tree
+                .green_root()
+                .shares_structure(parsed.tree.green_root()),
+            shares_structure,
+        );
+    }
+}
+
+#[test]
 fn rejected_syntax_publication_does_not_commit_source_text() {
     let sources = SourceDatabase::new();
     let path = SourcePath::new("main.nia");

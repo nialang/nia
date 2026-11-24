@@ -898,8 +898,7 @@ impl AnalysisWorker {
                     Ok(analysis) => {
                         let probe = matches!(request.method.as_str(), COMPLETION | CODE_ACTION)
                             .then(|| {
-                                completion_probe
-                                    .get_or_insert_with(|| Session::new(session.toolchain.clone()))
+                                completion_probe.get_or_insert_with(|| session.isolated_probe())
                             });
                         query(analysis, &work, request, session, probe)
                     }
@@ -933,7 +932,7 @@ fn complete_declarations(
     member: Option<&crate::editing::MemberCompletion>,
 ) -> Option<lsp_types::CompletionResponse> {
     if let Some(analysis) = analysis {
-        let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
+        let probe = probe.get_or_insert_with(|| session.isolated_probe());
         let items = probe.complete_bound(
             analysis,
             &work.documents,
@@ -962,7 +961,7 @@ fn probe_members(
     work: &Work,
     member: &crate::editing::MemberCompletion,
 ) -> Option<lsp_types::CompletionResponse> {
-    let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
+    let probe = probe.get_or_insert_with(|| session.isolated_probe());
     let items = probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)?;
     Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {

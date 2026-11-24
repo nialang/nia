@@ -433,11 +433,13 @@ impl QueryKey<LoaderContext> for SyntaxModuleQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let source = db.get(SourceTextQuery(self.0.id))?;
-        let text = source
-            .file
-            .as_ref()
-            .filter(|file| file.version() == self.0)
-            .map_or("", |file| file.text.as_ref());
+        let file = source.file.as_ref().filter(|file| file.version() == self.0);
+        if let Some(file) = file
+            && let Some(parse) = db.context().syntax_snapshot.lock().take_matching(file)
+        {
+            return Ok(parse.for_source_version(self.0));
+        }
+        let text = file.map_or("", |file| file.text.as_ref());
         nia_syntax::parse(text, Some(self.0)).map_err(|error| {
             db.invalid_input(self, format!("failed to build grammar tree: {error:?}"))
         })

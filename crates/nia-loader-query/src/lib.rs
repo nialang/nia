@@ -24,7 +24,9 @@
 //! `SyntaxModuleQuery` declares `KeyExecuteOrPublished`: ordinary cache misses
 //! execute the same grammar, while edits may publish an equivalent prepared
 //! value into an empty slot. Unparsed sources stay lazy, and there is no
-//! loader-owned syntax cache outside the query graph.
+//! loader-owned syntax cache outside the query graph. An isolated editor
+//! session can borrow immutable syntax from a previous session and reuse it
+//! after verifying the source text.
 
 mod cache_fs;
 mod facade_facts;
@@ -47,7 +49,9 @@ use nia_loader_contract::{
     source_content_fingerprint,
 };
 use nia_query::{QueryDb, QueryError, QueryResult, QueryRetirement, QuerySession};
-use nia_source::{SourceDatabase, SourceFile, SourcePath, SourceRevision, SourceVersion};
+use nia_source::{
+    SourceDatabase, SourceFile, SourceIdentity, SourcePath, SourceRevision, SourceVersion,
+};
 use nia_symbol_table::SymbolTable;
 use nia_target::TargetConfig;
 use nia_target_config::{BuildProfile, CompilationMode};
@@ -56,7 +60,11 @@ use nia_toolchain::{RuntimeSpec, SourceRuntimeSpec};
 use parking_lot::Mutex;
 use provider_facts::{ProviderDemandsQuery, ProviderFactStore};
 use queries::{LoadedProgramQuery, SourceTextQuery};
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 
 /// Returns the physical and relocation-independent identity of the selected
 /// private runtime source package.
@@ -147,6 +155,19 @@ pub fn load_program_request(request: LoadRequest) -> QueryResult<LoadedProgram> 
 pub struct LoaderDatabase {
     db: QueryDb<LoaderContext>,
     sources: SourceDatabase,
+}
+
+/// Already parsed sources available to seed an isolated loader.
+#[derive(Debug, Clone, Default)]
+pub struct SourceSyntaxSnapshot(HashMap<SourceIdentity, Weak<nia_syntax::Parse>>);
+
+impl SourceSyntaxSnapshot {
+    fn take_matching(&mut self, source: &SourceFile) -> Option<Arc<nia_syntax::Parse>> {
+        self.0
+            .remove(&source.path.identity())
+            .and_then(|parse| parse.upgrade())
+            .filter(|parse| parse.tree.source() == source.text.as_ref())
+    }
 }
 
 /// Presence and stable content identity of one loaded source input.
@@ -345,6 +366,7 @@ impl LoaderDatabase {
                 sources: sources.clone(),
                 module_graph_session: ModuleGraphSession::new(sources.source_table())?,
                 source_grammar_revision: Mutex::new(0),
+                syntax_snapshot: Mutex::new(request.syntax_snapshot),
                 node_store: nia_node_id::NodeStore::new(),
                 diagnostic_store: Arc::new(nia_diagnostic::DiagnosticStore::new()?),
                 symbols,
@@ -443,6 +465,21 @@ impl LoaderDatabase {
     /// Returns the cached grammar tree for a current source revision.
     pub fn source_syntax(&self, version: SourceVersion) -> QueryResult<Arc<nia_syntax::Parse>> {
         self.db.get(queries::SyntaxModuleQuery(version))
+    }
+
+    /// Captures already-computed parses without loading additional files.
+    pub fn source_syntax_snapshot(&self) -> QueryResult<SourceSyntaxSnapshot> {
+        self.db.with_retirement(|retirement| {
+            let mut entries = HashMap::new();
+            for file in self.sources.source_files() {
+                if let Some(parse) =
+                    retirement.cached(&queries::SyntaxModuleQuery(file.version()))?
+                {
+                    entries.insert(file.path.identity(), Arc::downgrade(&parse));
+                }
+            }
+            Ok(SourceSyntaxSnapshot(entries))
+        })
     }
 
     /// Replaces source text after retiring the previous revision under one quiescent barrier.
@@ -886,6 +923,8 @@ pub struct LoadRequest {
     pub module_map: ModuleMap,
     /// Initial in-memory source database.
     pub sources: SourceDatabase,
+    /// Optional immutable parses used to initialize this loader's syntax queries.
+    pub syntax_snapshot: SourceSyntaxSnapshot,
     /// Artifact target used for conditional frontend selection; `None` uses
     /// the attached toolchain's artifact target.
     pub target: Option<TargetConfig>,
@@ -924,6 +963,7 @@ impl LoadRequest {
             entry_path,
             module_map: ModuleMap::default(),
             sources: SourceDatabase::new(),
+            syntax_snapshot: SourceSyntaxSnapshot::default(),
             target: None,
             cpu_features: None,
             profile: BuildProfile::default(),
@@ -953,6 +993,12 @@ impl LoadRequest {
     /// Supplies an initial source database, useful for in-memory compilation.
     pub fn with_sources(mut self, sources: SourceDatabase) -> Self {
         self.sources = sources;
+        self
+    }
+
+    /// Supplies immutable syntax to reuse when the current source text matches.
+    pub fn with_syntax_snapshot(mut self, snapshot: SourceSyntaxSnapshot) -> Self {
+        self.syntax_snapshot = snapshot;
         self
     }
 
@@ -1054,6 +1100,7 @@ fn load_program_trace(
             sources,
             module_graph_session,
             source_grammar_revision: Mutex::new(0),
+            syntax_snapshot: Mutex::default(),
             node_store: nia_node_id::NodeStore::new(),
             diagnostic_store: Arc::new(
                 nia_diagnostic::DiagnosticStore::new().expect("create diagnostic store"),
@@ -1128,6 +1175,7 @@ pub(crate) struct LoaderContext {
     pub(crate) sources: SourceDatabase,
     pub(crate) module_graph_session: ModuleGraphSession,
     pub(crate) source_grammar_revision: Mutex<u64>,
+    syntax_snapshot: Mutex<SourceSyntaxSnapshot>,
     pub(crate) node_store: nia_node_id::NodeStore,
     pub(crate) diagnostic_store: Arc<nia_diagnostic::DiagnosticStore>,
     pub(crate) symbols: SymbolTable,
