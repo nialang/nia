@@ -13,7 +13,7 @@ use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     Diagnostic, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams, Position,
     PublishDiagnosticsParams, SelectionRangeParams, SemanticTokens, SemanticTokensDelta,
     SemanticTokensDeltaParams, SemanticTokensFullOptions, SemanticTokensParams,
     SemanticTokensRangeParams, Uri,
@@ -581,6 +581,41 @@ impl AnalysisWorker {
                 configuration_changed: session.take_configuration_change(),
             };
         }
+        let doc = &work.documents[&work.path].document;
+        let completion = work
+            .request
+            .as_ref()
+            .filter(|request| request.method == COMPLETION)
+            .and_then(|request| decode::<lsp_types::CompletionParams>(request.params.clone()).ok())
+            .and_then(|params| {
+                let position = params.text_document_position.position;
+                Some((position, doc.lines.offset(&doc.text, position)?))
+            });
+        let member = completion
+            .and_then(|(_, offset)| crate::editing::MemberCompletion::at(&doc.text, offset));
+        let uncached_member = member.as_ref().filter(|_| {
+            cached.as_ref().is_none_or(|cached| {
+                cached.revision != work.revision
+                    || cached.source_revision != session.source_revision()
+                    || cached.path != work.path
+            })
+        });
+        // A member probe installs its own edited snapshot. Defer touching the
+        // diagnostic database until a request actually needs it.
+        if let Some(member) = uncached_member
+            && let Some(result) = probe_members(session, completion_probe, &work, member)
+        {
+            let request = work.request.take().expect("completion request");
+            return Reply {
+                lane,
+                revision: work.revision,
+                path: work.path,
+                publication: None,
+                response: Some(QueryResponse::Value(Response::new_ok(request.id, result))),
+                reference_coverage: None,
+                configuration_changed: false,
+            };
+        }
         let installed = install_analysis_sources(session, &work, cached);
         let cached_for_path = cached.as_ref().filter(|cached| {
             cached.revision == work.revision
@@ -604,17 +639,26 @@ impl AnalysisWorker {
             });
         let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
         if installed.is_ok()
+            && (uncached_member.is_none() || current_analysis.is_some())
             && (cached_for_path.is_none()
                 || current_analysis.is_some_and(|analysis| !analysis.supports_navigation()))
-            && let Some(response) =
-                complete_declarations(session, completion_probe, &mut work, current_analysis)
+            && let Some((position, _)) = completion
+            && let Some(response) = complete_declarations(
+                session,
+                completion_probe,
+                &work,
+                position,
+                current_analysis,
+                member.as_ref(),
+            )
         {
+            let request = work.request.take().expect("completion request");
             return Reply {
                 lane,
                 revision: work.revision,
                 path: work.path,
                 publication: None,
-                response: Some(QueryResponse::Value(response)),
+                response: Some(QueryResponse::Value(Response::new_ok(request.id, response))),
                 reference_coverage: None,
                 configuration_changed: false,
             };
@@ -883,18 +927,12 @@ impl AnalysisWorker {
 fn complete_declarations(
     session: &mut Session,
     probe: &mut Option<Session>,
-    work: &mut Work,
+    work: &Work,
+    position: Position,
     analysis: Option<&Analysis>,
-) -> Option<Response> {
-    let request = work
-        .request
-        .as_ref()
-        .filter(|request| request.method == COMPLETION)?;
-    let params = decode::<lsp_types::CompletionParams>(request.params.clone()).ok()?;
-    let position = params.text_document_position.position;
-    let doc = &work.documents.get(&work.path)?.document;
-    let offset = doc.lines.offset(&doc.text, position)?;
-    let result = if let Some(analysis) = analysis {
+    member: Option<&crate::editing::MemberCompletion>,
+) -> Option<lsp_types::CompletionResponse> {
+    if let Some(analysis) = analysis {
         let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
         let items = probe.complete_bound(
             analysis,
@@ -906,23 +944,32 @@ fn complete_declarations(
         if items.is_empty() {
             return None;
         }
-        lsp_types::CompletionResponse::Array(items)
-    } else if let Some(member) = crate::editing::MemberCompletion::at(&doc.text, offset) {
-        let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
-        let items = probe.complete_members(&work.documents, &work.path, &member, &work.cancel)?;
-        lsp_types::CompletionResponse::List(lsp_types::CompletionList {
-            is_incomplete: true,
-            items,
-        })
+        Some(lsp_types::CompletionResponse::Array(items))
+    } else if let Some(member) = member {
+        probe_members(session, probe, work, member)
     } else {
         let items = session
             .complete_installed_names(&work.path, position, &work.cancel)
             .ok()
             .flatten()?;
-        lsp_types::CompletionResponse::Array(items)
-    };
-    let request = work.request.take().expect("completion request");
-    Some(Response::new_ok(request.id, result))
+        Some(lsp_types::CompletionResponse::Array(items))
+    }
+}
+
+fn probe_members(
+    session: &Session,
+    probe: &mut Option<Session>,
+    work: &Work,
+    member: &crate::editing::MemberCompletion,
+) -> Option<lsp_types::CompletionResponse> {
+    let probe = probe.get_or_insert_with(|| Session::new(session.toolchain.clone()));
+    let items = probe.complete_members(&work.documents, &work.path, member, &work.cancel)?;
+    Some(lsp_types::CompletionResponse::List(
+        lsp_types::CompletionList {
+            is_incomplete: true,
+            items,
+        },
+    ))
 }
 
 fn workspace_query(session: &mut Session, work: &Work, request: Request) -> Response {
@@ -2586,10 +2633,15 @@ mod tests {
                 document,
             },
         )]);
-        let (queue, work) = unbounded();
-        let (output, replies) = unbounded();
-        queue
-            .send(WorkerMessage::Analyze(Work {
+        let mut previous = documents.clone();
+        previous.get_mut(&path).unwrap().document =
+            Document::new(0, source.replace("shape.he", "shape.height"));
+        let mut worker = AnalysisWorker::new(&Arc::new(toolchain));
+        worker.session.analyze(&previous, &path).unwrap();
+        let source_revision = worker.session.source_revision();
+        let reply = worker.analyze(
+            Lane::Editor,
+            Work {
                 structure: StructureOptions::default(),
                 dispatched_at: None,
                 diagnostics_pending: true,
@@ -2606,12 +2658,9 @@ mod tests {
                 versioned_edits: false,
                 resource_rename: false,
                 cancel: Cancellation::default(),
-            }))
-            .unwrap();
-        drop(queue);
-        analyze(Arc::new(toolchain), Lane::Editor, work, output);
-
-        let reply = replies.try_recv().unwrap();
+            },
+        );
+        assert_eq!(worker.session.source_revision(), source_revision);
         assert!(reply.publication.is_none());
         let Some(QueryResponse::Value(response)) = reply.response else {
             panic!("expected member completion response");
