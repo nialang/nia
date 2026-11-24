@@ -299,6 +299,7 @@ impl StructureOptions {
 struct Work {
     structure: StructureOptions,
     dispatched_at: Option<Instant>,
+    diagnostics_pending: bool,
     revision: u64,
     disk_changes: DiskChanges,
     documents: Arc<Documents>,
@@ -598,10 +599,12 @@ impl AnalysisWorker {
                 configuration_changed: false,
             };
         }
-        let current = if let Some(current) = cached_for_path.filter(|current| {
+        let reusable = cached_for_path.filter(|current| {
             local_analysis
                 || !matches!(&current.analysis, Ok(analysis) if !analysis.supports_navigation())
-        }) {
+        });
+        let reused = reusable.is_some();
+        let current = if let Some(current) = reusable {
             Arc::clone(current)
         } else {
             let previous = cached
@@ -657,21 +660,22 @@ impl AnalysisWorker {
             ..
         } = current.as_ref();
         let document = &work.documents[&work.path].document;
-        let publication = (lane == Lane::Editor).then(|| {
-            nia_timing::time_stage(
-                crate::timing_mode(),
-                nia_timing::TimingLevel::Summary,
-                "lsp.diagnostics.prepare",
-                || Publication {
-                    inputs: current.inputs.clone(),
-                    diagnostics: analysis
-                        .as_ref()
-                        .map(|analysis| analysis.diagnostics(&work.path, document))
-                        .map_err(Clone::clone),
-                    highlights: highlights.clone(),
-                },
-            )
-        });
+        let publication =
+            (lane == Lane::Editor && (work.diagnostics_pending || !reused)).then(|| {
+                nia_timing::time_stage(
+                    crate::timing_mode(),
+                    nia_timing::TimingLevel::Summary,
+                    "lsp.diagnostics.prepare",
+                    || Publication {
+                        inputs: current.inputs.clone(),
+                        diagnostics: analysis
+                            .as_ref()
+                            .map(|analysis| analysis.diagnostics(&work.path, document))
+                            .map_err(Clone::clone),
+                        highlights: highlights.clone(),
+                    },
+                )
+            });
         let mut reference_coverage = None;
         let semantic = work.request.take_if(|request| {
             matches!(
@@ -1782,6 +1786,7 @@ impl Server {
             worker.send(WorkerMessage::Analyze(Work {
                 structure: self.structure,
                 dispatched_at,
+                diagnostics_pending: self.dirty.contains(&path),
                 revision: self.revision,
                 disk_changes: std::mem::take(disk_changes),
                 documents: Arc::clone(&self.documents),
@@ -2063,6 +2068,64 @@ mod tests {
     }
 
     #[test]
+    fn cached_hover_does_not_republish_diagnostics() {
+        use nia_test_support::{TestWorkload, acquire_test_resources, test_dir, workspace_root};
+        use nia_toolchain::{ToolchainLayout, ToolchainLayoutRequest};
+
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let toolchain = Arc::new(
+            ToolchainLayout::resolve(ToolchainLayoutRequest::explicit(
+                std::env::current_exe().unwrap(),
+                workspace_root().join("lib"),
+            ))
+            .unwrap(),
+        );
+        let path = test_dir("lsp-hover-publication").join("root.nia");
+        let uri = analysis::uri(&path).unwrap();
+        let documents = Arc::new(Documents::from([(
+            path.clone(),
+            OpenDocument {
+                uri: uri.clone(),
+                document: Document::new(1, "fun read() i32 { missing }".into()),
+            },
+        )]));
+        let mut worker = AnalysisWorker::new(&toolchain);
+        // Each job reuses the same snapshot. Only the ones that still owe
+        // diagnostics to the client should produce another publication.
+        for (id, pending) in [(1, true), (2, false), (3, true)] {
+            let reply = worker.analyze(
+                Lane::Editor,
+                Work {
+                    structure: StructureOptions::default(),
+                    dispatched_at: None,
+                    diagnostics_pending: pending,
+                    revision: 1,
+                    disk_changes: DiskChanges::None,
+                    documents: documents.clone(),
+                    path: path.clone(),
+                    request: Some(Request::new(
+                        id.into(),
+                        HOVER.into(),
+                        json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 4}}),
+                    )),
+                    folders: Vec::new(),
+                    versioned_edits: false,
+                    resource_rename: false,
+                    cancel: Cancellation::default(),
+                },
+            );
+            assert_eq!(reply.publication.is_some(), pending);
+            if let Some(publication) = reply.publication {
+                assert!(!publication.diagnostics.unwrap().is_empty());
+            }
+            let Some(QueryResponse::Value(response)) = reply.response else {
+                panic!("expected a hover response");
+            };
+            assert!(!response.response_result.unwrap().is_null());
+        }
+    }
+
+    #[test]
     fn a_worker_replies_after_unwinding_and_analyzes_the_next_document() {
         use nia_test_support::{TestWorkload, acquire_test_resources, test_dir, workspace_root};
         use nia_toolchain::{ToolchainLayout, ToolchainLayoutRequest};
@@ -2085,6 +2148,7 @@ mod tests {
                 .send(WorkerMessage::Analyze(Work {
                     structure: StructureOptions::default(),
                     dispatched_at: None,
+                    diagnostics_pending: true,
                     revision,
                     disk_changes: DiskChanges::None,
                     documents: documents.clone(),
@@ -2145,6 +2209,7 @@ mod tests {
         let mut work = Work {
             structure: StructureOptions::default(),
             dispatched_at: None,
+            diagnostics_pending: true,
             revision: 1,
             disk_changes: DiskChanges::None,
             documents: Arc::default(),
@@ -2503,6 +2568,7 @@ mod tests {
             .send(WorkerMessage::Analyze(Work {
                 structure: StructureOptions::default(),
                 dispatched_at: None,
+                diagnostics_pending: true,
                 revision: 1,
                 disk_changes: DiskChanges::None,
                 documents: Arc::new(documents),
