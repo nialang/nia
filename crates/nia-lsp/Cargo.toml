@@ -20,6 +20,7 @@ nia-build = { workspace = true, default-features = false }
 nia-build-plan.workspace = true
 nia-compat.workspace = true
 nia-compiler-query.workspace = true
+nia-const-check.workspace = true
 nia-defs.workspace = true
 nia-diagnostic.workspace = true
 nia-driver.workspace = true

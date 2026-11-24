@@ -1686,6 +1686,7 @@ dependencies = [
  "nia-build-plan",
  "nia-compat",
  "nia-compiler-query",
+ "nia-const-check",
  "nia-defs",
  "nia-diagnostic",
  "nia-driver",

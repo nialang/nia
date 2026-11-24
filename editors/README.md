@@ -28,6 +28,7 @@ your project, and how to set it up in VS Code, Neovim, and Vim.
   calls of source functions, associated functions, and resolved methods.
 - **Hover.** Hover shows the signature or declaration header and adjacent
   `///` documentation. Locals and parameters show their inferred types.
+  Integer and boolean constants also show their evaluated value when available.
 - **Inlay hints.** Parameter names at call sites and the inferred types of
   local bindings.
 - **Structure.** Document outline, folding, and expand-selection use the

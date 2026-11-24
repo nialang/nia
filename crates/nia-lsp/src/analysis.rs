@@ -11,6 +11,7 @@ use lsp_types::{
     NumberOrString, Position, Uri,
 };
 use nia_compiler_query::{CheckedModule, CompilerDatabase, LexicalUsingScopes, ProgramDiagnostic};
+use nia_const_check::{ConstCheck, ConstKey, ConstValue};
 use nia_defs::{
     DefCollection, DefKind, ModulePublicSurface, ModuleUsingScope, PublicNamespace,
     PublicSurfaceLookup, UsingScopeLookup,
@@ -1034,6 +1035,11 @@ struct DeclarationSource {
     syntax: Arc<nia_syntax::Parse>,
 }
 
+struct HoverConstants {
+    evaluated: Arc<ConstCheck>,
+    rejected: Arc<nia_const_check::BodyCheckRejections>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Symbol {
     Global(GlobalDefId),
@@ -1076,6 +1082,7 @@ pub(crate) struct Analysis {
     publication: Option<PublicationSnapshot>,
     pub(crate) files: BTreeMap<String, File>,
     pub(crate) definitions: HashMap<Symbol, (String, Span)>,
+    hover_constants: HashMap<ModuleId, HoverConstants>,
     pub(crate) consulted_sources: Arc<BTreeSet<String>>,
     pub(crate) embedded_resources: std::collections::HashSet<nia_source::EmbeddedResource>,
     diagnostics: Arc<[ProgramDiagnostic]>,
@@ -1210,6 +1217,20 @@ impl Analysis {
             publication,
             files: BTreeMap::new(),
             definitions: HashMap::new(),
+            hover_constants: program
+                .modules
+                .iter()
+                .filter(|module| !module.const_eval.values.is_empty())
+                .map(|module| {
+                    (
+                        module.id,
+                        HoverConstants {
+                            evaluated: module.const_eval.clone(),
+                            rejected: module.body_check_rejections.clone(),
+                        },
+                    )
+                })
+                .collect(),
             consulted_sources: program.consulted_sources,
             embedded_resources: program
                 .modules
@@ -2854,13 +2875,20 @@ impl Analysis {
     }
 
     fn foreign_declaration(&self, id: GlobalDefId) -> Option<(&DeclarationSource, Span)> {
-        let snapshot = self.publication.as_ref()?;
-        let cached = snapshot.foreign_sources.get(&id.module_id)?;
         let node = self.graph.get(id.module_id)?;
         let def = self.defs.get(&node.id)?.defs.get(id.def_id)?;
         if def.kind == DefKind::Module && node.children.contains_key(&def.name) {
             return None;
         }
+        let source = self.foreign_source(id.module_id)?;
+        let span = declaration_name_in_tree(source.syntax.tree.green_root(), def.span, def.name)?;
+        Some((source, span))
+    }
+
+    fn foreign_source(&self, module: ModuleId) -> Option<&DeclarationSource> {
+        let snapshot = self.publication.as_ref()?;
+        let cached = snapshot.foreign_sources.get(&module)?;
+        let node = self.graph.get(module)?;
         if cached.get().is_none() {
             let source = snapshot.loader.sources().source_for_id(node.source_id)?;
             let syntax = snapshot.loader.source_syntax(source.version()).ok()?;
@@ -2869,9 +2897,7 @@ impl Analysis {
                 syntax,
             });
         }
-        let source = cached.get()?;
-        let span = declaration_name_in_tree(source.syntax.tree.green_root(), def.span, def.name)?;
-        Some((source, span))
+        cached.get()
     }
 
     pub(crate) fn workspace_declarations(
@@ -2975,27 +3001,57 @@ impl Analysis {
                     span,
                 )?
             }
-        } else if let Symbol::Global(id) = symbol {
-            let (source, span) = self.foreign_declaration(id)?;
-            crate::editing::declaration_header(source.syntax.tree.green_root(), &source.text, span)?
         } else {
-            return None;
+            let (source, span) = match symbol {
+                Symbol::Global(id) => self.foreign_declaration(id)?,
+                Symbol::Module(id) => {
+                    let (_, span) = self.definitions.get(&symbol)?;
+                    (self.foreign_source(self.graph.get(id)?.parent?)?, *span)
+                }
+                _ => return None,
+            };
+            crate::editing::declaration_header(source.syntax.tree.green_root(), &source.text, span)?
         };
         let signature = lsp_types::MarkedString::LanguageString(lsp_types::LanguageString {
             language: "nia".into(),
             value: header,
         });
-        let contents = match documentation {
-            Some(docs) => lsp_types::HoverContents::Array(vec![
-                signature,
-                lsp_types::MarkedString::String(docs),
-            ]),
-            None => lsp_types::HoverContents::Scalar(signature),
+        let evaluated = self.hover_constant(symbol);
+        let contents = if evaluated.is_some() || documentation.is_some() {
+            let mut parts = vec![signature];
+            if let Some(value) = evaluated {
+                parts.push(lsp_types::MarkedString::String(format!(
+                    "Evaluates to `{value}`"
+                )));
+            }
+            parts.extend(documentation.map(lsp_types::MarkedString::String));
+            lsp_types::HoverContents::Array(parts)
+        } else {
+            lsp_types::HoverContents::Scalar(signature)
         };
         Some(lsp_types::Hover {
             contents,
             range: None,
         })
+    }
+
+    fn hover_constant(&self, symbol: Symbol) -> Option<String> {
+        let (module, key) = match symbol {
+            Symbol::Global(id) => (id.module_id, ConstKey::Global(id)),
+            Symbol::Local(module, id) => (module, ConstKey::Local(id)),
+            _ => return None,
+        };
+        let constants = self.hover_constants.get(&module)?;
+        if constants.rejected.initializers.contains(&key)
+            || constants.evaluated.failed.contains(&key)
+        {
+            return None;
+        }
+        match constants.evaluated.values.get(&key)? {
+            ConstValue::Int(value) => Some(value.to_string()),
+            ConstValue::Bool(value) => Some(value.to_string()),
+            _ => None,
+        }
     }
 
     pub(crate) fn references(
@@ -4477,7 +4533,7 @@ mod tests {
             (entry, "module active;\nmodule api;\n"),
             (
                 root.join("api.nia"),
-                "pub module measurements;\npub using root::api::measurements::distance as span;\n",
+                "/// Measurement helpers.\npub module measurements;\npub using root::api::measurements::distance as span;\n",
             ),
             (
                 measurements.clone(),
@@ -4584,8 +4640,21 @@ mod tests {
                     full.document_highlights(&active, position),
                     "{name}"
                 );
+                assert_eq!(
+                    publication.hover(&active, position),
+                    full.hover(&active, position),
+                    "{name}"
+                );
             }
             if version < 3 {
+                let module = source.find("measurements::distance").unwrap();
+                let hover = publication
+                    .hover(&active, document.lines.position(&source, module))
+                    .unwrap();
+                assert_eq!(
+                    serde_json::to_value(hover.contents).unwrap()[1],
+                    "Measurement helpers."
+                );
                 assert_eq!(definition.unwrap().uri, uri(&measurements).unwrap());
                 let field_use = document
                     .lines
@@ -4755,6 +4824,53 @@ mod tests {
         assert_eq!(pair[1], "Stored pair.");
         let local = serde_json::to_value(hover(source.rfind("answer").unwrap())).unwrap();
         assert_eq!(local["value"], "answer: i32");
+    }
+
+    #[test]
+    fn hover_shows_the_current_value_of_imported_constants() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-hover-const-values");
+        let entry = root.join("root.nia");
+        let limits = root.join("limits.nia");
+        let source = "module limits;\nusing root::limits::{limit, enabled};\nfun read() i32 { if enabled { limit } else { 0 } }";
+        let original =
+            "/// Upper limit.\npub const limit: i32 = 2 * 21;\npub const enabled: bool = 1 < 2;";
+        std::fs::write(&entry, source).unwrap();
+        std::fs::write(&limits, original).unwrap();
+        let mut session = test_session();
+        let cancel = Cancellation::default();
+        for (version, replacement, value) in [
+            (1, original.to_owned(), Some("Evaluates to `42`")),
+            (2, original.replace("21", "20"), Some("Evaluates to `40`")),
+            (3, original.replace("2 * 21", "missing"), None),
+        ] {
+            let documents = Documents::from([(
+                limits.clone(),
+                OpenDocument {
+                    uri: uri(&limits).unwrap(),
+                    document: Document::new(version, replacement),
+                },
+            )]);
+            let checked = session
+                .analyze_publication(&documents, &entry, &cancel, None)
+                .unwrap();
+            let hover = |name| {
+                let offset = source.rfind(name).unwrap();
+                serde_json::to_value(
+                    checked
+                        .hover(&entry, Lines::new(source).position(source, offset))
+                        .unwrap()
+                        .contents,
+                )
+                .unwrap()
+            };
+            let limit = hover("limit");
+            assert_eq!(limit[1], value.unwrap_or("Upper limit."));
+            if value.is_some() {
+                assert_eq!(limit[2], "Upper limit.");
+            }
+            assert_eq!(hover("enabled")[1], "Evaluates to `true`");
+        }
     }
 
     #[test]

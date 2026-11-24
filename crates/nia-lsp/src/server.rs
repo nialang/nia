@@ -39,6 +39,7 @@ const SEMANTIC_REFRESH: &str = "workspace/semanticTokens/refresh";
 const COMPLETION: &str = "textDocument/completion";
 const DEFINITION: &str = "textDocument/definition";
 const TYPE_DEFINITION: &str = "textDocument/typeDefinition";
+const HOVER: &str = "textDocument/hover";
 const DOCUMENT_HIGHLIGHT: &str = "textDocument/documentHighlight";
 const INLAY_HINT: &str = "textDocument/inlayHint";
 const CALL_PREPARE: &str = "textDocument/prepareCallHierarchy";
@@ -574,6 +575,7 @@ impl AnalysisWorker {
                         | SEMANTIC_RANGE
                         | DEFINITION
                         | TYPE_DEFINITION
+                        | HOVER
                         | DOCUMENT_HIGHLIGHT
                         | INLAY_HINT
                         | "textDocument/signatureHelp"
@@ -1031,8 +1033,15 @@ fn query(
                     }
                 }))
             }),
-        "textDocument/hover" => decode::<lsp_types::TextDocumentPositionParams>(params)
-            .map(|params| json!(analysis.hover(path, params.position))),
+        HOVER => decode::<lsp_types::TextDocumentPositionParams>(params).map(|params| {
+            json!(
+                nia_query::with_cancellation(Some(work.cancel.token()), || {
+                    Ok(analysis.hover(path, params.position))
+                })
+                .ok()
+                .flatten()
+            )
+        }),
         DOCUMENT_HIGHLIGHT => decode::<lsp_types::TextDocumentPositionParams>(params)
             .map(|params| json!(analysis.document_highlights(path, params.position))),
         PREPARE_RENAME => decode::<lsp_types::TextDocumentPositionParams>(params).map(|params| {
@@ -1272,7 +1281,7 @@ impl Server {
                 | DOCUMENT_HIGHLIGHT
                 | RENAME
                 | PREPARE_RENAME
-                | "textDocument/hover"
+                | HOVER
                 | COMPLETION
                 | INLAY_HINT
                 | CALL_PREPARE
@@ -1316,10 +1325,7 @@ impl Server {
                 || (active.path != path
                     && matches!(
                         request.method.as_str(),
-                        DEFINITION
-                            | TYPE_DEFINITION
-                            | "textDocument/hover"
-                            | "textDocument/signatureHelp"
+                        DEFINITION | TYPE_DEFINITION | HOVER | "textDocument/signatureHelp"
                     )))
         {
             active.cancel.cancel();
