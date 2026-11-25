@@ -7,7 +7,7 @@ use std::{
 };
 
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionParams, CodeActionTriggerKind, CompletionItem, OneOf,
+    CodeAction, CodeActionKind, CodeActionParams, CodeActionTriggerKind, OneOf,
     OptionalVersionedTextDocumentIdentifier, TextDocumentEdit, TextEdit,
 };
 use nia_diagnostic::{DiagnosticSuggestion, SuggestionApplicability, codes};
@@ -18,6 +18,7 @@ use super::{
     Analysis, AnalysisMode, Documents, File, MemberCompletion, OpenDocument, Session, VisibleName,
     editor_diagnostic, normalized,
 };
+use crate::completion::{Candidate, DocumentationSource};
 use crate::document::{Document, text_workspace_edit};
 use crate::rewrite::{EditOffsets, Edits, preserves_bindings};
 use crate::workspace::{Bindings, Cancellation, Site, bindings, symbol_site};
@@ -166,7 +167,7 @@ impl Session {
         path: &Path,
         position: lsp_types::Position,
         cancel: &Cancellation,
-    ) -> Option<Vec<CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let file = analysis.file(path)?;
         if let Some(end) = completion_semicolon(file, position) {
             // The parser suppresses body facts until the statement terminates.
@@ -209,7 +210,7 @@ impl Session {
         path: &Path,
         position: lsp_types::Position,
         cancel: &Cancellation,
-    ) -> Option<Vec<CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let file = analysis.file(path)?;
         let (span, prefix, type_only) = crate::editing::unqualified_completion(file, position)?;
         if analysis.symbol_at_offset(file, span.start).is_some() {
@@ -298,7 +299,7 @@ impl Session {
         path: &Path,
         member: &MemberCompletion,
         cancel: &Cancellation,
-    ) -> Option<Vec<CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let file = analysis.file(path)?;
         let span = member.replacement();
         let prefix = member.prefix(&file.text);
@@ -358,7 +359,7 @@ impl Session {
         member: &MemberCompletion,
         candidates: Vec<ImportCandidate>,
         cancel: &Cancellation,
-    ) -> Option<Vec<CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let open = documents.get(path)?;
         let file = analysis
             .file(path)
@@ -492,12 +493,11 @@ pub(super) struct ImportCandidate {
     path: String,
     name: std::sync::Arc<str>,
     kind: Option<nia_defs::DefKind>,
-    signature: Option<String>,
-    documentation: Option<String>,
+    declaration: Option<(String, Option<DocumentationSource>)>,
 }
 
 impl ImportCandidate {
-    fn completion(self, range: lsp_types::Range, import: TextEdit) -> CompletionItem {
+    fn completion(self, range: lsp_types::Range, import: TextEdit) -> Candidate {
         let mut item = crate::editing::completion_item(
             self.name.to_string(),
             self.kind.map(crate::editing::completion_kind),
@@ -507,8 +507,10 @@ impl ImportCandidate {
             detail: None,
             description: Some(self.path),
         });
-        item.detail = self.signature;
-        item.documentation = self.documentation.map(lsp_types::Documentation::String);
+        if let Some((header, docs)) = self.declaration {
+            item.detail = Some(header);
+            item.docs = docs;
+        }
         item.additional_text_edits = Some(vec![import]);
         item
     }
@@ -734,16 +736,15 @@ impl Analysis {
                     let Some(target) = symbol_site(self, symbol) else {
                         continue;
                     };
-                    let callable = self.callable_declaration(symbol);
                     candidates.push(ImportCandidate {
                         target,
                         path: path.join("::"),
                         name,
                         kind: Some(nia_defs::DefKind::Method),
-                        signature: callable
-                            .as_ref()
-                            .map(|callable| callable.signature.to_owned()),
-                        documentation: callable.and_then(|callable| callable.documentation),
+                        declaration: self.completion_declaration(
+                            symbol,
+                            Some(lsp_types::CompletionItemKind::METHOD),
+                        ),
                     });
                 }
             }
@@ -776,9 +777,12 @@ impl Analysis {
                         current.path = import;
                     }
                 } else {
-                    let callable = item
-                        .symbol
-                        .and_then(|symbol| self.callable_declaration(symbol));
+                    let declaration = item.symbol.and_then(|symbol| {
+                        self.completion_declaration(
+                            symbol,
+                            item.kind.map(crate::editing::completion_kind),
+                        )
+                    });
                     found.insert(
                         key,
                         ImportCandidate {
@@ -786,10 +790,7 @@ impl Analysis {
                             path: import,
                             name: item.name,
                             kind: item.kind,
-                            signature: callable
-                                .as_ref()
-                                .map(|callable| callable.signature.to_owned()),
-                            documentation: callable.and_then(|callable| callable.documentation),
+                            declaration,
                         },
                     );
                 }

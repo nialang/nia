@@ -278,42 +278,44 @@ impl SyntaxTree {
     pub fn leading_documentation(&self, start: usize) -> Option<String> {
         let mut cursor = start;
         let mut lines = Vec::new();
-        while let Some(token) = self.root.token_before(cursor) {
-            if token.kind() != &SyntaxKind::Whitespace
-                || token.span().end != cursor
-                || token.text().bytes().filter(|&byte| byte == b'\n').count() != 1
-            {
-                break;
-            }
-            let Some(comment) = self.root.token_before(token.span().start) else {
-                break;
-            };
-            if comment.kind() != &SyntaxKind::LineComment {
-                break;
-            }
-            let Some(line) = comment
-                .text()
-                .strip_prefix("///")
-                .filter(|line| !line.starts_with('/'))
-            else {
-                break;
-            };
-            let start = comment.span().start;
-            if !self.source[..start]
+        while let Some((start, line)) = self.documentation_line_before(cursor) {
+            lines.push(line);
+            cursor = start;
+        }
+        lines.reverse();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Reports whether a declaration has a consecutive full-line `///`
+    /// comment group without allocating the documentation text.
+    pub fn has_leading_documentation(&self, start: usize) -> bool {
+        self.documentation_line_before(start).is_some()
+    }
+
+    fn documentation_line_before(&self, cursor: usize) -> Option<(usize, &str)> {
+        let token = self.root.token_before(cursor)?;
+        if token.kind() != &SyntaxKind::Whitespace
+            || token.span().end != cursor
+            || token.text().bytes().filter(|&byte| byte == b'\n').count() != 1
+        {
+            return None;
+        }
+        let comment = self.root.token_before(token.span().start)?;
+        let line = comment.text().strip_prefix("///")?;
+        let start = comment.span().start;
+        if comment.kind() != &SyntaxKind::LineComment
+            || line.starts_with('/')
+            || !self.source[..start]
                 .rsplit('\n')
                 .next()
                 .unwrap_or_default()
                 .trim()
                 .is_empty()
-            {
-                break;
-            }
-            let line = line.trim_end_matches('\r');
-            lines.push(line.strip_prefix(' ').unwrap_or(line));
-            cursor = start;
+        {
+            return None;
         }
-        lines.reverse();
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        let line = line.trim_end_matches('\r');
+        Some((start, line.strip_prefix(' ').unwrap_or(line)))
     }
 
     /// Returns the optional source version attached to this tree.

@@ -37,6 +37,7 @@ const SEMANTIC_DELTA: &str = "textDocument/semanticTokens/full/delta";
 const SEMANTIC_RANGE: &str = "textDocument/semanticTokens/range";
 const SEMANTIC_REFRESH: &str = "workspace/semanticTokens/refresh";
 const COMPLETION: &str = "textDocument/completion";
+const COMPLETION_RESOLVE: &str = "completionItem/resolve";
 const DEFINITION: &str = "textDocument/definition";
 const TYPE_DEFINITION: &str = "textDocument/typeDefinition";
 const HOVER: &str = "textDocument/hover";
@@ -112,6 +113,12 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
         .and_then(|semantic| semantic.refresh_support)
         .unwrap_or_default();
     let client = params.capabilities.text_document.unwrap_or_default();
+    let completion_presentation = Arc::new(crate::completion::Presentation::for_client(
+        client
+            .completion
+            .as_ref()
+            .and_then(|completion| completion.completion_item.clone()),
+    ));
     let semantic_delta = client.semantic_tokens.is_some_and(|tokens| {
         matches!(
             tokens.requests.full,
@@ -156,6 +163,7 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
                 "semanticTokensProvider": { "legend": highlight::legend(), "full": { "delta": true }, "range": true },
                 "completionProvider": {
                     "triggerCharacters": [":", "."],
+                    "resolveProvider": true,
                     "completionItem": { "labelDetailsSupport": true }
                 },
                 "signatureHelpProvider": { "triggerCharacters": ["(", ","], "retriggerCharacters": [","] }
@@ -213,6 +221,7 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
         folders,
         versioned_edits,
         resource_rename,
+        completion_presentation,
         ..Server::default()
     };
     let result = server.serve(
@@ -330,6 +339,7 @@ struct Work {
     folders: Vec<PathBuf>,
     versioned_edits: bool,
     resource_rename: bool,
+    completion: Arc<crate::completion::Presentation>,
     cancel: Cancellation,
 }
 
@@ -606,7 +616,8 @@ impl AnalysisWorker {
         // A member probe installs its own edited snapshot. Defer touching the
         // diagnostic database until a request actually needs it.
         if let Some(member) = uncached_member
-            && let Some(result) = probe_members(session, completion_probe, &work, member)
+            && let Some(result) =
+                probe_members(session, completion_probe, &work, member, &work.completion)
         {
             let request = work.request.take().expect("completion request");
             return Reply {
@@ -651,6 +662,7 @@ impl AnalysisWorker {
                 completion_probe,
                 &work,
                 position,
+                &work.completion,
                 current_analysis,
                 member.as_ref(),
             )
@@ -931,6 +943,7 @@ fn complete_declarations(
     probe: &mut Option<Session>,
     work: &Work,
     position: Position,
+    presentation: &crate::completion::Presentation,
     analysis: Option<&Analysis>,
     member: Option<&crate::editing::MemberCompletion>,
 ) -> Option<lsp_types::CompletionResponse> {
@@ -946,15 +959,19 @@ fn complete_declarations(
         if items.is_empty() {
             return None;
         }
-        Some(lsp_types::CompletionResponse::Array(items))
+        Some(lsp_types::CompletionResponse::Array(
+            presentation.items(items),
+        ))
     } else if let Some(member) = member {
-        probe_members(session, probe, work, member)
+        probe_members(session, probe, work, member, presentation)
     } else {
         let items = session
             .complete_installed_names(&work.path, position, &work.cancel)
             .ok()
             .flatten()?;
-        Some(lsp_types::CompletionResponse::Array(items))
+        Some(lsp_types::CompletionResponse::Array(
+            presentation.items(items),
+        ))
     }
 }
 
@@ -963,13 +980,14 @@ fn probe_members(
     probe: &mut Option<Session>,
     work: &Work,
     member: &crate::editing::MemberCompletion,
+    presentation: &crate::completion::Presentation,
 ) -> Option<lsp_types::CompletionResponse> {
     let probe = probe.get_or_insert_with(|| session.isolated_probe());
     let items = probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)?;
     Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {
             is_incomplete: true,
-            items,
+            items: presentation.items(items),
         },
     ))
 }
@@ -1121,13 +1139,14 @@ fn query(
             json!(analysis.prepare_rename(path, params.position, work.resource_rename))
         }),
         COMPLETION => decode::<lsp_types::CompletionParams>(params).map(|params| {
-            json!(probe.expect("completion probe").complete(
+            let items = probe.expect("completion probe").complete(
                 analysis,
                 &work.documents,
                 path,
                 params.text_document_position.position,
                 &work.cancel,
-            ))
+            );
+            json!(items.map(|items| work.completion.items(items)))
         }),
         INLAY_HINT => decode::<lsp_types::InlayHintParams>(params)
             .map(|params| json!(analysis.inlay_hints(path, params.range, &work.cancel))),
@@ -1171,6 +1190,7 @@ struct Server {
     folders: Vec<PathBuf>,
     versioned_edits: bool,
     resource_rename: bool,
+    completion_presentation: Arc<crate::completion::Presentation>,
     structure: StructureOptions,
     semantic_refresh: bool,
     semantic_delta: bool,
@@ -1326,6 +1346,31 @@ impl Server {
     }
 
     fn request(&mut self, connection: &Connection, request: Request) -> Result<(), Error> {
+        if request.method == COMPLETION_RESOLVE {
+            let response = decode::<Value>(request.params)
+                .and_then(|mut value| {
+                    let item = decode::<lsp_types::CompletionItem>(value.clone())?;
+                    if let Some(documentation) =
+                        self.completion_presentation.resolve_documentation(&item)
+                    {
+                        value["documentation"] = serde_json::to_value(documentation)
+                            .expect("completion documentation is serializable");
+                    }
+                    Ok(value)
+                })
+                .map_or_else(
+                    |error| {
+                        Response::new_err(
+                            request.id.clone(),
+                            ErrorCode::InvalidParams as i32,
+                            error.to_string(),
+                        )
+                    },
+                    |item| Response::new_ok(request.id.clone(), item),
+                );
+            connection.sender.send(response.into())?;
+            return Ok(());
+        }
         if let Some((path, _)) = self.missing_text.first_key_value() {
             connection.sender.send(
                 Response::new_err(
@@ -1867,6 +1912,7 @@ impl Server {
                 folders: self.folders.clone(),
                 versioned_edits: self.versioned_edits,
                 resource_rename: self.resource_rename,
+                completion: Arc::clone(&self.completion_presentation),
                 cancel,
             }))?;
         }
@@ -2184,6 +2230,7 @@ mod tests {
                     folders: Vec::new(),
                     versioned_edits: false,
                     resource_rename: false,
+                    completion: Arc::default(),
                     cancel: Cancellation::default(),
                 },
             );
@@ -2231,6 +2278,7 @@ mod tests {
                     folders: Vec::new(),
                     versioned_edits: false,
                     resource_rename: false,
+                    completion: Arc::default(),
                     cancel: Cancellation::default(),
                 }))
                 .unwrap();
@@ -2291,6 +2339,7 @@ mod tests {
             folders: Vec::new(),
             versioned_edits: false,
             resource_rename: false,
+            completion: Arc::default(),
             cancel: Cancellation::default(),
         };
         let mut session = Session::new(Arc::new(toolchain));
@@ -2659,6 +2708,7 @@ mod tests {
                 folders: Vec::new(),
                 versioned_edits: false,
                 resource_rename: false,
+                completion: Arc::default(),
                 cancel: Cancellation::default(),
             },
         );

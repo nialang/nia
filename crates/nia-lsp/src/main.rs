@@ -2,6 +2,7 @@
 //! Nia language server.
 
 mod analysis;
+mod completion;
 mod document;
 mod editing;
 mod highlight;

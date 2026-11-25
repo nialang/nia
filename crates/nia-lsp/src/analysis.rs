@@ -32,6 +32,7 @@ use nia_ty::{TyKind, TypeStore};
 use nia_type_resolve::TypeNameResolution;
 use url::Url;
 
+use crate::completion::{Candidate, DocumentationSource};
 use crate::document::{Document, Lines};
 use crate::editing::{MemberCompletion, call_target, field_accesses};
 use crate::highlight::{Class, Kind, Resolved};
@@ -125,7 +126,7 @@ struct MemberProbe {
     receiver: (ModuleId, Span),
     prefix: String,
     graph: ModuleGraphSnapshot,
-    candidates: Vec<lsp_types::CompletionItem>,
+    candidates: Vec<Candidate>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,7 +247,7 @@ impl Session {
         path: &Path,
         position: Position,
         cancel: &Cancellation,
-    ) -> Result<Option<Vec<lsp_types::CompletionItem>>, String> {
+    ) -> Result<Option<Vec<Candidate>>, String> {
         self.install_analysis_sources(documents, Some(cancel))?;
         self.complete_installed_names(path, position, cancel)
     }
@@ -256,7 +257,7 @@ impl Session {
         path: &Path,
         position: Position,
         cancel: &Cancellation,
-    ) -> Result<Option<Vec<lsp_types::CompletionItem>>, String> {
+    ) -> Result<Option<Vec<Candidate>>, String> {
         let analysis = self.analyze_installed(
             path,
             Some(cancel),
@@ -291,7 +292,7 @@ impl Session {
         member: &MemberCompletion,
         known: Option<&Analysis>,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let document = &documents.get(path)?.document;
         let known = known.filter(|analysis| {
             analysis
@@ -366,7 +367,7 @@ impl Session {
         prefix: &str,
         previous: Option<MemberProbe>,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let previous = previous.filter(|probe| Arc::ptr_eq(&probe.analysis, analysis));
         if let Some(probe) = previous
             && probe.receiver == (file.module, receiver)
@@ -792,7 +793,7 @@ impl Session {
         path: &Path,
         position: Position,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let items = self.complete_bound(analysis, documents, path, position, cancel)?;
         if !items.is_empty() {
             return Some(items);
@@ -818,7 +819,7 @@ impl Session {
         path: &Path,
         position: Position,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let file = analysis.file(path)?;
         let offset = file.lines.offset(&file.text, position)?;
         let Some(member) = MemberCompletion::at(&file.text, offset) else {
@@ -2293,7 +2294,7 @@ impl Analysis {
         file: &File,
         member: Span,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let owner = self
             .db
             .source_omitted_enum(file.module, member, Some(cancel.token()))
@@ -2305,12 +2306,12 @@ impl Analysis {
                 .variants
                 .entries()
                 .filter_map(|(&name, def_id)| {
-                    let mut item = lsp_types::CompletionItem {
+                    let mut item = Candidate::from(lsp_types::CompletionItem {
                         label: self.db.source_symbol_text(name)?.to_string(),
                         kind: Some(CompletionItemKind::ENUM_MEMBER),
                         ..Default::default()
-                    };
-                    self.describe_declaration_completion(
+                    });
+                    self.describe_completion(
                         Symbol::Global(GlobalDefId {
                             module_id: owner.module_id,
                             def_id,
@@ -2329,7 +2330,7 @@ impl Analysis {
         receiver: Span,
         prefix: &str,
         cancel: &Cancellation,
-    ) -> Option<Vec<lsp_types::CompletionItem>> {
+    ) -> Option<Vec<Candidate>> {
         let checked = self
             .db
             .source_receiver_members(
@@ -2342,11 +2343,11 @@ impl Analysis {
         let mut members = self.receiver_fields(self.dereferenced_type(checked.ty)?);
         members.extend(checked.methods.into_iter().filter_map(|method| {
             let label = self.db.source_symbol_text(method.name)?.to_string();
-            let mut item = lsp_types::CompletionItem {
+            let mut item = Candidate::from(lsp_types::CompletionItem {
                 label,
                 kind: Some(CompletionItemKind::METHOD),
                 ..lsp_types::CompletionItem::default()
-            };
+            });
             if let Some((source, span)) = method.declaration
                 && let Some(source) = self.loader.sources().source_for_path(&source)
                 && let Some(source) = DeclarationSource::load(&self.loader, source)
@@ -2354,7 +2355,7 @@ impl Analysis {
                     crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, span)
                 && callable.name == item.label
             {
-                callable.describe_receiver_completion(&mut item);
+                callable.describe_receiver_completion(&mut item, &source.syntax);
             }
             Some(item)
         }));
@@ -2368,7 +2369,7 @@ impl Analysis {
             .or_else(|| self.db.source_definitions(module).ok())
     }
 
-    fn receiver_fields(&self, ty: &TyKind) -> Vec<lsp_types::CompletionItem> {
+    fn receiver_fields(&self, ty: &TyKind) -> Vec<Candidate> {
         match ty {
             TyKind::Nominal { def_id, .. } => {
                 let Some(defs) = self.member_definitions(def_id.module_id) else {
@@ -2378,12 +2379,12 @@ impl Analysis {
                     .into_iter()
                     .flat_map(nia_defs::NameTable::entries)
                     .filter_map(|(&name, field)| {
-                        let mut item = lsp_types::CompletionItem {
+                        let mut item = Candidate::from(lsp_types::CompletionItem {
                             label: self.db.source_symbol_text(name)?.to_string(),
                             kind: Some(CompletionItemKind::FIELD),
                             ..Default::default()
-                        };
-                        self.describe_declaration_completion(
+                        });
+                        self.describe_completion(
                             Symbol::Global(GlobalDefId {
                                 module_id: def_id.module_id,
                                 def_id: field,
@@ -2395,10 +2396,12 @@ impl Analysis {
                     .collect()
             }
             TyKind::Tuple(elems) => (0..elems.len())
-                .map(|index| lsp_types::CompletionItem {
-                    label: index.to_string(),
-                    kind: Some(CompletionItemKind::FIELD),
-                    ..Default::default()
+                .map(|index| {
+                    Candidate::from(lsp_types::CompletionItem {
+                        label: index.to_string(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        ..Default::default()
+                    })
                 })
                 .collect(),
             _ => Vec::new(),
@@ -2960,54 +2963,78 @@ impl Analysis {
         &self,
         symbol: Symbol,
     ) -> Option<crate::editing::CallableDeclaration<'_>> {
-        if let Some((file, name)) = self.declaration_file(symbol) {
-            return crate::editing::CallableDeclaration::at(file, name);
-        }
-        let Symbol::Global(id) = symbol else {
-            return None;
-        };
-        let (source, name) = self.foreign_declaration(id)?;
-        crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, name)
+        let (parse, name) = self.indexed_declaration(symbol)?;
+        crate::editing::CallableDeclaration::in_tree(&parse.tree, name)
     }
 
-    pub(crate) fn describe_declaration_completion(
+    pub(crate) fn describe_completion(&self, symbol: Symbol, item: &mut Candidate) {
+        if let Some((header, docs)) = self.completion_declaration(symbol, item.kind) {
+            item.detail = Some(header);
+            item.docs = docs;
+        }
+    }
+
+    fn completion_declaration(
         &self,
         symbol: Symbol,
-        item: &mut lsp_types::CompletionItem,
-    ) {
-        if let Some((header, Some(documentation))) = self.declaration_details(symbol) {
-            item.detail = Some(header);
-            item.documentation = Some(lsp_types::Documentation::String(documentation));
-        }
+        kind: Option<CompletionItemKind>,
+    ) -> Option<(String, Option<DocumentationSource>)> {
+        self.with_declaration(symbol, |parse, span| {
+            if matches!(
+                kind,
+                Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)
+            ) && let Some(callable) =
+                crate::editing::CallableDeclaration::in_tree(&parse.tree, span)
+            {
+                return Some((
+                    callable.signature.to_owned(),
+                    callable.documentation_source(parse),
+                ));
+            }
+            let (header, start) = crate::editing::declaration_header(&parse.tree, span)?;
+            Some((header.to_owned(), DocumentationSource::new(parse, start)))
+        })
     }
 
-    fn declaration_details(&self, symbol: Symbol) -> Option<(String, Option<String>)> {
+    fn indexed_declaration(&self, symbol: Symbol) -> Option<(&Arc<nia_syntax::Parse>, Span)> {
         if let Some((file, span)) = self.declaration_file(symbol) {
-            return crate::editing::declaration_header(&file.syntax().tree, span);
+            return Some((&file.syntax, span));
         }
         match symbol {
             Symbol::Global(id) => {
-                if let Some((source, span)) = self.foreign_declaration(id) {
-                    return crate::editing::declaration_header(&source.syntax.tree, span);
-                }
-                let node = self.graph.get(id.module_id)?;
-                let defs = self.member_definitions(id.module_id)?;
-                let def = defs.defs.get(id.def_id)?;
-                if def.kind == DefKind::Module && node.children.contains_key(&def.name) {
-                    return None;
-                }
-                let source = self.loader.sources().source_for_id(node.source_id)?;
-                let syntax = self.loader.source_syntax(source.version()).ok()?;
-                let span = declaration_name_in_tree(syntax.tree.green_root(), def.span, def.name)?;
-                crate::editing::declaration_header(&syntax.tree, span)
+                let (source, span) = self.foreign_declaration(id)?;
+                Some((&source.syntax, span))
             }
             Symbol::Module(id) => {
                 let (_, span) = self.definitions.get(&symbol)?;
                 let source = self.foreign_source(self.graph.get(id)?.parent?)?;
-                crate::editing::declaration_header(&source.syntax.tree, *span)
+                Some((&source.syntax, *span))
             }
             _ => None,
         }
+    }
+
+    fn with_declaration<T>(
+        &self,
+        symbol: Symbol,
+        consume: impl FnOnce(&Arc<nia_syntax::Parse>, Span) -> Option<T>,
+    ) -> Option<T> {
+        if let Some((parse, span)) = self.indexed_declaration(symbol) {
+            return consume(parse, span);
+        }
+        let Symbol::Global(id) = symbol else {
+            return None;
+        };
+        let node = self.graph.get(id.module_id)?;
+        let defs = self.member_definitions(id.module_id)?;
+        let def = defs.defs.get(id.def_id)?;
+        if def.kind == DefKind::Module && node.children.contains_key(&def.name) {
+            return None;
+        }
+        let source = self.loader.sources().source_for_id(node.source_id)?;
+        let parse = self.loader.source_syntax(source.version()).ok()?;
+        let span = declaration_name_in_tree(parse.tree.green_root(), def.span, def.name)?;
+        consume(&parse, span)
     }
 
     fn foreign_declaration(&self, id: GlobalDefId) -> Option<(&DeclarationSource, Span)> {
@@ -3120,14 +3147,17 @@ impl Analysis {
     pub(crate) fn hover(&self, path: &Path, position: Position) -> Option<lsp_types::Hover> {
         let symbol = self.symbol_at(path, position)?;
         let (header, documentation) = if let Some(callable) = self.callable_declaration(symbol) {
-            (callable.signature.to_owned(), callable.documentation)
+            (callable.signature.to_owned(), callable.documentation())
         } else if matches!(symbol, Symbol::Local(..))
             && let Some((file, span)) = self.declaration_file(symbol)
             && let Some(ty) = self.local_type_hint(file, span)
         {
             (format!("{}: {ty}", &file.text[span.start..span.end]), None)
         } else {
-            self.declaration_details(symbol)?
+            self.with_declaration(symbol, |parse, span| {
+                let (header, start) = crate::editing::declaration_header(&parse.tree, span)?;
+                Some((header.to_owned(), parse.tree.leading_documentation(start)))
+            })?
         };
         let signature = lsp_types::MarkedString::LanguageString(lsp_types::LanguageString {
             language: "nia".into(),
@@ -5054,13 +5084,14 @@ mod tests {
                 "{marked}"
             );
             for item in items {
-                let Some(lsp_types::CompletionTextEdit::Edit(edit)) = item.text_edit else {
+                let Some(lsp_types::CompletionTextEdit::Edit(ref edit)) = item.item.text_edit
+                else {
                     panic!("missing edit for {marked}")
                 };
                 assert_eq!(edit.range.end, position, "{marked}");
-                if item.label == "twice" {
+                if item.item.label == "twice" {
                     assert_eq!(
-                        item.additional_text_edits.unwrap()[0].new_text,
+                        item.item.additional_text_edits.unwrap()[0].new_text,
                         "using measure::twice;\n\n"
                     );
                 }
@@ -5296,7 +5327,7 @@ mod tests {
             Some("()"),
         );
         assert_eq!(
-            item.documentation,
+            item.documentation(),
             Some(lsp_types::Documentation::String(
                 "Returns the widget score.".into(),
             )),
@@ -5443,7 +5474,7 @@ fun main() i32 {
             assert_eq!(labels, expected, "{typed:?}");
             assert_eq!(completion[0].detail.as_deref(), Some("weight: i32"));
             assert_eq!(
-                completion[0].documentation,
+                completion[0].documentation(),
                 Some(lsp_types::Documentation::String("Weight in grams.".into()))
             );
             let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &completion[0].text_edit else {
@@ -5595,7 +5626,7 @@ fun main() i32 {
                     Some("fun read(&self, extra: i32) i32")
                 );
                 assert_eq!(
-                    read.documentation,
+                    read.documentation(),
                     Some(lsp_types::Documentation::String(
                         "Reads the counter plus an offset.".into(),
                     ))
@@ -5777,7 +5808,7 @@ fun main() i32 {
         assert_eq!(item.label, "span");
         assert_eq!(item.detail.as_deref(), Some("fun distance() i32"));
         assert_eq!(
-            item.documentation,
+            item.documentation(),
             Some(lsp_types::Documentation::String("Measures a span.".into()))
         );
         assert_eq!(
@@ -5805,7 +5836,7 @@ fun main() i32 {
         assert_eq!(item.label, "span");
         assert_eq!(item.detail.as_deref(), Some("fun distance() i32"));
         assert_eq!(
-            item.documentation,
+            item.documentation(),
             Some(lsp_types::Documentation::String("Measures a span.".into()))
         );
         assert_eq!(
@@ -5930,7 +5961,7 @@ fun main() i32 {
             "Adds two integers.\nThe parameters are evaluated first.".into(),
         ));
         assert_eq!(completion[0].detail.as_deref(), Some(signature));
-        assert_eq!(completion[0].documentation, documentation);
+        assert_eq!(completion[0].documentation(), documentation);
 
         let incomplete =
             "module math;\nusing root::math as calc;\nfun run() i32 { calc::add((1, 2).0, \n";

@@ -14,6 +14,7 @@ use nia_span::Span;
 use nia_syntax::{GreenNode, SyntaxKind, SyntaxTree};
 
 use crate::analysis::{Analysis, File, Symbol};
+use crate::completion::{Candidate, DocumentationSource};
 use crate::workspace::Cancellation;
 
 pub(crate) struct MemberCompletion {
@@ -69,8 +70,8 @@ impl MemberCompletion {
         &self,
         source: &str,
         lines: &crate::document::Lines,
-        mut candidates: Vec<CompletionItem>,
-    ) -> Vec<CompletionItem> {
+        mut candidates: Vec<Candidate>,
+    ) -> Vec<Candidate> {
         let prefix = self.prefix(source);
         let range = lines.range(source, self.replace);
         candidates.sort_unstable_by(|left, right| left.label.cmp(&right.label));
@@ -246,7 +247,7 @@ impl Analysis {
         Some(hints)
     }
 
-    pub(crate) fn complete(&self, path: &Path, position: Position) -> Option<Vec<CompletionItem>> {
+    pub(crate) fn complete(&self, path: &Path, position: Position) -> Option<Vec<Candidate>> {
         let file = self.file(path)?;
         let offset = file.lines.offset(&file.text, position)?;
         let start = name_start(&file.text, offset);
@@ -317,15 +318,8 @@ impl Analysis {
                     let sort_text = format!("{}:{name}", u8::from(!local));
                     let mut item = completion_item(name, kind, range);
                     item.sort_text = Some(sort_text);
-                    if matches!(
-                        kind,
-                        Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)
-                    ) && let Some(callable) =
-                        symbol.and_then(|symbol| self.callable_declaration(symbol))
-                    {
-                        callable.describe_completion(&mut item);
-                    } else if let Some(symbol) = symbol {
-                        self.describe_declaration_completion(symbol, &mut item);
+                    if let Some(symbol) = symbol {
+                        self.describe_completion(symbol, &mut item);
                     }
                     Some(item)
                 })
@@ -369,7 +363,7 @@ impl Analysis {
         Some(SignatureHelp {
             signatures: vec![SignatureInformation {
                 label: callable.signature.to_owned(),
-                documentation: callable.documentation.map(Documentation::String),
+                documentation: callable.documentation().map(Documentation::String),
                 parameters: Some(info),
                 active_parameter: active,
             }],
@@ -457,13 +451,14 @@ pub(crate) fn completion_item(
     name: String,
     kind: Option<CompletionItemKind>,
     range: lsp_types::Range,
-) -> CompletionItem {
+) -> Candidate {
     CompletionItem {
         label: name.clone(),
         kind,
         text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(range, name))),
         ..CompletionItem::default()
     }
+    .into()
 }
 
 pub(crate) fn completion_kind(kind: DefKind) -> CompletionItemKind {
@@ -590,20 +585,16 @@ fn inside_literal_or_comment(source: &str, offset: usize) -> bool {
 }
 
 pub(crate) struct CallableDeclaration<'a> {
+    tree: &'a SyntaxTree,
     source: &'a str,
     function: &'a GreenNode,
     member: bool,
     start: usize,
     pub(crate) name: &'a str,
     pub(crate) signature: &'a str,
-    pub(crate) documentation: Option<String>,
 }
 
 impl<'a> CallableDeclaration<'a> {
-    pub(crate) fn at(file: &'a File, declaration: Span) -> Option<Self> {
-        Self::in_tree(&file.syntax().tree, declaration)
-    }
-
     pub(crate) fn in_tree(tree: &'a SyntaxTree, declaration: Span) -> Option<Self> {
         let source = tree.source();
         let (function, container) = enclosing_function(tree.green_root(), declaration, None)?;
@@ -620,13 +611,13 @@ impl<'a> CallableDeclaration<'a> {
                 |token| Some(token.span().start),
             )?;
         Some(Self {
+            tree,
             source,
             function,
             member: container.is_some_and(|node| node.kind() == &SyntaxKind::Member),
             start: declaration_start,
             name,
             signature: source[start..end].trim().trim_end_matches(';'),
-            documentation: tree.leading_documentation(declaration_start),
         })
     }
 
@@ -654,12 +645,31 @@ impl<'a> CallableDeclaration<'a> {
         })
     }
 
-    pub(crate) fn describe_completion(self, item: &mut CompletionItem) {
-        item.detail = Some(self.signature.to_owned());
-        item.documentation = self.documentation.map(Documentation::String);
+    pub(crate) fn documentation(&self) -> Option<String> {
+        self.tree.leading_documentation(self.start)
     }
 
-    pub(crate) fn describe_receiver_completion(self, item: &mut CompletionItem) {
+    pub(crate) fn documentation_source(
+        &self,
+        parse: &std::sync::Arc<nia_syntax::Parse>,
+    ) -> Option<DocumentationSource> {
+        DocumentationSource::new(parse, self.start)
+    }
+
+    pub(crate) fn describe_completion(
+        &self,
+        item: &mut Candidate,
+        parse: &std::sync::Arc<nia_syntax::Parse>,
+    ) {
+        item.detail = Some(self.signature.to_owned());
+        item.docs = self.documentation_source(parse);
+    }
+
+    pub(crate) fn describe_receiver_completion(
+        self,
+        item: &mut Candidate,
+        parse: &std::sync::Arc<nia_syntax::Parse>,
+    ) {
         if let Some(parameters) = self.function.child(&SyntaxKind::ParamList) {
             let mut names: Vec<_> = parameters
                 .child_nodes()
@@ -681,7 +691,7 @@ impl<'a> CallableDeclaration<'a> {
                 description: None,
             });
         }
-        self.describe_completion(item);
+        self.describe_completion(item, parse);
     }
 }
 
@@ -712,10 +722,7 @@ fn enclosing_function<'a>(
 }
 
 /// Extracts the declaration containing a resolved name, stopping before its body.
-pub(crate) fn declaration_header(
-    tree: &SyntaxTree,
-    name: Span,
-) -> Option<(String, Option<String>)> {
+pub(crate) fn declaration_header(tree: &SyntaxTree, name: Span) -> Option<(&str, usize)> {
     let source = tree.source();
     let mut node = tree.green_root();
     let mut wrapper = None;
@@ -754,10 +761,7 @@ pub(crate) fn declaration_header(
                 .and_then(|owner| owner.child(&SyntaxKind::Visibility))
                 .and_then(GreenNode::first_token)
                 .map_or(start, |token| token.span().start);
-            return Some((
-                source[start..end].trim().trim_end_matches(';').to_owned(),
-                tree.leading_documentation(docs),
-            ));
+            return Some((source[start..end].trim().trim_end_matches(';'), docs));
         }
         node = node
             .child_nodes()

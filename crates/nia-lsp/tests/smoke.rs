@@ -276,6 +276,12 @@ fn editing_and_navigation() {
                     "workspaceEdit": { "documentChanges": true },
                 },
                 "textDocument": {
+                    "completion": {
+                        "completionItem": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "resolveSupport": { "properties": ["documentation"] },
+                        },
+                    },
                     "codeAction": {
                         "codeActionLiteralSupport": {
                             "codeActionKind": { "valueSet": ["quickfix"] },
@@ -291,6 +297,7 @@ fn editing_and_navigation() {
     );
     let capabilities = &initialized["capabilities"];
     assert_eq!(capabilities["positionEncoding"], "utf-16");
+    assert_eq!(capabilities["completionProvider"]["resolveProvider"], true);
     for provider in [
         "documentFormattingProvider",
         "documentRangeFormattingProvider",
@@ -569,10 +576,16 @@ fn editing_and_navigation() {
     let completion = single(&completions);
     assert_eq!(completion["label"], "weight", "{completion}");
     assert_eq!(completion["detail"], "fun weight() i32", "{completion}");
+    assert!(completion.get("documentation").is_none(), "{completion}");
+    let mut completion = completion.clone();
+    completion["vendorExtension"] = json!({ "kept": true });
+    let resolved = client.call("completionItem/resolve", completion.clone());
     assert_eq!(
-        completion["documentation"], "Returns the weight.",
-        "{completion}"
+        resolved["documentation"],
+        json!({"kind": "markdown", "value": "Returns the weight."}),
+        "{resolved}"
     );
+    assert_eq!(resolved["vendorExtension"]["kept"], true, "{resolved}");
     assert_eq!(
         completion["textEdit"],
         json!({ "range": range(&start, &end), "newText": "weight" }),
