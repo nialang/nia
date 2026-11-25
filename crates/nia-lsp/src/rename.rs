@@ -532,7 +532,7 @@ impl Session {
                 updated.insert(destination, document);
             }
         }
-        let mut verification = Session::new(self.toolchain.clone());
+        let mut verification = self.isolated();
         verification.install_documents(&updated)?;
         let offsets = EditOffsets::new(&edits);
         let moved_sources: BTreeSet<_> = transferred

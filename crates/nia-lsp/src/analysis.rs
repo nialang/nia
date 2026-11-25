@@ -86,7 +86,7 @@ pub(crate) fn normalized(path: &Path) -> String {
 pub(crate) struct Session {
     pub(crate) toolchain: Arc<ToolchainLayout>,
     drivers: RefCell<VecDeque<CompilationEntry>>,
-    frontend_snapshot: RefCell<SourceFrontendSnapshot>,
+    frontend_snapshot: Option<SourceFrontendSnapshot>,
     overlays: BTreeMap<PathBuf, Arc<str>>,
     source_revision: u64,
     configuration_changed: bool,
@@ -116,6 +116,12 @@ struct CompilationEntry {
     overlays_current: bool,
     consulted_sources: Option<Arc<BTreeSet<String>>>,
     embedded_inputs: std::collections::HashSet<nia_source::EmbeddedResource>,
+}
+
+impl CompilationEntry {
+    fn frontend_snapshot(&self) -> Option<SourceFrontendSnapshot> {
+        self.driver.source_frontend_snapshot().ok()
+    }
 }
 
 const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
@@ -159,7 +165,7 @@ impl Session {
     pub(crate) fn new(toolchain: Arc<ToolchainLayout>) -> Self {
         Self {
             drivers: RefCell::default(),
-            frontend_snapshot: RefCell::default(),
+            frontend_snapshot: None,
             toolchain,
             overlays: BTreeMap::new(),
             source_revision: 0,
@@ -171,14 +177,15 @@ impl Session {
         }
     }
 
-    pub(crate) fn isolated_probe(&self) -> Self {
-        let probe = Self::new(self.toolchain.clone());
-        if let Some(entry) = self.drivers.borrow().front()
-            && let Ok(snapshot) = entry.driver.source_frontend_snapshot()
-        {
-            probe.frontend_snapshot.replace(snapshot);
+    pub(crate) fn isolated(&self) -> Self {
+        Self {
+            frontend_snapshot: self
+                .drivers
+                .borrow()
+                .front()
+                .and_then(CompilationEntry::frontend_snapshot),
+            ..Self::new(self.toolchain.clone())
         }
-        probe
     }
 
     #[cfg(test)]
@@ -333,7 +340,7 @@ impl Session {
                 toolchain: &self.toolchain,
                 drivers: &self.drivers,
                 overlays: &self.overlays,
-                frontend_snapshot: &self.frontend_snapshot,
+                frontend_snapshot: self.frontend_snapshot.as_ref(),
                 source_revision: self.source_revision,
             }
             .analyze(
@@ -472,7 +479,7 @@ impl Session {
             toolchain: &self.toolchain,
             drivers: &self.drivers,
             overlays: &self.overlays,
-            frontend_snapshot: &self.frontend_snapshot,
+            frontend_snapshot: self.frontend_snapshot.as_ref(),
             source_revision: self.source_revision,
         };
         let mut analyze = |request, warning: Option<&str>| {
@@ -619,7 +626,7 @@ impl Session {
             &self.toolchain,
             &self.drivers,
             &self.overlays,
-            &self.frontend_snapshot,
+            self.frontend_snapshot.as_ref(),
             request,
             Some(cancel),
             AnalysisMode::Workspace,
@@ -642,6 +649,16 @@ impl Session {
                 .collect();
         }
         let mut drivers = self.drivers.borrow_mut();
+        let snapshot = requests
+            .iter()
+            .any(|request| !drivers.iter().any(|entry| entry.request == *request))
+            .then(|| {
+                drivers
+                    .front()
+                    .and_then(CompilationEntry::frontend_snapshot)
+                    .or_else(|| self.frontend_snapshot.clone())
+            })
+            .flatten();
         let completed = std::thread::scope(|scope| {
             let mut tasks = Vec::new();
             for request in requests {
@@ -652,13 +669,14 @@ impl Session {
                 let toolchain = &self.toolchain;
                 let overlays = &self.overlays;
                 let project = &project;
+                let snapshot = snapshot.as_ref();
                 tasks.push(scope.spawn(move || {
                     let drivers = RefCell::new(driver.into_iter().collect());
                     let result = analyze_editor_request(
                         toolchain,
                         &drivers,
                         overlays,
-                        &RefCell::default(),
+                        snapshot,
                         request.clone(),
                         Some(cancel),
                         AnalysisMode::Workspace,
@@ -700,7 +718,7 @@ impl Session {
             &self.toolchain,
             &self.drivers,
             &self.overlays,
-            &self.frontend_snapshot,
+            self.frontend_snapshot.as_ref(),
             request.clone(),
             Some(cancel),
             mode,
@@ -958,7 +976,7 @@ struct EditorCompilation<'a> {
     toolchain: &'a Arc<ToolchainLayout>,
     drivers: &'a RefCell<VecDeque<CompilationEntry>>,
     overlays: &'a BTreeMap<PathBuf, Arc<str>>,
-    frontend_snapshot: &'a RefCell<SourceFrontendSnapshot>,
+    frontend_snapshot: Option<&'a SourceFrontendSnapshot>,
     source_revision: u64,
 }
 
@@ -1022,7 +1040,7 @@ fn analyze_editor_request(
     toolchain: &Arc<ToolchainLayout>,
     drivers: &RefCell<VecDeque<CompilationEntry>>,
     overlays: &BTreeMap<PathBuf, Arc<str>>,
-    frontend_snapshot: &RefCell<SourceFrontendSnapshot>,
+    frontend_snapshot: Option<&SourceFrontendSnapshot>,
     request: EditorRequest,
     cancel: Option<&Cancellation>,
     mode: AnalysisMode<'_>,
@@ -1041,7 +1059,12 @@ fn analyze_editor_request(
         let config = DriverConfig::new(toolchain.clone())
             .with_artifact_target(context.target)
             .with_cpu(context.cpu);
-        let driver = Driver::with_config(config).with_source_frontend(frontend_snapshot.take());
+        let snapshot = frontend_snapshot.cloned().or_else(|| {
+            drivers
+                .front()
+                .and_then(CompilationEntry::frontend_snapshot)
+        });
+        let driver = Driver::with_config(config).with_source_frontend(snapshot.unwrap_or_default());
         drivers.truncate(overlays.len().max(MIN_RETAINED_COMPILATION_ENTRIES) - 1);
         CompilationEntry {
             request: request.clone(),

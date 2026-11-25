@@ -662,7 +662,7 @@ impl AnalysisWorker {
                 .and_then(|analysis| analysis.signature_help(&work.path, position))
                 .or_else(|| {
                     completion_probe
-                        .get_or_insert_with(|| session.isolated_probe())
+                        .get_or_insert_with(|| session.isolated())
                         .signature_help_at_call(&work.documents, &work.path, position, &work.cancel)
                 });
             if let Some(signature) = signature {
@@ -940,9 +940,7 @@ impl AnalysisWorker {
                     }
                     Ok(analysis) => {
                         let probe = matches!(request.method.as_str(), COMPLETION | CODE_ACTION)
-                            .then(|| {
-                                completion_probe.get_or_insert_with(|| session.isolated_probe())
-                            });
+                            .then(|| completion_probe.get_or_insert_with(|| session.isolated()));
                         query(analysis, &work, request, session, probe)
                     }
                     Err(error) => Response::new_err(
@@ -976,7 +974,7 @@ fn complete_declarations(
     member: Option<&crate::editing::MemberCompletion>,
 ) -> Option<lsp_types::CompletionResponse> {
     if let Some(analysis) = analysis {
-        let probe = probe.get_or_insert_with(|| session.isolated_probe());
+        let probe = probe.get_or_insert_with(|| session.isolated());
         let items = probe.complete_bound(
             analysis,
             &work.documents,
@@ -1010,7 +1008,7 @@ fn probe_members(
     member: &crate::editing::MemberCompletion,
     presentation: &crate::completion::Presentation,
 ) -> Option<lsp_types::CompletionResponse> {
-    let probe = probe.get_or_insert_with(|| session.isolated_probe());
+    let probe = probe.get_or_insert_with(|| session.isolated());
     let items = probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)?;
     Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {
