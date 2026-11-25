@@ -359,6 +359,27 @@ impl Session {
         (!items.is_empty()).then_some(items)
     }
 
+    pub(crate) fn signature_help_at_call(
+        &mut self,
+        documents: &Documents,
+        path: &Path,
+        position: Position,
+        cancel: &Cancellation,
+    ) -> Option<lsp_types::SignatureHelp> {
+        self.install_analysis_sources(documents, Some(cancel))
+            .ok()?;
+        let focus = normalized(path);
+        self.analyze_installed(
+            path,
+            Some(cancel),
+            AnalysisMode::Declarations(Some(&focus)),
+            None,
+            |_| {},
+        )
+        .ok()?
+        .signature_help_at_call(path, position, cancel)
+    }
+
     fn receiver_candidates(
         &mut self,
         analysis: &Arc<Analysis>,
@@ -2348,18 +2369,50 @@ impl Analysis {
                 kind: Some(CompletionItemKind::METHOD),
                 ..lsp_types::CompletionItem::default()
             });
-            if let Some((source, span)) = method.declaration
-                && let Some(source) = self.loader.sources().source_for_path(&source)
-                && let Some(source) = DeclarationSource::load(&self.loader, source)
-                && let Some(callable) =
-                    crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, span)
-                && callable.name == item.label
-            {
-                callable.describe_receiver_completion(&mut item, &source.syntax);
+            if let Some((source, span)) = method.declaration {
+                self.with_source_callable(&source, span, |callable, syntax| {
+                    if callable.name == item.label {
+                        callable.describe_receiver_completion(&mut item, syntax);
+                    }
+                });
             }
             Some(item)
         }));
         Some(members)
+    }
+
+    pub(crate) fn with_receiver_method<T>(
+        &self,
+        file: &File,
+        receiver: Span,
+        name: &str,
+        cancel: &Cancellation,
+        use_method: impl FnOnce(crate::editing::CallableDeclaration<'_>) -> T,
+    ) -> Option<T> {
+        let names = [SymbolId::from_stable_hash(stable_hash(name))];
+        let checked = self
+            .db
+            .source_receiver_members(
+                file.module,
+                receiver,
+                nia_compiler_query::SourceReceiverLookup::Named(&names),
+                Some(cancel.token()),
+            )
+            .ok()??;
+        let (source, span) = checked.methods.into_iter().next()?.declaration?;
+        self.with_source_callable(&source, span, |callable, _| use_method(callable))
+    }
+
+    fn with_source_callable<T>(
+        &self,
+        path: &SourcePath,
+        span: Span,
+        use_method: impl FnOnce(crate::editing::CallableDeclaration<'_>, &Arc<nia_syntax::Parse>) -> T,
+    ) -> Option<T> {
+        let source = self.loader.sources().source_for_path(path)?;
+        let source = DeclarationSource::load(&self.loader, source)?;
+        let callable = crate::editing::CallableDeclaration::in_tree(&source.syntax.tree, span)?;
+        Some(use_method(callable, &source.syntax))
     }
 
     fn member_definitions(&self, module: ModuleId) -> Option<Arc<DefCollection>> {
@@ -5875,6 +5928,54 @@ fun main() i32 {
             |item| item.additional_text_edits.as_ref().unwrap()[0].new_text
                 == "using measure::extensions;\n\n"
         ));
+    }
+
+    #[test]
+    fn method_signature_help_checks_unfinished_calls() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-unfinished-method-signature");
+        let main = root.join("main.nia");
+        let preamble = concat!(
+            "struct Reader {}\n",
+            "extend Reader {\n",
+            "    /// Reads a range.\n",
+            "    fun read(&self, start: i32, end: i32) i32 { start + end }\n",
+            "}\n",
+            "fun run(reader: &Reader) i32 {\n",
+            "    reader.read(",
+        );
+        let mut probe = test_session();
+        for (index, (arguments, suffix, active)) in [("", ")", 0), ("1, ", ")", 1), ("1, ", "", 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let text = format!("{preamble}{arguments}{suffix}\n}}\n");
+            let document = Document::new(index as i32 + 1, text);
+            let position = document
+                .lines
+                .position(&document.text, preamble.len() + arguments.len());
+            let documents = Documents::from([(
+                main.clone(),
+                OpenDocument {
+                    uri: uri(&main).unwrap(),
+                    document,
+                },
+            )]);
+            let help = probe
+                .signature_help_at_call(&documents, &main, position, &Cancellation::default())
+                .unwrap_or_else(|| {
+                    panic!("signature for unfinished call {index}: {arguments:?} {suffix:?}")
+                });
+            assert_eq!(help.active_parameter, Some(active));
+            assert_eq!(
+                help.signatures[0].label,
+                "fun read(&self, start: i32, end: i32) i32"
+            );
+            assert_eq!(
+                help.signatures[0].documentation,
+                Some(lsp_types::Documentation::String("Reads a range.".into()))
+            );
+        }
     }
 
     #[test]

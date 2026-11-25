@@ -332,14 +332,64 @@ impl Analysis {
         let offset = file.lines.offset(&file.text, position)?;
         let call = call_at(&file.text, offset)?;
         let symbol = self.callee(file, &call)?;
-        let callable = self.callable_declaration(symbol)?;
-        let source = callable.source;
-        let parameters = callable.function.child(&SyntaxKind::ParamList)?;
+        self.callable_declaration(symbol)?.signature_help(&call)
+    }
+
+    pub(crate) fn signature_help_at_call(
+        &self,
+        path: &Path,
+        position: Position,
+        cancel: &Cancellation,
+    ) -> Option<SignatureHelp> {
+        let file = self.file(path)?;
+        let offset = file.lines.offset(&file.text, position)?;
+        let call = call_at(&file.text, offset)?;
+        if let Some(symbol) = self.callee(file, &call) {
+            return self.callable_declaration(symbol)?.signature_help(&call);
+        }
+        let receiver = field_receiver(member_at_dot(file.syntax().tree.green_root(), call.dot?)?)?;
+        let name = &file.text[call.name.start..call.name.end];
+        self.with_receiver_method(file, receiver, name, cancel, |callable| {
+            callable.signature_help(&call)
+        })?
+    }
+
+    fn callee(&self, file: &File, call: &Call) -> Option<Symbol> {
+        if let Some(symbol) = self.symbol_at_offset(file, call.name.start) {
+            return Some(symbol);
+        }
+        if call.dot.is_some() {
+            return None;
+        }
+        let name = &file.text[call.name.start..call.name.end];
+        let (qualifier, _) = qualifier(&file.text, call.name.start);
+        if qualifier.is_empty()
+            && self
+                .local_names(file, call.name.start)?
+                .iter()
+                .any(|local| local.as_ref() == name)
+        {
+            return None;
+        }
+        self.names(file, call.name.start, &qualifier)
+            .ok()?
+            .into_iter()
+            .find(|candidate| {
+                *candidate.name == *name && candidate.kind == Some(DefKind::Function)
+            })?
+            .symbol
+    }
+}
+
+impl CallableDeclaration<'_> {
+    fn signature_help(&self, call: &Call) -> Option<SignatureHelp> {
+        let source = self.source;
+        let parameters = self.function.child(&SyntaxKind::ParamList)?;
         let mut params = parameters
             .child_nodes()
             .filter(|node| *node.kind() == SyntaxKind::Param)
             .peekable();
-        if call.method
+        if call.dot.is_some()
             && params
                 .peek()
                 .is_some_and(|param| param.token(&TokenKind::SelfValue).is_some())
@@ -362,40 +412,14 @@ impl Analysis {
         let active = (!info.is_empty()).then(|| call.argument.min(info.len() as u32 - 1));
         Some(SignatureHelp {
             signatures: vec![SignatureInformation {
-                label: callable.signature.to_owned(),
-                documentation: callable.documentation().map(Documentation::String),
+                label: self.signature.to_owned(),
+                documentation: self.documentation().map(Documentation::String),
                 parameters: Some(info),
                 active_parameter: active,
             }],
             active_signature: Some(0),
             active_parameter: active,
         })
-    }
-
-    fn callee(&self, file: &File, call: &Call) -> Option<Symbol> {
-        if let Some(symbol) = self.symbol_at_offset(file, call.name.start) {
-            return Some(symbol);
-        }
-        if call.method {
-            return None;
-        }
-        let name = &file.text[call.name.start..call.name.end];
-        let (qualifier, _) = qualifier(&file.text, call.name.start);
-        if qualifier.is_empty()
-            && self
-                .local_names(file, call.name.start)?
-                .iter()
-                .any(|local| local.as_ref() == name)
-        {
-            return None;
-        }
-        self.names(file, call.name.start, &qualifier)
-            .ok()?
-            .into_iter()
-            .find(|candidate| {
-                *candidate.name == *name && candidate.kind == Some(DefKind::Function)
-            })?
-            .symbol
     }
 }
 
@@ -771,7 +795,7 @@ pub(crate) fn declaration_header(tree: &SyntaxTree, name: Span) -> Option<(&str,
 
 struct Call {
     name: Span,
-    method: bool,
+    dot: Option<usize>,
     argument: u32,
 }
 
@@ -835,11 +859,13 @@ fn call_at(source: &str, cursor: usize) -> Option<Call> {
             name = previous;
         }
         let (kind, span) = &tokens[name];
-        let previous = name.checked_sub(1).map(|index| &tokens[index].0);
-        if *kind == Ident && previous != Some(&Fun) {
+        let previous = name.checked_sub(1).map(|index| &tokens[index]);
+        if *kind == Ident && !matches!(previous, Some((Fun, _))) {
             return Some(Call {
                 name: *span,
-                method: previous == Some(&Dot),
+                dot: previous
+                    .filter(|(kind, _)| *kind == Dot)
+                    .map(|(_, span)| span.start),
                 argument,
             });
         }

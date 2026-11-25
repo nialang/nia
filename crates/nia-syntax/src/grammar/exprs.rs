@@ -379,7 +379,14 @@ fn tuple_field_index(p: &mut Parser<'_>) -> Option<()> {
 fn arg_list(p: &mut Parser<'_>) -> Option<Parsed> {
     p.node(|p| {
         let start = p.bump().start;
-        while !p.at(TokenKind::RParen) && !p.at(TokenKind::Eof) {
+        let end = [
+            TokenKind::RParen,
+            TokenKind::RBrace,
+            TokenKind::RBracket,
+            TokenKind::Semicolon,
+            TokenKind::Eof,
+        ];
+        while !p.at_any(&end) {
             let checkpoint = p.checkpoint();
             if expr_until_tokens(p, &[TokenKind::Comma, TokenKind::RParen]).is_some() {
                 if p.eat(TokenKind::Comma).is_none() {
@@ -393,13 +400,15 @@ fn arg_list(p: &mut Parser<'_>) -> Option<Parsed> {
                     break;
                 }
             } else if p.eat(TokenKind::Comma).is_none() {
-                if p.at(TokenKind::RParen) || p.at(TokenKind::Eof) {
+                if p.at_any(&end) {
                     break;
                 }
                 recover_to_list_boundary(p, checkpoint, TokenKind::RParen);
             }
         }
-        p.expect(TokenKind::RParen, "expected `)` after call")?;
+        // Retain the callee and any parsed arguments when the closing
+        // delimiter is missing. The surrounding expression owns the boundary.
+        p.expect(TokenKind::RParen, "expected `)` after call");
         Done::new(SyntaxKind::ArgList, Span::new(start, p.previous_end()))
     })
 }

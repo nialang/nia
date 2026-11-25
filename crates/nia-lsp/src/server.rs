@@ -38,6 +38,7 @@ const SEMANTIC_RANGE: &str = "textDocument/semanticTokens/range";
 const SEMANTIC_REFRESH: &str = "workspace/semanticTokens/refresh";
 const COMPLETION: &str = "textDocument/completion";
 const COMPLETION_RESOLVE: &str = "completionItem/resolve";
+const SIGNATURE_HELP: &str = "textDocument/signatureHelp";
 const DEFINITION: &str = "textDocument/definition";
 const TYPE_DEFINITION: &str = "textDocument/typeDefinition";
 const HOVER: &str = "textDocument/hover";
@@ -648,10 +649,37 @@ impl AnalysisWorker {
                         | HOVER
                         | DOCUMENT_HIGHLIGHT
                         | INLAY_HINT
-                        | "textDocument/signatureHelp"
+                        | SIGNATURE_HELP
                 )
             });
         let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
+        if installed.is_ok()
+            && let Some(request) = work.request.as_ref().filter(|r| r.method == SIGNATURE_HELP)
+            && let Ok(params) = decode::<lsp_types::SignatureHelpParams>(request.params.clone())
+        {
+            let position = params.text_document_position_params.position;
+            let signature = current_analysis
+                .and_then(|analysis| analysis.signature_help(&work.path, position))
+                .or_else(|| {
+                    completion_probe
+                        .get_or_insert_with(|| session.isolated_probe())
+                        .signature_help_at_call(&work.documents, &work.path, position, &work.cancel)
+                });
+            if let Some(signature) = signature {
+                let request = work.request.take().expect("signature help request");
+                return Reply {
+                    lane,
+                    revision: work.revision,
+                    path: work.path,
+                    publication: None,
+                    response: Some(QueryResponse::Value(Response::new_ok(
+                        request.id, signature,
+                    ))),
+                    reference_coverage: None,
+                    configuration_changed: session.take_configuration_change(),
+                };
+            }
+        }
         if installed.is_ok()
             && (uncached_member.is_none() || current_analysis.is_some())
             && (cached_for_path.is_none()
@@ -1168,11 +1196,9 @@ fn query(
                 &work.cancel,
             ))
         }),
-        "textDocument/signatureHelp" => {
-            decode::<lsp_types::SignatureHelpParams>(params).map(|params| {
-                json!(analysis.signature_help(path, params.text_document_position_params.position))
-            })
-        }
+        SIGNATURE_HELP => decode::<lsp_types::SignatureHelpParams>(params).map(|params| {
+            json!(analysis.signature_help(path, params.text_document_position_params.position))
+        }),
         _ => return Response::new_err(id, ErrorCode::MethodNotFound as i32, method),
     };
     match result {
@@ -1407,7 +1433,7 @@ impl Server {
                 | FORMATTING
                 | RANGE_FORMATTING
                 | SELECTION_RANGE
-                | "textDocument/signatureHelp"
+                | SIGNATURE_HELP
                 | "textDocument/documentSymbol"
                 | "textDocument/foldingRange"
                 | SEMANTIC_FULL
@@ -1439,11 +1465,11 @@ impl Server {
         };
         if let Some(active) = &self.editor
             && active.request.is_none()
-            && (request.method == COMPLETION
+            && (matches!(request.method.as_str(), COMPLETION | SIGNATURE_HELP)
                 || (active.path != path
                     && matches!(
                         request.method.as_str(),
-                        DEFINITION | TYPE_DEFINITION | HOVER | "textDocument/signatureHelp"
+                        DEFINITION | TYPE_DEFINITION | HOVER
                     )))
         {
             active.cancel.cancel();
