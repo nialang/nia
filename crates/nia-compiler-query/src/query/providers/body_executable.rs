@@ -1374,6 +1374,21 @@ fn body_check_with_inputs(
             .map(|methods| methods.methods.clone())
             .unwrap_or_default()
     };
+    let extension_providers = RefCell::new(HashMap::new());
+    let module_extension_methods_named = |module_id, name: &SymbolId| {
+        extension_providers
+            .borrow_mut()
+            .entry(module_id)
+            .or_insert_with(|| {
+                capture_query_failure(
+                    &query_failure,
+                    db.get(ExtensionProviderModuleFactsQuery(module_id)),
+                )
+            })
+            .as_ref()
+            .map(|facts| facts.methods.methods_named(name).cloned().collect())
+            .unwrap_or_default()
+    };
     let member_graph = QueryModuleGraphLookup::new(db)?;
     let member_visibility_allows = |visibility, defining_module| {
         nia_imports::visibility_allows(visibility, &member_graph, defining_module, module_id)
@@ -1887,6 +1902,7 @@ fn body_check_with_inputs(
                     visible_extensions: Some(&program_visible_extensions),
                     extension_method_by_id: Some(&program_extension_method_by_id),
                     extension_methods_named: Some(&program_extension_methods_named),
+                    module_extension_methods_named: Some(&module_extension_methods_named),
                     member_visibility_allows: Some(&member_visibility_allows),
                 },
                 program_signatures,

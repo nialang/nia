@@ -132,10 +132,10 @@ fn body_check_without_method_lookup_does_not_build_global_extension_method_index
 fn body_check_method_lookup_uses_extension_method_identity_query() {
     let mut fixture = LoadedProgramFixture::new(
         "main.nia",
-        "module module1; using root::module1; using module1::S; pub fun main(s: S) i32 { _ = s.make(); 1 }",
+        "module module1; using root::module1::S; pub fun main(s: S) i32 { _ = s.make(); 1 }",
     );
     let module_id = fixture.entry_id();
-    fixture.add_child(
+    let owner_id = fixture.add_child(
         module_id,
         "module1",
         "module1.nia",
@@ -162,6 +162,15 @@ fn body_check_method_lookup_uses_extension_method_identity_query() {
     assert!(!trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "body_check" && dependency.to.name == "extension_method_index"
     }));
+    assert!(
+        !trace.dependencies.iter().any(|dependency| {
+            dependency.from.name == "body_check"
+                && dependency.to.name == "visible_extensions"
+                && dependency.to.description.as_ref()
+                    == VisibleExtensionsQuery(owner_id).description()
+        }),
+        "methods declared with the receiver type only need its module's provider facts"
+    );
 }
 
 #[test]

@@ -167,6 +167,7 @@ pub enum BodyCheckFilter<'a> {
 }
 
 type ExtensionMethodsNamed<'a> = &'a dyn Fn(&SymbolId) -> Vec<ExtensionMethod>;
+type ModuleExtensionMethodsNamed<'a> = &'a dyn Fn(ModuleId, &SymbolId) -> Vec<ExtensionMethod>;
 
 #[derive(Clone, Copy)]
 /// Optional program-wide providers used during body checking.
@@ -201,6 +202,8 @@ pub struct BodyProgramContext<'a> {
     pub extension_method_by_id: Option<&'a dyn Fn(GlobalDefId) -> Option<ExtensionMethod>>,
     /// Resolves extension methods by source name.
     pub extension_methods_named: Option<ExtensionMethodsNamed<'a>>,
+    /// Resolves a module's own extension declarations by name.
+    pub module_extension_methods_named: Option<ModuleExtensionMethodsNamed<'a>>,
     /// Checks member access after its defining scope has been established.
     pub member_visibility_allows: Option<&'a dyn Fn(Visibility, ModuleId) -> bool>,
 }
@@ -221,6 +224,7 @@ impl BodyProgramContext<'_> {
             visible_extensions: None,
             extension_method_by_id: None,
             extension_methods_named: None,
+            module_extension_methods_named: None,
             member_visibility_allows: None,
         }
     }
@@ -248,6 +252,10 @@ impl fmt::Debug for BodyProgramContext<'_> {
             .field(
                 "extension_methods_named",
                 &self.extension_methods_named.is_some(),
+            )
+            .field(
+                "module_extension_methods_named",
+                &self.module_extension_methods_named.is_some(),
             )
             .field(
                 "member_visibility_allows",

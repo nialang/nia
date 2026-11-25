@@ -146,24 +146,13 @@ pub fn visible_extensions_for_module<'a>(
         visible.insert(
             method.impl_id,
             target_ty,
-            VisibleExtensionMethod {
-                name: method.name,
-                def_id: method.def_id,
-                impl_id: method.impl_id,
-                effective_generics: method.effective_generics.clone(),
-                effective_const_generics: method.effective_const_generics.clone(),
-                trait_id: method.trait_id,
-                trait_args: method
-                    .trait_args
-                    .iter()
-                    .map(|arg| method_normalization.normalize(*arg))
-                    .collect(),
-                trait_const_args: method.trait_const_args.clone(),
-                where_predicates: method.where_predicates.clone(),
-                is_callable: visible_modules.binary_search(&owner).is_ok()
+            VisibleExtensionMethod::from_indexed(
+                method,
+                |ty| method_normalization.normalize(ty),
+                visible_modules.binary_search(&owner).is_ok()
                     && extension_visibility_allows(method.visibility, owner),
-                is_trait_witness: trait_is_visible,
-            },
+                trait_is_visible,
+            ),
         );
     }
     for value in values {

@@ -700,10 +700,18 @@ impl<'a> BodyChecker<'a> {
         if !indexed.owner_targets.insert(base.def_id) {
             return;
         }
-        let Some(load_extensions) = self.program.visible_extensions else {
+        let Some(load_methods) = self.program.module_extension_methods_named else {
             return;
         };
-        let Some(extensions) = load_extensions(base.def_id.module_id) else {
+        let methods = load_methods(base.def_id.module_id, name);
+        if methods.is_empty() {
+            return;
+        }
+        let Some(normalization) = self
+            .program
+            .extension_type_normalizations
+            .and_then(|load| load(base.def_id.module_id))
+        else {
             return;
         };
         let Some(defs) = self
@@ -716,7 +724,8 @@ impl<'a> BodyChecker<'a> {
         // A nominal type's own members are available through its qualified
         // type path. This does not import unrelated extensions from that
         // module, or extensions contributed by its dependencies.
-        for (target_ty, mut method) in extensions.all_method_candidates_named(name) {
+        for method in methods {
+            let target_ty = normalization.normalize(method.target_ty);
             if method.trait_id.is_some()
                 || method.def_id.module_id != base.def_id.module_id
                 || !matches!(self.interner.get(target_ty),
@@ -727,7 +736,7 @@ impl<'a> BodyChecker<'a> {
             let Some(def) = defs.defs.get(method.def_id.def_id) else {
                 continue;
             };
-            method.is_callable = self
+            let is_callable = self
                 .program
                 .member_visibility_allows
                 .is_some_and(|allows| allows(def.visibility, method.def_id.module_id));
@@ -742,10 +751,15 @@ impl<'a> BodyChecker<'a> {
                 continue;
             }
             let index = indexed.methods.len();
-            let inaccessible_visibility = (!method.is_callable).then_some(def.visibility);
+            let inaccessible_visibility = (!is_callable).then_some(def.visibility);
             indexed.methods.push(crate::CallableExtensionMethod {
                 target_ty,
-                method,
+                method: VisibleExtensionMethod::from_indexed(
+                    &method,
+                    |ty| normalization.normalize(ty),
+                    is_callable,
+                    false,
+                ),
                 inaccessible_visibility,
             });
             indexed

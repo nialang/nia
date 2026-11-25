@@ -158,6 +158,30 @@ pub struct VisibleExtensionMethod {
     pub is_trait_witness: bool,
 }
 
+impl VisibleExtensionMethod {
+    /// Projects an indexed method with the capabilities granted by its lookup scope.
+    pub fn from_indexed(
+        method: &ExtensionMethod,
+        normalize: impl Fn(InternedTyId) -> InternedTyId,
+        is_callable: bool,
+        is_trait_witness: bool,
+    ) -> Self {
+        Self {
+            name: method.name,
+            def_id: method.def_id,
+            impl_id: method.impl_id,
+            effective_generics: method.effective_generics.clone(),
+            effective_const_generics: method.effective_const_generics.clone(),
+            trait_id: method.trait_id,
+            trait_args: method.trait_args.iter().copied().map(normalize).collect(),
+            trait_const_args: method.trait_const_args.clone(),
+            where_predicates: method.where_predicates.clone(),
+            is_callable,
+            is_trait_witness,
+        }
+    }
+}
+
 /// Visible members for one implementation and normalized target type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleExtensionTarget {
