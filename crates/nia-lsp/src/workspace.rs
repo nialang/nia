@@ -14,7 +14,10 @@ use nia_compiler_query::ProgramDiagnostic;
 use nia_span::Span;
 
 use crate::{
-    analysis::{Analysis, Documents, Session, Symbol, normalized, workspace_entry_parallelism},
+    analysis::{
+        Analysis, Documents, Session, Symbol, WorkspaceAnalysis, normalized,
+        workspace_entry_parallelism,
+    },
     document::Lines,
     editing::CallableDeclaration,
     project::{EditorRequest, Projects, WorkspaceRequests, declares_build_hook},
@@ -226,9 +229,12 @@ impl Session {
         cancel: &Cancellation,
     ) -> Result<Arc<WorkspaceIndex>, String> {
         self.index_workspace_with(path, documents, folders, cancel, |session, requests| {
-            session.analyze_workspace_entries(requests, cancel, |request, analysis| {
-                Entry::new(request, analysis, cancel).map(Arc::new)
-            })
+            session.analyze_workspace_entries(
+                requests,
+                cancel,
+                WorkspaceAnalysis::Index,
+                |request, analysis| Entry::new(request, analysis, cancel).map(Arc::new),
+            )
         })
     }
 

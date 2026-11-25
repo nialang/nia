@@ -17,8 +17,8 @@ use nia_span::Span;
 
 use crate::{
     analysis::{
-        Analysis, Documents, OpenDocument, Session, Symbol, normalized, path, uri,
-        workspace_entry_parallelism,
+        Analysis, Documents, OpenDocument, Session, Symbol, WorkspaceAnalysis, normalized, path,
+        uri, workspace_entry_parallelism,
     },
     document::{Document, Lines, text_workspace_edit},
     rewrite::{EditOffsets, Edits, relocated},
@@ -601,14 +601,18 @@ impl Session {
                 }
                 requests.push(request);
             }
-            let results =
-                verification.analyze_workspace_entries(requests, cancel, |request, after| {
+            let results = verification.analyze_workspace_entries(
+                requests,
+                cancel,
+                WorkspaceAnalysis::RenameVerification,
+                |request, after| {
                     let result = after.and_then(|analysis| {
                         let bindings = bindings(&analysis, cancel)?;
                         Ok((analysis.errors().cloned().collect::<Vec<_>>(), bindings))
                     });
                     (request, result)
-                });
+                },
+            );
             for (entry, (request, after)) in batch.iter().zip(results) {
                 cancel.check()?;
                 let (errors, mut actual) = after

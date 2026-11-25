@@ -144,9 +144,15 @@ struct MemberProbe {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceAnalysis {
+    Index,
+    RenameVerification,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AnalysisMode<'a> {
     Full,
-    Workspace,
+    Workspace(WorkspaceAnalysis),
     Declarations(Option<&'a str>),
     Publication(&'a str),
 }
@@ -707,7 +713,7 @@ impl Session {
             self.frontend_snapshot.as_ref(),
             request,
             Some(cancel),
-            AnalysisMode::Workspace,
+            AnalysisMode::Workspace(WorkspaceAnalysis::Index),
         )
     }
 
@@ -715,13 +721,23 @@ impl Session {
         &self,
         requests: Vec<EditorRequest>,
         cancel: &Cancellation,
+        product: WorkspaceAnalysis,
         project: impl Fn(EditorRequest, Result<Analysis, String>) -> T + Sync,
     ) -> Vec<T> {
+        let mode = AnalysisMode::Workspace(product);
         if requests.len() <= 1 {
             return requests
                 .into_iter()
                 .map(|request| {
-                    let analysis = self.analyze_request(request.clone(), cancel);
+                    let analysis = analyze_editor_request(
+                        &self.toolchain,
+                        &self.drivers,
+                        &self.overlays,
+                        self.frontend_snapshot.as_ref(),
+                        request.clone(),
+                        Some(cancel),
+                        mode,
+                    );
                     project(request, analysis)
                 })
                 .collect();
@@ -757,7 +773,7 @@ impl Session {
                         snapshot,
                         request.clone(),
                         Some(cancel),
-                        AnalysisMode::Workspace,
+                        mode,
                     );
                     (project(request, result), drivers.into_inner())
                 }));
@@ -1227,7 +1243,7 @@ fn analyze_request(
     let cancel = cancel.map(Cancellation::token);
     let check = check.with_timings(crate::timing_mode());
     let result = match mode {
-        AnalysisMode::Full | AnalysisMode::Workspace | AnalysisMode::Publication(_) => driver
+        AnalysisMode::Full | AnalysisMode::Workspace(_) | AnalysisMode::Publication(_) => driver
             .analyze_for_editor(check, cancel, |db, program, loader| {
                 Analysis::from_program(
                     loader,
@@ -1700,7 +1716,9 @@ impl Analysis {
                     .iter_node_resolved_calls()
                     .filter_map(|(key, call)| Some((key, source_callee(call)?)))
                     .collect();
-                let function_calls = (program.mode == AnalysisMode::Workspace).then(|| {
+                let function_calls = (program.mode
+                    == AnalysisMode::Workspace(WorkspaceAnalysis::Index))
+                .then(|| {
                     module
                         .semantic_facts
                         .function_facts
@@ -1900,12 +1918,17 @@ impl Analysis {
                     }
                 }
             }
-            let (inactive, unchecked_bodies) = if program.mode == AnalysisMode::Workspace {
+            let (inactive, unchecked_bodies) = if let AnalysisMode::Workspace(product) =
+                program.mode
+            {
                 let mut spans: Vec<_> =
                     db.source_inactive_spans(node.id)?.iter().copied().collect();
                 spans.sort_unstable();
                 let mut unchecked = Vec::new();
-                if syntax.errors.is_empty() && !node.module_path.is_program_tree() {
+                if product == WorkspaceAnalysis::Index
+                    && syntax.errors.is_empty()
+                    && !node.module_path.is_program_tree()
+                {
                     for occurrence in &occurrences {
                         if occurrence.declaration
                             && let Symbol::Global(id) = occurrence.symbol

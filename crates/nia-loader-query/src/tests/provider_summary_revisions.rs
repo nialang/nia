@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn source_without_extensions_does_not_need_ast_lowering_for_provider_discovery() {
+    let path = SourcePath::new("main.nia");
+    let loader = LoaderDatabase::new_for_test(test_request(path.as_str()));
+    loader
+        .set_source_path(path.clone(), "fun mention() &str { \"extend i32\" }")
+        .unwrap();
+    let query = || provider_summary_query(&loader.db, &path);
+    assert!(!loader.db.expect_get(query()).has_providers());
+    assert_eq!(
+        query_executions(&loader.query_trace().unwrap(), "parsed_module"),
+        0
+    );
+
+    loader
+        .set_source_path(path.clone(), "extend i32 { fun answer(self) i32 { 42 } }")
+        .unwrap();
+    assert!(loader.db.expect_get(query()).has_providers());
+}
+
+#[test]
 fn body_only_edits_reuse_item_signature_provider_summary() {
     let root = temp_dir("body_only_edits_reuse_item_signature_provider_summary");
     let sources = SourceDatabase::new();

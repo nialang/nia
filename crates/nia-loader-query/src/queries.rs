@@ -1143,6 +1143,18 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
             return Ok(cached.clone());
         }
 
+        if cache_input.is_none() {
+            let syntax = db.get(SyntaxModuleQuery(version))?;
+            // Provider summaries only describe top-level extensions. Leave
+            // lowering to the consumers that need the module's other facts.
+            if !syntax.tree.green_root().child_nodes().any(|item| {
+                item.kind() == &nia_syntax::SyntaxKind::Item
+                    && item.child(&nia_syntax::SyntaxKind::ExtendDecl).is_some()
+            }) {
+                return Ok(ProviderSummary::default());
+            }
+        }
+
         let (parsed, item_signature) =
             fresh_item_signature(db, version, cache_input.as_ref(), cached_item_signature)?;
         let mut cached_for_item_signature = None;
