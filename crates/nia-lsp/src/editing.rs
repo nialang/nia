@@ -49,14 +49,6 @@ impl MemberCompletion {
         text
     }
 
-    pub(crate) fn same_receiver_context(&self, current: &str, previous: &str) -> bool {
-        let Some(previous_member) = Self::at(previous, self.dot.saturating_add(1)) else {
-            return false;
-        };
-        current.get(..self.replace.start) == previous.get(..previous_member.replace.start)
-            && current.get(self.replace.end..) == previous.get(previous_member.replace.end..)
-    }
-
     pub(crate) fn receiver(&self, file: &File) -> Option<Span> {
         field_receiver(member_at_dot(file.syntax().tree.green_root(), self.dot)?)
     }

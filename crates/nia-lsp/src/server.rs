@@ -613,21 +613,11 @@ impl AnalysisWorker {
                     || cached.path != work.path
             })
         });
-        // Keep cold probes isolated from diagnostics, while reusing a verified
-        // analysis context when the edit only changes the member token.
+        // A member probe installs its own edited snapshot. Defer touching the
+        // diagnostic database until a request actually needs it.
         if let Some(member) = uncached_member
-            && let Some(result) = probe_members(
-                session,
-                completion_probe,
-                &work,
-                member,
-                cached
-                    .as_ref()
-                    .filter(|current| current.source_revision == session.source_revision())
-                    .and_then(|current| current.analysis.as_ref().ok())
-                    .cloned(),
-                &work.completion,
-            )
+            && let Some(result) =
+                probe_members(session, completion_probe, &work, member, &work.completion)
         {
             let request = work.request.take().expect("completion request");
             return Reply {
@@ -973,7 +963,7 @@ fn complete_declarations(
             presentation.items(items),
         ))
     } else if let Some(member) = member {
-        probe_members(session, probe, work, member, None, presentation)
+        probe_members(session, probe, work, member, presentation)
     } else {
         let items = session
             .complete_installed_names(&work.path, position, &work.cancel)
@@ -990,24 +980,10 @@ fn probe_members(
     probe: &mut Option<Session>,
     work: &Work,
     member: &crate::editing::MemberCompletion,
-    known: Option<Arc<Analysis>>,
     presentation: &crate::completion::Presentation,
 ) -> Option<lsp_types::CompletionResponse> {
     let probe = probe.get_or_insert_with(|| session.isolated_probe());
-    let items = known
-        .as_ref()
-        .and_then(|analysis| {
-            probe.complete_members_from_known(
-                &work.documents,
-                &work.path,
-                member,
-                analysis,
-                &work.cancel,
-            )
-        })
-        .or_else(|| {
-            probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)
-        })?;
+    let items = probe.complete_members(&work.documents, &work.path, member, None, &work.cancel)?;
     Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {
             is_incomplete: true,
