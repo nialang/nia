@@ -63,7 +63,7 @@ pub(in crate::query) use self::executable_reachability::{
     ExecutableCheckRootsQuery, ExecutableFinalBodyQuery, ExecutableFinalLayoutQuery,
     ExecutableFinalSelectionQuery, ExecutablePrecheckedModuleQuery,
     ExecutableReachabilityPlanQuery, FinalConstModuleQuery, FinalConstValuesQuery,
-    FinalTraitMethodIndexQuery, FinalVisibleTraitImplsQuery,
+    FinalTraitMethodIndexQuery, FinalVisibleTraitImplsQuery, const_declaration_demands,
     provide_executable_checked_module_facts, provide_executable_provider_demands,
 };
 pub(super) use self::extension_providers::visible_trait_impl_modules_for_module;

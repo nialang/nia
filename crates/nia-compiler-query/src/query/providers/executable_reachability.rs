@@ -82,8 +82,6 @@ pub(in crate::query) fn provide_executable_provider_demands(
                 .cloned()
                 .collect::<HashSet<_>>();
             demands.extend(executable_module_body_demands(db, plan.checked.clone())?);
-            // Final checking validates all const declarations, including unreachable ones.
-            demands.extend(const_declaration_demands(db, plan.checks.keys().copied())?);
             Ok(ExecutableProviderDemands {
                 demands: demands.into_iter().collect(),
                 type_only_modules: plan.type_only.clone(),
@@ -1723,12 +1721,12 @@ fn executable_module_body_demands(
         .collect()
 }
 
-fn const_declaration_demands(
+pub(in crate::query) fn const_declaration_demands(
     db: &QueryDb<CompilerContext>,
-    modules: impl IntoIterator<Item = ModuleId>,
 ) -> QueryResult<Vec<crate::ProviderDemand>> {
+    let plan = db.get(ExecutableReachabilityPlanQuery)?;
     let mut checks = Vec::new();
-    for module_id in modules {
+    for &module_id in plan.checks.keys() {
         if super::body_executable::module_has_const_declarations(db, module_id)? {
             checks.push(ConstDeclarationCheckQuery(module_id));
         }

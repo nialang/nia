@@ -175,6 +175,29 @@ pub(super) fn settle_provider_worklist<T>(
                     continue;
                 }
             }
+            if discover.is_some() {
+                // Declaration checks include unreachable const functions. Run
+                // them once executable discovery has no more graph changes.
+                let demands = nia_query::with_cancellation(cancel, || {
+                    providers::const_declaration_demands(&database.db)
+                })?;
+                checkpoint()?;
+                if let crate::ProviderGraphUpdate::Changed {
+                    invalidates_resolved_body_facts,
+                } = database.update_provider_demands_with_telemetry(
+                    rounds,
+                    "const_declarations",
+                    demands,
+                )? {
+                    emit_provider_graph_change(
+                        database.db.context().timings(),
+                        rounds,
+                        invalidates_resolved_body_facts,
+                    );
+                    skip_executable_discovery = !invalidates_resolved_body_facts;
+                    continue;
+                }
+            }
             let output = nia_query::with_cancellation(cancel, || compile(database))?;
             checkpoint()?;
             match database.update_provider_demands_with_telemetry(

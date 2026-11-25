@@ -28,8 +28,8 @@ fn const_declaration_check_is_shared_and_invalidated_on_edit() {
     let database = CompilerDatabase::new(CompileRequest::new(fixture.program()));
 
     database
-        .executable_provider_demands()
-        .expect("discover providers");
+        .analyze_entry_program()
+        .expect("check entry and settle providers");
     let before = database.db.expect_get(ConstQuery(module_id));
     assert!(!before.rejected_const_functions.is_empty());
     let trace = database
@@ -47,8 +47,8 @@ fn const_declaration_check_is_shared_and_invalidated_on_edit() {
     fixture.update_module_source(module_id, valid, SourceRevision(1));
     database.update(CompileRequest::new(fixture.program()));
     database
-        .executable_provider_demands()
-        .expect("rediscover providers");
+        .analyze_entry_program()
+        .expect("recheck entry and settle providers");
     let after = database.db.expect_get(ConstQuery(module_id));
     assert!(after.rejected_const_functions.is_empty());
 }
