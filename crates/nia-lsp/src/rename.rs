@@ -17,7 +17,7 @@ use nia_span::Span;
 
 use crate::{
     analysis::{Analysis, Documents, OpenDocument, Session, Symbol, normalized, path, uri},
-    document::{Document, text_workspace_edit},
+    document::{Document, Lines, text_workspace_edit},
     rewrite::{EditOffsets, Edits, relocated},
     workspace::{Binding, Bindings, Cancellation, Coverage, Site, WorkspaceIndex, bindings},
 };
@@ -823,14 +823,16 @@ fn collect_rename(
                             && workspace.has_resolved_binding(source, token.span))
                 })
             {
+                let position = Lines::new(text).position(text, token.span.start);
+                let location = format!("{source}:{}:{}", position.line + 1, position.character + 1);
                 return Err(if &text[token.span.start..token.span.end] == old {
                     format!(
-                        "Cannot determine every use of `{old}` in {source} under {}",
+                        "Cannot determine every use of `{old}` in {location} under {}",
                         entry.request
                     )
                 } else {
                     format!(
-                        "Cannot verify the binding of `{new_name}` in inactive code in {source} under {}",
+                        "Cannot verify the binding of `{new_name}` in inactive code in {location} under {}",
                         entry.request
                     )
                 });
