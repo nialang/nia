@@ -1118,10 +1118,21 @@ fn apply_trait_demand(
         };
         roots.push(root_id);
     }
+    // Different method names can select the same witness. Only new edges
+    // need to walk its declared path and schedule its imports.
+    let selected = graph
+        .get(requesting_node.id)
+        .map(|node| node.trait_impl_dependencies.as_slice())
+        .unwrap_or_default();
     let providers = fact_memo
         .trait_provider_modules(graph, roots)?
         .iter()
         .filter(|module| wanted.matches(module, target_type_name, target_module_segments))
+        .filter(|module| {
+            graph
+                .module_id_for_module_path(&module.path)
+                .is_none_or(|id| selected.binary_search(&id).is_err())
+        })
         .map(|module| (module.path.package, module.path.segments.clone()))
         .collect::<Vec<_>>();
     for (package, segments) in providers {
@@ -1165,8 +1176,9 @@ fn add_package_trait_provider(
         };
         current = next;
     }
-    graph.add_trait_impl_dependency(requesting_module, current);
-    if !pending_trait_provider_imports.contains(&current) {
+    if graph.add_trait_impl_dependency(requesting_module, current)
+        && !pending_trait_provider_imports.contains(&current)
+    {
         pending_trait_provider_imports.push(current);
     }
     Ok(())
