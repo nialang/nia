@@ -192,10 +192,10 @@ pub(super) fn eval_resolved_function_stmt(
     env.consume_const_eval_step(stmt.span())?;
     match stmt.kind() {
         ResolvedConstStmtKind::Binding(binding) => {
-            env.prepare_resolved_binding(binding)?;
+            let prepared = env.prepare_resolved_binding(binding)?;
             match eval_resolved_const_expr_flow(binding.value(), env)? {
                 ConstEvalFlow::Value(value) => {
-                    env.bind_resolved_function_local(stmt.span(), binding, value)?;
+                    env.bind_resolved_function_local(stmt.span(), binding, prepared, value)?;
                     Ok(ConstEvalFlow::Void)
                 }
                 ConstEvalFlow::Return(value) => Ok(ConstEvalFlow::Return(value)),
@@ -211,7 +211,7 @@ pub(super) fn eval_resolved_function_stmt(
             }
         }
         ResolvedConstStmtKind::PatternBinding(binding) => {
-            env.prepare_resolved_pattern_binding(binding)?;
+            let prepared = env.prepare_resolved_pattern_binding(binding)?;
             match eval_resolved_const_expr_flow(binding.value(), env)? {
                 ConstEvalFlow::Value(value) => {
                     let mut bindings = Vec::new();
@@ -228,7 +228,9 @@ pub(super) fn eval_resolved_function_stmt(
                         });
                     }
                     bindings.iter().try_for_each(|value| {
-                        patterns::bind_resolved_function_pattern_value(value, binding, env)
+                        patterns::bind_resolved_function_pattern_value(
+                            value, binding, &prepared, env,
+                        )
                     })?;
                     Ok(ConstEvalFlow::Void)
                 }

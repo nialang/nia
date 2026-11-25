@@ -30,6 +30,8 @@ fn resolved_function_calls_use_resolved_callee_identity() {
     impl ConstCommonEnv for ResolvedCallEnv {}
 
     impl ResolvedConstEnv for ResolvedCallEnv {
+        type BindingType = ();
+
         fn resolve_resolved_name(
             &mut self,
             span: Span,

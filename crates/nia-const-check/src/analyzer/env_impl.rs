@@ -32,9 +32,8 @@ use nia_span::Span;
 use nia_symbol::symbol_identity_key;
 use nia_symbol::{SymbolId, SymbolMap};
 use nia_ty::{IntConst, PrimitiveTy, TyKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
-use std::collections::HashSet;
 
 impl ConstCommonEnv for Analyzer<'_> {
     fn begin_const_eval(&mut self) {
@@ -674,6 +673,8 @@ impl Analyzer<'_> {
 }
 
 impl ResolvedConstEnv for Analyzer<'_> {
+    type BindingType = Option<ConstValueType>;
+
     fn resolved_local_value(&self, local: LocalId) -> Option<&ConstValue> {
         self.active_execution_frames()
             .find_map(|frame| frame.locals.get(&local))
@@ -731,22 +732,27 @@ impl ResolvedConstEnv for Analyzer<'_> {
     fn prepare_resolved_binding(
         &mut self,
         binding: &ResolvedConstBinding,
-    ) -> Result<(), ConstError> {
+    ) -> Result<Self::BindingType, ConstError> {
         let start = self.diagnostics.len();
-        let _ = self.resolved_const_binding_type(binding);
-        self.prepared(start, binding.value().span())
+        let inferred = self.resolved_const_binding_type(binding);
+        self.prepared(start, binding.value().span())?;
+        Ok(binding
+            .explicit_type()
+            .map(|ty| ConstValueType::Runtime(self.substitute_ty_generics(ty)))
+            .or(inferred))
     }
 
     fn prepare_resolved_pattern_binding(
         &mut self,
         binding: &ResolvedConstPatternBinding,
-    ) -> Result<(), ConstError> {
+    ) -> Result<Self::BindingType, ConstError> {
         let expected = binding
             .explicit_type()
             .map(|ty| self.substitute_ty_generics(ty));
         let start = self.diagnostics.len();
-        let _ = self.resolved_const_expr_type(binding.value(), expected);
-        self.prepared(start, binding.value().span())
+        let inferred = self.resolved_const_expr_type(binding.value(), expected);
+        self.prepared(start, binding.value().span())?;
+        Ok(expected.map(ConstValueType::Runtime).or(inferred))
     }
 
     fn prepare_resolved_function_result(
@@ -1479,12 +1485,9 @@ impl ResolvedConstEnv for Analyzer<'_> {
         &mut self,
         span: Span,
         binding: &ResolvedConstBinding,
+        ty: Self::BindingType,
         value: ConstValue,
     ) -> Result<(), ConstError> {
-        let ty = binding
-            .explicit_type()
-            .map(|ty| ConstValueType::Runtime(self.substitute_ty_generics(ty)))
-            .or_else(|| self.resolved_const_binding_type(binding));
         self.bind_local_value(span, binding.local_id(), binding.is_mutable(), value, ty)
     }
 
@@ -1505,20 +1508,14 @@ impl ResolvedConstEnv for Analyzer<'_> {
         &mut self,
         span: Span,
         binding: &ResolvedConstPatternBinding,
+        prepared: &Self::BindingType,
         _name: &SymbolId,
         local_id: LocalId,
         value: ConstValue,
     ) -> Result<(), ConstError> {
-        let target_ty = binding
-            .explicit_type()
-            .map(|ty| self.substitute_ty_generics(ty))
-            .or_else(
-                || match self.resolved_const_expr_type(binding.value(), None) {
-                    Some(ConstValueType::Runtime(ty)) => Some(ty),
-                    _ => None,
-                },
-            );
-        let ty = target_ty
+        let ty = prepared
+            .as_ref()
+            .and_then(ConstValueType::runtime)
             .and_then(|target_ty| {
                 self.resolved_pattern_binding_type(binding.pattern(), target_ty, local_id)
             })

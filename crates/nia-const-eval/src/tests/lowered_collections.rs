@@ -276,6 +276,8 @@ impl ConstCommonEnv for IteratorEnv {
 }
 
 impl ResolvedConstEnv for IteratorEnv {
+    type BindingType = ();
+
     fn resolve_resolved_name(
         &mut self,
         span: Span,

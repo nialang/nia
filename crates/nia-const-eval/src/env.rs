@@ -522,6 +522,9 @@ pub trait EarlyConstEnv: ConstCommonEnv {
 /// typed places, aggregate construction, iterator witnesses, and resolved call
 /// dispatch that cannot be represented by the early environment.
 pub trait ResolvedConstEnv: ConstCommonEnv {
+    /// Type information captured before evaluating a binding initializer.
+    type BindingType: Default;
+
     /// Borrows a live local so a projection can read only the selected value.
     fn resolved_local_value(&self, _local: nia_ids::LocalId) -> Option<&ConstValue> {
         None
@@ -538,20 +541,20 @@ pub trait ResolvedConstEnv: ConstCommonEnv {
         self.reference_const_value(span, value, is_readonly)
     }
 
-    /// Prepares storage and type state before binding a resolved local.
+    /// Prepares a resolved initializer and returns its binding type.
     fn prepare_resolved_binding(
         &mut self,
         _binding: &ResolvedConstBinding,
-    ) -> Result<(), ConstError> {
-        Ok(())
+    ) -> Result<Self::BindingType, ConstError> {
+        Ok(Self::BindingType::default())
     }
 
-    /// Prepares storage and type state before binding a pattern local.
+    /// Prepares a resolved initializer and returns its pattern input type.
     fn prepare_resolved_pattern_binding(
         &mut self,
         _binding: &ResolvedConstPatternBinding,
-    ) -> Result<(), ConstError> {
-        Ok(())
+    ) -> Result<Self::BindingType, ConstError> {
+        Ok(Self::BindingType::default())
     }
 
     /// Prepares the expected representation of a function result expression.
@@ -760,6 +763,7 @@ pub trait ResolvedConstEnv: ConstCommonEnv {
         &mut self,
         span: Span,
         binding: &ResolvedConstBinding,
+        _prepared: Self::BindingType,
         value: ConstValue,
     ) -> Result<(), ConstError> {
         let _ = binding;
@@ -837,6 +841,7 @@ pub trait ResolvedConstEnv: ConstCommonEnv {
         &mut self,
         span: Span,
         binding: &ResolvedConstPatternBinding,
+        _prepared: &Self::BindingType,
         name: &SymbolId,
         local_id: nia_ids::LocalId,
         value: ConstValue,
@@ -890,6 +895,8 @@ impl EarlyConstEnv for EmptyEnv {
 }
 
 impl ResolvedConstEnv for EmptyEnv {
+    type BindingType = ();
+
     fn resolve_resolved_name(
         &mut self,
         span: Span,

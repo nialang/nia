@@ -997,6 +997,31 @@ const RESULT: [u8; 4] = update();
 }
 
 #[test]
+fn const_index_probe_does_not_commit_local_assignment() {
+    let fixture = check_source(
+        r#"
+const fun read() usize {
+    let mut cursor = 0usize;
+    let items: [usize; 2] = [10, 20];
+    let item = items[{ cursor += 1; cursor }];
+    item + cursor
+}
+
+const RESULT: usize = read();
+"#,
+    );
+    assert!(
+        fixture.checked.diagnostics.is_empty(),
+        "{:?}",
+        fixture.checked.diagnostics
+    );
+    assert_eq!(
+        const_value(&fixture, "RESULT"),
+        ConstValue::Int(IntConst::unsigned(21))
+    );
+}
+
+#[test]
 fn scalar_array_union_writes_round_trip_and_validate_elements() {
     let target = target("x86_64-unknown-linux");
     let fixture = check_source_for_target(

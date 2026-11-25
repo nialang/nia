@@ -468,10 +468,11 @@ pub(super) fn bind_resolved_pattern_value(
     env.bind_resolved_pattern_local(binding.span, &binding.name, local_id, binding.value.clone())
 }
 
-pub(super) fn bind_resolved_function_pattern_value(
+pub(super) fn bind_resolved_function_pattern_value<E: ResolvedConstEnv>(
     binding: &ConstMatchBinding,
     pattern_binding: &ResolvedConstPatternBinding,
-    env: &mut impl ResolvedConstEnv,
+    prepared: &E::BindingType,
+    env: &mut E,
 ) -> Result<(), ConstError> {
     let Some(local_id) = binding.local_id else {
         return Err(ConstError {
@@ -485,6 +486,7 @@ pub(super) fn bind_resolved_function_pattern_value(
     env.bind_resolved_function_pattern_local(
         binding.span,
         pattern_binding,
+        prepared,
         &binding.name,
         local_id,
         binding.value.clone(),
@@ -504,6 +506,8 @@ mod tests {
     impl ConstCommonEnv for TestResolvedEnv {}
 
     impl ResolvedConstEnv for TestResolvedEnv {
+        type BindingType = ();
+
         fn resolve_resolved_name(
             &mut self,
             span: Span,
@@ -570,7 +574,7 @@ mod tests {
         );
         let mut env = TestResolvedEnv;
         let expected_name = env.symbol_name(binding.name);
-        let error = bind_resolved_function_pattern_value(&binding, &pattern_binding, &mut env)
+        let error = bind_resolved_function_pattern_value(&binding, &pattern_binding, &(), &mut env)
             .expect_err("missing resolved function pattern locals must be diagnosed");
         assert_eq!(
             error.message,

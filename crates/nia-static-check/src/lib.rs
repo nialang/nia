@@ -741,6 +741,8 @@ impl ConstCommonEnv for StaticConstEnv<'_> {
 }
 
 impl ResolvedConstEnv for StaticConstEnv<'_> {
+    type BindingType = ();
+
     fn resolve_resolved_name(
         &mut self,
         span: Span,
