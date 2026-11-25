@@ -5931,6 +5931,37 @@ fun main() i32 {
     }
 
     #[test]
+    fn navigation_survives_a_parse_error_in_another_function() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-navigation-with-broken-function");
+        let main = root.join("main.nia");
+        let methods = root.join("methods.nia");
+        std::fs::write(
+            &methods,
+            "pub struct Reader {}\nextend Reader { pub fun read(&self) i32 { 42 } }",
+        )
+        .unwrap();
+        let source = "module methods;\nfun broken(value: i32) { value.; }\nfun intact(reader: &methods::Reader) i32 { reader.read() }\n";
+        std::fs::write(&main, source).unwrap();
+        let analysis = test_session().analyze(&Documents::new(), &main).unwrap();
+        let cursor = Lines::new(source).position(
+            source,
+            source.find("reader.read").unwrap() + "reader.r".len(),
+        );
+        let location = analysis
+            .definition(&main, cursor)
+            .expect("binding in the intact function");
+        assert_eq!(location.uri, uri(&methods).unwrap());
+        assert_eq!(location.range.start.line, 1);
+        assert!(
+            analysis
+                .errors()
+                .any(|error| error.diagnostic.code.def().stage
+                    == nia_diagnostic::codes::DiagnosticStage::Parse)
+        );
+    }
+
+    #[test]
     fn method_signature_help_checks_unfinished_calls() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-unfinished-method-signature");

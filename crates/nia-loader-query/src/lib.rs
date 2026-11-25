@@ -671,6 +671,10 @@ impl LoaderFactProvider for LoaderDatabase {
         Some(self.query_session())
     }
 
+    fn recovers_declarations(&self) -> bool {
+        self.db.context().recover_declarations
+    }
+
     fn provider_facts(&self) -> QueryResult<nia_loader_contract::ProviderFactSnapshot> {
         Ok(self.db.get(ProviderDemandsQuery)?.as_snapshot()?)
     }

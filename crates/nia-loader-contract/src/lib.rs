@@ -123,6 +123,10 @@ pub enum ProviderGraphUpdate {
 /// Loader-owned facts consumed by the incremental compiler database.
 pub trait LoaderFactProvider: Send + Sync {
     fn query_session(&self) -> Option<QuerySession>;
+    /// Whether semantic queries may consume declarations recovered from invalid syntax.
+    fn recovers_declarations(&self) -> bool {
+        false
+    }
     fn provider_facts(&self) -> QueryResult<ProviderFactSnapshot>;
     fn update_provider_demands(
         &self,

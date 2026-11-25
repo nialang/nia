@@ -25,8 +25,8 @@ pub(super) const MODULE_PACKAGE_ROOT_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.module-package-root");
 pub(super) const LOADED_MODULES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.loaded-modules");
-pub(super) const PARSE_OK_MODULE_IDS_DOMAIN: FingerprintDomain =
-    FingerprintDomain::new("nia.compiler.parse-ok-module-ids");
+pub(super) const ANALYZABLE_MODULE_IDS_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.compiler.analyzable-module-ids");
 pub(super) const SEMANTIC_MODULE_IDS_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.semantic-module-ids");
 pub(super) const MODULE_SOURCE_PATH_DOMAIN: FingerprintDomain =

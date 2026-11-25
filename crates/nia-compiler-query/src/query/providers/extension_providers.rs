@@ -46,10 +46,10 @@ pub(super) fn provide_extension_provider_discovery_index(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<ExtensionProviderDiscoveryIndexValue> {
     let timings = db.context().timings();
-    let parse_ok_modules = db.get(ParseOkModuleIdsQuery)?;
-    let parse_ok_modules = resolve_stable_module_sequence(db, &parse_ok_modules)?;
+    let analyzable_modules = db.get(AnalyzableModuleIdsQuery)?;
+    let analyzable_modules = resolve_stable_module_sequence(db, &analyzable_modules)?;
     let mut trait_modules = Vec::new();
-    for module_id in parse_ok_modules {
+    for module_id in analyzable_modules {
         if *db.get(ExtensionProviderModuleEligibilityQuery(module_id))? {
             trait_modules.push(module_id);
         }
@@ -98,11 +98,11 @@ pub(super) fn provide_extension_provider_discovery_index(
 pub(super) fn provide_extension_provider_module_ids(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<StableModuleSequence> {
-    let parse_ok_modules = db.get(ParseOkModuleIdsQuery)?;
-    let parse_ok_modules =
-        resolve_stable_module_sequence_from_current_inputs(db, &parse_ok_modules)?;
+    let analyzable_modules = db.get(AnalyzableModuleIdsQuery)?;
+    let analyzable_modules =
+        resolve_stable_module_sequence_from_current_inputs(db, &analyzable_modules)?;
     let mut module_ids = Vec::new();
-    for module_id in parse_ok_modules {
+    for module_id in analyzable_modules {
         if *db.get(ExtensionProviderModuleEligibilityQuery(module_id))? {
             module_ids.push(module_id);
         }

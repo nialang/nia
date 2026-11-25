@@ -316,7 +316,7 @@ fn extension_provider_module_ids_use_parse_ok_provider_summaries() {
     assert!(trace_has_dependency(
         &trace,
         "extension_provider_module_ids",
-        "parse_ok_module_ids"
+        "analyzable_module_ids"
     ));
     assert!(trace_has_dependency(
         &trace,

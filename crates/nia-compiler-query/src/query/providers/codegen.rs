@@ -804,6 +804,13 @@ pub(super) fn checked_module_diagnostics(
     let mut diagnostics = Vec::new();
     let mut suppressed_downstream = 0;
     for checked in checked_modules {
+        // Recovered bodies supply editor facts, but parse diagnostics own
+        // errors in that source until its syntax is valid.
+        if db.context().loader_facts().recovers_declarations()
+            && !db.get(ModuleParseErrorsQuery(checked.id))?.is_empty()
+        {
+            continue;
+        }
         // Diagnostics after the first failing phase are usually observations
         // of the same invalid semantic state (for example an unresolved value
         // later appearing as an invalid error conversion). Keep the complete

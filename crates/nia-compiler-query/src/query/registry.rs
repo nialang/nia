@@ -174,7 +174,7 @@ pub(super) fn compiler_query_registry() -> QueryResult<nia_query::QueryRegistry>
         ModuleGraphQuery,
         ModulePackageRootQuery,
         MonomorphizationQuery,
-        ParseOkModuleIdsQuery,
+        AnalyzableModuleIdsQuery,
         ProgramAbiSignaturesQuery,
         ProgramLoadDiagnosticsQuery,
         ProgramSignatureModuleIdsQuery,

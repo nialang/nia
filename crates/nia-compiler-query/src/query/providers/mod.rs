@@ -482,7 +482,7 @@ pub(super) struct CompilerQueryProviders {
     pub(super) entry_checked_program:
         fn(&QueryDb<CompilerContext>) -> QueryResult<CheckedProgramAnalysis>,
     pub(super) codegen_program: fn(&QueryDb<CompilerContext>) -> QueryResult<CodegenProgram>,
-    pub(super) parse_ok_module_ids:
+    pub(super) analyzable_module_ids:
         fn(&QueryDb<CompilerContext>) -> QueryResult<StableModuleSequence>,
     pub(super) semantic_module_ids:
         fn(&QueryDb<CompilerContext>) -> QueryResult<StableModuleSequence>,
@@ -659,7 +659,7 @@ impl Default for CompilerQueryProviders {
             checked_program: provide_checked_program,
             entry_checked_program: provide_entry_checked_program,
             codegen_program: provide_codegen_program,
-            parse_ok_module_ids: provide_parse_ok_module_ids,
+            analyzable_module_ids: provide_analyzable_module_ids,
             semantic_module_ids: provide_semantic_module_ids,
             module_item_tree: provide_module_item_tree,
             active_module_item_tree: provide_active_module_item_tree,

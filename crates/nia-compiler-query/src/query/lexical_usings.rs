@@ -67,7 +67,9 @@ fn lexical_using_scopes(
             }
         }
     }
-    if !db.get(ModuleParseErrorsQuery(module_id))?.is_empty() {
+    if !db.context().loader_facts().recovers_declarations()
+        && !db.get(ModuleParseErrorsQuery(module_id))?.is_empty()
+    {
         return recover_lexical_using_scopes(db, module_id, items);
     }
     let scope = db.get(ModuleUsingScopeQuery(module_id))?;

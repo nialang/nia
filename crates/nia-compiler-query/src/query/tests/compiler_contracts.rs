@@ -81,7 +81,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
             | "module_package_root"
             | "module_path"
             | "module_source_version"
-            | "parse_ok_module_ids"
+            | "analyzable_module_ids"
             | "program_signature_module_eligibility"
             | "program_signature_module_ids"
             | "provider_fact_revision"
@@ -881,12 +881,12 @@ fn compiler_update_rejects_untracked_snapshot_provider() {
 
 #[test]
 fn compiler_query_providers_can_override_query_execution() {
-    fn no_parse_ok_modules(_: &QueryDb<CompilerContext>) -> QueryResult<StableModuleSequence> {
+    fn no_analyzable_modules(_: &QueryDb<CompilerContext>) -> QueryResult<StableModuleSequence> {
         Ok(StableModuleSequence::default())
     }
 
     let providers = CompilerQueryProviders {
-        parse_ok_module_ids: no_parse_ok_modules,
+        analyzable_module_ids: no_analyzable_modules,
         ..CompilerQueryProviders::default()
     };
     let fixture = LoadedProgramFixture::new("main.nia", "fun main() i32 { 0 }");

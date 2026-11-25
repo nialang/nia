@@ -17,14 +17,16 @@ fn frontend_cache_program_sources(
         .map(|sources| Arc::new(sources.clone())))
 }
 
-pub(super) fn provide_parse_ok_module_ids(
+pub(super) fn provide_analyzable_module_ids(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<StableModuleSequence> {
     let loaded_modules = db.get(LoadedModulesQuery)?;
     let loaded_modules = resolve_stable_module_sequence(db, &loaded_modules)?;
     let mut module_ids = Vec::with_capacity(loaded_modules.len());
     for module_id in loaded_modules {
-        if db.get(ModuleParseErrorsQuery(module_id))?.is_empty() {
+        if db.context().loader_facts().recovers_declarations()
+            || db.get(ModuleParseErrorsQuery(module_id))?.is_empty()
+        {
             module_ids.push(module_id);
         }
     }
@@ -36,8 +38,8 @@ pub(super) fn provide_semantic_module_ids(
 ) -> QueryResult<StableModuleSequence> {
     let graph = db.get(ModuleGraphQuery)?;
     let entry = graph.entry();
-    let parse_ok_modules = db.get(ParseOkModuleIdsQuery)?;
-    let module_ids = resolve_stable_module_sequence_from_current_inputs(db, &parse_ok_modules)?
+    let analyzable_modules = db.get(AnalyzableModuleIdsQuery)?;
+    let module_ids = resolve_stable_module_sequence_from_current_inputs(db, &analyzable_modules)?
         .into_iter()
         .filter(|module_id| {
             graph
@@ -158,11 +160,11 @@ fn canonical_builtin_trait(
 }
 
 fn shared_defs_by_module(db: &QueryDb<CompilerContext>) -> QueryResult<Vec<Arc<DefCollection>>> {
-    let parse_ok_modules = db.get(ParseOkModuleIdsQuery)?;
+    let analyzable_modules = db.get(AnalyzableModuleIdsQuery)?;
     let _graph = db.get(ModuleGraphQuery)?;
     let module_ids = db
         .context()
-        .resolve_stable_module_sequence(&parse_ok_modules)?;
+        .resolve_stable_module_sequence(&analyzable_modules)?;
     module_ids
         .into_iter()
         .map(|module_id| module_defs_semantic(db, module_id))
@@ -172,11 +174,11 @@ fn shared_defs_by_module(db: &QueryDb<CompilerContext>) -> QueryResult<Vec<Arc<D
 pub(in crate::query) fn shared_public_surface_defs_by_module(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<Vec<Arc<DefCollection>>> {
-    let parse_ok_modules = db.get(ParseOkModuleIdsQuery)?;
+    let analyzable_modules = db.get(AnalyzableModuleIdsQuery)?;
     let _graph = db.get(ModuleGraphQuery)?;
     let module_ids = db
         .context()
-        .resolve_stable_module_sequence(&parse_ok_modules)?;
+        .resolve_stable_module_sequence(&analyzable_modules)?;
     module_ids
         .into_iter()
         .map(|module_id| db.get(PublicSurfaceModuleFactsQuery(module_id)))

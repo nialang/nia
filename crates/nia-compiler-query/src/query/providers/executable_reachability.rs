@@ -24,7 +24,7 @@ impl QueryKey<CompilerContext> for ExecutableCheckRootsQuery {
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        let module_ids = db.get(ParseOkModuleIdsQuery)?;
+        let module_ids = db.get(AnalyzableModuleIdsQuery)?;
         let parse_ok = resolve_stable_module_sequence(db, &module_ids)?;
         let versions = parse_ok
             .iter()
@@ -1194,14 +1194,14 @@ fn executable_check_in_session(
     };
     let reachability = &plan.reachable;
     let reachability_by_module = reachability.by_module();
-    let parse_ok_modules = parse_ok;
+    let analyzable_modules = parse_ok;
     let (mut checked_modules_by_id, const_modules) = match time_provider(
         db.context().timings(),
         "executable_checked_module_facts.finalize",
         || {
             final_executable_checked_modules(
                 db,
-                parse_ok_modules,
+                analyzable_modules,
                 entry_module,
                 reachability,
                 &reachability_by_module,
@@ -1216,7 +1216,7 @@ fn executable_check_in_session(
         db.context().timings(),
         "executable_checked_modules.final.codegen_modules",
         || {
-            parse_ok_modules
+            analyzable_modules
                 .iter()
                 .copied()
                 .filter(|module_id| reachability.modules().contains(module_id))
@@ -1265,7 +1265,7 @@ fn executable_check_in_session(
         None,
     );
     let mut type_only_modules = Vec::new();
-    for module_id in executable_type_only_modules(parse_ok_modules, reachability) {
+    for module_id in executable_type_only_modules(analyzable_modules, reachability) {
         let layouts = match executable_program_layouts(module_id) {
             Some(_) => {
                 let layouts = codegen_layout_cache.borrow().get(&module_id).cloned();
@@ -1409,7 +1409,7 @@ fn executable_check_in_session(
         },
     );
     let checked_module_ids = executable_checked_module_ids(
-        parse_ok_modules,
+        analyzable_modules,
         entry_module,
         reachability,
         &reachability_by_module,

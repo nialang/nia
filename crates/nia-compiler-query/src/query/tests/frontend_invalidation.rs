@@ -119,7 +119,7 @@ missing_symbol
     let db = query_db(fixture.program());
 
     assert_eq!(
-        resolve_stable_module_sequence(&db, &db.expect_get(ParseOkModuleIdsQuery))
+        resolve_stable_module_sequence(&db, &db.expect_get(AnalyzableModuleIdsQuery))
             .expect("parse-ok module sequence")
             .as_slice(),
         &[entry_id, semantic_id, facade_id]
@@ -435,7 +435,7 @@ fn tracked_loader_update_refreshes_changed_module_field_inputs() {
             .iter()
             .any(|dependency| {
                 dependency.from.name == "semantic_module_ids"
-                    && dependency.to.name == "parse_ok_module_ids"
+                    && dependency.to.name == "analyzable_module_ids"
             })
     );
 }

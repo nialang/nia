@@ -658,24 +658,24 @@ impl QueryKey<CompilerContext> for CompilerOptimizationQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ParseOkModuleIdsQuery;
+pub(super) struct AnalyzableModuleIdsQuery;
 
-impl QueryKey<CompilerContext> for ParseOkModuleIdsQuery {
+impl QueryKey<CompilerContext> for AnalyzableModuleIdsQuery {
     type Value = StableModuleSequence;
 
     const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::StableValue;
 
     fn name() -> &'static str {
-        "parse_ok_module_ids"
+        "analyzable_module_ids"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        (db.context().providers.parse_ok_module_ids)(db)
+        (db.context().providers.analyzable_module_ids)(db)
     }
 
     fn fingerprint(&self, value: &Self::Value) -> Option<QueryFingerprint> {
         Some(stable_module_sequence_fingerprint(
-            PARSE_OK_MODULE_IDS_DOMAIN,
+            ANALYZABLE_MODULE_IDS_DOMAIN,
             value,
         ))
     }
