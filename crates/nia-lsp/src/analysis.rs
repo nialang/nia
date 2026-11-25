@@ -359,6 +359,27 @@ impl Session {
         (!items.is_empty()).then_some(items)
     }
 
+    pub(crate) fn complete_members_from_known(
+        &mut self,
+        documents: &Documents,
+        path: &Path,
+        member: &MemberCompletion,
+        known: &Arc<Analysis>,
+        cancel: &Cancellation,
+    ) -> Option<Vec<Candidate>> {
+        let document = &documents.get(path)?.document;
+        if !known.member_completion_context_matches(documents, path, member) {
+            return None;
+        }
+        let file = known.file(path)?;
+        let receiver = member.receiver(file)?;
+        let prefix = member.prefix(&document.text);
+        let previous = self.member_probe.take();
+        let candidates =
+            self.receiver_candidates(known, file, receiver, prefix, previous, cancel)?;
+        Some(member.items(&document.text, &document.lines, candidates))
+    }
+
     fn receiver_candidates(
         &mut self,
         analysis: &Arc<Analysis>,
@@ -1237,6 +1258,35 @@ impl Analysis {
 
     pub(crate) fn supports_navigation(&self) -> bool {
         self.publication.is_none()
+    }
+
+    fn member_completion_context_matches(
+        &self,
+        documents: &Documents,
+        path: &Path,
+        member: &MemberCompletion,
+    ) -> bool {
+        let Some(current) = documents.get(path) else {
+            return false;
+        };
+        let Some(previous) = self.file(path) else {
+            return false;
+        };
+        if previous.text != current.document.text
+            && !member.same_receiver_context(&current.document.text, &previous.text)
+        {
+            return false;
+        }
+        documents.iter().all(|(open_path, open)| {
+            if open_path == path {
+                return true;
+            }
+            let source = normalized(open_path);
+            match self.files.get(&source) {
+                Some(file) => file.text == open.document.text,
+                None => !self.consulted_sources.contains(&source),
+            }
+        })
     }
 
     fn project_snapshot(
@@ -5365,6 +5415,108 @@ fun main() i32 {
             .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "read");
+    }
+
+    #[test]
+    fn member_completion_reuses_analysis_when_only_the_member_changes() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-member-completion-reuses-analysis");
+        let entry = root.join("root.nia");
+        let previous_source =
+            "struct Shape { height: i32 }\nfun read(shape: &Shape) i32 { shape.height }\n";
+        let current_source = previous_source.replace("shape.height", "shape.he");
+        std::fs::write(&entry, &previous_source).unwrap();
+        let previous_documents = Documents::from([(
+            entry.clone(),
+            OpenDocument {
+                uri: uri(&entry).unwrap(),
+                document: Document::new(1, previous_source.into()),
+            },
+        )]);
+        let analysis = test_session().analyze(&previous_documents, &entry).unwrap();
+        let documents = Documents::from([(
+            entry.clone(),
+            OpenDocument {
+                uri: uri(&entry).unwrap(),
+                document: Document::new(2, current_source.clone()),
+            },
+        )]);
+        let cursor = current_source.find("shape.he").unwrap() + "shape.he".len();
+        let member = MemberCompletion::at(&current_source, cursor).unwrap();
+        let mut probe = test_session();
+        let items = probe
+            .complete_members_from_known(
+                &documents,
+                &entry,
+                &member,
+                &analysis,
+                &Cancellation::default(),
+            )
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "height");
+        assert!(probe.drivers.borrow().is_empty());
+    }
+
+    #[test]
+    fn member_completion_does_not_reuse_analysis_after_an_open_dependency_changes() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-member-completion-dependency-change");
+        let entry = root.join("main.nia");
+        let types = root.join("shapes.nia");
+        let previous_type_source = "pub struct Shape { height: i32 }\n";
+        let current_type_source = "pub struct Shape { height: i32, depth: i32 }\n";
+        std::fs::write(&types, previous_type_source).unwrap();
+        let previous_source =
+            "module shapes;\nfun read(shape: &shapes::Shape) i32 { shape.height }\n";
+        std::fs::write(&entry, previous_source).unwrap();
+        let previous_documents = Documents::from([
+            (
+                entry.clone(),
+                OpenDocument {
+                    uri: uri(&entry).unwrap(),
+                    document: Document::new(1, previous_source.into()),
+                },
+            ),
+            (
+                types.clone(),
+                OpenDocument {
+                    uri: uri(&types).unwrap(),
+                    document: Document::new(1, previous_type_source.into()),
+                },
+            ),
+        ]);
+        let analysis = test_session().analyze(&previous_documents, &entry).unwrap();
+        let current_source = previous_source.replace("shape.height", "shape.de");
+        let documents = Documents::from([
+            (
+                entry.clone(),
+                OpenDocument {
+                    uri: uri(&entry).unwrap(),
+                    document: Document::new(2, current_source.clone()),
+                },
+            ),
+            (
+                types,
+                OpenDocument {
+                    uri: uri(&root.join("shapes.nia")).unwrap(),
+                    document: Document::new(2, current_type_source.into()),
+                },
+            ),
+        ]);
+        let cursor = current_source.find("shape.de").unwrap() + "shape.de".len();
+        let member = MemberCompletion::at(&current_source, cursor).unwrap();
+        assert!(
+            test_session()
+                .complete_members_from_known(
+                    &documents,
+                    &entry,
+                    &member,
+                    &analysis,
+                    &Cancellation::default(),
+                )
+                .is_none()
+        );
     }
 
     #[test]
