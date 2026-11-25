@@ -131,7 +131,7 @@ pub(crate) fn workspace_entry_parallelism() -> usize {
     std::thread::available_parallelism()
         .map_or(1, usize::from)
         .div_ceil(2)
-        .min(4)
+        .min(6)
 }
 
 struct MemberProbe {
