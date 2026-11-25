@@ -375,20 +375,8 @@ impl NodeStore {
     }
 
     fn intern(&self, revision: &Arc<NodeRevision>, locator: VersionedNodeKey) -> NodeId {
-        let revision = if revision.version == locator.source_version() {
-            Arc::clone(revision)
-        } else {
-            self.acquire_revision(locator.source_version())
-        };
-        let index = revision.intern(&self.next_index, locator);
-        let mut core = self.core.lock();
-        if core
-            .revisions
-            .get(&revision.version)
-            .is_some_and(|active| Arc::ptr_eq(active, &revision))
-        {
-            core.active_indices.insert(index, revision.version);
-        }
+        debug_assert_eq!(revision.version, locator.source_version());
+        let index = revision.intern(self, locator);
         NodeId {
             store_id: self.id,
             index,
@@ -403,15 +391,8 @@ impl NodeStoreAppend {
             let revision = self.store.acquire_revision(version);
             self.revisions.insert(revision);
         }
-        let revision = match self.revisions.revision(version).cloned() {
-            Some(revision) => revision,
-            None => {
-                let revision = self.store.acquire_revision(version);
-                self.revisions.insert(Arc::clone(&revision));
-                revision
-            }
-        };
-        self.store.intern(&revision, locator)
+        let revision = self.revisions.revision(version).expect("retained revision");
+        self.store.intern(revision, locator)
     }
 
     fn id_for_locator(&self, locator: &VersionedNodeKey) -> Option<NodeId> {
@@ -423,7 +404,7 @@ impl NodeStoreAppend {
 }
 
 impl NodeRevision {
-    fn intern(&self, next_index: &AtomicU32, locator: VersionedNodeKey) -> NodeIndex {
+    fn intern(&self, store: &NodeStore, locator: VersionedNodeKey) -> NodeIndex {
         let locator_hash = hash_locator(&locator);
         let mut core = self.core.lock();
         let NodeRevisionCore {
@@ -441,7 +422,8 @@ impl NodeRevision {
             return index;
         }
         let index = NodeIndex(
-            next_index
+            store
+                .next_index
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
                     index.checked_add(1)
                 })
@@ -459,6 +441,16 @@ impl NodeRevision {
                 .get(index)
                 .map_or(locator_hash, |interned| interned.hash)
         });
+        // Publish the reverse index before releasing the revision lock, so
+        // concurrent hits cannot return the handle before it is resolvable.
+        let mut store_core = store.core.lock();
+        if store_core
+            .revisions
+            .get(&self.version)
+            .is_some_and(|active| std::ptr::eq(active.as_ref(), self))
+        {
+            store_core.active_indices.insert(index, self.version);
+        }
         index
     }
 
