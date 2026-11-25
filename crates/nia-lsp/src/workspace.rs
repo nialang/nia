@@ -14,7 +14,7 @@ use nia_compiler_query::ProgramDiagnostic;
 use nia_span::Span;
 
 use crate::{
-    analysis::{Analysis, Documents, Session, Symbol, normalized},
+    analysis::{Analysis, Documents, Session, Symbol, normalized, workspace_entry_parallelism},
     document::Lines,
     editing::CallableDeclaration,
     project::{EditorRequest, Projects, WorkspaceRequests, declares_build_hook},
@@ -225,7 +225,11 @@ impl Session {
         folders: &[PathBuf],
         cancel: &Cancellation,
     ) -> Result<Arc<WorkspaceIndex>, String> {
-        self.index_workspace_with(path, documents, folders, cancel, Self::analyze_request)
+        self.index_workspace_with(path, documents, folders, cancel, |session, requests| {
+            session.analyze_workspace_entries(requests, cancel, |request, analysis| {
+                Entry::new(request, analysis, cancel).map(Arc::new)
+            })
+        })
     }
 
     fn index_workspace_with(
@@ -234,7 +238,7 @@ impl Session {
         documents: &Documents,
         folders: &[PathBuf],
         cancel: &Cancellation,
-        mut analyze: impl FnMut(&Self, EditorRequest, &Cancellation) -> Result<Analysis, String>,
+        mut analyze: impl FnMut(&Self, Vec<EditorRequest>) -> Vec<Result<Arc<Entry>, String>>,
     ) -> Result<Arc<WorkspaceIndex>, String> {
         cancel.check()?;
         self.install_documents(documents)?;
@@ -328,7 +332,8 @@ impl Session {
                     .standalone
                     .iter()
                     .map(|request| (request, EntryKind::Standalone)),
-            );
+            )
+            .peekable();
         let reusable = |request: &EditorRequest| {
             previous_entries
                 .get(request.check.entry_path.as_str())
@@ -342,14 +347,46 @@ impl Session {
                 })
         };
         let collected = (|| {
+            let batch_size = workspace_entry_parallelism();
+            while let Some((_, EntryKind::Declared)) = requests.peek() {
+                cancel.check()?;
+                let mut batch = Vec::new();
+                let mut pending = Vec::new();
+                while pending.len() < batch_size
+                    && let Some((_, EntryKind::Declared)) = requests.peek()
+                {
+                    let (request, _) = requests.next().expect("declared request");
+                    if let Some(entry) = reusable(request) {
+                        reused += 1;
+                        batch.push(Some(Arc::clone(entry)));
+                    } else {
+                        pending.push(request.clone());
+                        batch.push(None);
+                    }
+                }
+                analyzed += pending.len() as u64;
+                let mut results = analyze(self, pending).into_iter();
+                let mut error = None;
+                for entry in batch {
+                    match entry.map_or_else(|| results.next().expect("one result per request"), Ok)
+                    {
+                        Ok(entry) => entries.push(entry),
+                        Err(reason) => {
+                            error.get_or_insert(reason);
+                        }
+                    }
+                }
+                if let Some(error) = error {
+                    return Err(error);
+                }
+            }
             loop {
                 cancel.check()?;
                 let Some((request, kind)) = requests.next() else {
                     break;
                 };
                 let path = request.check.entry_path.as_str();
-                if !matches!(kind, EntryKind::Declared)
-                    && let Some((_, text)) = entries.iter().find_map(|entry| entry.files.get(path))
+                if let Some((_, text)) = entries.iter().find_map(|entry| entry.files.get(path))
                     && (matches!(kind, EntryKind::Standalone) || !declares_build_hook(text))
                 {
                     continue;
@@ -359,9 +396,9 @@ impl Session {
                     Arc::clone(entry)
                 } else {
                     analyzed += 1;
-                    let analysis = analyze(self, request.clone(), cancel);
-                    cancel.check()?;
-                    Arc::new(Entry::new(request.clone(), analysis, cancel)?)
+                    analyze(self, vec![request.clone()])
+                        .pop()
+                        .expect("one result per request")?
                 };
                 entries.push(entry);
             }
@@ -451,6 +488,7 @@ impl Entry {
         analysis: Result<Analysis, String>,
         cancel: &Cancellation,
     ) -> Result<Self, String> {
+        cancel.check()?;
         let analysis = match analysis {
             Ok(analysis) => analysis,
             Err(error) => {
@@ -1113,6 +1151,16 @@ mod tests {
         ))
         .unwrap();
         let root = test_dir("lsp-canceled-workspace-scan");
+        std::fs::write(
+            root.join("nia.toml"),
+            concat!(
+                "[package]\nname = \"scan\"\nversion = \"0.1.0\"\n",
+                "[[executable]]\nname = \"first\"\npath = \"first.nia\"\n",
+                "[[executable]]\nname = \"second\"\npath = \"second.nia\"\n",
+                "[[executable]]\nname = \"third\"\npath = \"third.nia\"\n",
+            ),
+        )
+        .unwrap();
         let mut documents: Documents = [
             ("first.nia", "firstName"),
             ("second.nia", "secondName"),
@@ -1143,12 +1191,18 @@ mod tests {
                 &documents,
                 &[],
                 &cancel,
-                |session, request, cancel| {
-                    analyzed += 1;
-                    if analyzed == 2 {
-                        cancel.cancel();
-                    }
-                    session.analyze_request(request, cancel)
+                |session, requests| {
+                    requests
+                        .into_iter()
+                        .map(|request| {
+                            analyzed += 1;
+                            if analyzed == 2 {
+                                cancel.cancel();
+                            }
+                            let analysis = session.analyze_request(request.clone(), &cancel);
+                            Entry::new(request, analysis, &cancel).map(Arc::new)
+                        })
+                        .collect()
                 },
             );
             assert!(interrupted.is_err());
@@ -1189,14 +1243,16 @@ mod tests {
             .unwrap()
             .document = Document::new(2, "pub fun updatedSecondName() i32 { 42 }\n".into());
         let interrupted =
-            session.index_workspace_with(None, &documents, &[], &cancel, |_, request, cancel| {
+            session.index_workspace_with(None, &documents, &[], &cancel, |_, requests| {
+                let [request] = requests.as_slice() else {
+                    panic!("only the changed entry requires analysis");
+                };
                 assert_eq!(
                     request.check.entry_path.as_str(),
                     normalized(&root.join("second.nia"))
                 );
                 cancel.cancel();
-                cancel.check()?;
-                unreachable!("the scan was canceled")
+                vec![Err(cancel.check().unwrap_err())]
             });
         assert!(interrupted.is_err());
         let retry = Cancellation::default();

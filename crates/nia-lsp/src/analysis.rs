@@ -120,6 +120,14 @@ struct CompilationEntry {
 
 const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
 
+pub(crate) fn workspace_entry_parallelism() -> usize {
+    // Each entry has its own compiler session with a parallel query executor.
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .div_ceil(2)
+        .min(4)
+}
+
 struct MemberProbe {
     source_revision: u64,
     analysis: Arc<Analysis>,
@@ -618,6 +626,67 @@ impl Session {
         )
     }
 
+    pub(crate) fn analyze_workspace_entries<T: Send>(
+        &self,
+        requests: Vec<EditorRequest>,
+        cancel: &Cancellation,
+        project: impl Fn(EditorRequest, Result<Analysis, String>) -> T + Sync,
+    ) -> Vec<T> {
+        if requests.len() <= 1 {
+            return requests
+                .into_iter()
+                .map(|request| {
+                    let analysis = self.analyze_request(request.clone(), cancel);
+                    project(request, analysis)
+                })
+                .collect();
+        }
+        let mut drivers = self.drivers.borrow_mut();
+        let completed = std::thread::scope(|scope| {
+            let mut tasks = Vec::new();
+            for request in requests {
+                let driver = drivers
+                    .iter()
+                    .position(|entry| entry.request == request)
+                    .and_then(|index| drivers.remove(index));
+                let toolchain = &self.toolchain;
+                let overlays = &self.overlays;
+                let project = &project;
+                tasks.push(scope.spawn(move || {
+                    let drivers = RefCell::new(driver.into_iter().collect());
+                    let result = analyze_editor_request(
+                        toolchain,
+                        &drivers,
+                        overlays,
+                        &RefCell::default(),
+                        request.clone(),
+                        Some(cancel),
+                        AnalysisMode::Workspace,
+                    );
+                    (project(request, result), drivers.into_inner())
+                }));
+            }
+            tasks
+                .into_iter()
+                .map(|task| {
+                    task.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Vec<_>>()
+        });
+        let capacity = self.overlays.len().max(MIN_RETAINED_COMPILATION_ENTRIES);
+        completed
+            .into_iter()
+            .map(|(result, mut owned)| {
+                if let Some(entry) = owned.pop_front() {
+                    drivers.push_front(entry);
+                    drivers.truncate(capacity);
+                }
+                result
+            })
+            .collect()
+    }
+
     fn analyze_snapshot(
         &mut self,
         documents: &Documents,
@@ -958,6 +1027,9 @@ fn analyze_editor_request(
     cancel: Option<&Cancellation>,
     mode: AnalysisMode<'_>,
 ) -> Result<Analysis, String> {
+    if let Some(cancel) = cancel {
+        cancel.check()?;
+    }
     let context = request.context;
     let runtime =
         nia_build::compiler_inputs::runtime_spec(context.runtime, toolchain, &context.target)

@@ -16,7 +16,10 @@ use nia_lexer::{TokenKind, tokenize};
 use nia_span::Span;
 
 use crate::{
-    analysis::{Analysis, Documents, OpenDocument, Session, Symbol, normalized, path, uri},
+    analysis::{
+        Analysis, Documents, OpenDocument, Session, Symbol, normalized, path, uri,
+        workspace_entry_parallelism,
+    },
     document::{Document, Lines, text_workspace_edit},
     rewrite::{EditOffsets, Edits, relocated},
     workspace::{Binding, Bindings, Cancellation, Coverage, Site, WorkspaceIndex, bindings},
@@ -548,134 +551,153 @@ impl Session {
                 (source, moved)
             })
             .collect();
-        let affected = workspace.entries.iter().filter(|entry| {
-            edits.keys().any(|source| entry.depends_on(source))
-                || moves.iter().any(|(from, to)| entry.observes_move(from, to))
-        });
-        for entry in affected {
-            cancel.check()?;
-            // Parser recovery can retain a declaration while suppressing its
-            // module's semantic diagnostics, including duplicate definitions.
-            if let Some(error) = entry.coverage.source_errors().iter().find(|error| {
-                let source = error.path.as_str();
-                error.diagnostic.code.def().stage == nia_diagnostic::codes::DiagnosticStage::Parse
-                    && (edits.contains_key(source) || relocated(source, &moves).is_some())
-            }) {
-                return Err(format!(
-                    "Cannot verify rename in {} until its syntax errors are fixed",
-                    error.path.as_str()
-                ));
-            }
-            let mut request = if manifest_edits.proposed.is_empty() {
-                entry.request.clone()
-            } else {
-                entry.request.with_manifest_edits(
-                    &mut verification.projects,
-                    &manifest_edits.proposed,
-                    &verification.toolchain,
-                )?
-            };
-            if let Some(destination) = relocated(request.check.entry_path.as_str(), &moves) {
-                if !request.follows_manifest_entry()
-                    || !workspace
-                        .configuration
-                        .declared_entries
-                        .contains_key(Path::new(request.check.entry_path.as_str()))
-                {
+        let affected: Vec<_> = workspace
+            .entries
+            .iter()
+            .filter(|entry| {
+                edits.keys().any(|source| entry.depends_on(source))
+                    || moves.iter().any(|(from, to)| entry.observes_move(from, to))
+            })
+            .collect();
+        for batch in affected.chunks(workspace_entry_parallelism()) {
+            let mut requests = Vec::with_capacity(batch.len());
+            for entry in batch {
+                cancel.check()?;
+                // Parser recovery can retain a declaration while suppressing its
+                // module's semantic diagnostics, including duplicate definitions.
+                if let Some(error) = entry.coverage.source_errors().iter().find(|error| {
+                    let source = error.path.as_str();
+                    error.diagnostic.code.def().stage
+                        == nia_diagnostic::codes::DiagnosticStage::Parse
+                        && (edits.contains_key(source) || relocated(source, &moves).is_some())
+                }) {
                     return Err(format!(
-                        "The move would relocate a build entry without updating its declaration ({request})"
+                        "Cannot verify rename in {} until its syntax errors are fixed",
+                        error.path.as_str()
                     ));
                 }
-                request.check.entry_path = nia_source::SourcePath::new(normalized(&destination));
-            }
-            let after = verification
-                .analyze_request(request.clone(), cancel)
-                .map_err(|error| format!("Cannot verify rename in {request} ({error})"))?;
-            if let Some(error) =
-                offsets.new_error(entry.coverage.source_errors(), after.errors(), &moves)
-            {
-                return Err(format!(
-                    "Rename would break {request} ({} at {})",
-                    error.diagnostic.summary,
-                    error.path.as_str(),
-                ));
-            }
-            let mut actual = bindings(&after, cancel)?;
-            for rewrite in &namespaces {
-                rewrite.remove_new_prefixes(&mut actual, &offsets, &moves);
-            }
-            let mut expected = shifted_bindings(
-                entry.bindings.clone(),
-                &offsets,
-                &moves,
-                &shorthand,
-                &namespaces,
-            );
-            for (source, sites) in &transferred {
-                if !actual.contains_key(source) {
-                    continue;
+                let mut request = if manifest_edits.proposed.is_empty() {
+                    entry.request.clone()
+                } else {
+                    entry.request.with_manifest_edits(
+                        &mut verification.projects,
+                        &manifest_edits.proposed,
+                        &verification.toolchain,
+                    )?
+                };
+                if let Some(destination) = relocated(request.check.entry_path.as_str(), &moves) {
+                    if !request.follows_manifest_entry()
+                        || !workspace
+                            .configuration
+                            .declared_entries
+                            .contains_key(Path::new(request.check.entry_path.as_str()))
+                    {
+                        return Err(format!(
+                            "The move would relocate a build entry without updating its declaration ({request})"
+                        ));
+                    }
+                    request.check.entry_path =
+                        nia_source::SourcePath::new(normalized(&destination));
                 }
-                if expected.contains_key(source)
-                    && !moved_sources.contains(source)
-                    && !destination_parents
-                        .iter()
-                        .any(|(_, parent)| parent == source)
-                {
-                    continue;
-                }
-                let bindings = expected.entry(source.clone()).or_default();
-                for (span, binding) in sites {
-                    bindings.entry(*span).or_insert_with(|| binding.clone());
-                }
+                requests.push(request);
             }
-            let workspace_file = |source: &str| {
-                workspace
-                    .configuration
-                    .editable
-                    .iter()
-                    .any(|root| Path::new(source).starts_with(root))
-            };
-            // A destination parent can enter this compilation for the first
-            // time. Its projected declarations still have to resolve.
-            let unobserved_destination_parent = |source: &str| {
-                destination_parents.iter().any(|(original, moved)| {
-                    moved == source && !entry.bindings.contains_key(*original)
-                })
-            };
-            let changed = expected
-                .iter()
-                .find(|(source, before)| {
-                    actual.get(*source).map_or_else(
-                        || {
-                            workspace_file(source)
-                                && !moved_sources.contains(*source)
-                                && !unobserved_destination_parent(source)
-                        },
-                        |after| {
-                            if unobserved_destination_parent(source) {
-                                before
-                                    .iter()
-                                    .any(|(span, binding)| after.get(span) != Some(binding))
-                            } else {
-                                after != *before
-                            }
-                        },
-                    )
-                })
-                .map(|(source, _)| source)
-                .or_else(|| {
-                    actual.keys().find(|source| {
-                        workspace_file(source)
-                            && !unobserved_destination_parent(source)
-                            && !expected.contains_key(*source)
-                    })
+            let results =
+                verification.analyze_workspace_entries(requests, cancel, |request, after| {
+                    let result = after.and_then(|analysis| {
+                        let bindings = bindings(&analysis, cancel)?;
+                        Ok((analysis.errors().cloned().collect::<Vec<_>>(), bindings))
+                    });
+                    (request, result)
                 });
-            if let Some(source) = changed {
-                return Err(format!(
-                    "Rename would change name resolution in {request} ({source})"
-                ));
+            for (entry, (request, after)) in batch.iter().zip(results) {
+                cancel.check()?;
+                let (errors, mut actual) = after
+                    .map_err(|error| format!("Cannot verify rename in {request} ({error})"))?;
+                if let Some(error) =
+                    offsets.new_error(entry.coverage.source_errors(), errors.iter(), &moves)
+                {
+                    return Err(format!(
+                        "Rename would break {request} ({} at {})",
+                        error.diagnostic.summary,
+                        error.path.as_str(),
+                    ));
+                }
+                for rewrite in &namespaces {
+                    rewrite.remove_new_prefixes(&mut actual, &offsets, &moves);
+                }
+                let mut expected = shifted_bindings(
+                    entry.bindings.clone(),
+                    &offsets,
+                    &moves,
+                    &shorthand,
+                    &namespaces,
+                );
+                for (source, sites) in &transferred {
+                    if !actual.contains_key(source) {
+                        continue;
+                    }
+                    if expected.contains_key(source)
+                        && !moved_sources.contains(source)
+                        && !destination_parents
+                            .iter()
+                            .any(|(_, parent)| parent == source)
+                    {
+                        continue;
+                    }
+                    let bindings = expected.entry(source.clone()).or_default();
+                    for (span, binding) in sites {
+                        bindings.entry(*span).or_insert_with(|| binding.clone());
+                    }
+                }
+                let workspace_file = |source: &str| {
+                    workspace
+                        .configuration
+                        .editable
+                        .iter()
+                        .any(|root| Path::new(source).starts_with(root))
+                };
+                // A destination parent can enter this compilation for the first
+                // time. Its projected declarations still have to resolve.
+                let unobserved_destination_parent = |source: &str| {
+                    destination_parents.iter().any(|(original, moved)| {
+                        moved == source && !entry.bindings.contains_key(*original)
+                    })
+                };
+                let changed = expected
+                    .iter()
+                    .find(|(source, before)| {
+                        actual.get(*source).map_or_else(
+                            || {
+                                workspace_file(source)
+                                    && !moved_sources.contains(*source)
+                                    && !unobserved_destination_parent(source)
+                            },
+                            |after| {
+                                if unobserved_destination_parent(source) {
+                                    before
+                                        .iter()
+                                        .any(|(span, binding)| after.get(span) != Some(binding))
+                                } else {
+                                    after != *before
+                                }
+                            },
+                        )
+                    })
+                    .map(|(source, _)| source)
+                    .or_else(|| {
+                        actual.keys().find(|source| {
+                            workspace_file(source)
+                                && !unobserved_destination_parent(source)
+                                && !expected.contains_key(*source)
+                        })
+                    });
+                if let Some(source) = changed {
+                    return Err(format!(
+                        "Rename would change name resolution in {request} ({source})"
+                    ));
+                }
+                unverified_moves.retain(|source| !actual.contains_key(source));
             }
-            unverified_moves.retain(|source| !actual.contains_key(source));
         }
         if let Some(source) = unverified_moves.first() {
             return Err(format!(
