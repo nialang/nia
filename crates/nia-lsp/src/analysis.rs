@@ -395,6 +395,48 @@ impl Session {
         .signature_help_at_call(path, position, cancel)
     }
 
+    pub(crate) fn method_definition(
+        &mut self,
+        documents: &Documents,
+        path: &Path,
+        position: Position,
+        cancel: &Cancellation,
+    ) -> Option<(Location, Arc<str>)> {
+        let document = &documents.get(path)?.document;
+        let offset = document.lines.offset(&document.text, position)?;
+        let call = crate::editing::method_call_at(document.syntax()?.tree.green_root(), offset)?;
+        let focus = normalized(path);
+        let analysis = self
+            .analyze_installed(
+                path,
+                Some(cancel),
+                AnalysisMode::Declarations(Some(&focus)),
+                None,
+                |_| {},
+            )
+            .ok()?;
+        let file = analysis.file(path)?;
+        let resolved = analysis
+            .db
+            .source_resolved_call(file.module, call, Some(cancel.token()))
+            .ok()??;
+        let target = source_callee(&resolved)?;
+        let graph = analysis.db.module_graph().ok()?;
+        let node = graph.get(target.module_id)?;
+        let defs = analysis.db.source_definitions(target.module_id).ok()?;
+        let def = defs.defs.get(target.def_id)?;
+        let source = DeclarationSource::load(
+            &analysis.loader,
+            analysis.loader.sources().source_for_id(node.source_id)?,
+        )?;
+        let span = declaration_name_in_tree(source.syntax.tree.green_root(), def.span, def.name)?;
+        let range = Lines::new(&source.text).range(&source.text, span);
+        Some((
+            Location::new(uri(Path::new(node.path.as_str()))?, range),
+            source.text,
+        ))
+    }
+
     fn receiver_candidates(
         &mut self,
         analysis: &Arc<Analysis>,
@@ -5017,14 +5059,23 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let analysis = test_session().analyze(&documents, &entry).unwrap();
+        let mut session = test_session();
+        let cancel = Cancellation::default();
+        session
+            .install_analysis_sources(&documents, Some(&cancel))
+            .unwrap();
+        let method = Position::new(2, 35);
+        let (focused, _) = session
+            .method_definition(&documents, &entry, method, &cancel)
+            .expect("resolve the method from its enclosing body");
+        let analysis = session.analyze(&documents, &entry).unwrap();
         assert!(
             analysis
                 .diagnostics(&entry, &documents[&entry].document)
                 .is_empty()
         );
-        let method = Position::new(2, 35);
         let target = analysis.definition(&entry, method).unwrap();
+        assert_eq!(focused, target);
         assert_eq!(target.range.start, Position::new(1, 21));
         assert_eq!(
             analysis

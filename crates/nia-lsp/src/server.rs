@@ -654,6 +654,30 @@ impl AnalysisWorker {
             });
         let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
         if installed.is_ok()
+            && current_analysis.is_none()
+            && let Some(request) = work.request.as_ref().filter(|r| r.method == DEFINITION)
+            && let Ok(params) =
+                decode::<lsp_types::TextDocumentPositionParams>(request.params.clone())
+            && let Some((location, source)) = session.method_definition(
+                &work.documents,
+                &work.path,
+                params.position,
+                &work.cancel,
+            )
+        {
+            let location = session.generated_location(|_| Some(source), &work.documents, location);
+            let request = work.request.take().expect("definition request");
+            return Reply {
+                lane,
+                revision: work.revision,
+                path: work.path,
+                publication: None,
+                response: Some(QueryResponse::Value(Response::new_ok(request.id, location))),
+                reference_coverage: None,
+                configuration_changed: session.take_configuration_change(),
+            };
+        }
+        if installed.is_ok()
             && let Some(request) = work.request.as_ref().filter(|r| r.method == SIGNATURE_HELP)
             && let Ok(params) = decode::<lsp_types::SignatureHelpParams>(request.params.clone())
         {

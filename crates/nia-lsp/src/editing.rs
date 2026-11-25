@@ -139,6 +139,19 @@ pub(crate) fn call_target(call: &GreenNode) -> Option<(Span, bool)> {
     }
 }
 
+pub(crate) fn method_call_at(node: &GreenNode, offset: usize) -> Option<Span> {
+    if node.kind() == &SyntaxKind::CallExpr
+        && let Some((name, true)) = call_target(node)
+        && name.start <= offset
+        && offset < name.end
+    {
+        return node.token_span();
+    }
+    node.child_nodes()
+        .find(|child| child.span().start <= offset && offset < child.span().end)
+        .and_then(|child| method_call_at(child, offset))
+}
+
 impl Analysis {
     pub(crate) fn inlay_hints(
         &self,

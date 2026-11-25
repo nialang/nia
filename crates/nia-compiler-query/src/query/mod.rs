@@ -404,6 +404,47 @@ impl CompilerDatabase {
         Ok(bindings)
     }
 
+    /// Resolves a call expression by checking its enclosing body and settling
+    /// the provider demands that body discovers.
+    pub fn source_resolved_call(
+        &self,
+        module: ModuleId,
+        call: Span,
+        cancel: Option<&CancellationToken>,
+    ) -> QueryResult<Option<nia_sema_ir::ResolvedCall>> {
+        let (resolved, _) = settlement::settle_provider_worklist(
+            self,
+            None,
+            |database| {
+                let origins = database.source_origins(module)?;
+                let Some(key) = origins.locator(nia_node_id::SyntaxKind::Expr, call) else {
+                    return Ok((None, Vec::new()));
+                };
+                let checked = editor_body_at(&database.db, module, call, None)?;
+                let facts = &checked.body_check.facts;
+                let resolved = facts.node_resolved_calls.get(&key).or_else(|| {
+                    facts
+                        .function_facts
+                        .values()
+                        .find_map(|facts| facts.node_resolved_calls.get(&key))
+                });
+                let mut demands: Vec<_> = checked
+                    .body_check
+                    .provider_demands
+                    .iter()
+                    .cloned()
+                    .collect();
+                if let Some(constants) = checked.const_eval {
+                    demands.extend(constants.provider_demands.iter().cloned());
+                }
+                Ok((resolved.cloned(), demands))
+            },
+            |(_, demands)| demands.clone(),
+            cancel,
+        )?;
+        Ok(resolved)
+    }
+
     /// Resolves a receiver type and its methods in an isolated editor database.
     pub fn source_receiver_members(
         &self,

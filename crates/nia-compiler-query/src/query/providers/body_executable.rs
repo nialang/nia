@@ -1102,6 +1102,25 @@ pub(in crate::query) fn editor_receiver_methods(
     Option<nia_body_check::EditorReceiver>,
     Vec<crate::ProviderDemand>,
 )> {
+    let probe = nia_body_check::EditorMethodProbe::new(receiver, lookup);
+    let checked = editor_body_at(db, module_id, receiver, Some(&probe))?;
+    Ok((
+        probe.into_receiver(),
+        checked
+            .body_check
+            .provider_demands
+            .iter()
+            .cloned()
+            .collect(),
+    ))
+}
+
+pub(in crate::query) fn editor_body_at(
+    db: &QueryDb<CompilerContext>,
+    module_id: ModuleId,
+    site: Span,
+    probe: Option<&nia_body_check::EditorMethodProbe<'_>>,
+) -> QueryResult<BodyCheckWithResolutionInputs> {
     let defs = full_module_defs_semantic(db, module_id)?;
     let owner = defs
         .defs
@@ -1112,8 +1131,8 @@ pub(in crate::query) fn editor_receiver_methods(
                 nia_defs::DefKind::Function
                     | nia_defs::DefKind::Method
                     | nia_defs::DefKind::TraitMethod
-            ) && def.span.start <= receiver.start
-                && receiver.end <= def.span.end
+            ) && def.span.start <= site.start
+                && site.end <= def.span.end
         })
         .min_by_key(|(_, def)| def.span.len());
     let functions: HashSet<_> = owner
@@ -1125,8 +1144,7 @@ pub(in crate::query) fn editor_receiver_methods(
     } else {
         nia_body_check::BodyCheckFilter::ReachableFunctions(&functions)
     };
-    let probe = nia_body_check::EditorMethodProbe::new(receiver, lookup);
-    let checked = body_check_with_inputs(
+    body_check_with_inputs(
         db,
         ExecutableBodyCheckInput {
             module_id,
@@ -1143,17 +1161,8 @@ pub(in crate::query) fn editor_receiver_methods(
             product: nia_body_check::BodyCheckProduct::FactsOnly,
             prechecked: None,
         },
-        Some(&probe),
-    )?;
-    Ok((
-        probe.into_receiver(),
-        checked
-            .body_check
-            .provider_demands
-            .iter()
-            .cloned()
-            .collect(),
-    ))
+        probe,
+    )
 }
 
 fn body_check_with_inputs(
