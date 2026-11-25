@@ -26,6 +26,58 @@ use support::{
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+#[test]
+fn callable_references_follow_bindings_from_declarations_and_calls() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-callable-references");
+    let root = workspace.root.as_path();
+    let main = root.join("main.nia");
+    let members = root.join("members.nia");
+    let main_source = concat!(
+        "module members;\n",
+        "struct Point {}\n",
+        "trait Read { fun read(&self) i32; }\n",
+        "extend Point : Read { fun read(&self) i32 { 1 } }\n",
+        "fun main() i32 { let point = Point {}; point.read() + members::read() }\n",
+    );
+    let members_source = concat!(
+        "struct State {}\n",
+        "extend State { fun value(&self) i32 { 2 } }\n",
+        "pub fun read() i32 { let state = State {}; state.value() }\n",
+    );
+    write_text(&main, main_source);
+    write_text(&members, members_source);
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {} }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &main, 1, main_source);
+    open(&mut client, &members, 1, members_source);
+    let mut references = |path: &Path, position| {
+        let result = client.call(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri(path) },
+                "position": position,
+                "context": { "includeDeclaration": true },
+            }),
+        );
+        array(&result)
+            .iter()
+            .map(|item| integer(&item["range"]["start"]["line"]))
+            .collect::<BTreeSet<_>>()
+    };
+    let implementation = shifted(&position(main_source, "Read { fun read"), 11);
+    assert_eq!(references(&main, implementation), BTreeSet::from([2, 3, 4]));
+    let declaration = shifted(&position(members_source, "fun value("), 4);
+    let call = shifted(&position(members_source, "state.value()"), 6);
+    assert_eq!(references(&members, declaration), BTreeSet::from([1, 2]));
+    assert_eq!(references(&members, call), BTreeSet::from([1, 2]));
+    client.shutdown(TIMEOUT);
+}
+
 /// The `nia` compiler beside the server under test.
 ///
 /// The workspace's `nia` is a binary of another package, so Cargo does not

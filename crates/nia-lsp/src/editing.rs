@@ -626,6 +626,7 @@ pub(crate) struct CallableDeclaration<'a> {
     source: &'a str,
     function: &'a GreenNode,
     member: bool,
+    trait_implementation: bool,
     start: usize,
     pub(crate) name: &'a str,
     pub(crate) signature: &'a str,
@@ -634,7 +635,8 @@ pub(crate) struct CallableDeclaration<'a> {
 impl<'a> CallableDeclaration<'a> {
     pub(crate) fn in_tree(tree: &'a SyntaxTree, declaration: Span) -> Option<Self> {
         let source = tree.source();
-        let (function, container) = enclosing_function(tree.green_root(), declaration, None)?;
+        let (function, container, trait_implementation) =
+            enclosing_function(tree.green_root(), declaration, None, false)?;
         let name = function.token(&TokenKind::Ident)?.text();
         let start = function.first_token()?.span().start;
         let declaration_start = container
@@ -652,10 +654,15 @@ impl<'a> CallableDeclaration<'a> {
             source,
             function,
             member: container.is_some_and(|node| node.kind() == &SyntaxKind::Member),
+            trait_implementation,
             start: declaration_start,
             name,
             signature: source[start..end].trim().trim_end_matches(';'),
         })
+    }
+
+    pub(crate) fn is_trait_implementation(&self) -> bool {
+        self.trait_implementation
     }
 
     pub(crate) fn hierarchy_item(
@@ -743,7 +750,8 @@ fn enclosing_function<'a>(
     node: &'a GreenNode,
     declaration: Span,
     container: Option<&'a GreenNode>,
-) -> Option<(&'a GreenNode, Option<&'a GreenNode>)> {
+    trait_implementation: bool,
+) -> Option<(&'a GreenNode, Option<&'a GreenNode>, bool)> {
     let span = node.span();
     if declaration.start >= span.end || declaration.end <= span.start {
         return None;
@@ -754,15 +762,17 @@ fn enclosing_function<'a>(
             declaration.start <= name.start && name.end <= declaration.end
         })
     {
-        return Some((node, container));
+        return Some((node, container, trait_implementation));
     }
     let container = if matches!(node.kind(), SyntaxKind::Item | SyntaxKind::Member) {
         Some(node)
     } else {
         container
     };
+    let trait_implementation = trait_implementation
+        || (*node.kind() == SyntaxKind::ExtendDecl && node.token(&TokenKind::Colon).is_some());
     node.child_nodes()
-        .find_map(|child| enclosing_function(child, declaration, container))
+        .find_map(|child| enclosing_function(child, declaration, container, trait_implementation))
 }
 
 /// Extracts the declaration containing a resolved name, stopping before its body.

@@ -744,6 +744,22 @@ impl AnalysisWorker {
                 .and_then(|cached| Some((cached.source_revision, cached.analysis.as_ref().ok()?)));
             let mut inputs = Some(Vec::new());
             let analysis = installed.and_then(|()| {
+                if let Some(name) = work
+                    .request
+                    .as_ref()
+                    .and_then(|request| workspace_callable_name(request, doc))
+                    && let Some(declaration) = session.project_callable_declaration(
+                        &work.path,
+                        name,
+                        &work.cancel,
+                        cached_for_path.and_then(|cached| {
+                            Some((cached.source_revision, cached.analysis.as_ref().ok()?))
+                        }),
+                    )
+                {
+                    inputs = None;
+                    return Ok(declaration);
+                }
                 session.project_editor(
                     &work.path,
                     &work.cancel,
@@ -1040,6 +1056,23 @@ fn probe_members(
             items: presentation.items(items),
         },
     ))
+}
+
+fn workspace_callable_name(request: &Request, doc: &Document) -> Option<nia_span::Span> {
+    if !matches!(request.method.as_str(), REFERENCES | RENAME) {
+        return None;
+    }
+    let params: lsp_types::TextDocumentPositionParams = decode(request.params.clone()).ok()?;
+    let offset = doc.lines.offset(&doc.text, params.position)?;
+    let name = crate::editing::name_span(&doc.text, offset);
+    let syntax = doc.syntax()?;
+    if !syntax.errors.is_empty() {
+        return None;
+    }
+    let declaration = crate::editing::CallableDeclaration::in_tree(&syntax.tree, name)?;
+    // The full projection binds an implementation method's name to its
+    // trait declaration. A declaration-only projection has no such mapping.
+    (!declaration.is_trait_implementation()).then_some(name)
 }
 
 fn workspace_query(session: &mut Session, work: &Work, request: Request) -> Response {

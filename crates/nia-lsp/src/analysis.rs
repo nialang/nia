@@ -255,6 +255,42 @@ impl Session {
         self.analyze_installed(entry, Some(cancel), mode, previous, observe)
     }
 
+    pub(crate) fn project_callable_declaration(
+        &mut self,
+        path: &Path,
+        name: Span,
+        cancel: &Cancellation,
+        previous: Option<(u64, &Arc<Analysis>)>,
+    ) -> Option<Arc<Analysis>> {
+        let focus = normalized(path);
+        let mut attempts = 0;
+        let analysis = self
+            .analyze_installed(
+                path,
+                Some(cancel),
+                AnalysisMode::Declarations(Some(&focus)),
+                previous,
+                |_| attempts += 1,
+            )
+            .ok()?;
+        // Full analysis can discover the file through a provider in an
+        // earlier entry that declaration inspection could not reach.
+        if attempts != 1 {
+            return None;
+        }
+        let file = analysis.files.get(&focus)?;
+        let (symbol, _) = analysis.rename_symbol_at(file, name.start)?;
+        let Symbol::Global(id) = symbol else {
+            return None;
+        };
+        let (source, declaration) = analysis.definitions.get(&symbol)?;
+        let definition = analysis.defs.get(&id.module_id)?.defs.get(id.def_id)?;
+        (source == &focus
+            && *declaration == name
+            && matches!(definition.kind, DefKind::Function | DefKind::Method))
+        .then_some(analysis)
+    }
+
     #[cfg(test)]
     pub(crate) fn complete_names(
         &mut self,
@@ -1395,7 +1431,7 @@ impl Analysis {
     }
 
     pub(crate) fn supports_navigation(&self) -> bool {
-        self.publication.is_none()
+        self.publication.is_none() && self.declaration_focus.is_none()
     }
 
     fn project_snapshot(
