@@ -33,6 +33,7 @@ use nia_symbol::symbol_identity_key;
 use nia_symbol::{SymbolId, SymbolMap};
 use nia_ty::{IntConst, PrimitiveTy, TyKind};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::collections::HashSet;
 
 impl ConstCommonEnv for Analyzer<'_> {
@@ -307,7 +308,7 @@ impl ConstCommonEnv for Analyzer<'_> {
                     .to_string(),
             });
         };
-        frame.temporary_allocations.insert(allocation, value);
+        Rc::make_mut(&mut frame.temporary_allocations).insert(allocation, value);
         Ok(ConstValue::Pointer(ConstPointerValue::Place {
             allocation,
             path: Vec::new(),
@@ -1600,10 +1601,9 @@ impl ResolvedConstEnv for Analyzer<'_> {
             } else {
                 value
             };
-            self.call_locals[frame_index].locals.insert(local_id, value);
+            Rc::make_mut(&mut self.call_locals[frame_index].locals).insert(local_id, value);
         } else {
-            self.call_locals[frame_index]
-                .temporary_allocations
+            Rc::make_mut(&mut self.call_locals[frame_index].temporary_allocations)
                 .insert(*allocation, value);
         }
         Ok(())
@@ -1635,7 +1635,9 @@ impl ResolvedConstEnv for Analyzer<'_> {
         validate_assignment_shape(&mut self.diagnostics, span, &value, &previous, &|name| {
             resolver.display(name).to_string()
         });
-        let root = self.call_locals[frame].locals.get_mut(&local).unwrap();
+        let root = Rc::make_mut(&mut self.call_locals[frame].locals)
+            .get_mut(&local)
+            .unwrap();
         *indexed_value_mut(root, &place.path).expect("validated array projection") = value;
         Ok(())
     }
@@ -3012,7 +3014,7 @@ impl Analyzer<'_> {
         if is_mutable {
             frame.mutable_locals.insert(local_id);
         }
-        frame.locals.insert(local_id, value);
+        Rc::make_mut(&mut frame.locals).insert(local_id, value);
         frame.allocation_ids.insert(local_id, allocation);
         if let Some(ty) = ty {
             frame.local_types.insert(local_id, ty);
@@ -3070,7 +3072,7 @@ impl Analyzer<'_> {
                 );
             }
             let frame = &mut self.call_locals[index];
-            frame.locals.insert(local_id, value);
+            Rc::make_mut(&mut frame.locals).insert(local_id, value);
             return Ok(());
         }
         Err(ConstError {

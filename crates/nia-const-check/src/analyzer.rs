@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::{
@@ -577,9 +578,11 @@ pub(crate) struct ConstCallFrame {
     function_id: Option<GlobalDefId>,
     caller_location: Option<nia_source::SourceLocation>,
     return_type: Option<InternedTyId>,
-    locals: HashMap<LocalId, ConstValue>,
+    // Type inference can speculatively execute expressions. Share the
+    // frame's values with its snapshot until either execution writes.
+    locals: Rc<HashMap<LocalId, ConstValue>>,
     allocation_ids: HashMap<LocalId, ConstAllocationId>,
-    temporary_allocations: HashMap<ConstAllocationId, ConstValue>,
+    temporary_allocations: Rc<HashMap<ConstAllocationId, ConstValue>>,
     local_types: HashMap<LocalId, ConstValueType>,
     mutable_locals: HashSet<LocalId>,
     type_substitutions: SymbolMap<InternedTyId>,
@@ -598,9 +601,9 @@ impl From<TypedConstFrame> for ConstCallFrame {
             function_id: frame.function_id,
             caller_location: None,
             return_type: None,
-            locals: HashMap::new(),
+            locals: Rc::default(),
             allocation_ids: HashMap::new(),
-            temporary_allocations: HashMap::new(),
+            temporary_allocations: Rc::default(),
             local_types: frame.local_types,
             mutable_locals: HashSet::new(),
             type_substitutions: frame.type_substitutions,
