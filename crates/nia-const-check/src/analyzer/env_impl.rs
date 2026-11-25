@@ -14,6 +14,7 @@ use crate::{
 use nia_const_eval::{
     ConstAbiField, ConstAbiType, ConstAllocationId, ConstAllocationOrigin, ConstCommonEnv,
     ConstError, ConstPointerValue, ConstScalarType, ConstUnionValue, ConstValue, ResolvedConstEnv,
+    ResolvedConstPlace, ResolvedConstPlaceBase, ResolvedConstPlaceElem,
 };
 use nia_const_ir::{
     ConstNameResolution, ResolvedConstBinding, ResolvedConstExpr, ResolvedConstGenericArg,
@@ -1612,6 +1613,41 @@ impl ResolvedConstEnv for Analyzer<'_> {
     ) -> Result<(), ConstError> {
         self.assign_local_value(span, local_id, name.as_ref(), value)
     }
+
+    fn write_resolved_place(
+        &mut self,
+        span: Span,
+        place: &ResolvedConstPlace,
+        value: ConstValue,
+    ) -> Result<(), ConstError> {
+        let Some((frame, local, element_ty, previous)) = self.local_array_element(place) else {
+            return nia_const_eval::write_resolved_const_place(span, place, value, self);
+        };
+        let ty = ConstValueType::Runtime(element_ty);
+        let value = self.normalize_typed_const_value(value, &ty);
+        self.validate_typed_value(span, &value, &ty);
+        let resolver = self.input.symbols.resolver();
+        validate_assignment_shape(&mut self.diagnostics, span, &value, &previous, &|name| {
+            resolver.display(name).to_string()
+        });
+        let root = self.call_locals[frame].locals.get_mut(&local).unwrap();
+        *indexed_value_mut(root, &place.path).expect("validated array projection") = value;
+        Ok(())
+    }
+}
+
+fn indexed_value_mut<'a>(
+    mut value: &'a mut ConstValue,
+    path: &[ResolvedConstPlaceElem],
+) -> Option<&'a mut ConstValue> {
+    for projection in path {
+        let (ConstValue::Array(values), ResolvedConstPlaceElem::Index(index)) = (value, projection)
+        else {
+            return None;
+        };
+        value = values.get_mut(*index)?;
+    }
+    Some(value)
 }
 
 fn const_union_scalar_type(primitive: PrimitiveTy, pointer_width: u32) -> Option<ConstScalarType> {
@@ -2875,6 +2911,56 @@ fn validate_const_pointer_escape(
 }
 
 impl Analyzer<'_> {
+    fn local_array_element(
+        &self,
+        place: &ResolvedConstPlace,
+    ) -> Option<(usize, LocalId, InternedTyId, ConstValue)> {
+        let ResolvedConstPlaceBase::Local(local) = place.base else {
+            return None;
+        };
+        if place.path.is_empty()
+            || self
+                .evaluation_roots
+                .last()
+                .is_some_and(|start| self.diagnostics.has_errors_since(*start))
+        {
+            return None;
+        }
+        for (index, frame) in self.call_locals.iter().enumerate().rev() {
+            if let Some(mut value) = frame.locals.get(&local) {
+                if !frame.mutable_locals.contains(&local) {
+                    return None;
+                }
+                let ConstValueType::Runtime(mut ty) = *frame.local_types.get(&local)? else {
+                    return None;
+                };
+                // The root was validated when it entered this typed slot.
+                // A write can reuse that validation for untouched elements
+                // when the array needs no whole-value conversion.
+                if self.runtime_value_needs_normalization(ty) {
+                    return None;
+                }
+                for projection in &place.path {
+                    let (ConstValue::Array(values), ResolvedConstPlaceElem::Index(index)) =
+                        (value, projection)
+                    else {
+                        return None;
+                    };
+                    let TyKind::Array { elem, .. } = self.ty_kind(ty)? else {
+                        return None;
+                    };
+                    value = values.get(*index)?;
+                    ty = elem;
+                }
+                return Some((index, local, ty, value.clone()));
+            }
+            if frame.module_id.is_some() {
+                break;
+            }
+        }
+        None
+    }
+
     fn next_const_allocation_id(&mut self, span: Span) -> Result<ConstAllocationId, ConstError> {
         let allocation = ConstAllocationId::new(
             self.current_execution_module_id(),

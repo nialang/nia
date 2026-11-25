@@ -780,6 +780,19 @@ pub trait ResolvedConstEnv: ConstCommonEnv {
         })
     }
 
+    /// Writes a value to a resolved place.
+    fn write_resolved_place(
+        &mut self,
+        span: Span,
+        place: &ResolvedConstPlace,
+        value: ConstValue,
+    ) -> Result<(), ConstError>
+    where
+        Self: Sized,
+    {
+        crate::write_resolved_const_place(span, place, value, self)
+    }
+
     /// Writes a rebuilt root value back to a resolved local place.
     fn assign_resolved_place_local(
         &mut self,

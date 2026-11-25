@@ -971,6 +971,32 @@ const BYTES: [u8; std::builtin::size[usize]()] = DATA.bytes;
 }
 
 #[test]
+fn indexed_const_assignment_updates_the_local_without_changing_its_copy() {
+    let fixture = check_source_for_target(
+        r#"
+const fun update() [u8; 4] {
+    let mut table: [[u8; 2]; 2] = [[1, 2], [3, 4]];
+    let copy = table;
+    let row = &table[0];
+    table[0][1] += 10;
+    table[1] = [20, 30];
+    [row[1], copy[0][1], table[1][0], copy[1][0]]
+}
+const RESULT: [u8; 4] = update();
+"#,
+        target("x86_64-unknown-linux"),
+    );
+    assert_eq!(
+        const_value(&fixture, "RESULT"),
+        ConstValue::Array(
+            [12, 2, 20, 3]
+                .map(|value| ConstValue::Int(IntConst::unsigned(value)))
+                .into()
+        )
+    );
+}
+
+#[test]
 fn scalar_array_union_writes_round_trip_and_validate_elements() {
     let target = target("x86_64-unknown-linux");
     let fixture = check_source_for_target(

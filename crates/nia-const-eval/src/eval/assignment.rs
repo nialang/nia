@@ -48,7 +48,7 @@ pub(super) fn eval_resolved_assign_expr_flow(
             env.resolved_assignment_integer_semantics(assign),
         )?
     };
-    write_resolved_const_place(span, &place, value, env)?;
+    env.write_resolved_place(span, &place, value)?;
     Ok(ConstEvalFlow::Void)
 }
 
