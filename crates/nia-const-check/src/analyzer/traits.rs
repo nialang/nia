@@ -96,6 +96,9 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn normalized_ty(&self, ty: InternedTyId) -> InternedTyId {
+        if matches!(self.input.type_store.get(ty), Some(TyKind::Primitive(_))) {
+            return ty;
+        }
         if let Some(normalized) = self.instantiated_type_normalizations.borrow().get(&ty) {
             return *normalized;
         }

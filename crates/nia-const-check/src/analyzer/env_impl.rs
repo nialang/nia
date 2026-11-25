@@ -1,5 +1,5 @@
 use crate::{
-    ConstKey, ConstValueType, TypedConstValue,
+    ConstKey, ConstValueType,
     analyzer::{
         Analyzer, ConstCallFrame, ConstFunctionInstantiationInput, ResolvedConstCallee,
         ResolvedConstCalleeSelection, ResolvedConstExprFacts,
@@ -3012,11 +3012,10 @@ impl Analyzer<'_> {
         if is_mutable {
             frame.mutable_locals.insert(local_id);
         }
-        frame.locals.insert(local_id, value.clone());
+        frame.locals.insert(local_id, value);
         frame.allocation_ids.insert(local_id, allocation);
         if let Some(ty) = ty {
-            let typed = TypedConstValue { value, ty };
-            frame.local_types.insert(local_id, typed.ty.clone());
+            frame.local_types.insert(local_id, ty);
         }
         Ok(())
     }
