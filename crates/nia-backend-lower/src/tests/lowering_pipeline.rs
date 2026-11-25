@@ -143,17 +143,7 @@ pub(super) fn lower_source_with_body_check_mutation_and_optimization(
         provider_demands: const_eval.provider_demands.clone(),
         diagnostics: Default::default(),
     };
-    let const_typed_facts = nia_const_check::ConstTypedFacts {
-        typed_values: const_eval.typed_values.clone(),
-        embedded_resources: const_eval.embedded_resources.clone(),
-        provider_demands: const_eval.provider_demands.clone(),
-        diagnostics: Default::default(),
-    };
-    let body_const = nia_body_check::BodyConst::from_phases(
-        &const_values,
-        &const_array_lengths,
-        &const_typed_facts,
-    );
+    let body_const = nia_body_check::BodyConst::from_phases(&const_values, &const_array_lengths);
     let mut extensions = VisibleExtensionMethods::default();
     mutate_extensions(
         &mut extensions,

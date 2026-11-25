@@ -8,7 +8,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
         .expect("create compiler query registry")
         .descriptors();
 
-    assert_eq!(descriptors.len(), 158);
+    assert_eq!(descriptors.len(), 157);
     assert!(
         !descriptors
             .iter()
@@ -967,10 +967,6 @@ fn missing_loaded_module_id_propagates_query_failure() {
             .db
             .get(ConstValuesQuery(missing_module))
             .expect_err("const values should propagate a missing module input"),
-        database
-            .db
-            .get(ConstTypedFactsQuery(missing_module))
-            .expect_err("const typed facts should propagate a missing module input"),
         database
             .db
             .get(ConstQuery(missing_module))

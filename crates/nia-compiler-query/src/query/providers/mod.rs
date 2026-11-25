@@ -634,8 +634,6 @@ pub(super) struct CompilerQueryProviders {
         fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<nia_const_check::ConstEnumValues>,
     pub(super) const_values:
         fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<nia_const_check::ConstValues>,
-    pub(super) const_typed_facts:
-        fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<nia_const_check::ConstTypedFacts>,
     pub(super) layouts: fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<ModuleLayouts>,
     pub(super) signature_layouts:
         fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<ModuleLayouts>,
@@ -720,7 +718,6 @@ impl Default for CompilerQueryProviders {
             const_array_lengths: provide_const_array_lengths,
             const_enum_values: provide_const_enum_values,
             const_values: provide_const_values,
-            const_typed_facts: provide_const_typed_facts,
             layouts: provide_layouts,
             signature_layouts: provide_signature_layouts,
             abi_check: provide_abi_check,

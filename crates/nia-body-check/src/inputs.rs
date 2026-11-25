@@ -79,16 +79,12 @@ impl<'a> BodyConst<'a> {
     }
 
     /// Builds a body-check view from cached const phases.
-    pub fn from_phases(
-        values: &'a ConstValues,
-        array_lengths: &'a ConstArrayLengths,
-        typed_facts: &'a ConstTypedFacts,
-    ) -> Self {
+    pub fn from_phases(values: &'a ConstValues, array_lengths: &'a ConstArrayLengths) -> Self {
         Self {
             values: &values.values,
             symbolic_locals: &values.symbolic_locals,
             failed: &values.failed,
-            typed_values: &typed_facts.typed_values,
+            typed_values: &values.typed_values,
             array_lengths: &array_lengths.values,
             failed_const_exprs: &array_lengths.failed,
             symbolic_const_exprs: &array_lengths.symbolic,

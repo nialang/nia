@@ -172,10 +172,7 @@ values[0]
     );
     assert!(!trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "executable_body_check"
-            && matches!(
-                dependency.to.name,
-                "const_values" | "const_array_lengths" | "const_typed_facts"
-            )
+            && matches!(dependency.to.name, "const_values" | "const_array_lengths")
     }));
     assert!(!trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "executable_body_check"

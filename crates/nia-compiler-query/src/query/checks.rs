@@ -110,21 +110,6 @@ impl QueryKey<CompilerContext> for ConstValuesQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ConstTypedFactsQuery(pub(super) ModuleId);
-
-impl QueryKey<CompilerContext> for ConstTypedFactsQuery {
-    type Value = nia_const_check::ConstTypedFacts;
-
-    fn name() -> &'static str {
-        "const_typed_facts"
-    }
-
-    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        (db.context().providers.const_typed_facts)(db, self.0)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct LayoutsQuery(pub(super) ModuleId);
 
 impl QueryKey<CompilerContext> for LayoutsQuery {

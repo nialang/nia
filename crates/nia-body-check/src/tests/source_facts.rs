@@ -271,18 +271,10 @@ fun main() i32 {
     let const_values = nia_const_check::compute_module_const_values(
         const_input,
         const_array_lengths.clone(),
-        const_enum_values.clone(),
+        const_enum_values,
     )
     .expect("compute const values");
-    let const_typed_facts = nia_const_check::compute_module_const_typed_facts(
-        const_input,
-        const_array_lengths.clone(),
-        const_enum_values,
-        const_values.clone(),
-    )
-    .expect("compute typed const facts");
-    let const_eval =
-        crate::BodyConst::from_phases(&const_values, &const_array_lengths, &const_typed_facts);
+    let const_eval = crate::BodyConst::from_phases(&const_values, &const_array_lengths);
     let normalization = TypeNormalization {
         normalized: HashMap::new(),
         diagnostics: Vec::new(),
@@ -468,18 +460,10 @@ fun main() i32 {
     let const_values = nia_const_check::compute_module_const_values(
         const_input,
         const_array_lengths.clone(),
-        const_enum_values.clone(),
+        const_enum_values,
     )
     .expect("compute const values");
-    let const_typed_facts = nia_const_check::compute_module_const_typed_facts(
-        const_input,
-        const_array_lengths.clone(),
-        const_enum_values,
-        const_values.clone(),
-    )
-    .expect("compute typed const facts");
-    let const_eval =
-        crate::BodyConst::from_phases(&const_values, &const_array_lengths, &const_typed_facts);
+    let const_eval = crate::BodyConst::from_phases(&const_values, &const_array_lengths);
     let normalization = TypeNormalization {
         normalized: HashMap::new(),
         diagnostics: Vec::new(),

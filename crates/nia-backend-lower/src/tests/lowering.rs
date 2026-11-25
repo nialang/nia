@@ -242,17 +242,7 @@ pub fun main() i32 {
         provider_demands: const_eval.provider_demands.clone(),
         diagnostics: Default::default(),
     };
-    let const_typed_facts = nia_const_check::ConstTypedFacts {
-        typed_values: const_eval.typed_values.clone(),
-        embedded_resources: const_eval.embedded_resources.clone(),
-        provider_demands: const_eval.provider_demands.clone(),
-        diagnostics: Default::default(),
-    };
-    let body_const = nia_body_check::BodyConst::from_phases(
-        &const_values,
-        &const_array_lengths,
-        &const_typed_facts,
-    );
+    let body_const = nia_body_check::BodyConst::from_phases(&const_values, &const_array_lengths);
     let body_check = check_module_bodies_with_program_signatures_and_layouts(BodyCheckInput {
         type_store: &type_store,
         source_version: None,

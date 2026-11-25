@@ -342,7 +342,6 @@ pub(super) fn emit_compilation_counters(
         ),
         ("query.executions.const_enum_values", "const_enum_values"),
         ("query.executions.const_values", "const_values"),
-        ("query.executions.const_typed_facts", "const_typed_facts"),
         ("query.executions.layouts", "layouts"),
         ("query.executions.abi_check", "abi_check"),
         ("query.executions.static_check", "static_check"),

@@ -74,9 +74,7 @@ use nia_ast::{
 };
 use nia_ast_walk::Visitor;
 use nia_body_ir::BodyIr;
-use nia_const_check::{
-    ConstArrayLengths, ConstKey, ConstTypedFacts, ConstValue, ConstValues, TypedConstValue,
-};
+use nia_const_check::{ConstArrayLengths, ConstKey, ConstValue, ConstValues, TypedConstValue};
 use nia_const_ir::ResolvedConstModule;
 use nia_defs::{
     DefCollection, DefId, DefKind, ExtensionMethod, ExtensionMethods, VisibleExtensionMethod,

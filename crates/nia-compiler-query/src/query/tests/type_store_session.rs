@@ -220,7 +220,6 @@ fun main() i32 { 0 }
     let _ = database.db.expect_get(ConstArrayLengthsQuery(module_id));
     let _ = database.db.expect_get(ConstEnumValuesQuery(module_id));
     let values = database.db.expect_get(ConstValuesQuery(module_id));
-    let _ = database.db.expect_get(ConstTypedFactsQuery(module_id));
     let _ = database.db.expect_get(ConstQuery(module_id));
 
     for ty in lowering.semantic.explicit_type_roots() {

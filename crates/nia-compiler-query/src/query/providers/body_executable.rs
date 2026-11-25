@@ -114,7 +114,6 @@ struct BodyCheckConstInputs {
     array_lengths: nia_const_check::ConstArrayLengths,
     enum_values: nia_const_check::ConstEnumValues,
     values: nia_const_check::ConstValues,
-    typed_facts: nia_const_check::ConstTypedFacts,
 }
 
 #[derive(Clone, Copy)]
@@ -226,20 +225,11 @@ impl<'a> ExecutableFactMode<'a> {
 
 impl BodyCheckConstInputs {
     fn into_check(self) -> ConstCheck {
-        ConstCheck {
-            values: self.values.values,
-            symbolic_locals: self.values.symbolic_locals,
-            failed: self.values.failed,
-            typed_values: self.typed_facts.typed_values,
-            enum_values: self.enum_values.values,
-            typed_enum_values: self.enum_values.typed_values,
-            array_lengths: self.array_lengths.values,
-            failed_const_exprs: self.array_lengths.failed,
-            symbolic_const_exprs: self.array_lengths.symbolic,
-            embedded_resources: self.typed_facts.embedded_resources,
-            provider_demands: self.typed_facts.provider_demands,
-            diagnostics: self.typed_facts.diagnostics,
-        }
+        nia_const_check::check_module_const_with_all_phases(
+            self.array_lengths,
+            self.enum_values,
+            self.values,
+        )
     }
 }
 
@@ -864,25 +854,11 @@ fn const_inputs_for_body_check(
             )
         },
     )?;
-    let typed_facts = time_module_provider(
-        db,
-        "executable_body_check.const_eval.typed_facts",
-        module_id,
-        || {
-            nia_const_check::compute_module_const_typed_facts(
-                const_input,
-                array_lengths.clone(),
-                enum_values.clone(),
-                values.clone(),
-            )
-        },
-    )?;
     let output = BodyCheckConstInputs {
         module,
         array_lengths,
         enum_values,
         values,
-        typed_facts,
     };
     match query_failure.into_inner() {
         Some(error) => Err(error),
@@ -1259,7 +1235,6 @@ fn body_check_with_inputs(
     let mut filtered_const_inputs = None;
     let full_const_values;
     let full_const_array_lengths;
-    let full_const_typed_facts;
     let full_const_module;
     let (body_const, const_module) = if let Some((const_eval, const_module)) = const_inputs {
         (
@@ -1281,13 +1256,11 @@ fn body_check_with_inputs(
             | nia_body_check::BodyCheckFilter::ModuleValueTypes => {
                 full_const_values = db.get(ConstValuesQuery(module_id))?;
                 full_const_array_lengths = db.get(ConstArrayLengthsQuery(module_id))?;
-                full_const_typed_facts = db.get(ConstTypedFactsQuery(module_id))?;
                 full_const_module = db.get(ConstModuleQuery(module_id))?;
                 (
                     nia_body_check::BodyConst::from_phases(
                         &full_const_values,
                         &full_const_array_lengths,
-                        &full_const_typed_facts,
                     ),
                     full_const_module.module.as_ref(),
                 )
@@ -1319,7 +1292,6 @@ fn body_check_with_inputs(
                     nia_body_check::BodyConst::from_phases(
                         &filtered.values,
                         &filtered.array_lengths,
-                        &filtered.typed_facts,
                     ),
                     filtered.module.module.as_ref(),
                 )

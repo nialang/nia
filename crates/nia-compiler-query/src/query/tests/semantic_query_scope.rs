@@ -22,6 +22,9 @@ fn const_uses_precise_program_context_queries() {
         dependency.from.name == "const" && dependency.to.name == "const_enum_values"
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
+        dependency.from.name == "const" && dependency.to.name == "const_values"
+    }));
+    assert!(trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "const_array_lengths" && dependency.to.name == "const_module"
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
@@ -47,7 +50,7 @@ fn const_uses_precise_program_context_queries() {
     }));
     assert!(!depends_on_body_signature_query(&trace, "const"));
     assert!(trace.dependencies.iter().any(|dependency| {
-        dependency.from.name == "const" && dependency.to.name == "full_module_defs"
+        dependency.from.name == "const_values" && dependency.to.name == "full_module_defs"
     }));
 }
 

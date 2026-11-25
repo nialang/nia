@@ -56,7 +56,6 @@ fn checked_module_reuses_cached_semantic_product_handles() {
     let const_array_lengths = db.expect_get(ConstArrayLengthsQuery(module_id));
     let const_enum_values = db.expect_get(ConstEnumValuesQuery(module_id));
     let const_values = db.expect_get(ConstValuesQuery(module_id));
-    let const_typed_facts = db.expect_get(ConstTypedFactsQuery(module_id));
     let static_check = db.expect_get(StaticCheckQuery(module_id));
     let abi_check = db.expect_get(AbiCheckQuery(module_id));
     let flow_check = db.expect_get(FlowCheckQuery(module_id));
@@ -106,7 +105,7 @@ fn checked_module_reuses_cached_semantic_product_handles() {
     ));
     assert!(Arc::ptr_eq(
         &const_eval.semantic.typed_values,
-        &const_typed_facts.typed_values
+        &const_values.typed_values
     ));
     assert!(Arc::ptr_eq(
         &const_eval.semantic.enum_values,

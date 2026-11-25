@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::{
     ConstArmType, ConstArrayLengths, ConstCheck, ConstDiagnostics, ConstEnumValues, ConstInput,
-    ConstKey, ConstProgramContext, ConstTypedFacts, ConstValue, ConstValueType, ConstValues,
-    TypedConstValue, resolved_pattern_local_id,
+    ConstKey, ConstProgramContext, ConstValue, ConstValueType, ConstValues, TypedConstValue,
+    resolved_pattern_local_id,
     support::{
         const_string_to_char_array, enum_next_value, float_literal_suffix_ty,
         int_const_in_i128_range, integer_literal_suffix_ty, is_float_primitive,
@@ -285,25 +285,11 @@ pub fn evaluate_resolved_const_expr(
 /// Runs every const-analysis phase for a module in dependency order.
 ///
 /// The pipeline is intentionally monotonic: array lengths feed enum
-/// discriminants, both feed initializer values, and those values feed runtime
-/// type facts. Each phase receives the prior phase's diagnostics and cached
+/// discriminants, and both feed initializer values with their runtime types.
+/// Each phase receives the prior phase's diagnostics and cached
 /// maps, so a caller can reuse any completed prefix without changing results.
 pub fn check_module_const(input: ConstInput<'_>) -> nia_ice::IceResult<ConstCheck> {
-    let array_lengths = compute_module_const_array_lengths(input)?;
-    let enum_values = compute_module_const_enum_values(input, array_lengths.clone())?;
-    let values = compute_module_const_values(input, array_lengths.clone(), enum_values.clone())?;
-    let typed_facts = compute_module_const_typed_facts(
-        input,
-        array_lengths.clone(),
-        enum_values.clone(),
-        values.clone(),
-    )?;
-    Ok(check_module_const_with_all_phases(
-        array_lengths,
-        enum_values,
-        values,
-        typed_facts,
-    ))
+    check_module_const_with_array_lengths(input, compute_module_const_array_lengths(input)?)
 }
 
 /// Evaluates array-length expressions needed by the module's lowered types.
@@ -361,17 +347,10 @@ pub fn check_module_const_with_phases(
     enum_values: ConstEnumValues,
 ) -> nia_ice::IceResult<ConstCheck> {
     let values = compute_module_const_values(input, array_lengths.clone(), enum_values.clone())?;
-    let typed_facts = compute_module_const_typed_facts(
-        input,
-        array_lengths.clone(),
-        enum_values.clone(),
-        values.clone(),
-    )?;
     Ok(check_module_const_with_all_phases(
         array_lengths,
         enum_values,
         values,
-        typed_facts,
     ))
 }
 
@@ -407,49 +386,21 @@ pub fn check_module_const_with_all_phases(
     array_lengths: ConstArrayLengths,
     enum_values: ConstEnumValues,
     values: ConstValues,
-    typed_facts: ConstTypedFacts,
 ) -> ConstCheck {
     ConstCheck {
         values: values.values,
         symbolic_locals: values.symbolic_locals,
         failed: values.failed,
-        typed_values: typed_facts.typed_values,
+        typed_values: values.typed_values,
         enum_values: enum_values.values,
         typed_enum_values: enum_values.typed_values,
         array_lengths: array_lengths.values,
         failed_const_exprs: array_lengths.failed,
         symbolic_const_exprs: array_lengths.symbolic,
-        embedded_resources: typed_facts.embedded_resources,
-        provider_demands: typed_facts.provider_demands,
-        diagnostics: typed_facts.diagnostics,
+        embedded_resources: values.embedded_resources,
+        provider_demands: values.provider_demands,
+        diagnostics: values.diagnostics,
     }
-}
-
-/// Computes runtime type facts for values produced by const evaluation.
-pub fn compute_module_const_typed_facts(
-    input: ConstInput<'_>,
-    array_lengths: ConstArrayLengths,
-    enum_values: ConstEnumValues,
-    values: ConstValues,
-) -> nia_ice::IceResult<ConstTypedFacts> {
-    let mut analyzer = Analyzer::new(input);
-    analyzer.array_lengths = Arc::unwrap_or_clone(array_lengths.values);
-    analyzer.failed_const_exprs = Arc::unwrap_or_clone(array_lengths.failed);
-    analyzer.enum_values = Arc::unwrap_or_clone(enum_values.values);
-    analyzer.typed_enum_values = Arc::unwrap_or_clone(enum_values.typed_values);
-    analyzer.values = Arc::unwrap_or_clone(values.values);
-    analyzer.failed = Arc::unwrap_or_clone(values.failed);
-    analyzer.typed_values = Arc::unwrap_or_clone(values.typed_values);
-    analyzer.embedded_resources = Arc::unwrap_or_clone(values.embedded_resources);
-    analyzer.provider_demands = Arc::unwrap_or_clone(values.provider_demands);
-    analyzer.diagnostics = values.diagnostics;
-    analyzer.finish(())?;
-    Ok(ConstTypedFacts {
-        typed_values: Arc::new(analyzer.typed_values),
-        embedded_resources: Arc::new(analyzer.embedded_resources),
-        provider_demands: Arc::new(analyzer.provider_demands),
-        diagnostics: analyzer.diagnostics,
-    })
 }
 
 /// Evaluates one source associated constant after trait solving has selected

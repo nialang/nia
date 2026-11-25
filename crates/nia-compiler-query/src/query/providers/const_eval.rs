@@ -140,18 +140,11 @@ pub(super) fn provide_const(
         let array_lengths = Arc::unwrap_or_clone(db.get(ConstArrayLengthsQuery(module_id))?);
         let enum_values = Arc::unwrap_or_clone(db.get(ConstEnumValuesQuery(module_id))?);
         let values = Arc::unwrap_or_clone(db.get(ConstValuesQuery(module_id))?);
-        let typed_facts = Arc::unwrap_or_clone(db.get(ConstTypedFactsQuery(module_id))?);
-
-        with_const_input(db, module_id, |_input, module| {
-            let mut const_eval = nia_const_check::check_module_const_with_all_phases(
-                array_lengths,
-                enum_values,
-                values,
-                typed_facts,
-            );
-            const_eval.diagnostics.append_from(&module.diagnostics);
-            Ok(const_eval)
-        })
+        let module = db.get(ConstModuleQuery(module_id))?;
+        let mut const_eval =
+            nia_const_check::check_module_const_with_all_phases(array_lengths, enum_values, values);
+        const_eval.diagnostics.append_from(&module.diagnostics);
+        Ok::<_, QueryError>(const_eval)
     })?;
     let declaration_check = db.get(ConstDeclarationCheckQuery(module_id))?;
     const_eval
@@ -235,18 +228,6 @@ pub(super) fn provide_const_values(
             nia_const_check::compute_module_const_values(input, array_lengths, enum_values)?;
         values.diagnostics.append_from(&module.diagnostics);
         Ok(values)
-    })
-}
-
-pub(super) fn provide_const_typed_facts(
-    db: &QueryDb<CompilerContext>,
-    module_id: ModuleId,
-) -> QueryResult<nia_const_check::ConstTypedFacts> {
-    let array_lengths = Arc::unwrap_or_clone(db.get(ConstArrayLengthsQuery(module_id))?);
-    let enum_values = Arc::unwrap_or_clone(db.get(ConstEnumValuesQuery(module_id))?);
-    let values = Arc::unwrap_or_clone(db.get(ConstValuesQuery(module_id))?);
-    with_const_input(db, module_id, |input, _module| {
-        nia_const_check::compute_module_const_typed_facts(input, array_lengths, enum_values, values)
     })
 }
 

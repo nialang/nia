@@ -163,19 +163,6 @@ pub struct ConstValues {
     pub diagnostics: ConstDiagnostics,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
-/// Runtime type facts attached to evaluated const values.
-pub struct ConstTypedFacts {
-    /// Runtime type facts keyed by initializer identity.
-    pub typed_values: Arc<HashMap<ConstKey, TypedConstValue>>,
-    /// Source-relative resource reads observed through this phase.
-    pub embedded_resources: Arc<HashSet<nia_source::EmbeddedResource>>,
-    /// Cross-module semantic facts required through this phase.
-    pub provider_demands: Arc<HashSet<ProviderDemand>>,
-    /// Diagnostics emitted by this and earlier phases.
-    pub diagnostics: ConstDiagnostics,
-}
-
 /// Diagnostics of const analysis in the order found, each filed under what
 /// it was found checking.
 ///

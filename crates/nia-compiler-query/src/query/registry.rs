@@ -19,7 +19,6 @@ macro_rules! module_queries {
             ConstEnumValuesQuery,
             ConstModuleQuery,
             ConstQuery,
-            ConstTypedFactsQuery,
             ConstValuesQuery,
             DeclarationActiveModuleItemTreeInputQuery,
             DeclarationActiveModuleItemTreeQuery,
