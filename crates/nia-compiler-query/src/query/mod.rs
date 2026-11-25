@@ -442,28 +442,20 @@ impl CompilerDatabase {
                             if !seen.insert(id) {
                                 continue;
                             }
-                            let summary = database
+                            let methods = database
                                 .db
                                 .context()
                                 .loader_facts()
-                                .module_provider_summary(id)?
+                                .module_extension_function_names(id)?
                                 .ok_or_else(|| {
                                     QueryError::internal(format!("missing loaded module {id:?}"))
                                 })?;
-                            names.extend(
-                                summary
-                                    .providers()
-                                    .iter()
-                                    .flat_map(|provider| {
-                                        provider.associated_methods.iter().copied()
-                                    })
-                                    .filter(|&name| {
-                                        prefix.is_empty()
-                                            || database
-                                                .source_symbol_text(name)
-                                                .is_some_and(|name| name.starts_with(prefix))
-                                    }),
-                            );
+                            names.extend(methods.into_iter().filter(|&name| {
+                                prefix.is_empty()
+                                    || database
+                                        .source_symbol_text(name)
+                                        .is_some_and(|name| name.starts_with(prefix))
+                            }));
                         }
                         names.sort_unstable();
                         names.dedup();
