@@ -673,6 +673,13 @@ impl<'a> CallableDeclaration<'a> {
         self.tree.leading_documentation(self.start)
     }
 
+    pub(crate) fn runtime_body_span(&self) -> Option<Span> {
+        if self.function.token(&TokenKind::Const).is_some() {
+            return None;
+        }
+        self.function.child(&SyntaxKind::Block)?.token_span()
+    }
+
     pub(crate) fn documentation_source(
         &self,
         parse: &std::sync::Arc<nia_syntax::Parse>,

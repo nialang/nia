@@ -819,7 +819,7 @@ fn collect_rename(
                                 || (name == new_name && entry.inactive_at(source, token.span))
                         }
                         && !occurrences.contains_key(&token.span)
-                        && !(entry.inactive_at(source, token.span)
+                        && !(!entry.checks_binding_at(source, token.span)
                             && workspace.has_resolved_binding(source, token.span))
                 })
             {

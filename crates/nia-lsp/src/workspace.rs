@@ -78,6 +78,7 @@ pub(crate) struct Entry {
     pub(crate) coverage: Coverage,
     pub(crate) embedded_resources: std::collections::HashSet<nia_source::EmbeddedResource>,
     inactive: BTreeMap<String, Arc<[Span]>>,
+    unchecked_bodies: BTreeMap<String, Arc<[Span]>>,
     consulted_sources: Option<Arc<BTreeSet<String>>>,
     files: BTreeMap<String, (Uri, Arc<str>)>,
     symbols: Vec<(Site, WorkspaceDeclaration)>,
@@ -458,6 +459,7 @@ impl Entry {
                     coverage: Coverage::Unavailable(error),
                     embedded_resources: Default::default(),
                     inactive: BTreeMap::new(),
+                    unchecked_bodies: BTreeMap::new(),
                     bindings: Bindings::new(),
                     references: OnceLock::new(),
                     consulted_sources: None,
@@ -545,6 +547,11 @@ impl Entry {
                 .iter()
                 .filter_map(|(source, file)| Some((source.clone(), file.inactive.clone()?)))
                 .collect(),
+            unchecked_bodies: analysis
+                .files
+                .iter()
+                .filter_map(|(source, file)| Some((source.clone(), file.unchecked_bodies.clone()?)))
+                .collect(),
             consulted_sources: Some(analysis.consulted_sources),
             embedded_resources: analysis.embedded_resources,
             symbols,
@@ -609,6 +616,14 @@ impl Entry {
         self.inactive
             .get(source)
             .is_some_and(|ranges| inactive_at(ranges, span))
+    }
+
+    pub(crate) fn checks_binding_at(&self, source: &str, span: Span) -> bool {
+        !self.inactive_at(source, span)
+            && !self
+                .unchecked_bodies
+                .get(source)
+                .is_some_and(|ranges| inactive_at(ranges, span))
     }
 
     pub(crate) fn observes_move(&self, from: &Path, to: &Path) -> bool {

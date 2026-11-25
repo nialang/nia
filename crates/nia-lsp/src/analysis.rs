@@ -34,7 +34,7 @@ use url::Url;
 
 use crate::completion::{Candidate, DocumentationSource};
 use crate::document::{Document, Lines};
-use crate::editing::{MemberCompletion, call_target, field_accesses};
+use crate::editing::{CallableDeclaration, MemberCompletion, call_target, field_accesses};
 use crate::highlight::{Class, Kind, Resolved};
 use crate::project::{EditorRequest, Projects};
 use crate::workspace::Cancellation;
@@ -1154,6 +1154,7 @@ pub(crate) struct File {
     pub(crate) text: Arc<str>,
     pub(crate) lines: Lines,
     pub(crate) inactive: Option<Arc<[Span]>>,
+    pub(crate) unchecked_bodies: Option<Arc<[Span]>>,
     occurrences: Vec<Occurrence>,
     locals: HashMap<LocalId, (Kind, bool)>,
     type_highlights: Resolved,
@@ -1726,13 +1727,37 @@ impl Analysis {
                     }
                 }
             }
-            let inactive = if program.mode == AnalysisMode::Workspace {
+            let (inactive, unchecked_bodies) = if program.mode == AnalysisMode::Workspace {
                 let mut spans: Vec<_> =
                     db.source_inactive_spans(node.id)?.iter().copied().collect();
                 spans.sort_unstable();
-                (!spans.is_empty()).then(|| Arc::from(spans))
+                let mut unchecked = Vec::new();
+                if syntax.errors.is_empty() && !node.module_path.is_program_tree() {
+                    for occurrence in &occurrences {
+                        if occurrence.declaration
+                            && let Symbol::Global(id) = occurrence.symbol
+                            && defs.defs.get(id.def_id).is_some_and(|definition| {
+                                matches!(
+                                    definition.kind,
+                                    DefKind::Function | DefKind::Method | DefKind::TraitMethod
+                                )
+                            })
+                            && module.is_none_or(|module| !module.checked_functions.contains(&id))
+                            && let Some(callable) =
+                                CallableDeclaration::in_tree(&syntax.tree, occurrence.span)
+                            && let Some(body) = callable.runtime_body_span()
+                        {
+                            unchecked.push(body);
+                        }
+                    }
+                }
+                unchecked.sort_unstable();
+                (
+                    (!spans.is_empty()).then(|| Arc::from(spans)),
+                    (!unchecked.is_empty()).then(|| Arc::from(unchecked)),
+                )
             } else {
-                None
+                (None, None)
             };
             result.files.insert(
                 path.to_owned(),
@@ -1741,6 +1766,7 @@ impl Analysis {
                     uri: file_uri,
                     lines: Lines::new(&file.text),
                     inactive,
+                    unchecked_bodies,
                     text: file.text,
                     occurrences,
                     locals,

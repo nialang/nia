@@ -1443,6 +1443,45 @@ fn file_rename_updates_the_live_module_declaration_and_imports() {
 }
 
 #[test]
+fn rename_uses_bindings_from_the_library_for_unreached_dependency_bodies() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let root = test_dir("lsp-rename-unreached-dependency-body");
+    let library = root.join("lib.nia");
+    std::fs::write(
+        root.join("nia.toml"),
+        concat!(
+            "[package]\nname = \"example\"\nversion = \"0.1.0\"\n",
+            "[library]\npath = \"lib.nia\"\n",
+            "[[executable]]\nname = \"main\"\npath = \"main.nia\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &library,
+        concat!(
+            "pub struct Document {}\n",
+            "extend Document { pub fun parse(self) i32 { 1 } }\n",
+            "struct Input {}\n",
+            "extend Input { fun parse[T](self, value: T) T { value } }\n",
+            "pub fun unrelated() i32 { (Input {}).parse[i32](2) }\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.nia"),
+        "using example;\nfun main() i32 { (example::Document {}).parse() }\n",
+    )
+    .unwrap();
+
+    let edit = rename_at(&library, "parse(self)", "parseInput").unwrap();
+    let Some(lsp_types::DocumentChanges::Edits(edits)) = edit.document_changes else {
+        panic!("expected text edits");
+    };
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|file| file.edits.len() == 1));
+}
+
+#[test]
 fn rename_updates_fields_and_trait_methods_at_their_semantic_uses() {
     let _resources = acquire_test_resources(TestWorkload::Compiler);
     let root = test_dir("lsp-rename-members");
