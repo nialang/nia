@@ -522,6 +522,11 @@ pub trait EarlyConstEnv: ConstCommonEnv {
 /// typed places, aggregate construction, iterator witnesses, and resolved call
 /// dispatch that cannot be represented by the early environment.
 pub trait ResolvedConstEnv: ConstCommonEnv {
+    /// Borrows a live local so a projection can read only the selected value.
+    fn resolved_local_value(&self, _local: nia_ids::LocalId) -> Option<&ConstValue> {
+        None
+    }
+
     /// Creates a pointer retaining the identity of a resolved writable place.
     fn reference_resolved_place(
         &mut self,

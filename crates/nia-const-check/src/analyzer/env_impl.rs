@@ -336,10 +336,10 @@ impl ConstCommonEnv for Analyzer<'_> {
                                 .iter()
                                 .find_map(|(local_id, candidate)| {
                                     (candidate == allocation)
-                                        .then(|| frame.locals.get(local_id).cloned())
+                                        .then(|| frame.locals.get(local_id))
                                         .flatten()
                                 });
-                        local.or_else(|| frame.temporary_allocations.get(allocation).cloned())
+                        local.or_else(|| frame.temporary_allocations.get(allocation))
                     })
                     .ok_or_else(|| ConstError {
                         span,
@@ -673,6 +673,11 @@ impl Analyzer<'_> {
 }
 
 impl ResolvedConstEnv for Analyzer<'_> {
+    fn resolved_local_value(&self, local: LocalId) -> Option<&ConstValue> {
+        self.active_execution_frames()
+            .find_map(|frame| frame.locals.get(&local))
+    }
+
     fn reference_resolved_place(
         &mut self,
         span: Span,

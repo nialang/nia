@@ -1008,7 +1008,7 @@ impl ResolvedConstCallReceiver {
                 Ok(Self::Place(place))
             }
             Self::Value(value) => {
-                read_resolved_const_place_path(span, value, &[projection], env).map(Self::Value)
+                read_resolved_const_place_path(span, &value, &[projection], env).map(Self::Value)
             }
             Self::Flow(flow) => Ok(Self::Flow(flow)),
         }
@@ -1021,74 +1021,105 @@ pub fn read_resolved_const_place(
     place: &ResolvedConstPlace,
     env: &mut (impl ResolvedConstEnv + ?Sized),
 ) -> Result<ConstValue, ConstError> {
+    with_resolved_const_place(span, place, env, ConstValue::clone)
+}
+
+fn with_resolved_const_place<T>(
+    span: Span,
+    place: &ResolvedConstPlace,
+    env: &mut (impl ResolvedConstEnv + ?Sized),
+    project: impl FnOnce(&ConstValue) -> T,
+) -> Result<T, ConstError> {
+    if let ResolvedConstPlaceBase::Local(local_id) = place.base
+        && let Some(root) = env.resolved_local_value(local_id)
+    {
+        return with_resolved_const_place_path(span, root, &place.path, env, project);
+    }
     let root = match &place.base {
         ResolvedConstPlaceBase::Local(local_id) => {
             env.resolve_resolved_name(span, ConstNameResolution::Local(*local_id))?
         }
         ResolvedConstPlaceBase::Pointer(pointer) => env.dereference_const_pointer(span, pointer)?,
     };
-    read_resolved_const_place_path(span, root, &place.path, env)
+    with_resolved_const_place_path(span, &root, &place.path, env, project)
 }
 
 /// Reads the shared field, index and slice projections used by live pointers.
 pub fn read_resolved_const_place_path(
     span: Span,
-    mut value: ConstValue,
+    value: &ConstValue,
     path: &[ConstPointerPathElem],
     env: &(impl ConstCommonEnv + ?Sized),
 ) -> Result<ConstValue, ConstError> {
-    for elem in path {
-        value = match (elem, value) {
-            (ConstPointerPathElem::Field(name), ConstValue::Struct(mut fields)) => {
-                fields.remove(name).ok_or_else(|| ConstError {
-                    span,
-                    message: format!("unknown const field `{}`", env.symbol_name(*name)),
-                })?
-            }
-            (ConstPointerPathElem::Field(name), ConstValue::Union(union)) => {
-                union.read(*name).map_err(|message| ConstError {
-                    span,
-                    message: format!("{message} `{}`", env.symbol_name(*name)),
-                })?
-            }
-            (ConstPointerPathElem::Index(index), ConstValue::Array(values)) => {
-                values.get(*index).cloned().ok_or_else(|| ConstError {
-                    span,
-                    message: format!("const array index {index} is out of bounds"),
-                })?
-            }
-            (ConstPointerPathElem::Slice { start, end }, ConstValue::Array(values)) => {
-                ConstValue::Array(
-                    values
-                        .get(*start..*end)
-                        .ok_or_else(|| ConstError {
-                            span,
-                            message: "const slice range is out of bounds".to_string(),
-                        })?
-                        .to_vec(),
-                )
-            }
-            (ConstPointerPathElem::Field(_), _) => {
-                return Err(ConstError {
-                    span,
-                    message: "const field access requires a struct value".to_string(),
-                });
-            }
-            (ConstPointerPathElem::Index(_), _) => {
-                return Err(ConstError {
-                    span,
-                    message: "const index access requires an array value".to_string(),
-                });
-            }
-            (ConstPointerPathElem::Slice { .. }, _) => {
-                return Err(ConstError {
-                    span,
-                    message: "const slicing requires an array value".to_string(),
-                });
-            }
-        };
+    with_resolved_const_place_path(span, value, path, env, ConstValue::clone)
+}
+
+fn with_resolved_const_place_path<T>(
+    span: Span,
+    root: &ConstValue,
+    mut path: &[ConstPointerPathElem],
+    env: &(impl ConstCommonEnv + ?Sized),
+    project: impl FnOnce(&ConstValue) -> T,
+) -> Result<T, ConstError> {
+    let mut temporary = None;
+    'projection: loop {
+        let mut value = temporary.as_ref().unwrap_or(root);
+        while let Some((elem, rest)) = path.split_first() {
+            path = rest;
+            value = match (elem, value) {
+                (ConstPointerPathElem::Field(name), ConstValue::Struct(fields)) => {
+                    fields.get(name).ok_or_else(|| ConstError {
+                        span,
+                        message: format!("unknown const field `{}`", env.symbol_name(*name)),
+                    })?
+                }
+                (ConstPointerPathElem::Field(name), ConstValue::Union(union)) => {
+                    temporary = Some(union.read(*name).map_err(|message| ConstError {
+                        span,
+                        message: format!("{message} `{}`", env.symbol_name(*name)),
+                    })?);
+                    continue 'projection;
+                }
+                (ConstPointerPathElem::Index(index), ConstValue::Array(values)) => {
+                    values.get(*index).ok_or_else(|| ConstError {
+                        span,
+                        message: format!("const array index {index} is out of bounds"),
+                    })?
+                }
+                (ConstPointerPathElem::Slice { start, end }, ConstValue::Array(values)) => {
+                    temporary = Some(ConstValue::Array(
+                        values
+                            .get(*start..*end)
+                            .ok_or_else(|| ConstError {
+                                span,
+                                message: "const slice range is out of bounds".to_string(),
+                            })?
+                            .to_vec(),
+                    ));
+                    continue 'projection;
+                }
+                (ConstPointerPathElem::Field(_), _) => {
+                    return Err(ConstError {
+                        span,
+                        message: "const field access requires a struct value".to_string(),
+                    });
+                }
+                (ConstPointerPathElem::Index(_), _) => {
+                    return Err(ConstError {
+                        span,
+                        message: "const index access requires an array value".to_string(),
+                    });
+                }
+                (ConstPointerPathElem::Slice { .. }, _) => {
+                    return Err(ConstError {
+                        span,
+                        message: "const slicing requires an array value".to_string(),
+                    });
+                }
+            };
+        }
+        return Ok(project(value));
     }
-    Ok(value)
 }
 
 fn eval_resolved_call_receiver(
@@ -1177,16 +1208,20 @@ fn eval_resolved_projection_base(
     env: &mut impl ResolvedConstEnv,
 ) -> Result<ResolvedConstCallReceiver, ConstError> {
     let receiver = eval_resolved_call_receiver(expr, env)?;
-    let value = match &receiver {
+    let as_pointer = |value: &ConstValue| match value {
+        ConstValue::Pointer(pointer) => Some(pointer.clone()),
+        _ => None,
+    };
+    let pointer = match &receiver {
         ResolvedConstCallReceiver::Place(place) => {
-            read_resolved_const_place(expr.span(), place, env)?
+            with_resolved_const_place(expr.span(), place, env, as_pointer)?
         }
-        ResolvedConstCallReceiver::Value(value) => value.clone(),
+        ResolvedConstCallReceiver::Value(value) => as_pointer(value),
         ResolvedConstCallReceiver::Flow(_) => return Ok(receiver),
     };
     // Field and slice projections dereference their receiver without copying
     // its pointee into new storage. The pointer carries both identity and access.
-    if let ConstValue::Pointer(pointer) = value {
+    if let Some(pointer) = pointer {
         Ok(ResolvedConstCallReceiver::Place(ResolvedConstPlace {
             base: ResolvedConstPlaceBase::Pointer(pointer),
             name: None,

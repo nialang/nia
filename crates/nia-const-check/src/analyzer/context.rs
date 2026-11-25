@@ -429,8 +429,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn call_local_value(&self, local_id: LocalId) -> Option<ConstValue> {
-        self.active_execution_frames()
-            .find_map(|frame| frame.locals.get(&local_id).cloned())
+        nia_const_eval::ResolvedConstEnv::resolved_local_value(self, local_id).cloned()
     }
 
     pub(super) fn call_local_allocation(&self, local_id: LocalId) -> Option<ConstAllocationId> {
