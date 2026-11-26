@@ -1006,11 +1006,30 @@ fn borrowed_source_fact<T>(
         .and_then(|facts| fact(facts).as_ref()?.upgrade()))
 }
 
+fn borrowed_retained_source_fact<T>(
+    db: &QueryDb<LoaderContext>,
+    version: SourceVersion,
+    fact: impl FnOnce(&crate::frontend_snapshot::SourceFacts) -> Option<&Arc<T>>,
+) -> QueryResult<Option<Arc<T>>> {
+    let snapshot = &db.context().frontend_snapshot;
+    if !snapshot.has_facts() {
+        return Ok(None);
+    }
+    let source = db.get(SourceTextQuery(version.id))?;
+    Ok(source
+        .file
+        .as_ref()
+        .filter(|file| file.version() == version)
+        .and_then(|file| snapshot.matching_facts(file))
+        .and_then(fact)
+        .map(Arc::clone))
+}
+
 fn source_parsed_module_snapshot(
     db: &QueryDb<LoaderContext>,
     version: SourceVersion,
 ) -> QueryResult<Option<Arc<ParsedModuleValue>>> {
-    borrowed_source_fact(db, version, |facts| &facts.parsed)
+    borrowed_retained_source_fact(db, version, |facts| facts.parsed.as_ref())
 }
 
 fn source_parsed_module(
@@ -1127,7 +1146,9 @@ impl QueryKey<LoaderContext> for ProviderSummaryQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
-        if let Some(summary) = borrowed_source_fact(db, version, |facts| &facts.providers)? {
+        if let Some(summary) =
+            borrowed_retained_source_fact(db, version, |facts| facts.providers.as_ref())?
+        {
             return Ok((*summary).clone());
         }
         let cache_input = frontend_cache_input(db, version)?;

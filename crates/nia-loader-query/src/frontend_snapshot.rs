@@ -45,28 +45,25 @@ struct FrontendConfiguration {
 
 #[derive(Clone)]
 pub(crate) struct SourceFacts {
-    syntax: Weak<Parse>,
-    pub(crate) parsed: Option<Weak<ParsedModuleValue>>,
+    syntax: Arc<Parse>,
+    pub(crate) parsed: Option<Arc<ParsedModuleValue>>,
     pub(crate) declarations: Option<Weak<ModuleDeclarationsValue>>,
-    pub(crate) providers: Option<Weak<ProviderSummary>>,
+    pub(crate) providers: Option<Arc<ProviderSummary>>,
     pub(crate) facade: Option<Weak<ModuleFacadeFacts>>,
 }
 
 impl SourceFacts {
     fn merge(&mut self, incoming: Self) {
-        let Some(current_parse) = self.syntax.upgrade() else {
-            *self = incoming;
-            return;
-        };
-        let Some(incoming_parse) = incoming.syntax.upgrade() else {
-            return;
-        };
-        if current_parse.tree.source() != incoming_parse.tree.source() {
+        if self.syntax.tree.source() != incoming.syntax.tree.source() {
             return;
         }
-        merge_weak(&mut self.parsed, incoming.parsed);
+        if self.parsed.is_none() {
+            self.parsed = incoming.parsed;
+        }
+        if self.providers.is_none() {
+            self.providers = incoming.providers;
+        }
         merge_weak(&mut self.declarations, incoming.declarations);
-        merge_weak(&mut self.providers, incoming.providers);
         merge_weak(&mut self.facade, incoming.facade);
     }
 }
@@ -105,14 +102,20 @@ impl SourceFrontendSnapshot {
                 .filter(|declarations| declarations.diagnostics.is_empty());
             let providers = retirement.cached(&ProviderSummaryQuery(file.id))?;
             let facade = retirement.cached(&ModuleFacadeFactsQuery(file.id))?;
-            let parsed = retirement.cached(&ParsedModuleQuery(file.version()))?;
+            let parsed = retirement
+                .cached(&ParsedModuleQuery(file.version()))?
+                .filter(|parsed| {
+                    parsed.read_error.is_none()
+                        && parsed.semantic.parse_errors.is_empty()
+                        && parsed.prune_diagnostics.is_empty()
+                });
             snapshot.sources.insert(
                 file.path.identity(),
                 SourceFacts {
-                    syntax: Arc::downgrade(&parse),
-                    parsed: parsed.as_ref().map(Arc::downgrade),
+                    syntax: Arc::clone(&parse),
+                    parsed,
                     declarations: declarations.as_ref().map(Arc::downgrade),
-                    providers: providers.as_ref().map(Arc::downgrade),
+                    providers,
                     facade: facade.as_ref().map(Arc::downgrade),
                 },
             );
@@ -153,7 +156,7 @@ impl SourceFrontendSnapshot {
         Some(facts)
     }
 
-    pub(crate) fn has_facts(&self) -> bool {
+    pub fn has_facts(&self) -> bool {
         self.reuse_source_facts && !self.sources.is_empty()
     }
 
@@ -204,9 +207,6 @@ impl SourceFrontendSnapshot {
     }
 
     fn matching_syntax(facts: &SourceFacts, source: &SourceFile) -> Option<Arc<Parse>> {
-        facts
-            .syntax
-            .upgrade()
-            .filter(|parse| parse.tree.source() == source.text.as_ref())
+        (facts.syntax.tree.source() == source.text.as_ref()).then(|| Arc::clone(&facts.syntax))
     }
 }

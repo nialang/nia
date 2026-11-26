@@ -76,6 +76,7 @@ struct CallIndex {
 
 pub(crate) struct Entry {
     pub(crate) request: EditorRequest,
+    frontend_snapshot: Option<nia_loader_query::SourceFrontendSnapshot>,
     pub(crate) bindings: Bindings,
     references: OnceLock<HashMap<Site, Vec<Site>>>,
     pub(crate) coverage: Coverage,
@@ -124,6 +125,7 @@ pub(crate) struct WorkspaceIndex {
     calls: OnceLock<CallIndex>,
 }
 
+#[derive(Clone)]
 pub(crate) struct WorkspaceSnapshot {
     state: WorkspaceIndexState,
     configuration: Arc<WorkspaceRequests>,
@@ -132,6 +134,7 @@ pub(crate) struct WorkspaceSnapshot {
     overlays: BTreeMap<String, Arc<str>>,
 }
 
+#[derive(Clone)]
 enum WorkspaceIndexState {
     Complete(Arc<WorkspaceIndex>),
     Interrupted(Vec<Arc<Entry>>),
@@ -244,7 +247,7 @@ impl Session {
         documents: &Documents,
         folders: &[PathBuf],
         cancel: &Cancellation,
-        mut analyze: impl FnMut(&Self, Vec<EditorRequest>) -> Vec<Result<Arc<Entry>, String>>,
+        mut analyze: impl FnMut(&mut Self, Vec<EditorRequest>) -> Vec<Result<Arc<Entry>, String>>,
     ) -> Result<Arc<WorkspaceIndex>, String> {
         cancel.check()?;
         self.install_documents(documents)?;
@@ -255,8 +258,8 @@ impl Session {
             .iter()
             .map(|(path, open)| (normalized(path), open.document.text.clone()))
             .collect();
-        let previous = self.workspace_index.as_ref();
-        if let Some(previous) = previous {
+        let previous = self.workspace_index.clone();
+        if let Some(previous) = &previous {
             self.changed_disk_sources
                 .extend(crate::analysis::changed_embedded_paths(
                     previous
@@ -266,7 +269,7 @@ impl Session {
                         .flat_map(|entry| &entry.embedded_resources),
                 ));
         }
-        if let Some(previous) = previous
+        if let Some(previous) = &previous
             && let Some(index) = previous.state.index()
             && previous.folders == folders
             && previous.anchor == anchor
@@ -275,13 +278,9 @@ impl Session {
         {
             return Ok(index.clone());
         }
-        let mut changed: BTreeSet<_> = self
-            .changed_disk_sources
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let mut changed = self.changed_disk_sources.clone();
         let mut previous_entries = HashMap::<_, Vec<_>>::new();
-        if let Some(previous) = previous {
+        if let Some(previous) = &previous {
             for (path, old) in &previous.overlays {
                 let unchanged = overlays.get(path).map_or_else(
                     || {
@@ -291,7 +290,7 @@ impl Session {
                     |open| open == old,
                 );
                 if !unchanged {
-                    changed.insert(path.as_str());
+                    changed.insert(path.clone());
                 }
             }
             for (path, text) in &overlays {
@@ -303,7 +302,7 @@ impl Session {
                         .find_map(|entry| entry.files.get(path))
                         .is_some_and(|(_, indexed)| indexed == text)
                 {
-                    changed.insert(path.as_str());
+                    changed.insert(path.clone());
                 }
             }
             for entry in previous.state.entries() {
@@ -443,7 +442,9 @@ impl Session {
                 .collect::<Vec<_>>()
         });
         let merged = collected.and_then(|()| {
-            if let Some(index) = previous.and_then(|previous| previous.state.index())
+            if let Some(index) = previous
+                .as_ref()
+                .and_then(|previous| previous.state.index())
                 && index.configuration.editable == workspace.editable
                 && index.configuration.managed == workspace.managed
                 && index.configuration.unavailable_plans == workspace.unavailable_plans
@@ -501,6 +502,16 @@ impl Session {
             anchor,
             overlays,
         });
+        if merged.is_ok() {
+            let snapshots = self
+                .workspace_index
+                .as_ref()
+                .into_iter()
+                .flat_map(|snapshot| snapshot.state.entries())
+                .filter_map(|entry| entry.frontend_snapshot.clone())
+                .collect::<Vec<_>>();
+            self.retain_workspace_frontend_facts(documents.len(), snapshots);
+        }
         self.changed_disk_sources.clear();
         merged
     }
@@ -518,6 +529,7 @@ impl Entry {
             Err(error) => {
                 return Ok(Self {
                     request,
+                    frontend_snapshot: None,
                     coverage: Coverage::Unavailable(error),
                     embedded_resources: Default::default(),
                     inactive: BTreeMap::new(),
@@ -585,6 +597,7 @@ impl Entry {
                 )
             })
             .collect();
+        let frontend_snapshot = analysis.frontend_snapshot().ok();
         let mut calls = Vec::new();
         for (caller, callee, span) in analysis.workspace_calls() {
             cancel.check()?;
@@ -601,6 +614,7 @@ impl Entry {
         }
         Ok(Self {
             request,
+            frontend_snapshot,
             coverage,
             bindings,
             references: OnceLock::new(),
@@ -1167,7 +1181,7 @@ mod tests {
     use nia_toolchain::{ToolchainLayout, ToolchainLayoutRequest};
 
     #[test]
-    fn workspace_entry_caches_survive_when_fewer_documents_are_open() {
+    fn workspace_frontend_facts_survive_when_fewer_documents_are_open() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let toolchain = ToolchainLayout::resolve(ToolchainLayoutRequest::explicit(
             std::env::current_exe().unwrap(),
@@ -1209,10 +1223,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(index.entries.len(), 3);
-        assert_eq!(session.workspace_entry_capacity, 3);
-        assert_eq!(session.retained_compilation_entries(), 3);
+        assert_eq!(session.workspace_entry_capacity, 2);
+        assert_eq!(session.retained_compilation_entries(), 2);
+        assert!(session.has_cached_frontend_facts());
         session.install_documents(&documents).unwrap();
-        assert_eq!(session.retained_compilation_entries(), 3);
+        assert_eq!(session.retained_compilation_entries(), 2);
     }
 
     #[test]

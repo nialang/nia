@@ -125,7 +125,7 @@ impl CompilationEntry {
     }
 }
 
-fn combined_frontend_snapshot(
+pub(crate) fn combined_frontend_snapshot(
     snapshots: impl IntoIterator<Item = SourceFrontendSnapshot>,
 ) -> Option<SourceFrontendSnapshot> {
     let mut snapshots = snapshots.into_iter();
@@ -183,6 +183,28 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn retained_compilation_entries(&self) -> usize {
         self.drivers.borrow().len()
+    }
+
+    pub(crate) fn retain_workspace_frontend_facts(
+        &mut self,
+        open_documents: usize,
+        snapshots: impl IntoIterator<Item = SourceFrontendSnapshot>,
+    ) {
+        if let Some(incoming) = combined_frontend_snapshot(snapshots) {
+            match &mut self.frontend_snapshot {
+                Some(current) => current.merge(incoming),
+                None => self.frontend_snapshot = Some(incoming),
+            }
+        }
+        self.workspace_entry_capacity = open_documents.max(MIN_RETAINED_COMPILATION_ENTRIES);
+        self.drivers
+            .get_mut()
+            .truncate(self.workspace_entry_capacity);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cached_frontend_facts(&self) -> bool {
+        self.frontend_snapshot.is_some()
     }
 
     pub(crate) fn new(toolchain: Arc<ToolchainLayout>) -> Self {
@@ -400,10 +422,13 @@ impl Session {
         let mode = AnalysisMode::Declarations(Some(&focus));
         let analysis = if let Some(known) = known {
             EditorCompilation {
-                toolchain: &self.toolchain,
-                drivers: &self.drivers,
-                overlays: &self.overlays,
-                frontend_snapshot: self.frontend_snapshot.as_ref(),
+                inputs: EditorCompilationInputs {
+                    toolchain: &self.toolchain,
+                    drivers: &self.drivers,
+                    overlays: &self.overlays,
+                    frontend_snapshot: self.frontend_snapshot.as_ref(),
+                    retained_entry_capacity: self.workspace_entry_capacity,
+                },
                 source_revision: self.source_revision,
             }
             .analyze(
@@ -581,10 +606,13 @@ impl Session {
         mut observe: impl FnMut(&Result<Arc<Analysis>, String>),
     ) -> Result<Arc<Analysis>, String> {
         let compilation = EditorCompilation {
-            toolchain: &self.toolchain,
-            drivers: &self.drivers,
-            overlays: &self.overlays,
-            frontend_snapshot: self.frontend_snapshot.as_ref(),
+            inputs: EditorCompilationInputs {
+                toolchain: &self.toolchain,
+                drivers: &self.drivers,
+                overlays: &self.overlays,
+                frontend_snapshot: self.frontend_snapshot.as_ref(),
+                retained_entry_capacity: self.workspace_entry_capacity,
+            },
             source_revision: self.source_revision,
         };
         let mut analyze = |request, warning: Option<&str>| {
@@ -731,10 +759,13 @@ impl Session {
         cancel: &Cancellation,
     ) -> Result<Analysis, String> {
         analyze_editor_request(
-            &self.toolchain,
-            &self.drivers,
-            &self.overlays,
-            self.frontend_snapshot.as_ref(),
+            EditorCompilationInputs {
+                toolchain: &self.toolchain,
+                drivers: &self.drivers,
+                overlays: &self.overlays,
+                frontend_snapshot: self.frontend_snapshot.as_ref(),
+                retained_entry_capacity: self.workspace_entry_capacity,
+            },
             request,
             Some(cancel),
             AnalysisMode::Workspace(WorkspaceAnalysis::Index),
@@ -754,10 +785,13 @@ impl Session {
                 .into_iter()
                 .map(|request| {
                     let analysis = analyze_editor_request(
-                        &self.toolchain,
-                        &self.drivers,
-                        &self.overlays,
-                        self.frontend_snapshot.as_ref(),
+                        EditorCompilationInputs {
+                            toolchain: &self.toolchain,
+                            drivers: &self.drivers,
+                            overlays: &self.overlays,
+                            frontend_snapshot: self.frontend_snapshot.as_ref(),
+                            retained_entry_capacity: self.workspace_entry_capacity,
+                        },
                         request.clone(),
                         Some(cancel),
                         mode,
@@ -785,6 +819,7 @@ impl Session {
                 )
             })
             .flatten();
+        let snapshot = snapshot.as_ref();
         let completed = std::thread::scope(|scope| {
             let mut tasks = Vec::new();
             for request in requests {
@@ -792,22 +827,22 @@ impl Session {
                     .iter()
                     .position(|entry| entry.request == request)
                     .and_then(|index| drivers.remove(index));
+                let task_drivers = driver.into_iter().collect::<VecDeque<_>>();
                 let toolchain = &self.toolchain;
                 let overlays = &self.overlays;
                 let project = &project;
-                let snapshot = snapshot.as_ref();
                 tasks.push(scope.spawn(move || {
-                    let drivers = RefCell::new(driver.into_iter().collect());
-                    let result = analyze_editor_request(
+                    let task_drivers = RefCell::new(task_drivers);
+                    let inputs = EditorCompilationInputs {
                         toolchain,
-                        &drivers,
+                        drivers: &task_drivers,
                         overlays,
-                        snapshot,
-                        request.clone(),
-                        Some(cancel),
-                        mode,
-                    );
-                    (project(request, result), drivers.into_inner())
+                        frontend_snapshot: snapshot,
+                        retained_entry_capacity: capacity,
+                    };
+                    let result =
+                        analyze_editor_request(inputs, request.clone(), Some(cancel), mode);
+                    (project(request, result), task_drivers.into_inner())
                 }));
             }
             tasks
@@ -840,10 +875,13 @@ impl Session {
         self.member_probe = None;
         self.install_documents(documents)?;
         analyze_editor_request(
-            &self.toolchain,
-            &self.drivers,
-            &self.overlays,
-            self.frontend_snapshot.as_ref(),
+            EditorCompilationInputs {
+                toolchain: &self.toolchain,
+                drivers: &self.drivers,
+                overlays: &self.overlays,
+                frontend_snapshot: self.frontend_snapshot.as_ref(),
+                retained_entry_capacity: self.workspace_entry_capacity,
+            },
             request.clone(),
             Some(cancel),
             mode,
@@ -1097,11 +1135,17 @@ impl Session {
     }
 }
 
-struct EditorCompilation<'a> {
+#[derive(Clone, Copy)]
+struct EditorCompilationInputs<'a> {
     toolchain: &'a Arc<ToolchainLayout>,
     drivers: &'a RefCell<VecDeque<CompilationEntry>>,
     overlays: &'a BTreeMap<PathBuf, Arc<str>>,
     frontend_snapshot: Option<&'a SourceFrontendSnapshot>,
+    retained_entry_capacity: usize,
+}
+
+struct EditorCompilation<'a> {
+    inputs: EditorCompilationInputs<'a>,
     source_revision: u64,
 }
 
@@ -1135,6 +1179,7 @@ impl EditorCompilation<'_> {
             if matches!(mode, AnalysisMode::Full | AnalysisMode::Publication(_))
                 && let Some(snapshot) = &previous.publication
                 && self
+                    .inputs
                     .drivers
                     .borrow()
                     .front()
@@ -1145,16 +1190,7 @@ impl EditorCompilation<'_> {
                     .map(Arc::new);
             }
         }
-        analyze_editor_request(
-            self.toolchain,
-            self.drivers,
-            self.overlays,
-            self.frontend_snapshot,
-            request,
-            cancel,
-            mode,
-        )
-        .map(|mut analysis| {
+        analyze_editor_request(self.inputs, request, cancel, mode).map(|mut analysis| {
             analysis.configuration_warning = warning.map(str::to_owned);
             Arc::new(analysis)
         })
@@ -1162,14 +1198,18 @@ impl EditorCompilation<'_> {
 }
 
 fn analyze_editor_request(
-    toolchain: &Arc<ToolchainLayout>,
-    drivers: &RefCell<VecDeque<CompilationEntry>>,
-    overlays: &BTreeMap<PathBuf, Arc<str>>,
-    frontend_snapshot: Option<&SourceFrontendSnapshot>,
+    inputs: EditorCompilationInputs<'_>,
     request: EditorRequest,
     cancel: Option<&Cancellation>,
     mode: AnalysisMode<'_>,
 ) -> Result<Analysis, String> {
+    let EditorCompilationInputs {
+        toolchain,
+        drivers,
+        overlays,
+        frontend_snapshot,
+        retained_entry_capacity,
+    } = inputs;
     if let Some(cancel) = cancel {
         cancel.check()?;
     }
@@ -1190,7 +1230,13 @@ fn analyze_editor_request(
                 .and_then(CompilationEntry::frontend_snapshot)
         });
         let driver = Driver::with_config(config).with_source_frontend(snapshot.unwrap_or_default());
-        drivers.truncate(overlays.len().max(MIN_RETAINED_COMPILATION_ENTRIES) - 1);
+        drivers.truncate(
+            overlays
+                .len()
+                .max(retained_entry_capacity)
+                .max(MIN_RETAINED_COMPILATION_ENTRIES)
+                .saturating_sub(1),
+        );
         CompilationEntry {
             request: request.clone(),
             driver,
@@ -2387,6 +2433,10 @@ impl Analysis {
         self.diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.is_error())
+    }
+
+    pub(crate) fn frontend_snapshot(&self) -> nia_query::QueryResult<SourceFrontendSnapshot> {
+        self.loader.source_frontend_snapshot()
     }
 
     #[cfg(test)]
