@@ -1029,7 +1029,7 @@ fn source_parsed_module_snapshot(
     db: &QueryDb<LoaderContext>,
     version: SourceVersion,
 ) -> QueryResult<Option<Arc<ParsedModuleValue>>> {
-    borrowed_retained_source_fact(db, version, |facts| facts.parsed.as_ref())
+    borrowed_source_fact(db, version, |facts| &facts.parsed)
 }
 
 fn source_parsed_module(

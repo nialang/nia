@@ -190,7 +190,7 @@ impl Session {
         open_documents: usize,
         snapshots: impl IntoIterator<Item = SourceFrontendSnapshot>,
     ) {
-        if let Some(incoming) = combined_frontend_snapshot(snapshots) {
+        if let Some(incoming) = SourceFrontendSnapshot::combine_shared(snapshots) {
             match &mut self.frontend_snapshot {
                 Some(current) => current.merge(incoming),
                 None => self.frontend_snapshot = Some(incoming),

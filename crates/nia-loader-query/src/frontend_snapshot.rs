@@ -46,7 +46,7 @@ struct FrontendConfiguration {
 #[derive(Clone)]
 pub(crate) struct SourceFacts {
     syntax: Arc<Parse>,
-    pub(crate) parsed: Option<Arc<ParsedModuleValue>>,
+    pub(crate) parsed: Option<Weak<ParsedModuleValue>>,
     pub(crate) declarations: Option<Weak<ModuleDeclarationsValue>>,
     pub(crate) providers: Option<Arc<ProviderSummary>>,
     pub(crate) facade: Option<Weak<ModuleFacadeFacts>>,
@@ -57,9 +57,7 @@ impl SourceFacts {
         if self.syntax.tree.source() != incoming.syntax.tree.source() {
             return;
         }
-        if self.parsed.is_none() {
-            self.parsed = incoming.parsed;
-        }
+        merge_weak(&mut self.parsed, incoming.parsed);
         if self.providers.is_none() {
             self.providers = incoming.providers;
         }
@@ -75,6 +73,41 @@ fn merge_weak<T>(current: &mut Option<Weak<T>>, incoming: Option<Weak<T>>) {
 }
 
 impl SourceFrontendSnapshot {
+    /// Combines source facts shared by multiple compilation sessions.
+    ///
+    /// Facts for entry-specific modules are discarded after combination.
+    /// Compatible syntax and parsed products for modules shared by multiple
+    /// entries remain available to isolated query sessions.
+    pub fn combine_shared(snapshots: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let mut snapshots = snapshots.into_iter();
+        let mut combined = snapshots.next()?;
+        let mut shared_sources = combined
+            .sources
+            .keys()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>();
+        let mut saw_other = false;
+        for snapshot in snapshots {
+            saw_other = true;
+            shared_sources.retain(|identity| {
+                combined
+                    .sources
+                    .get(identity)
+                    .zip(snapshot.sources.get(identity))
+                    .is_some_and(|(current, incoming)| {
+                        current.syntax.tree.source() == incoming.syntax.tree.source()
+                    })
+            });
+            combined.merge(snapshot);
+        }
+        if saw_other {
+            combined
+                .sources
+                .retain(|identity, _| shared_sources.contains(identity));
+        }
+        Some(combined)
+    }
+
     pub(crate) fn capture(
         retirement: &QueryRetirement<'_, LoaderContext>,
         context: &LoaderContext,
@@ -113,7 +146,7 @@ impl SourceFrontendSnapshot {
                 file.path.identity(),
                 SourceFacts {
                     syntax: Arc::clone(&parse),
-                    parsed,
+                    parsed: parsed.as_ref().map(Arc::downgrade),
                     declarations: declarations.as_ref().map(Arc::downgrade),
                     providers,
                     facade: facade.as_ref().map(Arc::downgrade),
