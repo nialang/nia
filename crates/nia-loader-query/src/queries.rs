@@ -369,10 +369,7 @@ pub(crate) fn extension_function_names(
     let version = source_version(db, source)?;
     // Names can cross loader sessions. The lowered tree's node handles stay
     // with the source revision and node store that created them.
-    let parsed = match borrowed_source_fact(db, version, |facts| &facts.parsed)? {
-        Some(parsed) => parsed,
-        None => db.get(ParsedModuleQuery(version))?,
-    };
+    let parsed = source_parsed_module(db, version)?;
     Ok(parsed.semantic.active_item_tree.extension_function_names())
 }
 
@@ -726,7 +723,9 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
-        if let Some(declarations) = borrowed_source_fact(db, version, |facts| &facts.declarations)?
+        if db.context().frontend_snapshot.reuses_module_map_facts()
+            && let Some(declarations) =
+                borrowed_source_fact(db, version, |facts| &facts.declarations)?
         {
             return Ok((*declarations).clone());
         }
@@ -776,7 +775,17 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
             });
         }
 
-        let parsed = db.get(ParsedModuleQuery(version))?;
+        let parsed = match source_parsed_module_snapshot(db, version)? {
+            Some(parsed)
+                if parsed.read_error.is_none()
+                    && parsed.semantic.parse_errors.is_empty()
+                    && parsed.prune_diagnostics.is_empty()
+                    && db.get(SourceTextQuery(version.id))?.read_error.is_none() =>
+            {
+                parsed
+            }
+            _ => db.get(ParsedModuleQuery(version))?,
+        };
         let mut declaration_diagnostics = Vec::new();
         let (declarations, used_modules) = if parsed.read_error.is_none()
             && (parsed.semantic.parse_errors.is_empty() || db.context().recover_declarations)
@@ -997,6 +1006,23 @@ fn borrowed_source_fact<T>(
         .and_then(|facts| fact(facts).as_ref()?.upgrade()))
 }
 
+fn source_parsed_module_snapshot(
+    db: &QueryDb<LoaderContext>,
+    version: SourceVersion,
+) -> QueryResult<Option<Arc<ParsedModuleValue>>> {
+    borrowed_source_fact(db, version, |facts| &facts.parsed)
+}
+
+fn source_parsed_module(
+    db: &QueryDb<LoaderContext>,
+    version: SourceVersion,
+) -> QueryResult<Arc<ParsedModuleValue>> {
+    match source_parsed_module_snapshot(db, version)? {
+        Some(parsed) => Ok(parsed),
+        None => db.get(ParsedModuleQuery(version)),
+    }
+}
+
 struct FrontendCacheInput {
     namespace: FrontendCacheNamespace,
     module: StableModuleKey,
@@ -1062,7 +1088,7 @@ fn fresh_item_signature(
     input: Option<&FrontendCacheInput>,
     cached: Option<ItemSignatureFingerprint>,
 ) -> QueryResult<(Arc<ParsedModuleValue>, Option<ItemSignatureFingerprint>)> {
-    let parsed = db.get(ParsedModuleQuery(version))?;
+    let parsed = source_parsed_module(db, version)?;
     let Some(input) = input else {
         return Ok((parsed, None));
     };
@@ -1237,7 +1263,9 @@ impl QueryKey<LoaderContext> for ModuleFacadeFactsQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
-        if let Some(facade) = borrowed_source_fact(db, version, |facts| &facts.facade)? {
+        if db.context().frontend_snapshot.reuses_module_map_facts()
+            && let Some(facade) = borrowed_source_fact(db, version, |facts| &facts.facade)?
+        {
             return Ok((*facade).clone());
         }
         let cache_input = frontend_cache_input(db, version)?;

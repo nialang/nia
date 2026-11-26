@@ -99,6 +99,34 @@ impl SymbolTable {
         }
     }
 
+    /// Adds every registered symbol from another table to this registry.
+    ///
+    /// Both tables use stable content identities, so combining independently
+    /// populated registries preserves existing symbol IDs. A hash collision
+    /// is reported before any conflicting entry can replace existing text.
+    pub fn merge_from(&self, other: &Self) -> Result<(), SymbolCollision> {
+        if self == other {
+            return Ok(());
+        }
+        let symbols = other
+            .inner
+            .read()
+            .by_id
+            .iter()
+            .map(|(symbol, text)| (*symbol, Arc::clone(text)))
+            .collect::<Vec<_>>();
+        for (symbol, text) in symbols {
+            if self.intern(&text)? != symbol {
+                return Err(SymbolCollision {
+                    symbol,
+                    existing: self.resolve(symbol).unwrap_or_default(),
+                    incoming: text,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Resolves a symbol to its registered text, if present.
     pub fn resolve(&self, symbol: SymbolId) -> Option<Arc<str>> {
         self.inner.read().by_id.get(&symbol).cloned()
@@ -225,6 +253,23 @@ mod tests {
         assert_eq!(table, clone);
         assert_eq!(resolver.resolve(symbol).as_deref(), Some("session_name"));
         assert_eq!(resolver.display(symbol).to_string(), "session_name");
+    }
+
+    #[test]
+    fn symbol_tables_merge_registrations_without_changing_ids() {
+        let first = SymbolTable::new();
+        let second = SymbolTable::new();
+        let first_symbol = first.intern("first_name").unwrap();
+        let second_symbol = second.intern("second_name").unwrap();
+
+        first.merge_from(&second).unwrap();
+
+        assert_eq!(first.resolve(first_symbol).as_deref(), Some("first_name"));
+        assert_eq!(first.resolve(second_symbol).as_deref(), Some("second_name"));
+        assert_eq!(
+            second.resolve(second_symbol).as_deref(),
+            Some("second_name")
+        );
     }
 
     #[test]
