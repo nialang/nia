@@ -810,25 +810,56 @@ impl Session {
                 })
                 .collect();
         }
-        let mut drivers = self.drivers.borrow_mut();
+        let mut requests = requests;
+        let mut seeded_result = None;
         let capacity = self
             .overlays
             .len()
             .max(self.workspace_entry_capacity)
             .max(requests.len())
             .max(MIN_RETAINED_COMPILATION_ENTRIES);
-        let snapshot = requests
-            .iter()
-            .any(|request| !drivers.iter().any(|entry| entry.request == *request))
+        let needs_snapshot = requests.iter().any(|request| {
+            !self
+                .drivers
+                .borrow()
+                .iter()
+                .any(|entry| entry.request == *request)
+        });
+        let mut snapshot = needs_snapshot
             .then(|| {
                 combined_frontend_snapshot(
-                    drivers
+                    self.drivers
+                        .borrow()
                         .iter()
                         .filter_map(CompilationEntry::frontend_snapshot)
                         .chain(self.frontend_snapshot.clone()),
                 )
             })
             .flatten();
+        if needs_snapshot && snapshot.is_none() {
+            let request = requests.remove(0);
+            let analysis = analyze_editor_request(
+                EditorCompilationInputs {
+                    toolchain: &self.toolchain,
+                    drivers: &self.drivers,
+                    overlays: &self.overlays,
+                    frontend_snapshot: self.frontend_snapshot.as_ref(),
+                    retained_entry_capacity: capacity,
+                },
+                request.clone(),
+                Some(cancel),
+                mode,
+            );
+            seeded_result = Some(project(request, analysis));
+            snapshot = combined_frontend_snapshot(
+                self.drivers
+                    .borrow()
+                    .iter()
+                    .filter_map(CompilationEntry::frontend_snapshot)
+                    .chain(self.frontend_snapshot.clone()),
+            );
+        }
+        let mut drivers = self.drivers.borrow_mut();
         let snapshot = snapshot.as_ref();
         let completed = std::thread::scope(|scope| {
             let mut tasks = Vec::new();
@@ -863,15 +894,15 @@ impl Session {
                 })
                 .collect::<Vec<_>>()
         });
-        completed
+        seeded_result
             .into_iter()
-            .map(|(result, mut owned)| {
+            .chain(completed.into_iter().map(|(result, mut owned)| {
                 if let Some(entry) = owned.pop_front() {
                     drivers.push_front(entry);
                     drivers.truncate(capacity);
                 }
                 result
-            })
+            }))
             .collect()
     }
 
