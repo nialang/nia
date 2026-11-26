@@ -382,6 +382,31 @@ impl Session {
         resource_rename: bool,
         cancel: &Cancellation,
     ) -> Result<WorkspaceEdit, String> {
+        let result = self.verify_rename_in_current_session(
+            workspace,
+            documents,
+            plan,
+            versioned,
+            resource_rename,
+            cancel,
+        );
+        let restored = self.restore_editor_documents(documents);
+        match (result, restored) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(edit), Ok(())) => Ok(edit),
+        }
+    }
+
+    fn verify_rename_in_current_session(
+        &mut self,
+        workspace: &WorkspaceIndex,
+        documents: &Documents,
+        plan: RenamePlan,
+        versioned: bool,
+        resource_rename: bool,
+        cancel: &Cancellation,
+    ) -> Result<WorkspaceEdit, String> {
         let RenamePlan {
             mut edits,
             moves,
@@ -532,8 +557,8 @@ impl Session {
                 updated.insert(destination, document);
             }
         }
-        let mut verification = self.isolated();
-        verification.install_documents(&updated)?;
+        self.install_documents(&updated)?;
+        let mut verification_projects = self.projects.clone();
         let offsets = EditOffsets::new(&edits);
         let moved_sources: BTreeSet<_> = transferred
             .keys()
@@ -580,9 +605,9 @@ impl Session {
                     entry.request.clone()
                 } else {
                     entry.request.with_manifest_edits(
-                        &mut verification.projects,
+                        &mut verification_projects,
                         &manifest_edits.proposed,
-                        &verification.toolchain,
+                        &self.toolchain,
                     )?
                 };
                 if let Some(destination) = relocated(request.check.entry_path.as_str(), &moves) {
@@ -601,7 +626,7 @@ impl Session {
                 }
                 requests.push(request);
             }
-            let results = verification.analyze_workspace_entries(
+            let results = self.analyze_workspace_entries(
                 requests,
                 cancel,
                 WorkspaceAnalysis::RenameVerification,

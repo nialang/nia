@@ -503,6 +503,7 @@ impl Session {
             overlays,
         });
         if merged.is_ok() {
+            let capacity = self.workspace_entry_capacity;
             let snapshots = self
                 .workspace_index
                 .as_ref()
@@ -510,7 +511,7 @@ impl Session {
                 .flat_map(|snapshot| snapshot.state.entries())
                 .filter_map(|entry| entry.frontend_snapshot.clone())
                 .collect::<Vec<_>>();
-            self.retain_workspace_frontend_facts(documents.len(), snapshots);
+            self.retain_workspace_frontend_facts(capacity, snapshots);
         }
         self.changed_disk_sources.clear();
         merged
@@ -1223,11 +1224,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(index.entries.len(), 3);
-        assert_eq!(session.workspace_entry_capacity, 2);
-        assert_eq!(session.retained_compilation_entries(), 2);
+        assert_eq!(session.workspace_entry_capacity, 3);
+        assert_eq!(session.retained_compilation_entries(), 3);
         assert!(session.has_cached_frontend_facts());
         session.install_documents(&documents).unwrap();
-        assert_eq!(session.retained_compilation_entries(), 2);
+        assert_eq!(session.retained_compilation_entries(), 3);
     }
 
     #[test]

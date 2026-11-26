@@ -29,7 +29,7 @@ use crate::analysis::normalized;
 
 mod configured;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Projects {
     packages: HashMap<PathBuf, Package>,
     folder_roots: HashMap<PathBuf, BTreeSet<PathBuf>>,
@@ -405,6 +405,7 @@ fn discover_packages(
     Ok(roots)
 }
 
+#[derive(Clone)]
 pub(crate) struct Package {
     layout: BuildLayout,
     manifest: PackageManifest,

@@ -187,7 +187,7 @@ impl Session {
 
     pub(crate) fn retain_workspace_frontend_facts(
         &mut self,
-        open_documents: usize,
+        retained_entry_capacity: usize,
         snapshots: impl IntoIterator<Item = SourceFrontendSnapshot>,
     ) {
         if let Some(incoming) = SourceFrontendSnapshot::combine_shared(snapshots) {
@@ -196,10 +196,20 @@ impl Session {
                 None => self.frontend_snapshot = Some(incoming),
             }
         }
-        self.workspace_entry_capacity = open_documents.max(MIN_RETAINED_COMPILATION_ENTRIES);
+        self.workspace_entry_capacity =
+            retained_entry_capacity.max(MIN_RETAINED_COMPILATION_ENTRIES);
         self.drivers
             .get_mut()
             .truncate(self.workspace_entry_capacity);
+    }
+
+    pub(crate) fn restore_editor_documents(&mut self, documents: &Documents) -> Result<(), String> {
+        self.install_documents(documents)?;
+        self.workspace_entry_capacity = documents.len().max(MIN_RETAINED_COMPILATION_ENTRIES);
+        self.drivers
+            .get_mut()
+            .truncate(self.workspace_entry_capacity);
+        Ok(())
     }
 
     #[cfg(test)]
