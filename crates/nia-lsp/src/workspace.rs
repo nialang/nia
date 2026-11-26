@@ -320,6 +320,24 @@ impl Session {
             &self.toolchain,
             cancel,
         )?);
+        let mut entry_paths = workspace
+            .entries
+            .iter()
+            .chain(&workspace.build_candidates)
+            .map(|request| request.check.entry_path.as_str())
+            .collect::<HashSet<_>>();
+        let additional_standalone = workspace
+            .standalone
+            .iter()
+            .filter(|request| entry_paths.insert(request.check.entry_path.as_str()))
+            .count();
+        self.workspace_entry_capacity = workspace
+            .entries
+            .len()
+            .saturating_add(workspace.build_candidates.len())
+            .saturating_add(additional_standalone)
+            .min(workspace_entry_parallelism())
+            .max(crate::analysis::MIN_RETAINED_COMPILATION_ENTRIES);
         let mut entries: Vec<Arc<Entry>> = Vec::new();
         let mut reused = 0;
         let mut analyzed = 0;
@@ -1147,6 +1165,55 @@ mod tests {
     use crate::document::Document;
     use nia_test_support::{TestWorkload, acquire_test_resources, test_dir, workspace_root};
     use nia_toolchain::{ToolchainLayout, ToolchainLayoutRequest};
+
+    #[test]
+    fn workspace_entry_caches_survive_when_fewer_documents_are_open() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let toolchain = ToolchainLayout::resolve(ToolchainLayoutRequest::explicit(
+            std::env::current_exe().unwrap(),
+            workspace_root().join("lib"),
+        ))
+        .unwrap();
+        let root = test_dir("lsp-workspace-entry-capacity");
+        std::fs::write(
+            root.join("nia.toml"),
+            concat!(
+                "[package]\nname = \"capacity\"\nversion = \"0.1.0\"\n",
+                "[[executable]]\nname = \"first\"\npath = \"first.nia\"\n",
+                "[[executable]]\nname = \"second\"\npath = \"second.nia\"\n",
+                "[[executable]]\nname = \"third\"\npath = \"third.nia\"\n",
+            ),
+        )
+        .unwrap();
+        for name in ["first", "second", "third"] {
+            std::fs::write(
+                root.join(format!("{name}.nia")),
+                format!("pub fun {name}() i32 {{ 42 }}\n"),
+            )
+            .unwrap();
+        }
+        let path = root.join("first.nia");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let documents = Documents::from([(
+            path.clone(),
+            OpenDocument {
+                uri: uri(&path).unwrap(),
+                document: Document::new(1, text),
+            },
+        )]);
+        let mut session = Session::new(Arc::new(toolchain));
+        let cancel = Cancellation::default();
+
+        let index = session
+            .index_workspace(None, &documents, &[], &cancel)
+            .unwrap();
+
+        assert_eq!(index.entries.len(), 3);
+        assert_eq!(session.workspace_entry_capacity, 3);
+        assert_eq!(session.retained_compilation_entries(), 3);
+        session.install_documents(&documents).unwrap();
+        assert_eq!(session.retained_compilation_entries(), 3);
+    }
 
     #[test]
     fn canceled_workspace_scan_reuses_current_completed_entries() {

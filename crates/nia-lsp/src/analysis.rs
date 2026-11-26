@@ -89,6 +89,7 @@ pub(crate) struct Session {
     frontend_snapshot: Option<SourceFrontendSnapshot>,
     overlays: BTreeMap<PathBuf, Arc<str>>,
     source_revision: u64,
+    pub(crate) workspace_entry_capacity: usize,
     configuration_changed: bool,
     member_probe: Option<MemberProbe>,
     pub(crate) projects: Projects,
@@ -124,7 +125,18 @@ impl CompilationEntry {
     }
 }
 
-const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
+fn combined_frontend_snapshot(
+    snapshots: impl IntoIterator<Item = SourceFrontendSnapshot>,
+) -> Option<SourceFrontendSnapshot> {
+    let mut snapshots = snapshots.into_iter();
+    let mut combined = snapshots.next()?;
+    for snapshot in snapshots {
+        combined.merge(snapshot);
+    }
+    Some(combined)
+}
+
+pub(crate) const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
 
 pub(crate) fn workspace_entry_parallelism() -> usize {
     // Each entry has its own compiler session with a parallel query executor.
@@ -168,6 +180,11 @@ impl AnalysisMode<'_> {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn retained_compilation_entries(&self) -> usize {
+        self.drivers.borrow().len()
+    }
+
     pub(crate) fn new(toolchain: Arc<ToolchainLayout>) -> Self {
         Self {
             drivers: RefCell::default(),
@@ -175,6 +192,7 @@ impl Session {
             toolchain,
             overlays: BTreeMap::new(),
             source_revision: 0,
+            workspace_entry_capacity: MIN_RETAINED_COMPILATION_ENTRIES,
             configuration_changed: false,
             member_probe: None,
             projects: Projects::default(),
@@ -184,12 +202,15 @@ impl Session {
     }
 
     pub(crate) fn isolated(&self) -> Self {
+        let drivers = self.drivers.borrow();
+        let frontend_snapshot = combined_frontend_snapshot(
+            drivers
+                .iter()
+                .filter_map(CompilationEntry::frontend_snapshot)
+                .chain(self.frontend_snapshot.clone()),
+        );
         Self {
-            frontend_snapshot: self
-                .drivers
-                .borrow()
-                .front()
-                .and_then(CompilationEntry::frontend_snapshot),
+            frontend_snapshot,
             ..Self::new(self.toolchain.clone())
         }
     }
@@ -642,9 +663,12 @@ impl Session {
 
     pub(crate) fn install_documents(&mut self, documents: &Documents) -> Result<(), String> {
         self.refresh_embedded_inputs();
-        self.drivers
-            .get_mut()
-            .truncate(documents.len().max(MIN_RETAINED_COMPILATION_ENTRIES));
+        self.drivers.get_mut().truncate(
+            documents
+                .len()
+                .max(self.workspace_entry_capacity)
+                .max(MIN_RETAINED_COMPILATION_ENTRIES),
+        );
         let closed: Vec<_> = self
             .overlays
             .keys()
@@ -743,14 +767,22 @@ impl Session {
                 .collect();
         }
         let mut drivers = self.drivers.borrow_mut();
+        let capacity = self
+            .overlays
+            .len()
+            .max(self.workspace_entry_capacity)
+            .max(requests.len())
+            .max(MIN_RETAINED_COMPILATION_ENTRIES);
         let snapshot = requests
             .iter()
             .any(|request| !drivers.iter().any(|entry| entry.request == *request))
             .then(|| {
-                drivers
-                    .front()
-                    .and_then(CompilationEntry::frontend_snapshot)
-                    .or_else(|| self.frontend_snapshot.clone())
+                combined_frontend_snapshot(
+                    drivers
+                        .iter()
+                        .filter_map(CompilationEntry::frontend_snapshot)
+                        .chain(self.frontend_snapshot.clone()),
+                )
             })
             .flatten();
         let completed = std::thread::scope(|scope| {
@@ -786,7 +818,6 @@ impl Session {
                 })
                 .collect::<Vec<_>>()
         });
-        let capacity = self.overlays.len().max(MIN_RETAINED_COMPILATION_ENTRIES);
         completed
             .into_iter()
             .map(|(result, mut owned)| {
