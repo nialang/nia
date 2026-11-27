@@ -105,7 +105,7 @@ struct QueryExecutableExtensionLookup<'a> {
     db: &'a QueryDb<CompilerContext>,
     failure: RefCell<Option<QueryError>>,
     trait_impls_by_trait:
-        RefCell<HashMap<nia_ty::TraitId, Vec<nia_item_signatures::ProgramTraitImplSignature>>>,
+        RefCell<HashMap<nia_ty::TraitId, Arc<ExtensionTraitImplsForTraitQueryValue>>>,
     trait_impl_index_by_trait:
         RefCell<HashMap<nia_ty::TraitId, nia_item_signatures::ProgramTraitImplIndex>>,
     trait_impl_position_by_key:
@@ -145,13 +145,16 @@ impl QueryExecutableExtensionLookup<'_> {
                 &self.failure,
                 self.db.get(ExtensionTraitImplsForTraitQuery(trait_id)),
             )
-            .map(|facts| facts.trait_impls.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                Arc::new(ExtensionTraitImplsForTraitQueryValue {
+                    trait_impls: Vec::new(),
+                })
+            })
         });
         let trait_impl_index =
             time_provider(timings, "executable_extensions.trait_impl_index", || {
                 nia_item_signatures::ProgramTraitImplIndex::new_with_type_store(
-                    &trait_impls,
+                    &trait_impls.trait_impls,
                     &self.db.context().type_store,
                 )
             });
@@ -160,12 +163,16 @@ impl QueryExecutableExtensionLookup<'_> {
             "executable_extensions.trait_impl_positions",
             || {
                 self.trait_impl_position_by_key.borrow_mut().extend(
-                    trait_impls.iter().enumerate().map(|(index, signature)| {
-                        (
-                            (signature.module_id, signature.impl_id, signature.trait_id),
-                            index,
-                        )
-                    }),
+                    trait_impls
+                        .trait_impls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, signature)| {
+                            (
+                                (signature.module_id, signature.impl_id, signature.trait_id),
+                                index,
+                            )
+                        }),
                 );
             },
         );
@@ -184,7 +191,10 @@ impl QueryExecutableExtensionLookup<'_> {
     ) {
         self.ensure_trait_impls_for_trait(trait_id);
         let trait_impls = self.trait_impls_by_trait.borrow();
-        let trait_impls = trait_impls.get(&trait_id).map(Vec::as_slice).unwrap_or(&[]);
+        let trait_impls = trait_impls
+            .get(&trait_id)
+            .map(|facts| facts.trait_impls.as_slice())
+            .unwrap_or(&[]);
         f(trait_impls);
     }
 
@@ -277,7 +287,7 @@ impl QueryExecutableExtensionLookup<'_> {
         };
         candidate_indexes
             .into_iter()
-            .filter_map(|index| trait_impls.get(index))
+            .filter_map(|index| trait_impls.trait_impls.get(index))
             .map(|signature| (signature.module_id, signature.impl_id))
             .collect()
     }
@@ -397,7 +407,7 @@ impl ExecutableExtensionLookup for QueryExecutableExtensionLookup<'_> {
         let trait_impls = self.trait_impls_by_trait.borrow();
         let Some(signature) = trait_impls
             .get(&trait_id)
-            .and_then(|trait_impls| trait_impls.get(position))
+            .and_then(|facts| facts.trait_impls.get(position))
         else {
             return false;
         };
@@ -1152,37 +1162,53 @@ fn executable_check_in_session(
             .collect();
         let output = match extension_lookup.take_failure() {
             Some(error) => Err(error),
-            None => Ok(ExecutableCheckOutput::Plan(ExecutableReachabilityPlan {
-                reachable: reachability_state.reachability().clone(),
-                demands: fact_by_id
-                    .iter()
-                    .map(|(id, state)| (*id, state.provider_demands.clone()))
+            None => {
+                let plan_demands = time_provider(
+                    db.context().timings(),
+                    "executable_reachability_plan.demands_snapshot",
+                    || {
+                        fact_by_id
+                            .iter()
+                            .map(|(id, state)| (*id, state.provider_demands.clone()))
+                            .collect()
+                    },
+                );
+                let plan_checks = time_provider(
+                    db.context().timings(),
+                    "executable_reachability_plan.prechecked_snapshot",
+                    || {
+                        fact_by_id
+                            .iter()
+                            .map(|(&id, state)| {
+                                (
+                                    id,
+                                    Arc::new(nia_body_check::PrecheckedBodyCheck {
+                                        ir: state.body_ir.clone(),
+                                        facts: state.semantic_facts.clone(),
+                                        global_type_issues: state.global_type_issues.clone(),
+                                        body_check_rejections: state.body_check_rejections.clone(),
+                                        checked_functions: state.checked_functions.clone(),
+                                        diagnostic_owners: state.diagnostic_owners.clone(),
+                                        diagnostics: state.diagnostics.clone(),
+                                    }),
+                                )
+                            })
+                            .collect()
+                    },
+                );
+                Ok(ExecutableCheckOutput::Plan(ExecutableReachabilityPlan {
+                    reachable: reachability_state.reachability().clone(),
+                    demands: plan_demands,
+                    checks: plan_checks,
+                    selected,
+                    checked: checked_modules,
+                    type_only: executable_type_only_modules(
+                        parse_ok,
+                        reachability_state.reachability(),
+                    )
                     .collect(),
-                checks: fact_by_id
-                    .iter()
-                    .map(|(&id, state)| {
-                        (
-                            id,
-                            Arc::new(nia_body_check::PrecheckedBodyCheck {
-                                ir: state.body_ir.clone(),
-                                facts: state.semantic_facts.clone(),
-                                global_type_issues: state.global_type_issues.clone(),
-                                body_check_rejections: state.body_check_rejections.clone(),
-                                checked_functions: state.checked_functions.clone(),
-                                diagnostic_owners: state.diagnostic_owners.clone(),
-                                diagnostics: state.diagnostics.clone(),
-                            }),
-                        )
-                    })
-                    .collect(),
-                selected,
-                checked: checked_modules,
-                type_only: executable_type_only_modules(
-                    parse_ok,
-                    reachability_state.reachability(),
-                )
-                .collect(),
-            })),
+                }))
+            }
         };
         return (
             output,
