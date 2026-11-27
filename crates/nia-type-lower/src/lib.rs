@@ -81,6 +81,26 @@ impl TypeLowering {
     ) -> Vec<(nia_node_id::VersionedNodeKey, InternedTyId)> {
         let mut collector = VersionedTypeUseCollector {
             lowering: self,
+            reachable_functions: None,
+            uses: Vec::new(),
+        };
+        for item in item_tree.items.iter() {
+            collector.visit_item_tree_node(item);
+        }
+        collector.uses
+    }
+
+    /// Collects type uses while visiting bodies only for reachable functions.
+    /// Function signatures and non-function declarations remain in the result.
+    pub fn versioned_type_uses_for_reachable_function_bodies(
+        &self,
+        item_tree: &ActiveModuleItemTree,
+        definitions: &DefCollection,
+        reachable_functions: &HashSet<GlobalDefId>,
+    ) -> Vec<(nia_node_id::VersionedNodeKey, InternedTyId)> {
+        let mut collector = VersionedTypeUseCollector {
+            lowering: self,
+            reachable_functions: Some((definitions, reachable_functions)),
             uses: Vec::new(),
         };
         for item in item_tree.items.iter() {
@@ -92,6 +112,7 @@ impl TypeLowering {
 
 struct VersionedTypeUseCollector<'a> {
     lowering: &'a TypeLowering,
+    reachable_functions: Option<(&'a DefCollection, &'a HashSet<GlobalDefId>)>,
     uses: Vec<(nia_node_id::VersionedNodeKey, InternedTyId)>,
 }
 
@@ -227,7 +248,20 @@ impl VersionedTypeUseCollector<'_> {
         if let Some(return_type) = &function.return_type {
             self.visit_type(return_type);
         }
-        if let Some(body) = &function.body {
+        let visit_body = self
+            .reachable_functions
+            .is_none_or(|(definitions, reachable)| {
+                definitions
+                    .def_nodes
+                    .get(&function.node_key)
+                    .is_some_and(|def_id| {
+                        reachable.contains(&GlobalDefId {
+                            module_id: definitions.module_id,
+                            def_id,
+                        })
+                    })
+            });
+        if visit_body && let Some(body) = &function.body {
             self.visit_block(body);
         }
     }

@@ -1994,6 +1994,7 @@ pub(super) fn executable_layouts_for_reachable_items(
                 ))
             },
         )?;
+        let definitions = full_module_defs_semantic(db, module_id)?;
         let program_struct = |def_id: GlobalDefId| {
             capture_query_failure(
                 &query_failure,
@@ -2060,7 +2061,11 @@ pub(super) fn executable_layouts_for_reachable_items(
                 },
                 &db.context().type_store,
                 type_lowering
-                    .versioned_type_uses_from_active_item_tree(&active_item_tree)
+                    .versioned_type_uses_for_reachable_function_bodies(
+                        &active_item_tree,
+                        &definitions,
+                        reachable_functions,
+                    )
                     .into_iter()
                     .map(|(_, ty)| ty),
                 reachable_functions,
@@ -2200,7 +2205,6 @@ pub(super) fn executable_layouts_for_reachable_items(
             }
         }
         let signature_array_lengths = RefCell::new(HashMap::new());
-        let defs = full_module_defs_semantic(db, module_id)?;
         let type_normalization = db
             .get(LayoutTypeNormalizationQuery(module_id))?
             .resolve_array_lengths(module_id, &db.context().type_store, &roots.types, &|id| {
@@ -2261,7 +2265,7 @@ pub(super) fn executable_layouts_for_reachable_items(
             nia_layout::compute_layouts_for_roots_with_program_context(
                 nia_layout::LayoutComputationInput {
                     type_store: &db.context().type_store,
-                    defs: &defs,
+                    defs: &definitions,
                     signatures: &item_signatures,
                     root_types: &[],
                     normalized: &type_normalization.normalized,

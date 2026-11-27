@@ -197,6 +197,68 @@ struct Buffer[N: usize] {
 }
 
 #[test]
+fn reachable_function_type_uses_skip_unreachable_bodies() {
+    let source = "fun used() () { let selected: [u8; 8] = [0; 8]; }\nfun unused() () { let ignored: [u8; 16] = [0; 16]; }";
+    let (module, errors) = parse_module(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    let module_id = ModuleIdAllocator::new()
+        .expect("create module ID allocator")
+        .allocate()
+        .expect("allocate module ID");
+    let active = ModuleItemTree::from_module(&module).all_items_active();
+    let defs = collect_module_defs_from_active_item_tree(module_id, &active)
+        .expect("collect function definitions");
+    let resolved = resolve_module_types_from_active_item_tree(
+        &active,
+        &defs,
+        TypeResolveProgramDefsContext::empty(),
+        &nia_defs::PublicSurfaces::default(),
+        &nia_defs::ModuleUsingScope::default(),
+    );
+    let type_store = nia_ty::TypeStore::new().expect("create type store");
+    let lowered = lower_module_types_from_active_item_tree_with_context(
+        module_id,
+        &active,
+        &resolved,
+        TypeLoweringContext::empty(&type_store),
+    )
+    .expect("lower function type uses");
+    let ItemTreeNodeKind::Function(used) = &active.items[0].kind else {
+        panic!("expected used function");
+    };
+    let used_id = defs
+        .def_nodes
+        .get(&used.node_key)
+        .expect("used function definition");
+    let reachable = HashSet::from([nia_ids::GlobalDefId {
+        module_id,
+        def_id: used_id,
+    }]);
+    let uses =
+        lowered.versioned_type_uses_for_reachable_function_bodies(&active, &defs, &reachable);
+
+    let binding_type_key = |index| {
+        let ItemTreeNodeKind::Function(function) = &active.items[index].kind else {
+            panic!("expected function item");
+        };
+        let body = function.body.as_ref().expect("function body");
+        let nia_ast::StmtKind::Binding(binding) = &body.stmts[0].kind else {
+            panic!("expected local binding");
+        };
+        binding
+            .ty
+            .as_ref()
+            .expect("local type annotation")
+            .node_key
+            .clone()
+    };
+    let selected_type = binding_type_key(0);
+    let ignored_type = binding_type_key(1);
+    assert!(uses.iter().any(|(key, _)| key == &selected_type));
+    assert!(!uses.iter().any(|(key, _)| key == &ignored_type));
+}
+
+#[test]
 fn declaration_and_full_lowering_share_const_expression_identity() {
     let (module, errors) = parse_module(
         r#"
