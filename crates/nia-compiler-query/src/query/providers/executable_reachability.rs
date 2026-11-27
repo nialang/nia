@@ -419,8 +419,8 @@ struct PreparedExecutableBodyCheck {
     already_checked_globals: Option<HashSet<GlobalDefId>>,
     seed_facts: Option<nia_sema_ir::SemanticFacts>,
     seed_global_type_issues: HashMap<GlobalDefId, nia_item_signatures::ProgramGlobalTypeIssue>,
-    reachable_functions: HashSet<GlobalDefId>,
-    reachable_globals: HashSet<GlobalDefId>,
+    reachable_functions: Arc<HashSet<GlobalDefId>>,
+    reachable_globals: Arc<HashSet<GlobalDefId>>,
     reachable_body_modules: Arc<HashSet<ModuleId>>,
     module_has_reachable_body_items: bool,
 }
@@ -916,6 +916,7 @@ fn executable_check_in_session(
             };
             let round_reachable_body_modules = Arc::new(round_reachable_body_modules);
             let mut prepared_checks = Vec::with_capacity(stale.len());
+            let mut reachable_snapshot = None;
             for module_id in stale {
                 let already_checked_functions = fact_by_id
                     .get(&module_id)
@@ -986,6 +987,19 @@ fn executable_check_in_session(
                     .map(|state| state.global_type_issues.clone())
                     .unwrap_or_default();
                 let reachability = reachability_state.reachability();
+                let snapshot_key = (reachability.functions().len(), reachability.globals().len());
+                let (reachable_functions, reachable_globals) = match &reachable_snapshot {
+                    Some((key, functions, globals)) if *key == snapshot_key => {
+                        (Arc::clone(functions), Arc::clone(globals))
+                    }
+                    _ => {
+                        let functions = Arc::new(reachability.functions().clone());
+                        let globals = Arc::new(reachability.globals().clone());
+                        reachable_snapshot =
+                            Some((snapshot_key, Arc::clone(&functions), Arc::clone(&globals)));
+                        (functions, globals)
+                    }
+                };
                 prepared_checks.push(PreparedExecutableBodyCheck {
                     module_id,
                     module_functions,
@@ -994,8 +1008,8 @@ fn executable_check_in_session(
                     already_checked_globals,
                     seed_facts,
                     seed_global_type_issues,
-                    reachable_functions: reachability.functions().clone(),
-                    reachable_globals: reachability.globals().clone(),
+                    reachable_functions,
+                    reachable_globals,
                     reachable_body_modules: Arc::clone(&round_reachable_body_modules),
                     module_has_reachable_body_items: has_reachable_body_items,
                 });
