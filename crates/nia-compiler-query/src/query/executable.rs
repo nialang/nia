@@ -85,6 +85,7 @@ pub(super) struct ExecutableFactModuleState {
     pub(super) checked_globals: HashSet<GlobalDefId>,
     pub(super) diagnostic_owners: Vec<Option<GlobalDefId>>,
     pub(super) diagnostics: Vec<nia_diagnostic::Diagnostic>,
+    prechecked_snapshot: Option<Arc<nia_body_check::PrecheckedBodyCheck>>,
 }
 
 #[derive(Default)]
@@ -378,6 +379,7 @@ impl ExecutableFactModuleState {
             self.checked_functions.remove(function);
             self.provider_demands_by_function.remove(function);
         }
+        self.prechecked_snapshot = None;
         let mut diagnostic_index = 0usize;
         self.diagnostics.retain(|_| {
             let retain = self
@@ -473,6 +475,7 @@ impl ExecutableFactModuleState {
             checked_globals,
             diagnostic_owners,
             diagnostics: Arc::unwrap_or_clone(diagnostics),
+            prechecked_snapshot: None,
         };
         state.executable_refs =
             executable_module_refs_for_fact_state(&state, &db.context().type_store);
@@ -491,6 +494,20 @@ impl ExecutableFactModuleState {
             executable_refs: &self.executable_refs,
             semantic_facts: &self.semantic_facts,
         }
+    }
+
+    pub(super) fn prechecked_snapshot(&mut self) -> Arc<nia_body_check::PrecheckedBodyCheck> {
+        Arc::clone(self.prechecked_snapshot.get_or_insert_with(|| {
+            Arc::new(nia_body_check::PrecheckedBodyCheck {
+                ir: self.body_ir.clone(),
+                facts: self.semantic_facts.clone(),
+                global_type_issues: self.global_type_issues.clone(),
+                body_check_rejections: self.body_check_rejections.clone(),
+                checked_functions: self.checked_functions.clone(),
+                diagnostic_owners: self.diagnostic_owners.clone(),
+                diagnostics: self.diagnostics.clone(),
+            })
+        }))
     }
 
     pub(super) fn extend(
@@ -519,6 +536,7 @@ impl ExecutableFactModuleState {
             diagnostic_owners,
             diagnostics,
         } = body_check;
+        self.prechecked_snapshot = None;
         let mut ir = Arc::unwrap_or_clone(ir);
         let facts = Arc::unwrap_or_clone(facts);
         let executable_refs = executable_module_refs_for_increment(

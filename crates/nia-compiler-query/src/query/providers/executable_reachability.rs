@@ -1178,21 +1178,8 @@ fn executable_check_in_session(
                     "executable_reachability_plan.prechecked_snapshot",
                     || {
                         fact_by_id
-                            .iter()
-                            .map(|(&id, state)| {
-                                (
-                                    id,
-                                    Arc::new(nia_body_check::PrecheckedBodyCheck {
-                                        ir: state.body_ir.clone(),
-                                        facts: state.semantic_facts.clone(),
-                                        global_type_issues: state.global_type_issues.clone(),
-                                        body_check_rejections: state.body_check_rejections.clone(),
-                                        checked_functions: state.checked_functions.clone(),
-                                        diagnostic_owners: state.diagnostic_owners.clone(),
-                                        diagnostics: state.diagnostics.clone(),
-                                    }),
-                                )
-                            })
+                            .iter_mut()
+                            .map(|(&id, state)| (id, state.prechecked_snapshot()))
                             .collect()
                     },
                 );
