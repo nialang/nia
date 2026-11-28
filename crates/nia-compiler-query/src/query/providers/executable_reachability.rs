@@ -1735,17 +1735,17 @@ fn executable_module_body_demands(
     db: &QueryDb<CompilerContext>,
     module_ids: Vec<ModuleId>,
 ) -> QueryResult<Vec<crate::ProviderDemand>> {
-    module_ids
+    let module_paths = db.get_many(module_ids.iter().copied().map(ModulePathQuery))?;
+    Ok(module_paths
         .into_iter()
-        .map(|module_id| {
-            let module_path = db.get(ModulePathQuery(module_id))?;
+        .map(|module_path| {
             let module_path = module_path.as_ref().clone();
-            Ok(crate::ProviderDemand {
+            crate::ProviderDemand {
                 source_path: module_path.clone(),
                 request: crate::ProviderRequest::ModuleBody { module_path },
-            })
+            }
         })
-        .collect()
+        .collect())
 }
 
 pub(in crate::query) fn const_declaration_demands(
