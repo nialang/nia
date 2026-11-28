@@ -8,7 +8,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
         .expect("create compiler query registry")
         .descriptors();
 
-    assert_eq!(descriptors.len(), 158);
+    assert_eq!(descriptors.len(), 159);
     assert!(
         !descriptors
             .iter()
@@ -149,6 +149,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
             | "lowered_function_body"
             | "local_resolution"
             | "module_public_surface"
+            | "module_closure_functions"
             | "module_defs"
             | "module_item_tree"
             | "module_item_tree_input"

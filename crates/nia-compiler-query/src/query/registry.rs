@@ -54,6 +54,7 @@ macro_rules! module_queries {
             ModuleLexicalUsingScopesQuery,
             SignatureConstUsingScopesQuery,
             ModuleAbiSignatureFactsQuery,
+            ModuleClosureFunctionsQuery,
             ModuleDefsQuery,
             ModuleGraphChildQuery,
             ModuleGraphParentQuery,

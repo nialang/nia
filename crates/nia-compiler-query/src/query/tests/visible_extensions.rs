@@ -2,6 +2,32 @@
 use super::*;
 
 #[test]
+fn module_closure_functions_identify_active_function_bodies() {
+    let plain = LoadedProgramFixture::new("plain.nia", "fun main() i32 { 0 }");
+    let plain_id = plain.entry_id();
+    assert!(
+        query_db(plain.program())
+            .expect_get(ModuleClosureFunctionsQuery(plain_id))
+            .is_empty()
+    );
+
+    let with_closure = LoadedProgramFixture::new(
+        "closure.nia",
+        r#"fun main() i32 { let increment = \value: i32 -> value + 1; increment(1) }"#,
+    );
+    let closure_id = with_closure.entry_id();
+    let db = query_db(with_closure.program());
+    let closure_functions = db.expect_get(ModuleClosureFunctionsQuery(closure_id));
+    assert_eq!(closure_functions.len(), 1);
+    let defs = db.expect_get(FullModuleDefsQuery(closure_id));
+    assert!(
+        closure_functions
+            .iter()
+            .all(|key| defs.semantic.def_nodes.get(key).is_some())
+    );
+}
+
+#[test]
 fn visible_extension_scopes_share_provider_graph_walks() {
     let fixture = LoadedProgramFixture::new("main.nia", "fun main() i32 { 0 }");
     let module_id = fixture.entry_id();

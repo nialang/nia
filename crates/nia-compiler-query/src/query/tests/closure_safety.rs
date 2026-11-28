@@ -38,7 +38,21 @@ pub fun main() i32 {
 }
 "#,
     );
-    let checked = query_db(fixture.program()).expect_get(CheckedProgramQuery);
+    let database = query_db(fixture.program());
+    let module_id = fixture.entry_id();
+    let closure_functions = database.expect_get(ModuleClosureFunctionsQuery(module_id));
+    let definitions = database.expect_get(FullModuleDefsQuery(module_id));
+    assert_eq!(closure_functions.len(), 1);
+    let symbols = fixture.program().symbols;
+    let owner_names = closure_functions
+        .iter()
+        .filter_map(|key| definitions.semantic.def_nodes.get(key))
+        .filter_map(|id| definitions.semantic.defs.get(id))
+        .filter_map(|definition| nia_symbol::SymbolText::symbol_text(&symbols, definition.name))
+        .collect::<Vec<_>>();
+    assert_eq!(owner_names.len(), 1);
+    assert_eq!(owner_names[0].as_ref(), "main");
+    let checked = database.expect_get(CheckedProgramQuery);
 
     assert!(
         captured_address_diagnostics(&checked).is_empty(),
@@ -68,7 +82,43 @@ pub fun main() () {
 }
 "#,
     );
-    let checked = query_db(fixture.program()).expect_get(CheckedProgramQuery);
+    let database = query_db(fixture.program());
+    let module_id = fixture.entry_id();
+    let closure_functions = database.expect_get(ModuleClosureFunctionsQuery(module_id));
+    let definitions = database.expect_get(FullModuleDefsQuery(module_id));
+    assert_eq!(closure_functions.len(), 1);
+    let symbols = fixture.program().symbols;
+    let owner_names = closure_functions
+        .iter()
+        .filter_map(|key| definitions.semantic.def_nodes.get(key))
+        .filter_map(|id| definitions.semantic.defs.get(id))
+        .filter_map(|definition| nia_symbol::SymbolText::symbol_text(&symbols, definition.name))
+        .collect::<Vec<_>>();
+    assert_eq!(owner_names.len(), 1);
+    assert_eq!(owner_names[0].as_ref(), "captureAndStore");
+    let owner_def_id = definitions
+        .semantic
+        .def_nodes
+        .get(closure_functions.iter().next().expect("closure owner"))
+        .expect("closure owner definition");
+    let checked = database.expect_get(CheckedProgramQuery);
+    assert!(checked.modules.iter().any(|module| {
+        module.id == module_id
+            && module.body_ir.function_bodies.contains_key(&GlobalDefId {
+                module_id,
+                def_id: owner_def_id,
+            })
+    }));
+    let checked_owner = checked
+        .modules
+        .iter()
+        .find(|module| module.id == module_id)
+        .and_then(|module| {
+            closure_functions
+                .iter()
+                .find_map(|key| module.defs.def_nodes.get(key))
+        });
+    assert_eq!(checked_owner, Some(owner_def_id));
     let diagnostics = captured_address_diagnostics(&checked);
 
     assert_eq!(diagnostics.len(), 1, "{:?}", checked.diagnostics);

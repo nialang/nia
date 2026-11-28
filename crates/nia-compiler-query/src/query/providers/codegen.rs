@@ -1146,8 +1146,23 @@ pub(in crate::query) fn closure_safety_check(
     db: &QueryDb<CompilerContext>,
     checked_modules: &[Arc<CheckedModule>],
 ) -> QueryResult<nia_escape_check::ClosureCheck> {
+    let module_ids = checked_modules
+        .iter()
+        .map(|module| module.id)
+        .collect::<Vec<_>>();
+    let closure_presence = time_provider(
+        db.context().timings(),
+        "closure_safety.closure_functions",
+        || db.get_many(module_ids.iter().copied().map(ModuleClosureFunctionsQuery)),
+    )?;
+    let closure_modules = checked_modules
+        .iter()
+        .zip(closure_presence)
+        .filter_map(|(module, function_nodes)| (!function_nodes.is_empty()).then_some(module.id))
+        .collect::<HashSet<_>>();
     let functions = checked_modules
         .iter()
+        .filter(|module| closure_modules.contains(&module.id))
         .flat_map(|module| {
             module.body_ir.function_bodies.iter().map(|(def_id, body)| {
                 nia_escape_check::ClosureCheckFunction {
@@ -1174,27 +1189,43 @@ pub(in crate::query) fn closure_safety_check(
         .into_iter()
         .filter(|function| closure_modules.contains(&function.def_id.module_id))
         .collect::<Vec<_>>();
-    let (support_modules, support_function_ids) =
-        closure_support_modules(db, &functions, checked_modules)?;
-    let support_functions = support_modules
-        .iter()
-        .flat_map(|module| {
-            module
-                .body_ir
-                .function_bodies
+    let (support_modules, support_function_ids) = time_provider(
+        db.context().timings(),
+        "closure_safety.support_modules",
+        || closure_support_modules(db, &functions, checked_modules),
+    )?;
+    let support_functions = time_provider(
+        db.context().timings(),
+        "closure_safety.support_functions",
+        || {
+            support_modules
                 .iter()
-                .filter(|(def_id, _)| support_function_ids.contains(def_id))
-                .map(|(def_id, body)| nia_escape_check::ClosureCheckFunction {
-                    def_id: *def_id,
-                    body,
+                .flat_map(|module| {
+                    module
+                        .body_ir
+                        .function_bodies
+                        .iter()
+                        .filter(|(def_id, _)| support_function_ids.contains(def_id))
+                        .map(|(def_id, body)| nia_escape_check::ClosureCheckFunction {
+                            def_id: *def_id,
+                            body,
+                        })
                 })
-        })
-        .collect::<Vec<_>>();
-    Ok(nia_escape_check::check_closure_safety_with_support(
-        &functions,
-        &support_functions,
-        &db.context().type_store,
-    )?)
+                .collect::<Vec<_>>()
+        },
+    );
+    time_provider(
+        db.context().timings(),
+        "closure_safety.escape_analysis",
+        || {
+            nia_escape_check::check_closure_safety_with_support(
+                &functions,
+                &support_functions,
+                &db.context().type_store,
+            )
+            .map_err(Into::into)
+        },
+    )
 }
 
 pub(super) fn monomorphization_diagnostics(

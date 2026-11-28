@@ -3,7 +3,7 @@ use super::*;
 use nia_loader_contract::UsingImportFact;
 use nia_node_id::NodeOriginTable;
 use nia_syntax::ParseError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct CheckedProgramQuery;
 
@@ -1011,6 +1011,9 @@ pub(super) struct FullModuleItemTreeQuery(pub(super) ModuleId);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct FullActiveModuleItemTreeQuery(pub(super) ModuleId);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ModuleClosureFunctionsQuery(pub(super) ModuleId);
+
 impl QueryKey<CompilerContext> for ModuleItemTreeQuery {
     type Value = ModuleItemTree;
 
@@ -1149,6 +1152,60 @@ impl QueryKey<CompilerContext> for FullActiveModuleItemTreeQuery {
     fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
         old == new
     }
+}
+
+impl QueryKey<CompilerContext> for ModuleClosureFunctionsQuery {
+    type Value = HashSet<nia_node_id::VersionedNodeKey>;
+
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
+    fn name() -> &'static str {
+        "module_closure_functions"
+    }
+
+    fn description(&self) -> String {
+        format!("module_closure_functions({:?})", self.0)
+    }
+
+    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
+        let active = db.get(FullActiveModuleItemTreeQuery(self.0))?;
+        Ok(module_closure_functions(&active))
+    }
+}
+
+fn module_closure_functions(
+    items: &ActiveModuleItemTree,
+) -> HashSet<nia_node_id::VersionedNodeKey> {
+    struct ClosureFinder {
+        function: Option<nia_node_id::VersionedNodeKey>,
+        functions: HashSet<nia_node_id::VersionedNodeKey>,
+    }
+
+    impl<'ast> nia_ast_walk::Visitor<'ast> for ClosureFinder {
+        fn visit_function(&mut self, function: &'ast nia_ast::FunctionItem) {
+            let previous = self.function.replace(function.node_key.clone());
+            nia_ast_walk::walk_function(self, function);
+            self.function = previous;
+        }
+
+        fn visit_expr(&mut self, expr: &'ast nia_ast::Expr) {
+            if matches!(expr.kind, nia_ast::ExprKind::Closure { .. })
+                && let Some(function) = &self.function
+            {
+                self.functions.insert(function.clone());
+            }
+            nia_ast_walk::walk_expr(self, expr);
+        }
+    }
+
+    let mut finder = ClosureFinder {
+        function: None,
+        functions: HashSet::new(),
+    };
+    for item in items.items.iter() {
+        nia_ast_walk::Visitor::visit_item(&mut finder, item);
+    }
+    finder.functions
 }
 
 impl QueryKey<CompilerContext> for ModuleDefsQuery {
