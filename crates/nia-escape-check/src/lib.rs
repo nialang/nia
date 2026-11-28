@@ -440,9 +440,13 @@ pub fn check_closure_safety_with_support(
         .map(|(key, callable)| (*key, callable.clone()))
         .collect::<Vec<_>>();
     initial_callables.sort_unstable_by_key(|(key, _)| *key);
-    let worker_count = std::thread::available_parallelism()
-        .map_or(1, |parallelism| parallelism.get().min(4))
-        .min(initial_callables.len().max(1));
+    let worker_count = if initial_callables.len() < 32 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |parallelism| parallelism.get().min(4))
+            .min(initial_callables.len())
+    };
     let summaries_ref = &summaries;
     let mut initial_results: Vec<(CallableKey, CallableSummary, HashSet<CallableKey>)> =
         if worker_count <= 1 {
