@@ -154,18 +154,24 @@ pub(super) fn settle_provider_worklist<T>(
             database.refresh_frontend_program_sources_snapshot()?;
             if let Some(discover) = discover.filter(|_| !skip_executable_discovery) {
                 let timings = database.db.context().timings();
-                let demands = nia_timing::time_query(
+                let mut demands = nia_timing::time_query(
                     timings,
                     &format!("executable_provider_demands.round_{rounds}"),
                     || nia_query::with_cancellation(cancel, || discover(database)),
                 )?;
                 checkpoint()?;
+                demands.extend(nia_query::with_cancellation(cancel, || {
+                    providers::const_declaration_demands(&database.db)
+                })?);
+                checkpoint()?;
                 emit_provider_demand_batch(database.db.context().timings(), rounds, &demands);
                 if let crate::ProviderGraphUpdate::Changed {
                     invalidates_resolved_body_facts,
-                } =
-                    database.update_provider_demands_with_telemetry(rounds, "discovery", demands)?
-                {
+                } = database.update_provider_demands_with_telemetry(
+                    rounds,
+                    "discovery_and_const_declarations",
+                    demands,
+                )? {
                     emit_provider_graph_change(
                         database.db.context().timings(),
                         rounds,
@@ -175,9 +181,7 @@ pub(super) fn settle_provider_worklist<T>(
                     continue;
                 }
             }
-            if discover.is_some() {
-                // Declaration checks include unreachable const functions. Run
-                // them once executable discovery has no more graph changes.
+            if skip_executable_discovery && discover.is_some() {
                 let demands = nia_query::with_cancellation(cancel, || {
                     providers::const_declaration_demands(&database.db)
                 })?;
