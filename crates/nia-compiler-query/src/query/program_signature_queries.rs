@@ -140,12 +140,18 @@ pub(super) struct ProgramTraitMethodIndexQuery;
 impl QueryKey<CompilerContext> for ProgramTraitMethodIndexQuery {
     type Value = nia_program_signatures::ProgramTraitMethodIndex;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "program_trait_method_index"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.program_trait_method_index)(db)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 

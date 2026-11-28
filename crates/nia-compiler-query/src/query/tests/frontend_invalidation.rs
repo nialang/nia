@@ -36,6 +36,28 @@ fn extension_method_lookup_reuses_equal_facts_after_source_edits() {
 }
 
 #[test]
+fn unchanged_const_values_keep_declaration_checks_green_after_source_edit() {
+    let source = "const ANSWER: i32 = 42; fun main() i32 { ANSWER }";
+    let mut fixture = LoadedProgramFixture::new("main.nia", source);
+    let module = fixture.entry_id();
+    let database = fixture.database();
+    let original_values = database.db.expect_get(ConstValuesQuery(module));
+    let original_declaration_check = database.db.expect_get(ConstDeclarationCheckQuery(module));
+
+    fixture.update_module_source(
+        module,
+        &format!("{source}\n// trailing comment"),
+        SourceRevision(1),
+    );
+    database.update(CompileRequest::new(fixture.program()));
+
+    let current_values = database.db.expect_get(ConstValuesQuery(module));
+    let current_declaration_check = database.db.expect_get(ConstDeclarationCheckQuery(module));
+    assert_eq!(*original_values, *current_values);
+    assert_eq!(*original_declaration_check, *current_declaration_check);
+}
+
+#[test]
 fn restricted_export_edits_invalidate_name_scopes_without_replacing_targets() {
     let mut fixture = LoadedProgramFixture::new("main.nia", "pub module api; pub module source;");
     let entry = fixture.entry_id();

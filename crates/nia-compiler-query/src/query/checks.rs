@@ -70,12 +70,18 @@ pub(super) struct ConstArrayLengthsQuery(pub(super) ModuleId);
 impl QueryKey<CompilerContext> for ConstArrayLengthsQuery {
     type Value = nia_const_check::ConstArrayLengths;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "const_array_lengths"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.const_array_lengths)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
@@ -85,12 +91,18 @@ pub(super) struct ConstEnumValuesQuery(pub(super) ModuleId);
 impl QueryKey<CompilerContext> for ConstEnumValuesQuery {
     type Value = nia_const_check::ConstEnumValues;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "const_enum_values"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.const_enum_values)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
@@ -100,12 +112,18 @@ pub(super) struct ConstValuesQuery(pub(super) ModuleId);
 impl QueryKey<CompilerContext> for ConstValuesQuery {
     type Value = nia_const_check::ConstValues;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "const_values"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.const_values)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
@@ -115,12 +133,18 @@ pub(super) struct LayoutsQuery(pub(super) ModuleId);
 impl QueryKey<CompilerContext> for LayoutsQuery {
     type Value = ModuleLayouts;
 
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
     fn name() -> &'static str {
         "layouts"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
         (db.context().providers.layouts)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
     }
 }
 
