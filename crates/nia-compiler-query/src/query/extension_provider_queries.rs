@@ -371,6 +371,36 @@ impl QueryKey<CompilerContext> for ExtensionTraitSignatureIndexQuery {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct VisibleTraitImplModulesQuery(pub(super) ModuleId);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VisibleExtensionScopesQueryValue {
+    pub(super) provider_modules: Vec<ModuleId>,
+    pub(super) trait_impl_modules: Vec<ModuleId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct VisibleExtensionScopesQuery(pub(super) ModuleId);
+
+impl QueryKey<CompilerContext> for VisibleExtensionScopesQuery {
+    type Value = VisibleExtensionScopesQueryValue;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
+    fn name() -> &'static str {
+        "visible_extension_scopes"
+    }
+
+    fn description(&self) -> String {
+        format!("visible_extension_scopes({:?})", self.0)
+    }
+
+    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
+        (db.context().providers.visible_extension_scopes)(db, self.0)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
+}
+
 impl QueryKey<CompilerContext> for VisibleTraitImplModulesQuery {
     type Value = Vec<ModuleId>;
 
@@ -385,7 +415,8 @@ impl QueryKey<CompilerContext> for VisibleTraitImplModulesQuery {
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        visible_trait_impl_modules_for_module(db, self.0)
+        db.get(VisibleExtensionScopesQuery(self.0))
+            .map(|scopes| scopes.trait_impl_modules.clone())
     }
 
     fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {

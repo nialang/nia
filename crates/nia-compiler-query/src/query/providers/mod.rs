@@ -66,7 +66,6 @@ pub(in crate::query) use self::executable_reachability::{
     FinalTraitMethodIndexQuery, FinalVisibleTraitImplsQuery, const_declaration_demands,
     provide_executable_checked_module_facts, provide_executable_provider_demands,
 };
-pub(super) use self::extension_providers::visible_trait_impl_modules_for_module;
 use self::extension_providers::*;
 pub(in crate::query) use self::frontend::*;
 use self::layout_roots::*;
@@ -611,6 +610,8 @@ pub(super) struct CompilerQueryProviders {
         fn(&QueryDb<CompilerContext>) -> QueryResult<ExtensionTraitSignatureIndexValue>,
     pub(super) visible_extensions:
         fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<VisibleExtensionsValue>,
+    pub(super) visible_extension_scopes:
+        fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<VisibleExtensionScopesQueryValue>,
     pub(super) visible_trait_impls:
         fn(&QueryDb<CompilerContext>, ModuleId) -> QueryResult<VisibleTraitImplsValue>,
     pub(super) value_resolution:
@@ -706,6 +707,7 @@ impl Default for CompilerQueryProviders {
             extension_method_by_id: provide_extension_method_by_id,
             extension_trait_signature_index: provide_extension_trait_signature_index,
             visible_extensions: provide_visible_extensions,
+            visible_extension_scopes: provide_visible_extension_scopes,
             visible_trait_impls: provide_visible_trait_impls,
             value_resolution: provide_value_resolution,
             local_resolution: provide_local_resolution,

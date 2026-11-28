@@ -672,43 +672,40 @@ fn collect_array_len_owner_module(len: &nia_ty::ArrayLenTy, modules: &mut HashSe
     }
 }
 
-fn visible_provider_modules_for_module(
+pub(super) fn provide_visible_extension_scopes(
     db: &QueryDb<CompilerContext>,
     module_id: ModuleId,
-) -> QueryResult<Vec<ModuleId>> {
-    visible_modules_for_module(
-        db,
-        module_id,
-        nia_program_signatures::visible_extension_provider_modules,
-    )
-}
-
-pub(in crate::query) fn visible_trait_impl_modules_for_module(
-    db: &QueryDb<CompilerContext>,
-    module_id: ModuleId,
-) -> QueryResult<Vec<ModuleId>> {
-    let graph = QueryModuleGraphLookup::new(db)?;
-    let modules = nia_program_signatures::visible_trait_impl_modules(module_id, &graph);
-    match graph.take_failure() {
-        Some(error) => Err(error),
-        None => Ok(modules),
-    }
-}
-
-fn visible_modules_for_module(
-    db: &QueryDb<CompilerContext>,
-    module_id: ModuleId,
-    compute: fn(nia_program_signatures::VisibleExtensionProviderModulesInput<'_>) -> Vec<ModuleId>,
-) -> QueryResult<Vec<ModuleId>> {
+) -> QueryResult<VisibleExtensionScopesQueryValue> {
     let graph = QueryModuleGraphLookup::new(db)?;
     let public_surfaces = QueryPublicSurfaceLookup::new(db);
     let using_scope = db.get(ModuleUsingScopeQuery(module_id))?;
-    let provider_modules = compute(
+    let provider_modules =
+        visible_provider_modules(module_id, &graph, &using_scope, &public_surfaces);
+    let trait_impl_modules = nia_program_signatures::visible_trait_impl_modules(module_id, &graph);
+    match graph
+        .take_failure()
+        .or_else(|| public_surfaces.take_failure())
+    {
+        Some(error) => Err(error),
+        None => Ok(VisibleExtensionScopesQueryValue {
+            provider_modules,
+            trait_impl_modules,
+        }),
+    }
+}
+
+fn visible_provider_modules(
+    module_id: ModuleId,
+    graph: &QueryModuleGraphLookup<'_>,
+    using_scope: &ModuleUsingScope,
+    public_surfaces: &QueryPublicSurfaceLookup<'_>,
+) -> Vec<ModuleId> {
+    let provider_modules = nia_program_signatures::visible_extension_provider_modules(
         nia_program_signatures::VisibleExtensionProviderModulesInput {
             module_id,
-            graph: &graph,
-            using_scope: &using_scope,
-            public_surfaces: &public_surfaces,
+            graph,
+            using_scope,
+            public_surfaces,
         },
     );
     let mut visible_modules = Vec::with_capacity(provider_modules.len() + 1);
@@ -716,14 +713,7 @@ fn visible_modules_for_module(
     visible_modules.extend(provider_modules);
     visible_modules.sort();
     visible_modules.dedup();
-    if let Some(error) = graph
-        .take_failure()
-        .or_else(|| public_surfaces.take_failure())
-    {
-        Err(error)
-    } else {
-        Ok(visible_modules)
-    }
+    visible_modules
 }
 
 pub(super) fn provide_visible_extensions(
@@ -743,8 +733,9 @@ pub(super) fn provide_visible_extensions(
             ),
         )
     };
-    let visible_modules = visible_provider_modules_for_module(db, module_id)?;
-    let trait_witness_modules = db.get(VisibleTraitImplModulesQuery(module_id))?;
+    let scopes = db.get(VisibleExtensionScopesQuery(module_id))?;
+    let visible_modules = &scopes.provider_modules;
+    let trait_witness_modules = &scopes.trait_impl_modules;
     let mut fact_modules = visible_modules.clone();
     fact_modules.extend(trait_witness_modules.iter().copied());
     fact_modules.sort();
@@ -790,8 +781,8 @@ pub(super) fn provide_visible_extensions(
             graph: &graph,
             defs: &defs,
             normalizations: &extension_method_normalization,
-            visible_modules: &visible_modules,
-            trait_witness_modules: &trait_witness_modules,
+            visible_modules,
+            trait_witness_modules,
         },
         methods,
         values,

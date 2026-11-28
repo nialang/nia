@@ -2,6 +2,32 @@
 use super::*;
 
 #[test]
+fn visible_extension_scopes_share_provider_graph_walks() {
+    let fixture = LoadedProgramFixture::new("main.nia", "fun main() i32 { 0 }");
+    let module_id = fixture.entry_id();
+    let db = query_db(fixture.program());
+
+    db.expect_get(VisibleExtensionsQuery(module_id));
+    db.expect_get(VisibleTraitImplModulesQuery(module_id));
+
+    let trace = db.query_trace().expect("trace visible scope queries");
+    let scope_queries = trace
+        .queries
+        .iter()
+        .filter(|query| query.frame.name == "visible_extension_scopes")
+        .collect::<Vec<_>>();
+    assert_eq!(scope_queries.len(), 1);
+    assert!(trace.dependencies.iter().any(|dependency| {
+        dependency.from.name == "visible_extensions"
+            && dependency.to.name == "visible_extension_scopes"
+    }));
+    assert!(trace.dependencies.iter().any(|dependency| {
+        dependency.from.name == "visible_trait_impl_modules"
+            && dependency.to.name == "visible_extension_scopes"
+    }));
+}
+
+#[test]
 fn executable_visible_extensions_follow_facade_provider_chains() {
     let mut fixture = LoadedProgramFixture::new(
         "main.nia",

@@ -105,6 +105,7 @@ macro_rules! module_queries {
             UsingScopeValueQuery,
             ValueResolutionQuery,
             VisibleExtensionsQuery,
+            VisibleExtensionScopesQuery,
             VisibleTraitImplModulesQuery,
             VisibleTraitImplsQuery,
         );
