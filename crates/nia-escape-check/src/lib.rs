@@ -399,96 +399,60 @@ pub fn check_closure_safety_with_support(
             }
         }
     }
-    let empty_summaries = HashMap::new();
+    let mut discovery_summaries = available
+        .keys()
+        .copied()
+        .map(|key| (key, CallableSummary::default()))
+        .collect::<HashMap<_, _>>();
+    discovery_summaries.extend(
+        callables
+            .keys()
+            .copied()
+            .map(|key| (key, CallableSummary::default())),
+    );
+    let mut discovery_results =
+        HashMap::<CallableKey, (CallableSummary, HashSet<CallableKey>)>::with_capacity(
+            callables.len(),
+        );
+    let mut dependencies = HashMap::<CallableKey, HashSet<CallableKey>>::new();
+    let mut dependents = HashMap::<CallableKey, HashSet<CallableKey>>::new();
     while let Some(key) = worklist.pop() {
         let Some(callable) = callables.get(&key).cloned() else {
             continue;
         };
-        let (_, called) = Analyzer::new(type_store, &empty_summaries, None)
+        let (summary, called) = Analyzer::new(type_store, &discovery_summaries, None)
             .summarize_with_dependencies(&callable)?;
-        for dependency in called {
+        for &dependency in &called {
             let Some(body) = available.get(&dependency).cloned() else {
                 continue;
             };
             if callables.insert(dependency, body.clone()).is_none() {
                 worklist.push(dependency);
+                discovery_summaries.entry(dependency).or_default();
                 let mut nested = HashMap::new();
                 collect_body_closures(body.body, &mut nested);
                 for (nested_key, nested_body) in nested {
                     if callables.insert(nested_key, nested_body).is_none() {
+                        discovery_summaries.entry(nested_key).or_default();
                         worklist.push(nested_key);
                     }
                 }
             }
         }
+        discovery_results.insert(key, (summary, called));
     }
+    // Discovery already computes each callable's initial summary against
+    // default summaries. Reuse those results instead of walking every body a
+    // second time before fixed-point propagation.
     let mut summaries = callables
         .keys()
         .copied()
         .map(|key| (key, CallableSummary::default()))
         .collect::<HashMap<_, _>>();
-    // Discover the direct summary dependencies once, then propagate changes
-    // through the reverse call graph. The previous implementation replayed
-    // every callable on every fixed-point round; that made a large support
-    // module pay for several full-body walks even when only a small recursive
-    // component was still changing.
-    let mut dependencies = HashMap::<CallableKey, HashSet<CallableKey>>::new();
-    let mut dependents = HashMap::<CallableKey, HashSet<CallableKey>>::new();
+    let mut initial_results = discovery_results.into_iter().collect::<Vec<_>>();
+    initial_results.sort_unstable_by_key(|(key, _)| *key);
     let mut initially_changed = Vec::new();
-    let mut initial_callables = callables
-        .iter()
-        .map(|(key, callable)| (*key, callable.clone()))
-        .collect::<Vec<_>>();
-    initial_callables.sort_unstable_by_key(|(key, _)| *key);
-    let worker_count = if initial_callables.len() < 32 {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, |parallelism| parallelism.get().min(4))
-            .min(initial_callables.len())
-    };
-    let summaries_ref = &summaries;
-    let mut initial_results: Vec<(CallableKey, CallableSummary, HashSet<CallableKey>)> =
-        if worker_count <= 1 {
-            initial_callables
-                .iter()
-                .map(|(key, callable)| {
-                    let (summary, called) = Analyzer::new(type_store, summaries_ref, None)
-                        .summarize_with_dependencies(callable)?;
-                    Ok((*key, summary, called))
-                })
-                .collect::<Result<_, Ice>>()?
-        } else {
-            let chunk_size = initial_callables.len().div_ceil(worker_count);
-            std::thread::scope(|scope| {
-                let handles = initial_callables
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        scope.spawn(move || {
-                            chunk
-                                .iter()
-                                .map(|(key, callable)| {
-                                    let (summary, called) =
-                                        Analyzer::new(type_store, summaries_ref, None)
-                                            .summarize_with_dependencies(callable)?;
-                                    Ok((*key, summary, called))
-                                })
-                                .collect::<Result<Vec<_>, Ice>>()
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let mut results = Vec::new();
-                for handle in handles {
-                    let chunk = handle
-                        .join()
-                        .map_err(|_| Ice::new("closure summary worker panicked"))??;
-                    results.extend(chunk);
-                }
-                Ok(results)
-            })?
-        };
-    initial_results.sort_unstable_by_key(|(key, _, _)| *key);
-    for (key, summary, called) in initial_results {
+    for (key, (summary, called)) in initial_results {
         update_dependency_edges(key, called, &mut dependencies, &mut dependents);
         if summaries.get(&key) != Some(&summary) {
             summaries.insert(key, summary);
