@@ -4,7 +4,7 @@
 use nia_lexer::TokenKind;
 use nia_span::Span;
 
-use super::parser::{Done, Parsed, Parser, Shape};
+use super::parser::{AmbiguousParse, Done, Parsed, Parser, Shape};
 use super::{Depth, collect_until, exprs, recover_to_list_boundary, skip_until};
 use crate::{AlternateKind, ParseErrorKind, SyntaxKind};
 
@@ -554,10 +554,6 @@ pub(crate) fn type_args(p: &mut Parser<'_>) -> usize {
     count
 }
 
-fn at_type_arg_boundary(p: &Parser<'_>) -> bool {
-    p.at(TokenKind::Comma) || p.at(TokenKind::RBracket) || p.at(TokenKind::Eof)
-}
-
 fn at_type_arg_recovery_boundary(p: &Parser<'_>) -> bool {
     matches!(
         p.kind(),
@@ -569,14 +565,16 @@ const ARG_STOPS: [TokenKind; 2] = [TokenKind::Comma, TokenKind::RBracket];
 
 fn const_arg(p: &mut Parser<'_>) -> Option<Parsed> {
     p.node(|p| {
-        let expr = exprs::expr_until_tokens(p, &ARG_STOPS)?;
+        let expr = p.ambiguous_parse(AmbiguousParse::ExpressionArgument, |p| {
+            exprs::expr_until_tokens(p, &ARG_STOPS)
+        })?;
         Done::new(SyntaxKind::ConstArg, expr.span)
     })
 }
 
 fn type_arg(p: &mut Parser<'_>, kind: SyntaxKind) -> Option<Parsed> {
     p.node(|p| {
-        let ty = type_(p)?;
+        let ty = p.ambiguous_parse(AmbiguousParse::TypeArgument, type_)?;
         Done::new(kind, ty.span)
     })
 }
@@ -619,9 +617,19 @@ fn type_args_after_open(p: &mut Parser<'_>) -> usize {
                 AssocBinding::NotBinding => {}
             }
         }
-        let ty = speculate(p, |p| type_(p).filter(|_| at_type_arg_boundary(p)));
-        let expr = speculate(p, |p| {
-            exprs::expr_until_tokens(p, &ARG_STOPS).filter(|_| at_type_arg_boundary(p))
+        let candidate_start = p.pos();
+        let ty = speculate(p, AmbiguousParse::TypeArgument, type_).filter(|_| {
+            p.ambiguous_at_boundary(AmbiguousParse::TypeArgument, candidate_start, &ARG_STOPS)
+        });
+        let expr = speculate(p, AmbiguousParse::ExpressionArgument, |p| {
+            exprs::expr_until_tokens(p, &ARG_STOPS)
+        })
+        .filter(|_| {
+            p.ambiguous_at_boundary(
+                AmbiguousParse::ExpressionArgument,
+                candidate_start,
+                &ARG_STOPS,
+            )
         });
         match (ty, expr) {
             (Some(ty), Some(expr))
@@ -693,11 +701,12 @@ fn type_args_after_open(p: &mut Parser<'_>) -> usize {
 /// Runs a production speculatively and returns its facts after rewinding.
 fn speculate(
     p: &mut Parser<'_>,
+    kind: AmbiguousParse,
     production: impl FnOnce(&mut Parser<'_>) -> Option<Parsed>,
 ) -> Option<Parsed> {
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
-    let parsed = production(p);
+    let parsed = p.ambiguous_parse(kind, production);
     p.rewind(checkpoint);
     p.truncate_errors(errors);
     parsed

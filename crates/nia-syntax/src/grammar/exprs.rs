@@ -4,7 +4,7 @@
 use nia_lexer::TokenKind;
 use nia_span::Span;
 
-use super::parser::{Done, Parsed, Parser, Shape};
+use super::parser::{AmbiguousParse, Done, Parsed, Parser, Shape};
 use super::{
     collect_until, patterns, recover_to_list_boundary, recover_to_member_boundary, skip_until,
     stmts, types,
@@ -426,6 +426,10 @@ fn bracket_suffix_after_open(p: &mut Parser<'_>) -> Option<()> {
         })?;
         return Some(());
     }
+    if !p.previous_bracket_has_top_level_range() {
+        bracket_args(p);
+        return Some(());
+    }
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
     let first = binary_until(
@@ -528,7 +532,7 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
         let start = p.span().start;
         let type_checkpoint = p.checkpoint();
         let type_errors = p.errors_len();
-        let ty = types::type_(p);
+        let ty = p.ambiguous_parse(AmbiguousParse::TypeArgument, types::type_);
         let type_events = ty.as_ref().map(|ty| p.snapshot(ty, type_checkpoint));
         // Compare readings by the tokens they consumed, not by node spans: a
         // parenthesized expression's span is its inner expression, while a
@@ -541,7 +545,9 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
         let mut expr = if type_end.is_some() && bracket_arg_expr_skipped(p.kind()) {
             None
         } else {
-            expr_until_tokens(p, &[TokenKind::Comma, TokenKind::RBracket])
+            p.ambiguous_parse(AmbiguousParse::ExpressionArgument, |p| {
+                expr_until_tokens(p, &[TokenKind::Comma, TokenKind::RBracket])
+            })
         };
         let expr_end = expr.as_ref().map(|_| p.previous_end());
         if expr.is_none() || expr_end.is_some_and(|expr_end| Some(expr_end) < type_end) {
@@ -570,7 +576,7 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
             }
         } else {
             let errors = p.errors_len();
-            types::type_(p);
+            p.ambiguous_parse(AmbiguousParse::TypeArgument, types::type_);
             p.truncate_errors(errors);
         }
         Done::new(SyntaxKind::BracketArg, span)

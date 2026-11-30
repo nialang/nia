@@ -9,6 +9,7 @@
 //! events, forward-parent links, and alternates as one transaction.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use nia_lexer::{LosslessToken, LosslessTokenKind, TokenKind};
 use nia_span::Span;
@@ -26,6 +27,12 @@ pub(crate) enum Event {
     },
     Finish,
     Token(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AmbiguousParse {
+    TypeArgument,
+    ExpressionArgument,
 }
 
 /// A grammar error before its token identity is resolved against the tree.
@@ -148,6 +155,7 @@ pub(crate) struct Parser<'s> {
     pub(crate) source: &'s str,
     tokens: Vec<LosslessToken>,
     significant: Vec<usize>,
+    bracket_ranges: Vec<bool>,
     pos: usize,
     emitted: usize,
     /// Farthest significant-token index any production has read.
@@ -157,6 +165,7 @@ pub(crate) struct Parser<'s> {
     forward_log: Vec<usize>,
     alternates: Vec<RawAlternate>,
     blocks: Vec<BlockRegion>,
+    ambiguous_parses: HashMap<(usize, usize, AmbiguousParse), CachedParse>,
 }
 
 const PARSER_STACK_RED_ZONE: usize = 256 * 1024;
@@ -176,6 +185,26 @@ pub(crate) struct Snapshot {
     alternates: Vec<RawAlternate>,
 }
 
+#[derive(Clone)]
+struct CachedParse {
+    parsed: Option<CachedParsed>,
+    end_pos: usize,
+    end_emitted: usize,
+    max_read: usize,
+    events: Vec<Event>,
+    alternates: Vec<RawAlternate>,
+    errors: Vec<RawError>,
+}
+
+#[derive(Clone)]
+struct CachedParsed {
+    class: SyntaxKind,
+    span: Span,
+    shape: Shape,
+    start_event_offset: usize,
+    first_event_offset: usize,
+}
+
 pub(crate) struct GrammarOutput {
     pub(crate) events: Vec<GreenEvent>,
     pub(crate) errors: Vec<RawError>,
@@ -185,7 +214,7 @@ pub(crate) struct GrammarOutput {
 
 impl<'s> Parser<'s> {
     pub(crate) fn new(source: &'s str, tokens: Vec<LosslessToken>) -> Self {
-        let significant = tokens
+        let significant: Vec<usize> = tokens
             .iter()
             .enumerate()
             .filter_map(|(index, token)| match token.kind {
@@ -193,10 +222,12 @@ impl<'s> Parser<'s> {
                 LosslessTokenKind::Whitespace | LosslessTokenKind::LineComment => None,
             })
             .collect();
+        let bracket_ranges = bracket_ranges(&tokens, &significant);
         Self {
             source,
             tokens,
             significant,
+            bracket_ranges,
             pos: 0,
             emitted: 0,
             max_read: Cell::new(0),
@@ -205,6 +236,7 @@ impl<'s> Parser<'s> {
             forward_log: Vec::new(),
             alternates: Vec::new(),
             blocks: Vec::new(),
+            ambiguous_parses: HashMap::new(),
         }
     }
 
@@ -217,6 +249,7 @@ impl<'s> Parser<'s> {
         self.emitted = emitted;
         self.pos = self.significant.partition_point(|&index| index < emitted);
         self.max_read.set(self.pos);
+        self.ambiguous_parses.clear();
     }
 
     /// Starts attributing token reads to a new top-level iteration.
@@ -411,6 +444,71 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Parses an ambiguous candidate once and replays its complete parser
+    /// products for speculation and the final selected reading.
+    pub(crate) fn ambiguous_parse(
+        &mut self,
+        kind: AmbiguousParse,
+        production: impl FnOnce(&mut Self) -> Option<Parsed>,
+    ) -> Option<Parsed> {
+        let checkpoint = self.checkpoint();
+        let errors_start = self.errors_len();
+        let key = (checkpoint.pos, checkpoint.emitted, kind);
+        let cached = if let Some(cached) = self.ambiguous_parses.get(&key).cloned() {
+            cached
+        } else {
+            let parsed = production(self);
+            let cache = CachedParse {
+                parsed: parsed.as_ref().map(|parsed| CachedParsed {
+                    class: parsed.class.clone(),
+                    span: parsed.span,
+                    shape: parsed.shape,
+                    start_event_offset: parsed.start_event - checkpoint.events,
+                    first_event_offset: parsed.first_event - checkpoint.events,
+                }),
+                end_pos: self.pos,
+                end_emitted: self.emitted,
+                max_read: self.max_read.get(),
+                events: detach_events(self.events[checkpoint.events..].to_vec()),
+                alternates: self.alternates[checkpoint.alternates..].to_vec(),
+                errors: self.errors[errors_start..].to_vec(),
+            };
+            self.rewind(checkpoint);
+            self.truncate_errors(errors_start);
+            self.ambiguous_parses.insert(key, cache.clone());
+            cache
+        };
+
+        self.rewind(checkpoint);
+        self.truncate_errors(errors_start);
+        let event_base = self.events.len();
+        self.events.extend(cached.events);
+        self.alternates.extend(cached.alternates);
+        self.errors.extend(cached.errors);
+        self.pos = cached.end_pos;
+        self.emitted = cached.end_emitted;
+        self.max_read.set(self.max_read.get().max(cached.max_read));
+        cached.parsed.map(|parsed| Parsed {
+            class: parsed.class,
+            span: parsed.span,
+            shape: parsed.shape,
+            start_event: event_base + parsed.start_event_offset,
+            first_event: event_base + parsed.first_event_offset,
+        })
+    }
+
+    pub(crate) fn ambiguous_at_boundary(
+        &self,
+        kind: AmbiguousParse,
+        position: usize,
+        boundary: &[TokenKind],
+    ) -> bool {
+        self.ambiguous_parses
+            .get(&(position, self.emitted, kind))
+            .and_then(|parsed| self.nth_kind(parsed.end_pos.saturating_sub(self.pos)))
+            .is_some_and(|kind| *kind == TokenKind::Eof || boundary.contains(kind))
+    }
+
     /// Records a previously snapshotted production as an alternate reading.
     pub(crate) fn push_alternate(&mut self, kind: AlternateKind, span: Span, snapshot: Snapshot) {
         // Rewinding the speculative production removes its nested alternates.
@@ -524,6 +622,14 @@ impl<'s> Parser<'s> {
         } else {
             self.token(self.pos - 1).span.end
         }
+    }
+
+    pub(crate) fn previous_bracket_has_top_level_range(&self) -> bool {
+        self.pos
+            .checked_sub(1)
+            .and_then(|position| self.bracket_ranges.get(position))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Consumes the current token, stopping at EOF. Returns its span.
@@ -735,4 +841,47 @@ fn detach_events(events: Vec<Event>) -> Vec<Event> {
             other => other,
         })
         .collect()
+}
+
+/// Marks bracket pairs whose immediate contents contain a range operator.
+/// The expression parser needs a separate range production only in those
+/// brackets. This lets ordinary index/generic arguments enter their grammar
+/// directly instead of recursively probing them as a range first.
+fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> {
+    let mut ranges = vec![false; significant.len()];
+    let mut delimiters = Vec::new();
+    for (position, &index) in significant.iter().enumerate() {
+        let LosslessTokenKind::Token(kind) = &tokens[index].kind else {
+            continue;
+        };
+        match kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                delimiters.push((position, kind, false));
+            }
+            TokenKind::DotDot | TokenKind::DotDotEq => {
+                if let Some((_, TokenKind::LBracket, has_range)) = delimiters.last_mut() {
+                    *has_range = true;
+                }
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                let expected = match kind {
+                    TokenKind::RParen => TokenKind::LParen,
+                    TokenKind::RBracket => TokenKind::LBracket,
+                    TokenKind::RBrace => TokenKind::LBrace,
+                    _ => unreachable!(),
+                };
+                if let Some((opening, opening_kind, has_range)) = delimiters
+                    .last()
+                    .filter(|(_, opening, _)| **opening == expected)
+                {
+                    if **opening_kind == TokenKind::LBracket {
+                        ranges[*opening] = *has_range;
+                    }
+                    delimiters.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    ranges
 }

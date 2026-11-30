@@ -118,6 +118,17 @@ fn deeply_recursive_expression_grammar_grows_the_parser_stack() {
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 }
 
+#[test]
+fn incomplete_nested_index_candidates_preserve_recovery_without_reparsing_exponentially() {
+    for depth in [7, 9, 24] {
+        let expression = format!("{}value", "array[".repeat(depth));
+        let source = format!("fun sample() i32 {{ let result = {expression}; 0 }}");
+        let parsed = parse(&source, None).unwrap();
+        assert!(!parsed.errors.is_empty(), "depth {depth}");
+        assert_eq!(parsed.tree.full_text(), source, "depth {depth}");
+    }
+}
+
 fn kinds(node: &GreenNode, output: &mut Vec<SyntaxKind>) {
     output.push(node.kind().clone());
     for child in node.child_nodes() {
