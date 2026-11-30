@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 nia-ast.workspace = true
+stacker.workspace = true
 
 [dev-dependencies]
 nia-parser.workspace = true

@@ -687,13 +687,34 @@ fn push_tokens(
     path: &mut Vec<u32>,
     tokens: &mut Vec<SyntaxToken>,
 ) {
-    for (index, child) in node.children().iter().enumerate() {
-        let Some(index) = u32::try_from(index).ok() else {
+    struct Frame<'a> {
+        node: &'a GreenNode,
+        next_child: usize,
+    }
+
+    let mut stack = vec![Frame {
+        node,
+        next_child: 0,
+    }];
+    while let Some(frame) = stack.last_mut() {
+        let Some(child) = frame.node.children().get(frame.next_child) else {
+            stack.pop();
+            if !stack.is_empty() {
+                path.pop();
+            }
             continue;
         };
+        let Some(index) = u32::try_from(frame.next_child).ok() else {
+            frame.next_child += 1;
+            continue;
+        };
+        frame.next_child += 1;
         path.push(index);
         match child {
-            GreenElement::Node(node) => push_tokens(tree, node, path, tokens),
+            GreenElement::Node(node) => stack.push(Frame {
+                node,
+                next_child: 0,
+            }),
             GreenElement::Token(token) => {
                 if let SyntaxKind::Token(kind) = &token.kind {
                     tokens.push(SyntaxToken {
@@ -704,9 +725,9 @@ fn push_tokens(
                         version: tree.version,
                     });
                 }
+                path.pop();
             }
         }
-        path.pop();
     }
 }
 

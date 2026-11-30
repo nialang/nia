@@ -93,6 +93,22 @@ struct QualifiedPathModuleCollector<'a> {
 }
 
 impl QualifiedPathModuleCollector<'_> {
+    fn walk_non_path_expr<'ast>(&mut self, expr: &'ast Expr, pending: &mut Vec<&'ast Expr>) {
+        match &expr.kind {
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Assign { lhs, rhs, .. } => {
+                pending.push(rhs);
+                pending.push(lhs);
+            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::OptionalSome { expr }
+            | ExprKind::ErrorOk { expr }
+            | ExprKind::ErrorErr { expr }
+            | ExprKind::Try { expr } => pending.push(expr),
+            ExprKind::Cast { expr, .. } => pending.push(expr),
+            _ => walk_expr(self, expr),
+        }
+    }
+
     fn collect_using(&mut self, using: &UsingItem) {
         self.used_aliases.extend(collect_using_modules(
             &using.host,
@@ -284,18 +300,28 @@ impl<'ast> Visitor<'ast> for QualifiedPathModuleCollector<'_> {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        if let ExprKind::Call { callee, args } = &expr.kind
-            && self.collect_expr_path(callee)
-        {
-            for arg in args {
-                self.visit_expr(arg);
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            if let ExprKind::Call { callee, args } = &expr.kind
+                && self.collect_expr_path(callee)
+            {
+                pending.extend(args.iter().rev());
+                continue;
             }
-            return;
+            if self.collect_expr_path(expr) {
+                continue;
+            }
+            match &expr.kind {
+                ExprKind::Call { callee, args } => {
+                    pending.extend(args.iter().rev());
+                    pending.push(callee);
+                }
+                ExprKind::Qualified { lhs, .. }
+                | ExprKind::Field { lhs, .. }
+                | ExprKind::TupleField { lhs, .. } => pending.push(lhs),
+                _ => self.walk_non_path_expr(expr, &mut pending),
+            }
         }
-        if self.collect_expr_path(expr) {
-            return;
-        }
-        walk_expr(self, expr);
     }
 
     fn visit_type(&mut self, ty: &'ast TypeRef) {

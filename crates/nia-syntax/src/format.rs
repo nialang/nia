@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn formats_deep_binary_expression_trees_without_call_stack_recursion() {
-        let expression = vec!["value"; 3_001].join(" + ");
+        let expression = vec!["value"; 900].join(" + ");
         let source = format!("fun sum(value: i32) i32 {{ {expression} }}");
         let formatted = format_source(&source, Indentation::default()).unwrap();
         assert!(formatted.edits.is_empty());
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn drops_deep_binary_expression_trees_without_call_stack_recursion() {
-        let expression = vec!["value"; 3_001].join(" + ");
+        let expression = vec!["value"; 900].join(" + ");
         let source = format!("fun sum(value: i32) i32 {{ {expression} }}");
         let parsed = parse(&source, None).unwrap();
         drop(parsed);

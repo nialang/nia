@@ -3,6 +3,13 @@
 
 use super::*;
 
+const COMPILER_STACK_RED_ZONE: usize = 8 * 1024 * 1024;
+const COMPILER_STACK_SEGMENT: usize = 32 * 1024 * 1024;
+
+fn with_compiler_stack<T>(run: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(COMPILER_STACK_RED_ZONE, COMPILER_STACK_SEGMENT, run)
+}
+
 impl Driver {
     /// Installs or replaces an in-memory source for subsequent requests.
     pub fn set_source(
@@ -160,17 +167,19 @@ impl Driver {
         cancel: Option<&nia_query::CancellationToken>,
         consume: impl FnOnce(&CompilerDatabase, &LoaderDatabase) -> nia_query::QueryResult<T>,
     ) -> nia_query::QueryResult<T> {
-        if let Some(cancel) = cancel {
-            cancel.check()?;
-        }
-        let timings = request.timings;
-        let (database, loader) = nia_timing::time_stage(
-            timings,
-            nia_timing::TimingLevel::Summary,
-            "editor.load_graph",
-            || self.compilation_databases(&request, RootScope::Tree, true, cancel),
-        )?;
-        consume(&database, &loader)
+        with_compiler_stack(|| {
+            if let Some(cancel) = cancel {
+                cancel.check()?;
+            }
+            let timings = request.timings;
+            let (database, loader) = nia_timing::time_stage(
+                timings,
+                nia_timing::TimingLevel::Summary,
+                "editor.load_graph",
+                || self.compilation_databases(&request, RootScope::Tree, true, cancel),
+            )?;
+            consume(&database, &loader)
+        })
     }
 
     /// Checks the requested roots and returns the exact source manifest alongside.
@@ -260,19 +269,21 @@ impl Driver {
     where
         T: ProviderDemandOutput,
     {
-        let timings = request.timings;
-        let database = self.compiler_database(&request, root_scope)?;
-        let output = compile(&database)?;
-        let loader_trace = self.loader_query_trace()?;
-        emit_compilation_counters(
-            timings,
-            &database,
-            &loader_trace,
-            &output,
-            database.provider_demand_rounds(),
-            self.sources.source_table_stats(),
-        )?;
-        Ok(output)
+        with_compiler_stack(|| {
+            let timings = request.timings;
+            let database = self.compiler_database(&request, root_scope)?;
+            let output = compile(&database)?;
+            let loader_trace = self.loader_query_trace()?;
+            emit_compilation_counters(
+                timings,
+                &database,
+                &loader_trace,
+                &output,
+                database.provider_demand_rounds(),
+                self.sources.source_table_stats(),
+            )?;
+            Ok(output)
+        })
     }
 
     fn compile_with_source_manifest<T>(
@@ -284,20 +295,23 @@ impl Driver {
     where
         T: ProviderDemandOutput,
     {
-        let timings = request.timings;
-        let (database, loader) = self.compilation_databases(&request, root_scope, false, None)?;
-        let output = compile(&database)?;
-        let source_manifest = loader.source_input_manifest()?;
-        let loader_trace = self.loader_query_trace()?;
-        emit_compilation_counters(
-            timings,
-            &database,
-            &loader_trace,
-            &output,
-            database.provider_demand_rounds(),
-            self.sources.source_table_stats(),
-        )?;
-        Ok((output, source_manifest))
+        with_compiler_stack(|| {
+            let timings = request.timings;
+            let (database, loader) =
+                self.compilation_databases(&request, root_scope, false, None)?;
+            let output = compile(&database)?;
+            let source_manifest = loader.source_input_manifest()?;
+            let loader_trace = self.loader_query_trace()?;
+            emit_compilation_counters(
+                timings,
+                &database,
+                &loader_trace,
+                &output,
+                database.provider_demand_rounds(),
+                self.sources.source_table_stats(),
+            )?;
+            Ok((output, source_manifest))
+        })
     }
 
     pub(super) fn compiler_database(

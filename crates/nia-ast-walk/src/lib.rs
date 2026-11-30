@@ -386,6 +386,12 @@ pub fn walk_stmt<'ast, V: Visitor<'ast> + ?Sized>(visitor: &mut V, stmt: &'ast S
 
 /// Walks one expression and all nested operands, blocks, and patterns.
 pub fn walk_expr<'ast, V: Visitor<'ast> + ?Sized>(visitor: &mut V, expr: &'ast Expr) {
+    stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
+        walk_expr_inner(visitor, expr);
+    });
+}
+
+fn walk_expr_inner<'ast, V: Visitor<'ast> + ?Sized>(visitor: &mut V, expr: &'ast Expr) {
     match &expr.kind {
         ExprKind::Error
         | ExprKind::Integer(_)

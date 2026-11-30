@@ -30,6 +30,48 @@ fn declaration_documentation_uses_adjacent_full_line_comment_tokens() {
 }
 
 #[test]
+fn token_collection_handles_deep_expression_trees_iteratively() {
+    let source = format!(
+        "fun f(a: i32) i32 {{ {} }}",
+        std::iter::repeat_n("a", 900)
+            .collect::<Vec<_>>()
+            .join(" + ")
+    );
+    let parse = parse(&source, None).expect("deep expression should parse");
+    let tokens = parse.tree.tokens();
+
+    assert_eq!(
+        tokens
+            .iter()
+            .filter(|token| token.text.as_ref() == "a")
+            .count(),
+        901
+    );
+    assert_eq!(
+        tokens.last().map(|token| token.kind.clone()),
+        Some(nia_lexer::TokenKind::Eof)
+    );
+}
+
+#[test]
+fn excessively_deep_syntax_tree_returns_a_parse_error() {
+    let source = format!(
+        "fun f(a: i32) i32 {{ {} }}",
+        std::iter::repeat_n("a", 10_000)
+            .collect::<Vec<_>>()
+            .join(" + ")
+    );
+    let parse = parse(&source, None).expect("deep source should produce a recoverable parse");
+
+    assert!(
+        parse
+            .errors
+            .iter()
+            .any(|error| { error.message.contains("syntax-tree depth limit") })
+    );
+}
+
+#[test]
 fn runtime_integer_value_edits_exclude_const_and_type_changes() {
     for (template, old, new, expected) in [
         ("fun f() i32 { VALUE }", "2", "3", true),
@@ -109,13 +151,29 @@ fn delimiter_limit_matches_across_edits_and_recovers() {
 
 #[test]
 fn deeply_recursive_expression_grammar_grows_the_parser_stack() {
-    let binary = format!("fun sample() i32 {{ {} }}", vec!["1"; 2_000].join(" + "));
+    let binary = format!("fun sample() i32 {{ {} }}", vec!["1"; 900].join(" + "));
     let parsed = parse(&binary, None).unwrap();
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 
     let unary = format!("fun sample() i32 {{ {}1 }}", "-".repeat(1_000));
     let parsed = parse(&unary, None).unwrap();
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    for expression in [
+        vec!["1"; 2_000].join(" + "),
+        format!("{}1", "-".repeat(1_500)),
+    ] {
+        let source = format!("fun sample() i32 {{ {expression} }}");
+        let parsed = parse(&source, None).unwrap();
+        assert!(
+            parsed
+                .errors
+                .iter()
+                .any(|error| error.message.contains("syntax-tree depth limit")),
+            "deep expression must be rejected before recursive compiler passes"
+        );
+        assert_eq!(parsed.tree.full_text(), source);
+    }
 }
 
 #[test]

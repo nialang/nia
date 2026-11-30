@@ -26,6 +26,86 @@ mod value_inference_matrix;
 mod visibility_matrix;
 
 #[test]
+fn checking_long_left_associative_expression_does_not_overflow_the_process_stack() {
+    let root = common::temp_dir("deep_left_associative_expression");
+    let main = root.join("main.nia");
+    let expression = std::iter::repeat_n("a", 1_000)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    common::write(
+        &main,
+        &format!("pub fun sum(a: i32) i32 {{ {expression} }}\n"),
+    );
+
+    let output = common::test_driver().check(crate::CheckRequest::new(
+        main.to_string_lossy().into_owned(),
+    ));
+
+    assert!(output.result.is_ok(), "{output:?}");
+}
+
+#[test]
+fn checking_deep_unary_expression_within_the_syntax_limit_succeeds() {
+    let root = common::temp_dir("deep_unary_expression");
+    let main = root.join("main.nia");
+    common::write(
+        &main,
+        &format!("pub fun negate(a: i32) i32 {{ {}a }}\n", "-".repeat(1_000)),
+    );
+
+    let output = common::test_driver().check(crate::CheckRequest::new(
+        main.to_string_lossy().into_owned(),
+    ));
+
+    assert!(output.result.is_ok(), "{output:?}");
+}
+
+#[test]
+fn checking_long_method_chain_does_not_overflow_the_process_stack() {
+    let root = common::temp_dir("deep_method_chain");
+    let main = root.join("main.nia");
+    let chain = ".step()".repeat(500);
+    common::write(
+        &main,
+        &format!(
+            "pub struct S {{}}\nextend S {{ pub fun step(self) S {{ self }} }}\npub fun chain(value: S) S {{ value{chain} }}\n"
+        ),
+    );
+
+    let output = common::test_driver().check(crate::CheckRequest::new(
+        main.to_string_lossy().into_owned(),
+    ));
+
+    assert!(output.result.is_ok(), "{output:?}");
+}
+
+#[test]
+fn checking_excessively_deep_expression_returns_diagnostic_without_overflowing() {
+    let root = common::temp_dir("excessively_deep_expression");
+    let main = root.join("main.nia");
+    let expression = std::iter::repeat_n("a", 2_500)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    common::write(
+        &main,
+        &format!("pub fun sum(a: i32) i32 {{ {expression} }}\n"),
+    );
+
+    let output = common::test_driver().check(crate::CheckRequest::new(
+        main.to_string_lossy().into_owned(),
+    ));
+
+    assert!(
+        output.result.is_err(),
+        "deep source should return a diagnostic"
+    );
+    assert!(
+        format!("{output:?}").contains("syntax-tree depth limit"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn editor_graph_rebuild_preserves_handles_and_the_prepared_loader_snapshot() {
     let root = common::temp_dir("editor_graph_rebuild");
     let main = root.join("main.nia");

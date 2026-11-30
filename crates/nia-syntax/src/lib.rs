@@ -353,7 +353,7 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
     if let Some(parse) = check_nesting(source, version, &tokens)? {
         return Ok(parse);
     }
-    let has_lexical_errors = has_lexical_errors(&tokens);
+    let lexical_errors = has_lexical_errors(&tokens);
     let mut parser = Parser::new(source, tokens);
     parser.start_root();
     let mut iterations = Vec::new();
@@ -366,14 +366,54 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
         blocks,
     } = parser.into_parts()?;
     let tree = SyntaxTree::from_green_events(source, version, events)?;
+    if let Some(error) = check_tree_depth(&tree) {
+        let mut errors = grammar_errors;
+        errors.push(error);
+        let tokens = tokenize_lossless(source);
+        let tree = error_tree(source, version, &tokens)?;
+        return Ok(finish_parse(
+            tree,
+            has_lexical_errors(&tokens),
+            errors,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
     Ok(finish_parse(
         tree,
-        has_lexical_errors,
+        lexical_errors,
         grammar_errors,
         alternates,
         iterations,
         blocks,
     ))
+}
+
+// Compiler passes use recursive AST visitors and lowering. Bound the tree
+// before lowering so adversarial expression chains become diagnostics instead
+// of process-wide stack overflows.
+const MAX_SYNTAX_TREE_DEPTH: usize = 1_024;
+
+fn check_tree_depth(tree: &SyntaxTree) -> Option<RawError> {
+    let mut pending = vec![(tree.green_root(), 1usize)];
+    while let Some((node, depth)) = pending.pop() {
+        if depth > MAX_SYNTAX_TREE_DEPTH {
+            return Some(RawError {
+                span: node.span(),
+                token: None,
+                kind: ParseErrorKind::Grammar,
+                message: format!(
+                    "source exceeds the syntax-tree depth limit of {MAX_SYNTAX_TREE_DEPTH}"
+                ),
+            });
+        }
+        pending.extend(
+            node.child_nodes()
+                .map(|child| (child, depth.saturating_add(1))),
+        );
+    }
+    None
 }
 
 // Delimited expressions enter several recursive grammar productions per level.
@@ -392,14 +432,7 @@ fn check_nesting(
     }) else {
         return Ok(None);
     };
-    let events = [
-        GreenEvent::Start(SyntaxKind::SourceFile),
-        GreenEvent::Start(SyntaxKind::Error),
-    ]
-    .into_iter()
-    .chain(tokens.iter().cloned().map(GreenEvent::Token))
-    .chain([GreenEvent::Finish, GreenEvent::Finish]);
-    let tree = SyntaxTree::from_green_events(source, version, events)?;
+    let tree = error_tree(source, version, tokens)?;
     let error = RawError {
         span: token.span,
         token: Some(token.span),
@@ -414,6 +447,21 @@ fn check_nesting(
         vec![],
         vec![],
     )))
+}
+
+fn error_tree(
+    source: &str,
+    version: Option<SourceVersion>,
+    tokens: &[LosslessToken],
+) -> Result<SyntaxTree, GreenBuildError> {
+    let events = [
+        GreenEvent::Start(SyntaxKind::SourceFile),
+        GreenEvent::Start(SyntaxKind::Error),
+    ]
+    .into_iter()
+    .chain(tokens.iter().cloned().map(GreenEvent::Token))
+    .chain([GreenEvent::Finish, GreenEvent::Finish]);
+    SyntaxTree::from_green_events(source, version, events)
 }
 
 fn has_lexical_errors(tokens: &[LosslessToken]) -> bool {
