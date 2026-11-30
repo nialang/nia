@@ -4896,6 +4896,39 @@ mod tests {
     }
 
     #[test]
+    fn workspace_discovery_keeps_other_packages_when_a_folder_cannot_be_read() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-inaccessible-workspace-folder");
+        let app = root.join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(
+            app.join("nia.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[library]\npath = \"root.nia\"\n",
+        )
+        .unwrap();
+        let entry = app.join("root.nia");
+        std::fs::write(&entry, "pub struct Available {}\n").unwrap();
+        let unavailable = root.join("unavailable");
+        std::fs::write(&unavailable, "").unwrap();
+        let cancel = Cancellation::default();
+        let index = test_session()
+            .index_workspace(None, &Documents::new(), &[unavailable, app], &cancel)
+            .unwrap();
+        assert_eq!(index.symbols("Available", &cancel).unwrap().len(), 1);
+        assert!(
+            index
+                .configuration_problem_for(&normalized(&entry))
+                .is_none()
+        );
+        assert!(
+            index
+                .reference_coverage_warning(&normalized(&entry))
+                .unwrap()
+                .contains("unavailable")
+        );
+    }
+
+    #[test]
     fn workspace_symbols_search_unopened_packages_and_use_active_buffer_declarations() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-symbols");

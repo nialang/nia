@@ -32,7 +32,20 @@ mod configured;
 #[derive(Clone, Default)]
 pub(crate) struct Projects {
     packages: HashMap<PathBuf, Package>,
-    folder_roots: HashMap<PathBuf, BTreeSet<PathBuf>>,
+    discovered_folders: HashMap<PathBuf, PackageDiscovery>,
+}
+
+#[derive(Clone, Default)]
+struct PackageDiscovery {
+    roots: BTreeSet<PathBuf>,
+    errors: BTreeMap<PathBuf, String>,
+}
+
+impl PackageDiscovery {
+    fn record_error(&mut self, path: &Path, error: std::io::Error) {
+        self.errors
+            .insert(PathBuf::from(normalized(path)), error.to_string());
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -179,11 +192,13 @@ impl Projects {
         let mut declared_entries = BTreeMap::new();
         let mut plans = BTreeMap::new();
         for folder in folders {
-            if !self.folder_roots.contains_key(folder) {
+            if !self.discovered_folders.contains_key(folder) {
                 let discovered = discover_packages(folder, cancel)?;
-                self.folder_roots.insert(folder.clone(), discovered);
+                self.discovered_folders.insert(folder.clone(), discovered);
             }
-            roots.extend(self.folder_roots[folder].iter().cloned());
+            let discovered = &self.discovered_folders[folder];
+            roots.extend(discovered.roots.iter().cloned());
+            package_errors.extend(discovered.errors.clone());
         }
         for path in entry.map(Path::to_path_buf).into_iter().chain(open) {
             let package = match self.package(&path) {
@@ -363,28 +378,37 @@ fn package_directory(entry: &Path) -> Option<&Path> {
 fn discover_packages(
     folder: &Path,
     cancel: &crate::workspace::Cancellation,
-) -> Result<BTreeSet<PathBuf>, String> {
-    let mut roots = BTreeSet::new();
-    if !folder.is_dir() {
-        return Ok(roots);
-    }
+) -> Result<PackageDiscovery, String> {
+    let mut discovered = PackageDiscovery::default();
     let mut directories = vec![folder.to_owned()];
     while let Some(directory) = directories.pop() {
         cancel.check()?;
         if directory.join("nia.toml").is_file() || build_script_path(&directory).is_file() {
-            roots.insert(
-                directory
-                    .canonicalize()
-                    .map_err(|error| error.to_string())?,
-            );
+            match directory.canonicalize() {
+                Ok(root) => {
+                    discovered.roots.insert(root);
+                }
+                Err(error) => discovered.record_error(&directory, error),
+            }
             continue;
         }
         let cargo = directory.join("Cargo.toml").is_file();
-        for item in directory
-            .read_dir()
-            .map_err(|error| format!("{}: {error}", directory.display()))?
-        {
-            let item = item.map_err(|error| error.to_string())?;
+        let entries = match directory.read_dir() {
+            Ok(entries) => entries,
+            Err(error) => {
+                discovered.record_error(&directory, error);
+                continue;
+            }
+        };
+        for item in entries {
+            cancel.check()?;
+            let item = match item {
+                Ok(item) => item,
+                Err(error) => {
+                    discovered.record_error(&directory, error);
+                    continue;
+                }
+            };
             let name = item.file_name();
             if matches!(
                 name.to_str(),
@@ -393,16 +417,14 @@ fn discover_packages(
             {
                 continue;
             }
-            if item
-                .file_type()
-                .map_err(|error| error.to_string())?
-                .is_dir()
-            {
-                directories.push(item.path());
+            match item.file_type() {
+                Ok(kind) if kind.is_dir() => directories.push(item.path()),
+                Ok(_) => {}
+                Err(error) => discovered.record_error(&item.path(), error),
             }
         }
     }
-    Ok(roots)
+    Ok(discovered)
 }
 
 #[derive(Clone)]
