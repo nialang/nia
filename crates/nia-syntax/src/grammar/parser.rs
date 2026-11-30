@@ -83,6 +83,8 @@ impl Shape {
     pub(crate) const RANGE_START: Self = Self(1 << 3);
     /// A range with an end bound.
     pub(crate) const RANGE_END: Self = Self(1 << 4);
+    /// A trailing dot without a member name.
+    pub(crate) const MISSING_MEMBER_NAME: Self = Self(1 << 5);
 
     pub(crate) fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

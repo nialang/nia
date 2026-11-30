@@ -5537,6 +5537,47 @@ mod tests {
     }
 
     #[test]
+    fn completion_keeps_the_parsed_part_of_an_incomplete_statement() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-completion-incomplete-statement");
+        let entry = root.join("root.nia");
+        std::fs::write(&entry, "").unwrap();
+        let mut session = test_session();
+        let cancel = Cancellation::default();
+        for (marked, expected) in [
+            ("let n = v.|\n    !()", "size"),
+            ("defer v.s|\n    !()", "size"),
+            ("for x in v.s|", "size"),
+            ("_ = match choice { .| };", "One"),
+        ] {
+            let header = concat!(
+                "struct Value { size: i32 }\n",
+                "enum Choice { One, Two }\n",
+                "fun f(v: Value, choice: Choice) () {\n    ",
+            );
+            let (before, after) = marked.split_once('|').unwrap();
+            let source = format!("{header}{before}{after}\n}}");
+            let offset = header.len() + before.len();
+            let document = Document::new(1, source);
+            let member = MemberCompletion::at(&document.text, offset).unwrap();
+            let documents = Documents::from([(
+                entry.clone(),
+                OpenDocument {
+                    uri: uri(&entry).unwrap(),
+                    document,
+                },
+            )]);
+            let items = session
+                .complete_members(&documents, &entry, &member, None, &cancel)
+                .unwrap_or_default();
+            assert!(
+                items.iter().any(|item| item.label == expected),
+                "{marked}: {items:?}"
+            );
+        }
+    }
+
+    #[test]
     fn namespace_lookup_follows_block_imports_even_when_a_binding_failed() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-namespace-block-imports");

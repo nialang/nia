@@ -119,8 +119,8 @@ pub(crate) fn stmt(p: &mut Parser<'_>) -> Option<Parsed> {
             return done(p, SyntaxKind::ContinueStmt);
         }
         if p.eat(TokenKind::Defer).is_some() {
-            exprs::expr_until_tokens(p, &[TokenKind::Semicolon, TokenKind::RBrace])?;
-            p.expect(TokenKind::Semicolon, "expected `;` after defer")?;
+            let expr = exprs::expr_until_tokens(p, &[TokenKind::Semicolon, TokenKind::RBrace])?;
+            statement_semicolon(p, expr.span, "expected `;` after defer")?;
             return done(p, SyntaxKind::DeferStmt);
         }
         if p.at(TokenKind::For) {
@@ -187,8 +187,15 @@ fn let_stmt(p: &mut Parser<'_>) -> Option<()> {
         return None;
     }
     let anchor = anchor.unwrap_or_else(|| Span::new(p.previous_end(), p.previous_end()));
-    p.expect_semicolon_after(anchor, "expected `;` after binding")?;
-    Some(())
+    statement_semicolon(p, anchor, "expected `;` after binding")
+}
+
+fn statement_semicolon(p: &mut Parser<'_>, anchor: Span, message: &str) -> Option<()> {
+    (p.expect_semicolon_after(anchor, message).is_some()
+        || p.at_any(&[TokenKind::RBrace, TokenKind::Eof])
+        || starts_stmt(p)
+        || p.has_line_break_between(anchor.end, p.span().start))
+    .then_some(())
 }
 
 fn for_stmt(p: &mut Parser<'_>) -> Option<()> {
@@ -208,8 +215,7 @@ fn for_stmt(p: &mut Parser<'_>) -> Option<()> {
     }
     p.expect(TokenKind::In, "expected `in` after for pattern")?;
     exprs::expr_until(p, &[TokenKind::LBrace])?;
-    block(p)?;
-    Some(())
+    (block(p).is_some() || p.at_any(&[TokenKind::RBrace, TokenKind::Eof])).then_some(())
 }
 
 pub(crate) fn match_expr(p: &mut Parser<'_>) -> Option<Parsed> {
@@ -233,9 +239,17 @@ fn match_arm(p: &mut Parser<'_>) -> Option<Parsed> {
     p.node(|p| {
         let start = p.span().start;
         match_arm_patterns(p)?;
-        p.expect(TokenKind::FatArrow, "expected `=>` in match arm")?;
-        let body = match_arm_body(p)?;
-        Done::new(SyntaxKind::MatchArm, Span::new(start, body.span.end))
+        let end = if p
+            .expect(TokenKind::FatArrow, "expected `=>` in match arm")
+            .is_some()
+        {
+            match_arm_body(p)?.span.end
+        } else if p.at_any(&[TokenKind::RBrace, TokenKind::Eof]) && start < p.previous_end() {
+            p.previous_end()
+        } else {
+            return None;
+        };
+        Done::new(SyntaxKind::MatchArm, Span::new(start, end))
     })
 }
 
@@ -274,7 +288,7 @@ fn match_arm_patterns(p: &mut Parser<'_>) -> Option<()> {
             return (patterns == 0).then_some(());
         }
         patterns += 1;
-        if p.at(TokenKind::FatArrow) {
+        if p.at_any(&[TokenKind::FatArrow, TokenKind::RBrace, TokenKind::Eof]) {
             break;
         }
         if p.eat(TokenKind::Comma).is_none() {

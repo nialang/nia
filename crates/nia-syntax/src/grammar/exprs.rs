@@ -291,7 +291,8 @@ fn postfix_until(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
         if p.at_any(stops) {
             break;
         }
-        if can_terminate_statement(&expr) && p.has_line_break_between(expr.span.end, p.span().start)
+        if (can_terminate_statement(&expr) || expr.shape.contains(Shape::MISSING_MEMBER_NAME))
+            && p.has_line_break_between(expr.span.end, p.span().start)
         {
             break;
         }
@@ -304,6 +305,7 @@ fn postfix_until(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
             }),
             TokenKind::Dot => p.node_preceding(&lhs, |p| {
                 p.bump();
+                let mut shape = Shape::default();
                 let kind = if p.eat(TokenKind::Question).is_some() {
                     SyntaxKind::TryExpr
                 } else if p.eat(TokenKind::Star).is_some() {
@@ -312,10 +314,12 @@ fn postfix_until(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
                     tuple_field_index(p)?;
                     SyntaxKind::TupleFieldExpr
                 } else {
-                    p.expect_name("expected field name");
+                    if p.expect_name("expected field name").is_none() {
+                        shape = Shape::MISSING_MEMBER_NAME;
+                    }
                     SyntaxKind::FieldExpr
                 };
-                Done::new(kind, Span::new(start, p.previous_end()))
+                Done::shaped(kind, Span::new(start, p.previous_end()), shape)
             }),
             TokenKind::Bang => p.node_preceding(&lhs, |p| {
                 p.bump();
@@ -713,10 +717,15 @@ pub(crate) fn omitted_constructor(p: &mut Parser<'_>) -> Option<Parsed> {
                 Span::new(start, p.previous_end()),
             );
         }
-        p.expect_name("expected name after omitted `.`");
-        Done::new(
+        let shape = if p.expect_name("expected name after omitted `.`").is_some() {
+            Shape::default()
+        } else {
+            Shape::MISSING_MEMBER_NAME
+        };
+        Done::shaped(
             SyntaxKind::OmittedMemberExpr,
             Span::new(start, p.previous_end()),
+            shape,
         )
     })
 }

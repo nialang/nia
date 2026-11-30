@@ -2,8 +2,7 @@
 //! Block and statement lowering.
 
 use nia_ast::{
-    BindingStmt, Block, Expr, ExprKind, ForInStmt, LocalBindingKind, LoopStmt, Stmt, StmtKind,
-    WhileStmt,
+    BindingStmt, Block, ExprKind, ForInStmt, LocalBindingKind, LoopStmt, Stmt, StmtKind, WhileStmt,
 };
 use nia_lexer::TokenKind;
 use nia_node_id::SyntaxKind as NodeSyntaxKind;
@@ -100,16 +99,23 @@ impl Lower<'_> {
     fn for_stmt(&mut self, node: &GreenNode) -> Option<ForInStmt> {
         let pattern = node.child_nodes().find(|child| child.kind().is_pattern())?;
         let pattern = self.pattern(pattern, false);
-        let exprs = nodes_where(node, SyntaxKind::is_expr).collect::<Vec<_>>();
-        let (body, iter) = exprs.split_last()?;
-        let iter: Expr = match iter.first() {
-            Some(iter) if has_token(node, TokenKind::In) => self.expr(iter),
-            _ => self.make_expr(pattern.span, ExprKind::Error),
+        let body = node.child(&SyntaxKind::Block).map_or_else(
+            || Block {
+                span: nia_span::Span::new(node.span().end, node.span().end),
+                stmts: Vec::new(),
+                tail: None,
+            },
+            |body| self.block(body),
+        );
+        let iter = if has_token(node, TokenKind::In) {
+            self.child_expr(node)?
+        } else {
+            self.make_expr(pattern.span, ExprKind::Error)
         };
         Some(ForInStmt {
             pattern,
             iter,
-            body: self.block(body),
+            body,
         })
     }
 }

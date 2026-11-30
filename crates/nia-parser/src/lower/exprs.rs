@@ -450,12 +450,12 @@ impl Lower<'_> {
         let target = Self::first_expr_child(node);
         let target = *self.boxed_expr(target, node.span());
         let arms = nodes_where(node, |kind| *kind == SyntaxKind::MatchArm)
-            .filter_map(|arm| self.match_arm(arm))
+            .map(|arm| self.match_arm(arm))
             .collect();
         MatchExpr { target, arms }
     }
 
-    fn match_arm(&mut self, node: &GreenNode) -> Option<MatchArm> {
+    fn match_arm(&mut self, node: &GreenNode) -> MatchArm {
         let mut patterns = Vec::new();
         let mut body = None;
         let mut after_arrow = false;
@@ -480,11 +480,17 @@ impl Lower<'_> {
                 _ => {}
             }
         }
-        Some(MatchArm {
-            span: node.span(),
+        let span = node.span();
+        let body = body.unwrap_or_else(|| {
+            MatchArmBody::Expr(Box::new(
+                self.make_expr(Span::new(span.end, span.end), ExprKind::Error),
+            ))
+        });
+        MatchArm {
+            span,
             patterns,
-            body: body?,
-        })
+            body,
+        }
     }
 
     fn closure(&mut self, node: &GreenNode) -> ExprKind {
