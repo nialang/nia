@@ -24,11 +24,17 @@
     "grammars": [
       { "language": "nia", "scopeName": "source.nia", "path": "./syntaxes/nia.tmLanguage.json" }
     ],
-    "iconThemes": [
-      { "id": "nia", "label": "Nia File Icons", "path": "./assets/file-icons.json" }
+    "commands": [
+      { "command": "nia.restartServer", "title": "Nia: Restart Language Server" },
+      { "command": "nia.showServerOutput", "title": "Nia: Show Language Server Output" },
+      { "command": "nia.serverVersion", "title": "Nia: Show Language Server Version" }
     ],
     "configurationDefaults": {
-      "[nia]": { "editor.semanticHighlighting.enabled": true }
+      "[nia]": {
+        "editor.semanticHighlighting.enabled": true,
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+      }
     },
     "configuration": {
       "title": "Nia",
