@@ -74,6 +74,8 @@ pub enum SourceReceiverLookup<'a> {
     Named(&'a [SymbolId]),
     /// Discover applicable methods beginning with the typed prefix.
     Completion(&'a str),
+    /// Discover associated functions using the expected type of a leading dot.
+    Omitted(&'a str),
 }
 use nia_public_surface::{
     TypeExposureIndex, compute_exported_public_surfaces_with_symbols,
@@ -467,7 +469,8 @@ impl CompilerDatabase {
                             discover_providers: false,
                         }
                     }
-                    SourceReceiverLookup::Completion(prefix) => {
+                    SourceReceiverLookup::Completion(prefix)
+                    | SourceReceiverLookup::Omitted(prefix) => {
                         let graph = database.current_graph()?;
                         // A settlement round can select additional providers for the
                         // requesting module. Their names are now available to lookup.
@@ -500,9 +503,13 @@ impl CompilerDatabase {
                         }
                         names.sort_unstable();
                         names.dedup();
-                        nia_body_check::EditorMemberLookup::Receiver {
-                            names,
-                            discover_providers: true,
+                        if matches!(lookup, SourceReceiverLookup::Omitted(_)) {
+                            nia_body_check::EditorMemberLookup::Omitted { names }
+                        } else {
+                            nia_body_check::EditorMemberLookup::Receiver {
+                                names,
+                                discover_providers: true,
+                            }
                         }
                     }
                 };
@@ -542,35 +549,6 @@ impl CompilerDatabase {
             ty: receiver.ty,
             methods,
         }))
-    }
-
-    /// Returns the enum inferred at an omitted variant expression or pattern.
-    pub fn source_omitted_enum(
-        &self,
-        module: ModuleId,
-        member: Span,
-        cancel: Option<&CancellationToken>,
-    ) -> QueryResult<Option<GlobalDefId>> {
-        let (result, _) = settlement::settle_provider_worklist(
-            self,
-            None,
-            |database| {
-                editor_receiver_methods(
-                    &database.db,
-                    module,
-                    member,
-                    nia_body_check::EditorMemberLookup::OmittedVariant,
-                )
-            },
-            |(_, demands)| demands.clone(),
-            cancel,
-        )?;
-        Ok(
-            result.and_then(|result| match self.type_store().get(result.ty) {
-                Some(TyKind::Nominal { def_id, .. }) => Some(*def_id),
-                _ => None,
-            }),
-        )
     }
 
     /// Checks every loaded module after settling provider-demand fixed points.

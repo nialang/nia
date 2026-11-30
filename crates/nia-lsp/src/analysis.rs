@@ -459,7 +459,7 @@ impl Session {
             return Some(member.items(&document.text, &document.lines, fields?));
         };
         if let Some(span) = member.omitted(file) {
-            let candidates = analysis.omitted_variants(file, span, cancel)?;
+            let candidates = analysis.omitted_members(file, span, prefix, cancel)?;
             return Some(member.items(&document.text, &document.lines, candidates));
         }
         let candidates = member
@@ -2654,39 +2654,49 @@ impl Analysis {
         nominal_fields(self.defs.get(&id.module_id)?, id.def_id)
     }
 
-    fn omitted_variants(
+    fn omitted_members(
         &self,
         file: &File,
         member: Span,
+        prefix: &str,
         cancel: &Cancellation,
     ) -> Option<Vec<Candidate>> {
-        let owner = self
+        let checked = self
             .db
-            .source_omitted_enum(file.module, member, Some(cancel.token()))
+            .source_receiver_members(
+                file.module,
+                member,
+                nia_compiler_query::SourceReceiverLookup::Omitted(prefix),
+                Some(cancel.token()),
+            )
             .ok()??;
-        let defs = self.member_definitions(owner.module_id)?;
-        let scope = defs.scopes.enum_members.get(&owner.def_id)?;
-        Some(
-            scope
-                .variants
-                .entries()
-                .filter_map(|(&name, def_id)| {
-                    let mut item = Candidate::from(lsp_types::CompletionItem {
-                        label: self.db.source_symbol_text(name)?.to_string(),
-                        kind: Some(CompletionItemKind::ENUM_MEMBER),
-                        ..Default::default()
-                    });
-                    self.describe_completion(
-                        Symbol::Global(GlobalDefId {
-                            module_id: owner.module_id,
-                            def_id,
-                        }),
-                        &mut item,
-                    );
-                    Some(item)
-                })
-                .collect(),
-        )
+        if let Some(TyKind::Nominal { def_id: owner, .. }) = self.types.get(checked.ty)
+            && let Some(defs) = self.member_definitions(owner.module_id)
+            && let Some(scope) = defs.scopes.enum_members.get(&owner.def_id)
+        {
+            return Some(
+                scope
+                    .variants
+                    .entries()
+                    .filter_map(|(&name, def_id)| {
+                        let mut item = Candidate::from(lsp_types::CompletionItem {
+                            label: self.db.source_symbol_text(name)?.to_string(),
+                            kind: Some(CompletionItemKind::ENUM_MEMBER),
+                            ..Default::default()
+                        });
+                        self.describe_completion(
+                            Symbol::Global(GlobalDefId {
+                                module_id: owner.module_id,
+                                def_id,
+                            }),
+                            &mut item,
+                        );
+                        Some(item)
+                    })
+                    .collect(),
+            );
+        }
+        Some(self.method_completion_items(checked.methods).collect())
     }
 
     fn receiver_members(
@@ -2706,7 +2716,15 @@ impl Analysis {
             )
             .ok()??;
         let mut members = self.receiver_fields(self.dereferenced_type(checked.ty)?);
-        members.extend(checked.methods.into_iter().filter_map(|method| {
+        members.extend(self.method_completion_items(checked.methods));
+        Some(members)
+    }
+
+    fn method_completion_items(
+        &self,
+        methods: Vec<nia_compiler_query::SourceReceiverMethod>,
+    ) -> impl Iterator<Item = Candidate> + '_ {
+        methods.into_iter().filter_map(|method| {
             let label = self.db.source_symbol_text(method.name)?.to_string();
             let mut item = Candidate::from(lsp_types::CompletionItem {
                 label,
@@ -2721,8 +2739,7 @@ impl Analysis {
                 });
             }
             Some(item)
-        }));
-        Some(members)
+        })
     }
 
     pub(crate) fn with_receiver_method<T>(
@@ -5458,6 +5475,14 @@ mod tests {
             (
                 "using measure::Mode; fun f() Mode { .| }",
                 vec!["Fast", "Slow"],
+            ),
+            (
+                "using measure::Pair; fun f() Pair { let p: Pair = .|\n p }",
+                vec!["init"],
+            ),
+            (
+                "using std::mem; fun f() mem::PageAllocator { .in|() }",
+                vec!["init"],
             ),
             (
                 "using measure::Mode; fun f(x:Mode) i32 { match x { .F| => 1, _ => 0, } }",

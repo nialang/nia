@@ -120,6 +120,7 @@ impl<'a> BodyChecker<'a> {
         if let ExprKind::OmittedMember { name } = &callee.kind
             && let Some(expected) = expected
         {
+            self.probe_omitted_member(callee, expected);
             if let Some(return_type) =
                 self.check_omitted_enum_variant_call(expr, callee, args, expected)
             {

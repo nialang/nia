@@ -17,8 +17,8 @@ pub enum EditorMemberLookup<'a> {
         names: &'a [SymbolId],
         discover_providers: bool,
     },
-    /// Capture the expected enum at an omitted variant expression or pattern.
-    OmittedVariant,
+    /// Resolve associated functions or the enum at an omitted member site.
+    Omitted { names: &'a [SymbolId] },
 }
 
 /// One editor-only member lookup in the lexical context of its expression.

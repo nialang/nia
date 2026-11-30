@@ -1577,15 +1577,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         };
         let enum_id = self.enum_global_def_id(expected)?;
-        if let Some(probe) = self.editor_methods
-            && matches!(probe.lookup, EditorMemberLookup::OmittedVariant)
-            && probe.receiver == expr.span
-        {
-            probe.result.replace(Some(EditorReceiver {
-                ty: self.normalize_aliases_in_type(expected),
-                methods: Vec::new(),
-            }));
-        }
+        self.probe_omitted_member(expr, expected);
         let variant_id = self
             .enum_variant_scope(enum_id)?
             .into_iter()
@@ -1599,6 +1591,28 @@ impl<'a> BodyChecker<'a> {
             },
         );
         Some((enum_id, variant_id))
+    }
+
+    pub(crate) fn probe_omitted_member(&mut self, expr: &Expr, expected: InternedTyId) {
+        let Some(probe) = self.editor_methods else {
+            return;
+        };
+        let EditorMemberLookup::Omitted { names } = probe.lookup else {
+            return;
+        };
+        if probe.receiver != expr.span
+            || probe.result.borrow().is_some()
+            || self.is_error_recovery_ty(expected)
+        {
+            return;
+        }
+        let ty = self.normalize_aliases_in_type(expected);
+        let methods = if self.enum_global_def_id(ty).is_some() {
+            Vec::new()
+        } else {
+            self.editor_associated_candidates(ty, names)
+        };
+        probe.result.replace(Some(EditorReceiver { ty, methods }));
     }
 
     fn field_base_type(

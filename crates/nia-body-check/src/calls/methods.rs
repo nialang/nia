@@ -104,6 +104,42 @@ mod trait_methods;
 mod type_patterns;
 
 impl<'a> BodyChecker<'a> {
+    pub(crate) fn editor_associated_candidates(
+        &mut self,
+        ty: InternedTyId,
+        names: &[SymbolId],
+    ) -> Vec<EditorMethodCandidate> {
+        self.record_method_provider_demand(ty, None);
+        names
+            .iter()
+            .copied()
+            .filter_map(|name| {
+                let mut declarations = self
+                    .method_candidates_for_target(ty, &name)
+                    .into_iter()
+                    .filter_map(|candidate| {
+                        let id = candidate.method.def_id;
+                        let signature = self.resolved_function_signature(id)?.signature;
+                        if self.in_const_context() && !signature.is_const {
+                            return None;
+                        }
+                        let return_ty = self.substitute_generics_and_consts_with_self(
+                            signature.return_type,
+                            &candidate.target_substitutions,
+                            &candidate.target_const_substitutions,
+                            candidate.self_ty,
+                        );
+                        (self.types_match(ty, return_ty)
+                            || self.type_contains_generic_param(return_ty))
+                        .then_some(id)
+                    });
+                let first = declarations.next()?;
+                let declaration = declarations.all(|id| id == first).then_some(first);
+                Some(EditorMethodCandidate { name, declaration })
+            })
+            .collect()
+    }
+
     pub(crate) fn editor_method_candidates(
         &mut self,
         receiver: &Expr,

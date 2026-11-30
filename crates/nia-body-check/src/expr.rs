@@ -250,6 +250,9 @@ impl<'a> BodyChecker<'a> {
                 self.check_struct_literal(expr.span, expected, fields)
             }
             ExprKind::OmittedMember { name } => {
+                if let Some(expected) = expected {
+                    self.probe_omitted_member(expr, expected);
+                }
                 if let Some(expected) = expected
                     && let Some((enum_id, variant_def)) =
                         self.omitted_enum_variant_info(expr, expected)
