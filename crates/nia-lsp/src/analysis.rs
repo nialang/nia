@@ -2783,32 +2783,46 @@ impl Analysis {
             .or_else(|| self.db.source_definitions(module).ok())
     }
 
+    pub(crate) fn initializer_fields(&self, file: &File, literal: Span) -> Option<Vec<Candidate>> {
+        let ty = file.expr_types.get(&literal).copied().or_else(|| {
+            self.db
+                .source_expression_type(file.module, literal)
+                .ok()
+                .flatten()
+        })?;
+        let TyKind::Nominal { def_id, .. } = self.types.get(ty)? else {
+            return None;
+        };
+        self.named_field_items(*def_id)
+    }
+
+    fn named_field_items(&self, owner: GlobalDefId) -> Option<Vec<Candidate>> {
+        let defs = self.member_definitions(owner.module_id)?;
+        Some(
+            nominal_fields(&defs, owner.def_id)?
+                .entries()
+                .filter_map(|(&name, field)| {
+                    let mut item = Candidate::from(lsp_types::CompletionItem {
+                        label: self.db.source_symbol_text(name)?.to_string(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        ..Default::default()
+                    });
+                    self.describe_completion(
+                        Symbol::Global(GlobalDefId {
+                            module_id: owner.module_id,
+                            def_id: field,
+                        }),
+                        &mut item,
+                    );
+                    Some(item)
+                })
+                .collect(),
+        )
+    }
+
     fn receiver_fields(&self, ty: &TyKind) -> Vec<Candidate> {
         match ty {
-            TyKind::Nominal { def_id, .. } => {
-                let Some(defs) = self.member_definitions(def_id.module_id) else {
-                    return Vec::new();
-                };
-                nominal_fields(&defs, def_id.def_id)
-                    .into_iter()
-                    .flat_map(nia_defs::NameTable::entries)
-                    .filter_map(|(&name, field)| {
-                        let mut item = Candidate::from(lsp_types::CompletionItem {
-                            label: self.db.source_symbol_text(name)?.to_string(),
-                            kind: Some(CompletionItemKind::FIELD),
-                            ..Default::default()
-                        });
-                        self.describe_completion(
-                            Symbol::Global(GlobalDefId {
-                                module_id: def_id.module_id,
-                                def_id: field,
-                            }),
-                            &mut item,
-                        );
-                        Some(item)
-                    })
-                    .collect()
-            }
+            TyKind::Nominal { def_id, .. } => self.named_field_items(*def_id).unwrap_or_default(),
             TyKind::Tuple(elems) => (0..elems.len())
                 .map(|index| {
                     Candidate::from(lsp_types::CompletionItem {
@@ -5599,6 +5613,45 @@ mod tests {
                 items.iter().any(|item| item.label == expected),
                 "{marked}: {items:?}"
             );
+        }
+    }
+
+    #[test]
+    fn completion_lists_unwritten_initializer_fields() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-completion-initializer-fields");
+        let entry = root.join("root.nia");
+        std::fs::write(&entry, "").unwrap();
+        let mut session = test_session();
+        let cancel = Cancellation::default();
+        let header = "struct Point { x: i32, y: i32 }\nfun f(value: i32) Point { ";
+        for (marked, expected) in [
+            ("Point { | }", &["x", "y"][..]),
+            ("Point { x: 1, y| }", &["y"][..]),
+            (".{ |, y: 1 }", &["x"][..]),
+            ("Point { x: va|, y: 1 }", &["value"][..]),
+        ] {
+            let (before, after) = marked.split_once('|').unwrap();
+            let document = Document::new(1, format!("{header}{before}{after} }}"));
+            let position = document
+                .lines
+                .position(&document.text, header.len() + before.len());
+            let documents = Documents::from([(
+                entry.clone(),
+                OpenDocument {
+                    uri: uri(&entry).unwrap(),
+                    document,
+                },
+            )]);
+            let items = session
+                .complete_names(&documents, &entry, position, &cancel)
+                .unwrap()
+                .unwrap();
+            let labels = items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, expected, "{marked}");
         }
     }
 

@@ -279,6 +279,24 @@ impl Analysis {
             return Some(Vec::new());
         }
         let root = file.syntax().tree.green_root();
+        let replacement = Span::new(start, end);
+        let range = file.lines.range(&file.text, replacement);
+        if qualifier.is_empty()
+            && let Some((literal, used)) = initializer_field_site(root, replacement)
+            && let Some(mut fields) = self.initializer_fields(file, literal)
+        {
+            fields.retain(|item| {
+                item.label.starts_with(prefix) && !used.contains(&item.label.as_str())
+            });
+            fields.sort_unstable_by(|left, right| left.label.cmp(&right.label));
+            for item in &mut fields {
+                item.text_edit = Some(CompletionTextEdit::Edit(TextEdit::new(
+                    range,
+                    item.label.clone(),
+                )));
+            }
+            return Some(fields);
+        }
         let context = CompletionContext::at(root, start);
         let mut candidates = BTreeMap::new();
         for name in self.names(file, start, &qualifier).ok()? {
@@ -330,7 +348,6 @@ impl Analysis {
                 );
             }
         }
-        let range = file.lines.range(&file.text, Span::new(start, end));
         Some(
             candidates
                 .into_iter()
@@ -444,6 +461,42 @@ impl CallableDeclaration<'_> {
             active_parameter: active,
         })
     }
+}
+
+fn initializer_field_site(root: &GreenNode, name: Span) -> Option<(Span, Vec<&str>)> {
+    let mut owner = None;
+    let mut node = root;
+    loop {
+        if let Some(list) = node.child(&SyntaxKind::FieldInitList)
+            && list.token(&TokenKind::LBrace)?.span().end <= name.start
+            && name.end <= list.token(&TokenKind::RBrace)?.span().start
+        {
+            owner = Some((node.span(), list));
+        }
+        let Some(child) = node.child_nodes().find(|child| {
+            let span = child.span();
+            span.start <= name.start && name.end <= span.end
+        }) else {
+            break;
+        };
+        node = child;
+    }
+    let (literal, list) = owner?;
+    let mut used = Vec::new();
+    for field in list.child_nodes() {
+        if let Some(colon) = field.token(&TokenKind::Colon)
+            && colon.span().end <= name.start
+            && name.end <= field.span().end
+        {
+            return None;
+        }
+        if let Some(token) = field.token(&TokenKind::Ident)
+            && token.span() != name
+        {
+            used.push(token.text());
+        }
+    }
+    Some((literal, used))
 }
 
 #[derive(Default)]

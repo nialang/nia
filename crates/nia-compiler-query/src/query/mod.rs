@@ -447,6 +447,26 @@ impl CompilerDatabase {
         Ok(resolved)
     }
 
+    /// Types an expression in its enclosing body using the current declaration graph.
+    pub fn source_expression_type(
+        &self,
+        module: ModuleId,
+        expr: Span,
+    ) -> QueryResult<Option<InternedTyId>> {
+        let origins = self.source_origins(module)?;
+        let Some(key) = origins.locator(nia_node_id::SyntaxKind::Expr, expr) else {
+            return Ok(None);
+        };
+        let checked = editor_body_at(&self.db, module, expr, None)?;
+        let facts = &checked.body_check.facts;
+        Ok(facts.node_expr_types.get(&key).copied().or_else(|| {
+            facts
+                .function_facts
+                .values()
+                .find_map(|facts| facts.node_expr_types.get(&key).copied())
+        }))
+    }
+
     /// Resolves a receiver type and its methods in an isolated editor database.
     pub fn source_receiver_members(
         &self,
