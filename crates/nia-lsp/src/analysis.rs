@@ -5506,6 +5506,37 @@ mod tests {
     }
 
     #[test]
+    fn type_completion_includes_primitive_types_without_imports() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-primitive-type-completion");
+        let entry = root.join("root.nia");
+        let source = "fun f() () { let value: i }";
+        std::fs::write(&entry, source).unwrap();
+        let documents = Documents::from([(
+            entry.clone(),
+            OpenDocument {
+                uri: uri(&entry).unwrap(),
+                document: Document::new(1, source.to_owned()),
+            },
+        )]);
+        let analysis = test_session().analyze(&documents, &entry).unwrap();
+        let cursor = source.find("i }").unwrap() + 1;
+        let position = documents[&entry].document.lines.position(source, cursor);
+        let items = analysis.complete(&entry, position).unwrap();
+        let integer_types = items
+            .iter()
+            .filter(|item| item.label.starts_with('i'))
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(integer_types, ["i128", "i16", "i32", "i64", "i8", "isize"]);
+        assert!(
+            items
+                .iter()
+                .all(|item| { item.item.kind == Some(CompletionItemKind::CLASS) })
+        );
+    }
+
+    #[test]
     fn namespace_lookup_follows_block_imports_even_when_a_binding_failed() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-namespace-block-imports");

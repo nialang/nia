@@ -12,6 +12,7 @@ use nia_defs::DefKind;
 use nia_lexer::{LosslessTokenKind, TokenKind, tokenize_lossless};
 use nia_span::Span;
 use nia_syntax::{GreenNode, SyntaxKind, SyntaxTree};
+use nia_ty::PrimitiveTy;
 
 use crate::analysis::{Analysis, File, Symbol};
 use crate::completion::{Candidate, DocumentationSource};
@@ -302,6 +303,15 @@ impl Analysis {
                 name.symbol,
                 false,
             ));
+        }
+        if qualifier.is_empty() && (context.type_only || context.type_or_const) {
+            for primitive in PrimitiveTy::ALL {
+                candidates.entry(primitive.name().to_owned()).or_insert((
+                    Some(CompletionItemKind::CLASS),
+                    None,
+                    false,
+                ));
+            }
         }
         if qualifier.is_empty() {
             for (name, kind) in context.parameters {
