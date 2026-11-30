@@ -16,7 +16,11 @@ async function startClient() {
         "nia",
         "Nia Language Server",
         { command: config.get("path", "nia-lsp"), args, options: { windowsHide: true } },
-        { documentSelector: [{ scheme: "file", language: "nia" }], outputChannel: output },
+        {
+            documentSelector: [{ scheme: "file", language: "nia" }],
+            outputChannel: output,
+            traceOutputChannel: output,
+        },
     );
     try {
         await client.start();

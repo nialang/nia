@@ -8,6 +8,12 @@
   "repository": { "type": "git", "url": "https://github.com/nialang/nia.git" },
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "restrictedConfigurations": ["nia.server.path", "nia.server.resourceRoot"]
+    }
+  },
   "activationEvents": ["onLanguage:nia"],
   "main": "./extension.js",
   "dependencies": { "vscode-languageclient": "^9.0.1" },
@@ -50,6 +56,13 @@
           "default": "",
           "scope": "machine",
           "description": "Optional lib directory for a Nia checkout or custom toolchain layout."
+        },
+        "nia.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "scope": "resource",
+          "description": "Traces communication with the Nia language server in its output channel."
         }
       }
     }

@@ -2,11 +2,14 @@
   "name": "Nia",
   "scopeName": "source.nia",
   "patterns": [
+    { "name": "comment.line.documentation.nia", "match": "///.*$" },
     { "name": "comment.line.double-slash.nia", "match": "//.*$" },
+    { "name": "meta.attribute.nia", "match": "@\\[[^\\]]*\\]" },
     {
       "name": "string.quoted.double.nia", "begin": "b?\"", "end": "\"|$",
       "patterns": [{ "include": "#escape" }]
     },
+    { "name": "constant.character.nia", "match": "b?'(?:\\\\.|[^'\\\\])'" },
     {
       "name": "string.quoted.single.nia", "begin": "b?'", "end": "'|$",
       "patterns": [{ "include": "#escape" }]

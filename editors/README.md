@@ -212,10 +212,14 @@ To build the VSIX from a checkout, run `npm ci` and then
 `editors/vscode` with Node.js 24. For a checkout build of `nia-lsp`, set
 `nia.server.resourceRoot` to the checkout's `lib` directory.
 
-The extension provides syntax highlighting, bracket matching and line comment
-toggling. Semantic highlighting is enabled by default. To show the
-Nia icon on `.nia` files, select **Nia File Icons** in
-**Preferences: File Icon Theme**.
+The extension provides syntax highlighting, bracket matching, line comment
+toggling, and four-space indentation defaults. Semantic highlighting is
+enabled by default. The extension contributes light and dark icons directly to
+`.nia` files, so it does not replace the workspace's file icon theme. Use
+**Nia: Restart Language Server**, **Nia: Show Language Server Output**, and
+**Nia: Show Language Server Version** from the command palette when managing
+the server. Set `nia.trace.server` to `messages` or `verbose` to include LSP
+traffic in the server output channel.
 
 ### Neovim
 
