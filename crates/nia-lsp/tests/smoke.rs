@@ -27,6 +27,96 @@ use support::{
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[test]
+fn consults_unopened_files_after_edits_without_client_watching() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-server-file-watch");
+    let root = workspace.root.as_path();
+    let main = root.join("main.nia");
+    let api = root.join("api.nia");
+    let source = "module api;\nfun main() i32 { api::answer() }\n";
+    write_text(&main, source);
+    write_text(&api, "pub fun answer() i32 { 42 }\n");
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {} }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &main, 1, source);
+    diagnostics_of(&mut client, &uri(&main), Some(1), <[Value]>::is_empty);
+    write_text(&api, "pub fun renamed() i32 { 42 }\n");
+    diagnostics_of(&mut client, &uri(&main), Some(1), |diagnostics| {
+        diagnostics
+            .iter()
+            .any(|diagnostic| string(&diagnostic["message"]).contains("answer"))
+    });
+    write_text(&api, "pub fun answer() i32 { 42 }\n");
+    diagnostics_of(&mut client, &uri(&main), Some(1), <[Value]>::is_empty);
+    client.shutdown(Duration::from_secs(30));
+}
+
+#[test]
+fn invalid_text_edits_only_block_documents_that_use_the_buffer() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-unavailable-buffer");
+    let root = workspace.root.as_path();
+    let a = root.join("a.nia");
+    let b = root.join("b.nia");
+    let unavailable = "pub fun shared() i32 { 42 }\n";
+    let separate = "fun available() i32 { 1 }\nfun main() i32 { available() }\n";
+    write_text(&a, unavailable);
+    write_text(&b, separate);
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {} }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &a, 1, unavailable);
+    diagnostics_of(&mut client, &uri(&a), Some(1), <[Value]>::is_empty);
+    open(&mut client, &b, 1, separate);
+    diagnostics_of(&mut client, &uri(&b), Some(1), <[Value]>::is_empty);
+    client.notify("textDocument/didChange", json!({
+        "textDocument": { "uri": uri(&a), "version": 2 },
+        "contentChanges": [{ "range": { "start": point(99, 0), "end": point(99, 0) }, "text": " " }]
+    }));
+    let hover = |client: &mut Client, file: &Path, text: &str, name: &str| {
+        let request = client.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": uri(file) }, "position": position(text, name) }),
+        );
+        client.wait(request)
+    };
+    assert!(hover(&mut client, &b, separate, "available() }")["result"].is_object());
+    assert_eq!(
+        hover(&mut client, &a, unavailable, "shared")["error"]["code"],
+        -32801
+    );
+
+    let dependent = "module a;\nfun main() i32 { a::shared() }\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri(&b), "version": 2 },
+            "contentChanges": [{ "text": dependent }]
+        }),
+    );
+    assert_eq!(
+        hover(&mut client, &b, dependent, "shared")["error"]["code"],
+        -32801
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": uri(&a), "version": 3 },
+            "contentChanges": [{ "text": unavailable }]
+        }),
+    );
+    assert!(hover(&mut client, &b, dependent, "shared")["result"].is_object());
+    client.shutdown(Duration::from_secs(30));
+}
+
+#[test]
 fn callable_references_follow_bindings_from_declarations_and_calls() {
     let _resources = acquire_test_resources(TestWorkload::Compiler);
     let workspace = Workspace::new("nia-lsp-callable-references");
@@ -53,6 +143,8 @@ fn callable_references_follow_bindings_from_declarations_and_calls() {
         json!({ "rootUri": uri(root), "capabilities": {} }),
     );
     client.notify("initialized", json!({}));
+    let duplicate = client.request("initialize", json!({ "capabilities": {} }));
+    assert_eq!(client.wait(duplicate)["error"]["code"], -32600);
     open(&mut client, &main, 1, main_source);
     open(&mut client, &members, 1, members_source);
     let mut references = |path: &Path, position| {

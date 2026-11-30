@@ -11,6 +11,7 @@ mod rename;
 mod rewrite;
 mod server;
 mod structure;
+mod watch;
 mod workspace;
 
 nia_alloc::global_allocator!();

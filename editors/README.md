@@ -71,8 +71,9 @@ script has not published a plan yet.
 
 Open buffers take precedence over files on disk. Clients that support watched
 files trigger reanalysis when Nia sources, manifests, lockfiles, or the build
-plan change on disk. In clients without watched-file support, the server
-rereads manifests and the build plan only when a Nia buffer is saved.
+plan change on disk. For clients without watched-file support, the server
+checks the source files consulted by open buffers about once a second and
+reanalyzes when one changes.
 
 Workspace references and rename share one index per document revision and
 run separately from interactive analysis. Editing the request's document

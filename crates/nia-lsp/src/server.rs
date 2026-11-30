@@ -26,12 +26,14 @@ use crate::{
     document::Document,
     highlight::{self, Resolved},
     rename::Rename,
+    watch::Watcher,
     workspace::{CallHierarchyContext, Cancellation},
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const DIAGNOSTIC_DEBOUNCE: Duration = Duration::from_millis(20);
+const WATCH_REQUEST: &str = "nia-watch-files";
 const SEMANTIC_FULL: &str = "textDocument/semanticTokens/full";
 const SEMANTIC_DELTA: &str = "textDocument/semanticTokens/full/delta";
 const SEMANTIC_RANGE: &str = "textDocument/semanticTokens/range";
@@ -175,7 +177,7 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
     if watch_files {
         connection.sender.send(
             Request::new(
-                RequestId::from("nia-watch-files".to_owned()),
+                RequestId::from(WATCH_REQUEST.to_owned()),
                 "client/registerCapability".to_owned(),
                 json!({ "registrations": [{
                     "id": "nia-watch-files",
@@ -223,6 +225,11 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
         versioned_edits,
         resource_rename,
         completion_presentation,
+        watcher: if watch_files {
+            None
+        } else {
+            Some(Watcher::start()?)
+        },
         ..Server::default()
     };
     let result = server.serve(
@@ -231,6 +238,9 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
         &reply_rx,
     );
     server.cancel_active();
+    if let Some(watcher) = server.watcher.take() {
+        watcher.stop();
+    }
     drop(connection);
     drop(work_tx);
     drop(workspace_tx);
@@ -335,6 +345,7 @@ struct Work {
     revision: u64,
     disk_changes: DiskChanges,
     documents: Arc<Documents>,
+    unavailable: Option<Arc<BTreeSet<PathBuf>>>,
     path: PathBuf,
     request: Option<Request>,
     folders: Vec<PathBuf>,
@@ -392,6 +403,7 @@ struct Publication {
     inputs: Option<Vec<Arc<BTreeSet<String>>>>,
     diagnostics: Result<Vec<Diagnostic>, String>,
     highlights: Arc<Resolved>,
+    disk_sources: Option<nia_source::SourceDatabase>,
 }
 
 struct CurrentAnalysis {
@@ -488,6 +500,7 @@ fn analyze(
                             inputs: None,
                             diagnostics: Err(error.into()),
                             highlights: Arc::new(Resolved::new()),
+                            disk_sources: None,
                         }),
                         response: request.map(|id| {
                             QueryResponse::Value(Response::new_err(
@@ -599,7 +612,7 @@ impl AnalysisWorker {
         let completion = work
             .request
             .as_ref()
-            .filter(|request| request.method == COMPLETION)
+            .filter(|request| work.unavailable.is_none() && request.method == COMPLETION)
             .and_then(|request| decode::<lsp_types::CompletionParams>(request.params.clone()).ok())
             .and_then(|params| {
                 let position = params.text_document_position.position;
@@ -654,6 +667,7 @@ impl AnalysisWorker {
             });
         let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
         if installed.is_ok()
+            && work.unavailable.is_none()
             && current_analysis.is_none()
             && let Some(request) = work.request.as_ref().filter(|r| r.method == DEFINITION)
             && let Ok(params) =
@@ -678,6 +692,7 @@ impl AnalysisWorker {
             };
         }
         if installed.is_ok()
+            && work.unavailable.is_none()
             && let Some(request) = work.request.as_ref().filter(|r| r.method == SIGNATURE_HELP)
             && let Ok(params) = decode::<lsp_types::SignatureHelpParams>(request.params.clone())
         {
@@ -747,6 +762,7 @@ impl AnalysisWorker {
                 if let Some(name) = work
                     .request
                     .as_ref()
+                    .filter(|_| work.unavailable.is_none())
                     .and_then(|request| workspace_callable_name(request, doc))
                     && let Some(declaration) = session.project_callable_declaration(
                         &work.path,
@@ -806,6 +822,35 @@ impl AnalysisWorker {
             highlights,
             ..
         } = current.as_ref();
+        if let Some(missing) = work
+            .unavailable
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .find(|path| {
+                current.inputs.as_ref().is_none_or(|graphs| {
+                    let source = analysis::normalized(path);
+                    graphs.iter().any(|graph| graph.contains(&source))
+                })
+            })
+        {
+            return Reply {
+                lane,
+                revision: work.revision,
+                path: work.path,
+                publication: Some(Publication {
+                    inputs: current.inputs.clone(),
+                    diagnostics: Ok(Vec::new()),
+                    highlights: Arc::default(),
+                    disk_sources: None,
+                }),
+                response: work.request.map(|request| {
+                    QueryResponse::Value(missing_input_response(request.id, missing))
+                }),
+                reference_coverage: None,
+                configuration_changed: session.take_configuration_change(),
+            };
+        }
         let document = &work.documents[&work.path].document;
         let publication =
             (lane == Lane::Editor && (work.diagnostics_pending || !reused)).then(|| {
@@ -820,6 +865,10 @@ impl AnalysisWorker {
                             .map(|analysis| analysis.diagnostics(&work.path, document))
                             .map_err(Clone::clone),
                         highlights: highlights.clone(),
+                        disk_sources: analysis
+                            .as_ref()
+                            .ok()
+                            .map(|analysis| analysis.disk_sources()),
                     },
                 )
             });
@@ -1297,6 +1346,7 @@ struct Server {
     editor_disk_changes: DiskChanges,
     workspace_disk_changes: DiskChanges,
     release_analysis: bool,
+    watcher: Option<Watcher>,
 }
 
 struct Active {
@@ -1385,7 +1435,12 @@ impl Server {
         workers: [&Sender<WorkerMessage>; 3],
         replies: &Receiver<Reply>,
     ) -> Result<(), Error> {
+        let watch_request = RequestId::from(WATCH_REQUEST.to_owned());
         loop {
+            let disk_changes = self
+                .watcher
+                .as_ref()
+                .map_or_else(never, |watcher| watcher.changes().clone());
             let diagnostics_ready = self
                 .diagnostics_after
                 .filter(|_| self.editor.is_none() && !self.dirty.is_empty())
@@ -1410,12 +1465,28 @@ impl Server {
                         if self.refresh_request.as_ref() == Some(&response.id) {
                             self.refresh_request = None;
                         }
+                        if response.id == watch_request
+                            && response.response_result.is_err() && self.watcher.is_none()
+                        {
+                            let watcher = Watcher::start()?;
+                            for (path, inputs) in &self.diagnostic_inputs {
+                                watcher.update(path, inputs.clone(), None);
+                            }
+                            self.watcher = Some(watcher);
+                        }
                     }
                 },
                 recv(replies) -> reply => {
                     self.reply(connection, reply?)?;
                 },
                 recv(diagnostics_ready) -> _ => {},
+                recv(disk_changes) -> paths => {
+                    let mut paths = paths?;
+                    paths.retain(|path| !self.documents.contains_key(path));
+                    if !paths.is_empty() {
+                        self.disk_changed(DiskChanges::Sources(Arc::new(paths)));
+                    }
+                },
             }
             let diagnostics = self
                 .diagnostics_after
@@ -1427,6 +1498,17 @@ impl Server {
     }
 
     fn request(&mut self, connection: &Connection, request: Request) -> Result<(), Error> {
+        if request.method == "initialize" {
+            connection.sender.send(
+                Response::new_err(
+                    request.id,
+                    ErrorCode::InvalidRequest as i32,
+                    "The language server is already initialized".into(),
+                )
+                .into(),
+            )?;
+            return Ok(());
+        }
         if request.method == COMPLETION_RESOLVE {
             let response = decode::<Value>(request.params)
                 .and_then(|mut value| {
@@ -1452,21 +1534,16 @@ impl Server {
             connection.sender.send(response.into())?;
             return Ok(());
         }
-        if let Some((path, _)) = self.missing_text.first_key_value() {
-            connection.sender.send(
-                Response::new_err(
-                    request.id,
-                    ErrorCode::ContentModified as i32,
-                    format!("Waiting for the current text of {}", path.display()),
-                )
-                .into(),
-            )?;
-            return Ok(());
-        }
         if matches!(
             request.method.as_str(),
             WORKSPACE_SYMBOL | WILL_RENAME_FILES | CALL_INCOMING | CALL_OUTGOING
         ) {
+            if let Some((missing, _)) = self.missing_text.first_key_value() {
+                connection
+                    .sender
+                    .send(missing_input_response(request.id, missing).into())?;
+                return Ok(());
+            }
             self.pending
                 .push_back((PathBuf::new(), self.revision, request));
             return Ok(());
@@ -1518,6 +1595,12 @@ impl Server {
             )?;
             return Ok(());
         };
+        if let Some(missing) = self.unavailable_input(&path, &request) {
+            connection
+                .sender
+                .send(missing_input_response(request.id, missing).into())?;
+            return Ok(());
+        }
         if let Some(active) = &self.editor
             && active.request.is_none()
             && (matches!(request.method.as_str(), COMPLETION | SIGNATURE_HELP)
@@ -1634,6 +1717,9 @@ impl Server {
                             && self.documents.contains_key(&path)
                         {
                             Arc::make_mut(&mut self.documents).remove(&path);
+                            if let Some(watcher) = &self.watcher {
+                                watcher.update(&path, Vec::new(), None);
+                            }
                             self.missing_text.remove(&path);
                             self.token_results.remove(&path);
                             publish(connection, uri, None, Vec::new())?;
@@ -1742,10 +1828,13 @@ impl Server {
             return Ok(());
         }
         self.missing_text.insert(path.clone(), version);
-        self.invalidate();
+        self.invalidate_edit(&path);
         if missing.is_none() {
-            for open in self.documents.values() {
-                publish(connection, open.uri.clone(), None, Vec::new())?;
+            let source = analysis::normalized(&path);
+            for (document, open) in self.documents.iter() {
+                if self.document_depends_on(document, &source) {
+                    publish(connection, open.uri.clone(), None, Vec::new())?;
+                }
             }
             connection.sender.send(Notification::new("window/showMessage".into(), json!({
                 "type": 2,
@@ -1761,9 +1850,12 @@ impl Server {
         self.cancel_active();
         self.revision += 1;
         self.dirty.clear();
-        if self.missing_text.is_empty() {
-            self.dirty.extend(self.documents.keys().cloned());
-        }
+        self.dirty.extend(
+            self.documents
+                .keys()
+                .filter(|path| !self.missing_text.contains_key(*path))
+                .cloned(),
+        );
         self.diagnostics_after =
             (!self.dirty.is_empty()).then(|| Instant::now() + DIAGNOSTIC_DEBOUNCE);
         self.highlights.clear();
@@ -1797,24 +1889,48 @@ impl Server {
             }
             active.cancel.cancel();
         }
-        if !self.missing_text.is_empty() {
-            return;
-        }
         let source = analysis::normalized(path);
         for open in self.documents.keys() {
-            if open == path
-                || self
-                    .diagnostic_inputs
-                    .get(open)
-                    .is_none_or(|graphs| graphs.iter().any(|inputs| inputs.contains(&source)))
-            {
-                self.dirty.insert(open.clone());
+            if self.document_depends_on(open, &source) {
+                if self.missing_dependency(open).is_none() {
+                    self.dirty.insert(open.clone());
+                } else {
+                    self.dirty.remove(open);
+                }
                 self.highlights.remove(open);
                 self.syntax_sent.remove(open);
             }
         }
         self.edited = Some(path.to_owned());
         self.diagnostics_after = Some(Instant::now() + DIAGNOSTIC_DEBOUNCE);
+    }
+
+    fn document_depends_on(&self, document: &std::path::Path, source: &str) -> bool {
+        document == std::path::Path::new(source)
+            || self
+                .diagnostic_inputs
+                .get(document)
+                .is_none_or(|graphs| graphs.iter().any(|inputs| inputs.contains(source)))
+    }
+
+    fn missing_dependency(&self, document: &std::path::Path) -> Option<&PathBuf> {
+        self.missing_text.keys().find(|source| {
+            *source == document
+                || self.diagnostic_inputs.get(document).is_some_and(|graphs| {
+                    let source = analysis::normalized(source);
+                    graphs.iter().any(|inputs| inputs.contains(&source))
+                })
+        })
+    }
+
+    fn unavailable_input(&self, path: &std::path::Path, request: &Request) -> Option<&PathBuf> {
+        if Lane::for_request(request) == Lane::Workspace {
+            self.missing_text.first_key_value().map(|(path, _)| path)
+        } else if syntax_request(&request.method) {
+            self.missing_text.get_key_value(path).map(|(path, _)| path)
+        } else {
+            self.missing_dependency(path)
+        }
     }
 
     fn cancel_active(&self) {
@@ -1853,6 +1969,9 @@ impl Server {
         let mut moved = Vec::new();
         for (old, new, uri) in relocated {
             if let Some(mut open) = Arc::make_mut(&mut self.documents).remove(&old) {
+                if let Some(watcher) = &self.watcher {
+                    watcher.update(&old, Vec::new(), None);
+                }
                 let missing = self.missing_text.remove(&old);
                 self.token_results.remove(&old);
                 publish(connection, open.uri, None, Vec::new())?;
@@ -1900,6 +2019,8 @@ impl Server {
             editor.send(WorkerMessage::ReleaseAnalysis)?;
             workspace.send(WorkerMessage::ReleaseAnalysis)?;
         }
+        let unavailable = (!self.missing_text.is_empty())
+            .then(|| Arc::new(self.missing_text.keys().cloned().collect()));
         for (lane, active, worker, disk_changes) in [
             (
                 Lane::Editor,
@@ -1927,6 +2048,14 @@ impl Server {
                     let (path, revision, request) =
                         self.pending.remove(index).expect("pending request");
                     if revision == self.revision {
+                        if lane == Lane::Workspace
+                            && let Some((missing, _)) = self.missing_text.first_key_value()
+                        {
+                            connection
+                                .sender
+                                .send(missing_input_response(request.id, missing).into())?;
+                            continue;
+                        }
                         break Some((path, Some(request)));
                     }
                     connection.sender.send(
@@ -1988,6 +2117,7 @@ impl Server {
                 revision: self.revision,
                 disk_changes: disk_changes.map(std::mem::take).unwrap_or_default(),
                 documents: Arc::clone(&self.documents),
+                unavailable: unavailable.clone(),
                 path,
                 request,
                 folders: self.folders.clone(),
@@ -2027,6 +2157,9 @@ impl Server {
         {
             self.dirty.remove(&reply.path);
             if let Some(inputs) = publication.inputs {
+                if let Some(watcher) = &self.watcher {
+                    watcher.update(&reply.path, inputs.clone(), publication.disk_sources);
+                }
                 self.diagnostic_inputs.insert(reply.path.clone(), inputs);
             } else {
                 self.diagnostic_inputs.remove(&reply.path);
@@ -2116,6 +2249,14 @@ impl Server {
         }
         Ok(())
     }
+}
+
+fn missing_input_response(id: RequestId, path: &std::path::Path) -> Response {
+    Response::new_err(
+        id,
+        ErrorCode::ContentModified as i32,
+        format!("Waiting for the current text of {}", path.display()),
+    )
 }
 
 fn finish_shutdown(connection: &Connection, request: Request) -> Result<(), Error> {
@@ -2302,6 +2443,7 @@ mod tests {
                     revision: 1,
                     disk_changes: DiskChanges::None,
                     documents: documents.clone(),
+                    unavailable: None,
                     path: path.clone(),
                     request: Some(Request::new(
                         id.into(),
@@ -2353,6 +2495,7 @@ mod tests {
                     revision,
                     disk_changes: DiskChanges::None,
                     documents: documents.clone(),
+                    unavailable: None,
                     path: path.clone(),
                     request: (revision == 1)
                         .then(|| Request::new(1.into(), DEFINITION.into(), Value::Null)),
@@ -2415,6 +2558,7 @@ mod tests {
             revision: 1,
             disk_changes: DiskChanges::None,
             documents: Arc::default(),
+            unavailable: None,
             path: path.clone(),
             request: None,
             folders: Vec::new(),
@@ -2723,6 +2867,7 @@ mod tests {
                         inputs: None,
                         diagnostics: Ok(Vec::new()),
                         highlights: Arc::default(),
+                        disk_sources: None,
                     }),
                     response: Some(QueryResponse::Value(Response::new_ok(1.into(), ()))),
                     reference_coverage: None,
@@ -2780,6 +2925,7 @@ mod tests {
                 revision: 1,
                 disk_changes: DiskChanges::None,
                 documents: Arc::new(documents),
+                unavailable: None,
                 path,
                 request: Some(Request::new(
                     1.into(),

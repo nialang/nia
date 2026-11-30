@@ -2210,6 +2210,10 @@ impl Analysis {
         Some(self.loader.sources().source_for_id(source)?.text)
     }
 
+    pub(crate) fn disk_sources(&self) -> nia_source::SourceDatabase {
+        self.loader.sources().clone()
+    }
+
     pub(crate) fn rename_symbol_at(&self, file: &File, offset: usize) -> Option<(Symbol, Span)> {
         let (symbol, offset) = self.symbol_at_cursor(file, offset)?;
         let span = self
