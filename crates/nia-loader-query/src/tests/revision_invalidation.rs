@@ -407,6 +407,48 @@ fn compiler_loader_update_detaches_current_defs_from_old_source_revision() {
 }
 
 #[test]
+fn non_const_body_edit_with_new_provider_demands_resets_provider_state() {
+    let main = SourcePath::new("main.nia");
+    let child = SourcePath::new("child.nia");
+    let loader = LoaderDatabase::new_for_test(test_request(main.as_str()));
+    let main_file = loader
+        .set_source_path(
+            main.clone(),
+            "pub module child;\npub fun main() i32 { 1 }\n",
+        )
+        .unwrap();
+    let child_file = loader
+        .set_source_path(child.clone(), "pub fun value() i32 { 1 }\n")
+        .unwrap();
+    loader.source_syntax(main_file.version()).unwrap();
+    loader.source_syntax(child_file.version()).unwrap();
+    loader.module_graph().unwrap();
+
+    let demand = |source_path: SourcePath, module_path: SourcePath| ProviderDemand {
+        source_path,
+        request: nia_loader_contract::ProviderRequest::ModuleBody { module_path },
+    };
+    let main_demand = demand(main.clone(), main.clone());
+    let child_demand = demand(child.clone(), child.clone());
+    loader
+        .update_provider_demands([main_demand.clone(), child_demand.clone()])
+        .unwrap();
+    let before = loader.provider_facts().unwrap();
+
+    loader
+        .set_source_path(
+            main.clone(),
+            "pub module child;\npub fun main() i32 { value() }\n",
+        )
+        .unwrap();
+    let after = loader.provider_facts().unwrap();
+
+    assert!(after.reset_revision().is_newer_than(before.revision()));
+    assert!(after.demands().is_empty());
+    loader.module_graph().unwrap();
+}
+
+#[test]
 fn body_only_source_change_refreshes_revision_bearing_field_dependents() {
     let sources = SourceDatabase::new();
     let path = SourcePath::new("main.nia");

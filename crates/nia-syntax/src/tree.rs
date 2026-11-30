@@ -399,6 +399,73 @@ impl GreenNode {
         }
     }
 
+    pub(crate) fn same_provider_interface(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.data, &other.data) {
+            return true;
+        }
+        if self.kind() != other.kind() {
+            return false;
+        }
+        let ignore_function_body = *self.kind() == SyntaxKind::FunctionDecl
+            && self.token(&TokenKind::Const).is_none()
+            && other.token(&TokenKind::Const).is_none();
+        let significant = |element: &&GreenElement| !matches!(element, GreenElement::Token(token) if token.kind.is_trivia());
+        let mut left = self.data.children.iter().filter(significant);
+        let mut right = other.data.children.iter().filter(significant);
+        loop {
+            match (left.next(), right.next()) {
+                (Some(GreenElement::Node(left)), Some(GreenElement::Node(right)))
+                    if ignore_function_body
+                        && *left.kind() == SyntaxKind::Block
+                        && *right.kind() == SyntaxKind::Block => {}
+                (Some(GreenElement::Node(left)), Some(GreenElement::Node(right)))
+                    if left.same_provider_interface(right) => {}
+                (Some(GreenElement::Token(left)), Some(GreenElement::Token(right)))
+                    if left.kind == right.kind && left.text == right.text => {}
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    pub(crate) fn same_provider_demand_syntax(&self, other: &Self) -> bool {
+        self.same_provider_demand_syntax_in(other, false)
+    }
+
+    fn same_provider_demand_syntax_in(&self, other: &Self, runtime_body: bool) -> bool {
+        if Arc::ptr_eq(&self.data, &other.data) {
+            return true;
+        }
+        if self.kind() != other.kind() {
+            return false;
+        }
+        let function_body = *self.kind() == SyntaxKind::FunctionDecl
+            && self.token(&TokenKind::Const).is_none()
+            && other.token(&TokenKind::Const).is_none();
+        let significant = |element: &&GreenElement| !matches!(element, GreenElement::Token(token) if token.kind.is_trivia());
+        let mut left = self.data.children.iter().filter(significant);
+        let mut right = other.data.children.iter().filter(significant);
+        loop {
+            match (left.next(), right.next()) {
+                (Some(GreenElement::Node(left)), Some(GreenElement::Node(right))) => {
+                    let in_runtime_body = runtime_body
+                        || (function_body
+                            && *left.kind() == SyntaxKind::Block
+                            && *right.kind() == SyntaxKind::Block);
+                    if !left.same_provider_demand_syntax_in(right, in_runtime_body) {
+                        return false;
+                    }
+                }
+                (Some(GreenElement::Token(left)), Some(GreenElement::Token(right)))
+                    if left.kind == right.kind
+                        && ((runtime_body && is_literal_token(&left.kind))
+                            || left.text == right.text) => {}
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     fn new(kind: SyntaxKind, span: Span, children: Vec<GreenElement>) -> Self {
         let children: Vec<GreenElement> = children
             .into_iter()
@@ -555,6 +622,20 @@ impl GreenNode {
             }
         }
     }
+}
+
+fn is_literal_token(kind: &SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::Token(
+            TokenKind::Integer
+                | TokenKind::Float
+                | TokenKind::String
+                | TokenKind::ByteString
+                | TokenKind::Char
+                | TokenKind::ByteChar
+        )
+    )
 }
 
 impl Drop for GreenNode {

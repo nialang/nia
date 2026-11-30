@@ -338,6 +338,30 @@ impl Parse {
                 .all(|(left, right)| left.kind == right.kind && left.root.same_grammar(&right.root))
     }
 
+    /// Whether a source edit leaves module declarations and all non-const
+    /// function signatures unchanged. Function bodies are omitted because
+    /// their provider demands belong to the function's source module.
+    pub fn same_provider_interface(&self, other: &Self) -> bool {
+        self.errors.is_empty()
+            && other.errors.is_empty()
+            && self
+                .tree
+                .green_root()
+                .same_provider_interface(other.tree.green_root())
+    }
+
+    /// Whether changes can affect the set of provider demands emitted by
+    /// checking this source. Literal payloads and trivia do not affect demand
+    /// discovery, while names and syntax structure do.
+    pub fn same_provider_demand_syntax(&self, other: &Self) -> bool {
+        self.errors.is_empty()
+            && other.errors.is_empty()
+            && self
+                .tree
+                .green_root()
+                .same_provider_demand_syntax(other.tree.green_root())
+    }
+
     /// Returns the alternate reading of `kind` for the node spanning `span`.
     pub fn alternate(&self, kind: AlternateKind, span: Span) -> Option<&GreenNode> {
         self.alternates

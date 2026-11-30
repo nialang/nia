@@ -293,7 +293,7 @@ impl ExecutableFactSession {
         }
         let pending_changes = worklist
             .demands()
-            .difference(&self.applied_provider_changes)
+            .symmetric_difference(&self.applied_provider_changes)
             .cloned()
             .collect::<HashSet<_>>();
         let mut stats = ProviderFactInvalidationStats {
@@ -342,8 +342,8 @@ impl ExecutableFactSession {
                     .get(&def_id.module_id)
                     .is_some_and(|state| state.checked_globals.contains(def_id))
             });
-            self.applied_provider_changes.extend(pending_changes);
         }
+        self.applied_provider_changes.clone_from(worklist.demands());
         self.applied_provider_fact_revision = Some(worklist.revision());
         stats
     }

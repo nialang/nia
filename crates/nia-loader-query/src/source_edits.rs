@@ -94,7 +94,7 @@ impl LoaderDatabase {
                         || (edit.span.len() == edit.replacement.len()
                             && before.changes_runtime_integer_value(after, edit))
                 };
-            let (syntax, preserves_external_facts) = match (
+            let (syntax, preserves_provider_interface, preserves_provider_demands) = match (
                 &previous,
                 edit.as_ref(),
                 retirement.cached(&SyntaxModuleQuery(previous_version))?,
@@ -108,10 +108,13 @@ impl LoaderDatabase {
                             format!("failed to reparse grammar tree: {error:?}"),
                         )
                     })?;
-                    let change = classify(&syntax, &edited, edit);
-                    (Some(edited), change)
+                    let change = syntax.same_provider_interface(&edited)
+                        || (classify(&syntax, &edited, edit)
+                            && syntax.changes_runtime_integer_value(&edited, edit));
+                    let preserves_demands = syntax.same_provider_demand_syntax(&edited);
+                    (Some(edited), change, preserves_demands)
                 }
-                (Some(previous), Some(edit), None)
+                (Some(previous), Some(_edit), None)
                     if observed && previous.text.as_ref() != text.as_ref() =>
                 {
                     // A relocated source can have an overlay under an
@@ -122,22 +125,43 @@ impl LoaderDatabase {
                         .and_then(|after| {
                             nia_syntax::parse(&previous.text, Some(previous_version))
                                 .ok()
-                                .map(|before| classify(&before, after, edit))
+                                .map(|before| before.same_provider_interface(after))
                         })
                         .unwrap_or_default();
-                    (parsed, change)
+                    let preserves_demands = parsed
+                        .as_ref()
+                        .and_then(|after| {
+                            nia_syntax::parse(&previous.text, Some(previous_version))
+                                .ok()
+                                .map(|before| before.same_provider_demand_syntax(after))
+                        })
+                        .unwrap_or_default();
+                    (parsed, change, preserves_demands)
                 }
-                _ => (None, false),
+                _ => (None, false, false),
             };
             let same_path = previous
                 .as_ref()
                 .is_some_and(|previous| previous.path.as_str() == path.as_str());
+            let source_changed = previous
+                .as_ref()
+                .is_none_or(|previous| previous.text.as_ref() != text.as_ref());
             // Parsing and edit validation finish before any old resource is retired.
             // A runtime value changes the edited module's source version.
             // Keeping its width also preserves downstream caller coordinates.
             // Unedited modules can keep their checked bodies and provider facts.
             // A persisted plan may have read sources outside the query database.
-            if (same_path && preserves_external_facts) || !observed {
+            if same_path
+                && source_changed
+                && preserves_provider_interface
+                && !is_build_script(&path)
+            {
+                *self.db.context().provider_demand_plan_candidate.lock() = None;
+                if observed && !preserves_provider_demands {
+                    self.advance_source_grammar_revision(retirement)?;
+                    self.reset_provider_facts(retirement)?;
+                }
+            } else if !observed {
                 *self.db.context().provider_demand_plan_candidate.lock() = None;
             } else {
                 self.advance_source_grammar_revision(retirement)?;
@@ -170,4 +194,10 @@ impl LoaderDatabase {
             }
         })
     }
+}
+
+fn is_build_script(path: &SourcePath) -> bool {
+    std::path::Path::new(path.as_str())
+        .file_name()
+        .is_some_and(|name| name == "build.nia")
 }

@@ -749,6 +749,56 @@ fn provider_worklist_reset_watermark_survives_skipped_revisions() {
 }
 
 #[test]
+fn provider_worklist_applies_removed_demands_without_resetting_its_lineage() {
+    let reset_revision = new_revision();
+    let first_revision = next_revision(reset_revision);
+    let next_revision = next_revision(first_revision);
+    let removed = crate::ProviderDemand {
+        source_path: SourcePath::new("edited.nia"),
+        request: crate::ProviderRequest::TraitImpl {
+            target_package: None,
+            trait_package: Some(sym("traits")),
+            target_type_name: None,
+            target_module_segments: Vec::new(),
+            trait_name: sym("Removed"),
+            trait_type_arguments: Vec::new(),
+        },
+    };
+    let retained = crate::ProviderDemand {
+        source_path: SourcePath::new("other.nia"),
+        request: crate::ProviderRequest::TraitImpl {
+            target_package: None,
+            trait_package: Some(sym("traits")),
+            target_type_name: None,
+            target_module_segments: Vec::new(),
+            trait_name: sym("Retained"),
+            trait_type_arguments: Vec::new(),
+        },
+    };
+    let fixture = LoadedProgramFixture::new("main.nia", "pub fun main() i32 { 0 }");
+    let database = fixture.database();
+    let mut session = ExecutableFactSession::default();
+    session.apply_provider_fact_worklist(
+        &provider_fact_snapshot(
+            first_revision,
+            reset_revision,
+            [removed.clone(), retained.clone()],
+        ),
+        &database.db.context().type_store,
+    );
+
+    let stats = session.apply_provider_fact_worklist(
+        &provider_fact_snapshot(next_revision, reset_revision, [retained.clone()]),
+        &database.db.context().type_store,
+    );
+
+    assert_eq!(stats.changes, 1);
+    assert_eq!(stats.invalidating_changes, 1);
+    assert_eq!(session.applied_provider_changes, HashSet::from([retained]));
+    assert!(!session.applied_provider_changes.contains(&removed));
+}
+
+#[test]
 fn body_activation_worklist_accumulates_until_consumed() {
     let mut fixture = LoadedProgramFixture::new("main.nia", "pub fun main() i32 { 0 }");
     let entry_id = fixture.entry_id();

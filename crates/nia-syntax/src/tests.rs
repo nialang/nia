@@ -120,6 +120,59 @@ fn runtime_integer_value_edits_exclude_const_and_type_changes() {
 }
 
 #[test]
+fn provider_interface_ignores_only_non_const_function_bodies() {
+    let parse = |source| parse(source, None).unwrap();
+    let original = parse("using std::io;\npub fun read(value: i32) i32 { value + 1 }\n");
+    for edited in [
+        "using std::io;\npub fun read(value: i32) i32 { value + 2 }\n",
+        "using std::io;\npub fun read(value: i32) i32 { value + helper() }\n",
+    ] {
+        assert!(original.same_provider_interface(&parse(edited)), "{edited}");
+    }
+    for edited in [
+        "using std::mem;\npub fun read(value: i32) i32 { value + 1 }\n",
+        "using std::io;\npub fun read(value: i64) i32 { value + 1 }\n",
+        "using std::io;\nconst fun read(value: i32) i32 { value + 2 }\n",
+        "using std::io;\nconst fun read(value: i32) i32 { value + 1 }\n",
+    ] {
+        assert!(
+            !original.same_provider_interface(&parse(edited)),
+            "{edited}"
+        );
+    }
+}
+
+#[test]
+fn provider_demand_syntax_ignores_runtime_literal_values_only() {
+    let parse = |source| parse(source, None).unwrap();
+    let original = parse(
+        r#"@[if os == "linux"]
+pub fun read() i32 { 1 }
+"#,
+    );
+    assert!(original.same_provider_demand_syntax(&parse(
+        r#"@[if os == "linux"]
+pub fun read() i32 { 2 }
+"#
+    )));
+    assert!(!original.same_provider_demand_syntax(&parse(
+        r#"@[if os == "linux"]
+pub fun read() i32 { helper() }
+"#
+    )));
+    assert!(!original.same_provider_demand_syntax(&parse(
+        r#"@[if os == "windows"]
+pub fun read() i32 { 1 }
+"#
+    )));
+    assert!(!original.same_provider_demand_syntax(&parse(
+        r#"@[if os == "linux"]
+const fun read() i32 { 2 }
+"#
+    )));
+}
+
+#[test]
 fn delimiter_limit_matches_across_edits_and_recovers() {
     let expression = |levels| format!("{}1{}", "(".repeat(levels), ")".repeat(levels));
     let source = |expr| format!("fun sample() i32 {{ {expr} }}");
