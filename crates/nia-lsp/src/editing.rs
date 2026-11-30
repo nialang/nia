@@ -299,7 +299,23 @@ impl Analysis {
         }
         let context = CompletionContext::at(root, start);
         let mut candidates = BTreeMap::new();
-        for name in self.names(file, start, &qualifier).ok()? {
+        let using = root.child_nodes().any(|item| {
+            item.span().start <= before
+                && before <= item.span().end
+                && contextual_using(item, before)
+        });
+        let names = if let Some(qualified) =
+            self.complete_namespace(file, Span::new(start, start), &qualifier, prefix, using)
+        {
+            qualified
+        } else {
+            self.names(file, start, &qualifier)
+                .ok()?
+                .into_iter()
+                .map(|name| (name, None))
+                .collect()
+        };
+        for (name, declaration) in names {
             if context.type_only
                 && name.kind.is_some_and(|kind| {
                     !matches!(
@@ -320,6 +336,7 @@ impl Analysis {
                 name.kind.map(completion_kind),
                 name.symbol,
                 false,
+                declaration,
             ));
         }
         if qualifier.is_empty() && (context.type_only || context.type_or_const) {
@@ -328,6 +345,7 @@ impl Analysis {
                     Some(CompletionItemKind::CLASS),
                     None,
                     false,
+                    None,
                 ));
             }
         }
@@ -336,7 +354,7 @@ impl Analysis {
                 if context.type_only == (kind == CompletionItemKind::TYPE_PARAMETER)
                     || context.type_or_const
                 {
-                    candidates.insert(name.to_owned(), (Some(kind), None, true));
+                    candidates.insert(name.to_owned(), (Some(kind), None, true, None));
                 }
             }
         }
@@ -344,21 +362,24 @@ impl Analysis {
             for name in self.local_names(file, start)? {
                 candidates.insert(
                     name.to_string(),
-                    (Some(CompletionItemKind::VARIABLE), None, true),
+                    (Some(CompletionItemKind::VARIABLE), None, true, None),
                 );
             }
         }
         Some(
             candidates
                 .into_iter()
-                .filter_map(|(name, (kind, symbol, local))| {
+                .filter_map(|(name, (kind, symbol, local, declaration))| {
                     if !name.starts_with(prefix) {
                         return None;
                     }
                     let sort_text = format!("{}:{name}", u8::from(!local));
                     let mut item = completion_item(name, kind, range);
                     item.sort_text = Some(sort_text);
-                    if let Some(symbol) = symbol {
+                    if let Some((detail, docs)) = declaration {
+                        item.detail = Some(detail);
+                        item.docs = docs;
+                    } else if let Some(symbol) = symbol {
                         self.describe_completion(symbol, &mut item);
                     }
                     Some(item)
@@ -418,6 +439,21 @@ impl Analysis {
                 *candidate.name == *name && candidate.kind == Some(DefKind::Function)
             })?
             .symbol
+    }
+}
+
+fn contextual_using(mut node: &GreenNode, offset: usize) -> bool {
+    loop {
+        if matches!(node.kind(), SyntaxKind::UsingDecl | SyntaxKind::UsingStmt) {
+            return true;
+        }
+        let Some(child) = node
+            .child_nodes()
+            .find(|child| child.span().start <= offset && offset <= child.span().end)
+        else {
+            return false;
+        };
+        node = child;
     }
 }
 

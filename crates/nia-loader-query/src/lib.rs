@@ -431,6 +431,18 @@ impl LoaderDatabase {
             .map(|(symbol, name, _)| (symbol, name))
     }
 
+    /// Builds a declaration view of a requested completion namespace.
+    pub fn namespace_completion_graph(
+        &self,
+        current: nia_ids::ModuleId,
+        root: nia_imports::ModuleRootSegment,
+        imported_root: Option<nia_ids::ModuleId>,
+        segments: &[nia_symbol::SymbolId],
+        prefix: &str,
+    ) -> QueryResult<Option<(nia_imports::ModuleGraph, Vec<Arc<nia_defs::DefCollection>>)>> {
+        graph::namespace_completion_graph(&self.db, current, root, imported_root, segments, prefix)
+    }
+
     /// Physical paths consulted by the settled graph, including missing sources
     /// and provider candidates that did not become modules.
     pub fn consulted_sources(&self) -> QueryResult<Arc<std::collections::BTreeSet<String>>> {

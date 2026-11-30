@@ -186,6 +186,141 @@ impl<'a> ModuleGraphFactMemo<'a> {
     }
 }
 
+pub(crate) fn namespace_completion_graph(
+    db: &QueryDb<LoaderContext>,
+    current: ModuleId,
+    root: nia_imports::ModuleRootSegment,
+    imported_root: Option<ModuleId>,
+    segments: &[SymbolId],
+    prefix: &str,
+) -> QueryResult<Option<(ModuleGraph, Vec<Arc<nia_defs::DefCollection>>)>> {
+    let base = db.get(ModuleGraphQuery)?;
+    let mut graph = (*base.semantic).clone();
+    let mut memo = ModuleGraphFactMemo::new(db);
+    let matches_prefix = |name| {
+        prefix.is_empty()
+            || db
+                .context()
+                .symbols
+                .resolve(name)
+                .is_some_and(|name| name.starts_with(prefix))
+    };
+    let result = (|| -> TraversalResult<_> {
+        let Some(node) = graph.get(current).cloned() else {
+            return Ok(None);
+        };
+        if let nia_imports::ModuleRootSegment::Named(name) = root
+            && imported_root.is_none()
+            && !node.children.contains_key(&name)
+        {
+            mount_module_packages(db, &mut graph, &node, &[name])?;
+        }
+        let Some(mut module) =
+            imported_root.or_else(|| graph.root_module_for_segment(current, root))
+        else {
+            return Ok(None);
+        };
+        for segment in segments {
+            let Some(next) = add_visible_declared_module_path(
+                &mut graph,
+                current,
+                module,
+                std::slice::from_ref(segment),
+                UsedModulePathProcessing::Never,
+                &mut memo,
+            )?
+            else {
+                return Ok(None);
+            };
+            if next == module {
+                return Ok(None);
+            }
+            module = next;
+        }
+        let mut pending = vec![module];
+        let mut visited = HashSet::new();
+        while let Some(owner) = pending.pop() {
+            if !visited.insert(owner) {
+                continue;
+            }
+            let Some(node) = graph.get(owner).cloned() else {
+                continue;
+            };
+            let declarations = memo.module_declarations(&node.path)?;
+            mount_module_packages(db, &mut graph, &node, &declarations.package_roots)?;
+            for declaration in &declarations.declarations {
+                if matches_prefix(declaration.name)
+                    && module_declaration_visibility_allows(
+                        declaration.visibility,
+                        &graph,
+                        owner,
+                        current,
+                    )
+                {
+                    add_declared_module_child_with_processing(
+                        db,
+                        &mut graph,
+                        owner,
+                        declaration.clone(),
+                        false,
+                        false,
+                        &mut memo,
+                    )?;
+                }
+            }
+            let facts = memo.module_facade_facts(&node.path)?;
+            for reexport in facts.public_reexports() {
+                if reexport
+                    .exposed_name
+                    .is_some_and(|name| !matches_prefix(name))
+                {
+                    continue;
+                }
+                let Some(start) = used_path_start(&graph, owner, &reexport.source) else {
+                    continue;
+                };
+                let source = add_visible_declared_module_path(
+                    &mut graph,
+                    owner,
+                    start,
+                    reexport.source.segments(),
+                    UsedModulePathProcessing::Never,
+                    &mut memo,
+                )?;
+                if reexport.exposed_name.is_none()
+                    && let Some(source) = source
+                {
+                    pending.push(source);
+                }
+            }
+        }
+        let defs = graph
+            .modules()
+            .map(|module| {
+                if base.semantic.get(module.id).is_none()
+                    || !memo.module_declarations(&module.path)?.readable
+                {
+                    return Ok(Arc::new(crate::queries::public_surface_definitions(
+                        db,
+                        module.source_id,
+                        module.id,
+                    )?));
+                }
+                let key = crate::queries::public_surface_module_facts_query(db, module.source_id)?;
+                Ok(Arc::new(
+                    db.get(key)?.materialize_for_public_surface(module.id),
+                ))
+            })
+            .collect::<QueryResult<_>>()?;
+        Ok(Some((graph, defs)))
+    })();
+    match result {
+        Ok(graph) => Ok(graph),
+        Err(TraversalError::Diagnostic(_)) => Ok(None),
+        Err(TraversalError::Query(error)) => Err(error),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum TraversalError {
     Query(QueryError),

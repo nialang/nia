@@ -270,6 +270,16 @@ impl CompilerDatabase {
             .clone())
     }
 
+    /// Computes public surfaces for a declaration-only graph supplied by the loader.
+    pub fn declaration_exports(
+        &self,
+        graph: &nia_imports::ModuleGraph,
+        defs: &[Arc<DefCollection>],
+    ) -> nia_defs::PublicSurfaces {
+        compute_exported_public_surfaces_with_symbols(defs, graph, &self.db.context().symbols())
+            .surfaces
+    }
+
     /// Returns the spelling of a name in the current session.
     pub fn source_symbol_text(&self, name: SymbolId) -> Option<Arc<str>> {
         self.db.context().symbols().resolve(name)

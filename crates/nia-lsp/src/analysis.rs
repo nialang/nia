@@ -47,6 +47,17 @@ mod organize;
 mod rename_tests;
 use imports::ImportOccurrences;
 
+type CompletionDeclaration = (String, Option<DocumentationSource>);
+
+fn namespace_root(name: &str) -> ModuleRootSegment {
+    match name {
+        "self" => ModuleRootSegment::Current,
+        "root" => ModuleRootSegment::Root,
+        "super" => ModuleRootSegment::Parent,
+        name => ModuleRootSegment::Named(SymbolId::from_stable_hash(stable_hash(name))),
+    }
+}
+
 pub(crate) type Documents = BTreeMap<PathBuf, OpenDocument>;
 
 #[derive(Clone)]
@@ -1521,6 +1532,25 @@ fn nominal_fields(defs: &DefCollection, id: nia_ids::DefId) -> Option<&nia_defs:
         .get(&id)
         .or_else(|| defs.scopes.union_members.get(&id))?;
     Some(&scope.fields)
+}
+
+fn completion_declaration(
+    parse: &Arc<nia_syntax::Parse>,
+    span: Span,
+    kind: Option<CompletionItemKind>,
+) -> Option<CompletionDeclaration> {
+    if matches!(
+        kind,
+        Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)
+    ) && let Some(callable) = CallableDeclaration::in_tree(&parse.tree, span)
+    {
+        return Some((
+            callable.signature.to_owned(),
+            callable.documentation_source(parse),
+        ));
+    }
+    let (header, start) = crate::editing::declaration_header(&parse.tree, span)?;
+    Some((header.to_owned(), DocumentationSource::new(parse, start)))
 }
 
 impl Analysis {
@@ -3152,12 +3182,7 @@ impl Analysis {
         span: Span,
         qualifier: &[&str],
     ) -> nia_query::QueryResult<Option<ModuleId>> {
-        let root = match qualifier[0] {
-            "self" => ModuleRootSegment::Current,
-            "root" => ModuleRootSegment::Root,
-            "super" => ModuleRootSegment::Parent,
-            name => ModuleRootSegment::Named(SymbolId::from_stable_hash(stable_hash(name))),
-        };
+        let root = namespace_root(qualifier[0]);
         let initial = self
             .direct_namespace_root(current, root, Some(scopes), span)
             .or_else(|| {
@@ -3204,13 +3229,24 @@ impl Analysis {
         surface: Option<&Arc<ModulePublicSurface>>,
         using: bool,
     ) -> Option<ModuleId> {
+        Self::visible_child_in(&self.graph, current, parent, name, surface, using)
+    }
+
+    fn visible_child_in(
+        graph: &nia_imports::ModuleGraph,
+        current: ModuleId,
+        parent: ModuleId,
+        name: SymbolId,
+        surface: Option<&Arc<ModulePublicSurface>>,
+        using: bool,
+    ) -> Option<ModuleId> {
         let exports = |_: ModuleId| surface.cloned();
         let allows =
-            |restriction| nia_imports::access_restriction_allows(restriction, &self.graph, current);
+            |restriction| nia_imports::access_restriction_allows(restriction, graph, current);
         if let Some(target) = exports.lookup_module(parent, &name, &allows).into_visible() {
             return Some(target);
         }
-        let declared = nia_imports::visible_child_module(&self.graph, current, parent, &name)?;
+        let declared = nia_imports::visible_child_module(graph, current, parent, &name)?;
         // A value or type path can select an exported type before a private child
         // module. A using path prefers the child module.
         if !using
@@ -3225,18 +3261,36 @@ impl Analysis {
     }
 
     fn direct_names(&self, current: ModuleId, target: ModuleId) -> Vec<VisibleName> {
-        let Some(defs) = self.defs.get(&target) else {
+        self.direct_names_in(
+            &self.graph,
+            current,
+            self.defs.get(&target).map(Arc::as_ref),
+        )
+    }
+
+    fn direct_names_in(
+        &self,
+        graph: &nia_imports::ModuleGraph,
+        current: ModuleId,
+        defs: Option<&DefCollection>,
+    ) -> Vec<VisibleName> {
+        let Some(defs) = defs else {
             return Vec::new();
         };
+        let module_id = defs.module_id;
         defs.module_scope
             .values
             .entries()
             .chain(defs.module_scope.types.entries())
-            .filter_map(|(name, id)| {
-                let def = defs.defs.get(id)?;
-                nia_imports::visibility_allows(def.visibility, &self.graph, target, current)
-                    .then(|| self.db.source_symbol_text(*name))?
-                    .map(|name| self.item_name(name, target, id))
+            .filter_map(|(name, def_id)| {
+                let def = defs.defs.get(def_id)?;
+                nia_imports::visibility_allows(def.visibility, graph, module_id, current)
+                    .then_some(())?;
+                Some(VisibleName {
+                    name: self.db.source_symbol_text(*name)?,
+                    kind: Some(def.kind),
+                    symbol: Some(Symbol::Global(GlobalDefId { module_id, def_id })),
+                })
             })
             .collect()
     }
@@ -3246,11 +3300,115 @@ impl Analysis {
         current: ModuleId,
         target: ModuleId,
     ) -> nia_query::QueryResult<Vec<VisibleName>> {
-        let mut names = self.direct_names(current, target);
         let surface = self.db.source_exports(target)?;
-        if let Some(node) = self.graph.get(target) {
+        Ok(self.namespace_items(
+            &self.graph,
+            (current, target),
+            surface.as_ref(),
+            false,
+            self.defs.get(&target).map(Arc::as_ref),
+            |name, module, def| self.item_name(name, module, def),
+        ))
+    }
+
+    pub(crate) fn complete_namespace(
+        &self,
+        file: &File,
+        span: Span,
+        qualifier: &[&str],
+        prefix: &str,
+        using: bool,
+    ) -> Option<Vec<(VisibleName, Option<CompletionDeclaration>)>> {
+        let (&first, rest) = qualifier.split_first()?;
+        let current = file.module;
+        let scopes = self.db.source_import_scopes(current).ok()?;
+        let root = namespace_root(first);
+        let imported = if let ModuleRootSegment::Named(name) = root {
+            let resolved = self
+                .direct_namespace_root(current, root, Some(&scopes), span)
+                .or_else(|| scopes.effective_scope(span).lookup_module(&name));
+            if resolved.is_none() && scopes.shadows_module_namespace(&name, span) {
+                return None;
+            }
+            resolved
+        } else {
+            None
+        };
+        let segments: Vec<_> = rest
+            .iter()
+            .map(|name| SymbolId::from_stable_hash(stable_hash(name)))
+            .collect();
+        let (graph, defs) = self
+            .loader
+            .namespace_completion_graph(current, root, imported, &segments, prefix)
+            .ok()??;
+        let surfaces = self.db.declaration_exports(&graph, &defs);
+        let mut target = imported.or_else(|| graph.root_module_for_segment(current, root))?;
+        for name in segments {
+            let surface = surfaces.public_surface(target);
+            target =
+                Self::visible_child_in(&graph, current, target, name, surface.as_ref(), using)?;
+        }
+        let defs: HashMap<_, _> = defs
+            .iter()
+            .map(|defs| (defs.module_id, defs.as_ref()))
+            .collect();
+        let surface = surfaces.public_surface(target);
+        let names = self.namespace_items(
+            &graph,
+            (current, target),
+            surface.as_ref(),
+            using,
+            defs.get(&target).copied(),
+            |name, module_id, def_id| VisibleName {
+                name,
+                kind: defs
+                    .get(&module_id)
+                    .and_then(|defs| defs.defs.get(def_id))
+                    .map(|def| def.kind),
+                symbol: Some(Symbol::Global(GlobalDefId { module_id, def_id })),
+            },
+        );
+        Some(
+            names
+                .into_iter()
+                .filter(|name| name.name.starts_with(prefix))
+                .map(|name| {
+                    let declaration = name.symbol.and_then(|symbol| {
+                        let Symbol::Global(id) = symbol else {
+                            return None;
+                        };
+                        let kind = name.kind.map(crate::editing::completion_kind);
+                        if let Some(declaration) = self.completion_declaration(symbol, kind) {
+                            return Some(declaration);
+                        }
+                        let node = graph.get(id.module_id)?;
+                        let source = self.loader.sources().source_for_id(node.source_id)?;
+                        let parse = self.loader.source_syntax(source.version()).ok()?;
+                        let def = defs.get(&id.module_id)?.defs.get(id.def_id)?;
+                        let span =
+                            declaration_name_in_tree(parse.tree.green_root(), def.span, def.name)?;
+                        completion_declaration(&parse, span, kind)
+                    });
+                    (name, declaration)
+                })
+                .collect(),
+        )
+    }
+
+    fn namespace_items(
+        &self,
+        graph: &nia_imports::ModuleGraph,
+        (current, target): (ModuleId, ModuleId),
+        surface: Option<&Arc<ModulePublicSurface>>,
+        using: bool,
+        defs: Option<&DefCollection>,
+        item_name: impl Fn(Arc<str>, ModuleId, nia_ids::DefId) -> VisibleName,
+    ) -> Vec<VisibleName> {
+        let mut names = self.direct_names_in(graph, current, defs);
+        if let Some(node) = graph.get(target) {
             names.extend(node.children.keys().filter_map(|&name| {
-                self.visible_child(current, target, name, surface.as_ref(), false)?;
+                Self::visible_child_in(graph, current, target, name, surface, using)?;
                 Some(VisibleName {
                     name: self.db.source_symbol_text(name)?,
                     kind: Some(DefKind::Module),
@@ -3261,7 +3419,7 @@ impl Analysis {
         if let Some(surface) = surface {
             let allowed = |scope: &nia_defs::ExportScope| {
                 scope.allows(&|restriction| {
-                    nia_imports::access_restriction_allows(restriction, &self.graph, current)
+                    nia_imports::access_restriction_allows(restriction, graph, current)
                 })
             };
             for (&name, item) in surface.values.iter().chain(&surface.types) {
@@ -3271,7 +3429,7 @@ impl Analysis {
                     .is_none_or(allowed)
                     && let Some(name) = self.db.source_symbol_text(name)
                 {
-                    names.push(self.item_name(name, item.target_module, item.target_def_id));
+                    names.push(item_name(name, item.target_module, item.target_def_id));
                 }
             }
             names.extend(surface.modules.keys().filter_map(|name| {
@@ -3285,7 +3443,7 @@ impl Analysis {
                 })
             }));
         }
-        Ok(names)
+        names
     }
 
     fn item_name(
@@ -3436,19 +3594,7 @@ impl Analysis {
         kind: Option<CompletionItemKind>,
     ) -> Option<(String, Option<DocumentationSource>)> {
         self.with_declaration(symbol, |parse, span| {
-            if matches!(
-                kind,
-                Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)
-            ) && let Some(callable) =
-                crate::editing::CallableDeclaration::in_tree(&parse.tree, span)
-            {
-                return Some((
-                    callable.signature.to_owned(),
-                    callable.documentation_source(parse),
-                ));
-            }
-            let (header, start) = crate::editing::declaration_header(&parse.tree, span)?;
-            Some((header.to_owned(), DocumentationSource::new(parse, start)))
+            completion_declaration(parse, span, kind)
         })
     }
 
@@ -5640,6 +5786,58 @@ mod tests {
                         "using measure::twice;\n\n"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn qualified_completion_loads_only_public_namespace_routes() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-completion-public-namespace");
+        let entry = root.join("root.nia");
+        let header = "using std::io;\nusing std::process;\nfun f() () { _ = ";
+        std::fs::write(&entry, "").unwrap();
+        let mut session = test_session();
+        let cancel = Cancellation::default();
+        for (marked, expected) in [
+            ("using std::|", "io"),
+            ("using std::i|", "io"),
+            ("using std::io::d|", "debugPrint"),
+            ("io::|; }", "debugPrint"),
+            ("process::ex|; }", "exit"),
+        ] {
+            let (before, after) = marked.split_once('|').unwrap();
+            let header = if before.starts_with("using ") {
+                ""
+            } else {
+                header
+            };
+            let document = Document::new(1, format!("{header}{before}{after}"));
+            let position = document
+                .lines
+                .position(&document.text, header.len() + before.len());
+            let documents = Documents::from([(
+                entry.clone(),
+                OpenDocument {
+                    uri: uri(&entry).unwrap(),
+                    document,
+                },
+            )]);
+            let items = session
+                .complete_names(&documents, &entry, position, &cancel)
+                .unwrap()
+                .unwrap_or_default();
+            let item = items
+                .iter()
+                .find(|item| item.label == expected)
+                .unwrap_or_else(|| panic!("{marked}: {items:?}"));
+            if expected == "debugPrint" {
+                assert!(
+                    item.detail
+                        .as_ref()
+                        .is_some_and(|detail| detail.contains("fun debugPrint"))
+                );
+                assert!(!items.iter().any(|item| item.label == "debug"));
             }
         }
     }

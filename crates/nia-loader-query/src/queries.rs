@@ -939,16 +939,7 @@ impl QueryKey<LoaderContext> for PublicSurfaceModuleFactsQuery {
                     format!("source {:?} is outside the module graph", self.0),
                 )
             })?;
-        let item_tree = db.get(ActiveModuleItemTreeFactQuery(
-            self.0.id,
-            ActiveModuleItemTreeFactKind::Full,
-        ))?;
-        let defs = nia_defs::collect_module_defs_from_active_item_tree_with_node_store_and_symbols(
-            module_id,
-            &item_tree,
-            &db.context().node_store,
-            &db.context().symbols,
-        )?;
+        let defs = public_surface_definitions(db, self.0.id, module_id)?;
         let fresh = nia_defs::PublicSurfaceModuleFacts::from_defs(&defs);
         let parsed = db.get(ParsedModuleQuery(self.0))?;
         if let Some(input) = cache_input
@@ -1438,6 +1429,25 @@ pub(crate) fn public_surface_module_facts_query(
     Ok(PublicSurfaceModuleFactsQuery(source_version(
         db, source_id,
     )?))
+}
+
+pub(crate) fn public_surface_definitions(
+    db: &QueryDb<LoaderContext>,
+    source: SourceId,
+    module: nia_ids::ModuleId,
+) -> QueryResult<nia_defs::DefCollection> {
+    let tree = db.get(ActiveModuleItemTreeFactQuery(
+        source,
+        ActiveModuleItemTreeFactKind::Full,
+    ))?;
+    Ok(
+        nia_defs::collect_module_defs_from_active_item_tree_with_node_store_and_symbols(
+            module,
+            &tree,
+            &db.context().node_store,
+            &db.context().symbols,
+        )?,
+    )
 }
 
 pub(crate) fn provider_summary_query(
