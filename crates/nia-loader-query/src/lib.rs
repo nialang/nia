@@ -419,6 +419,18 @@ impl LoaderDatabase {
             .map(|graph| graph.semantic.clone())
     }
 
+    /// Lists the package names available to a source before its imports are resolved.
+    pub fn source_package_aliases(
+        &self,
+        source: &SourcePath,
+    ) -> impl Iterator<Item = (nia_symbol::SymbolId, &str)> {
+        self.db
+            .context()
+            .module_map
+            .visible_root_bindings(source)
+            .map(|(symbol, name, _)| (symbol, name))
+    }
+
     /// Physical paths consulted by the settled graph, including missing sources
     /// and provider candidates that did not become modules.
     pub fn consulted_sources(&self) -> QueryResult<Arc<std::collections::BTreeSet<String>>> {

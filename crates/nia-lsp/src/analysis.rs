@@ -3114,6 +3114,18 @@ impl Analysis {
                 });
             }
         }
+        if let Some(node) = self.graph.get(module) {
+            names.extend(
+                self.loader
+                    .source_package_aliases(&node.path)
+                    .filter(|(id, _)| !scopes.shadows_module_namespace(id, span))
+                    .map(|(_, name)| VisibleName {
+                        name: Arc::from(name),
+                        kind: Some(DefKind::Module),
+                        symbol: None,
+                    }),
+            );
+        }
         Ok(names)
     }
 
@@ -5513,6 +5525,8 @@ mod tests {
         let mut probe = test_session();
         let cancel = Cancellation::default();
         for (marked, expected) in [
+            ("using s|", vec!["std"]),
+            ("using mea|", vec!["measure"]),
             ("fun f() () { _ = measure::Pair::|; }", vec!["init"]),
             ("fun f() () { _ = measure::Pair::in|; }", vec!["init"]),
             (

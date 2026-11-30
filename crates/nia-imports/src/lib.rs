@@ -342,10 +342,25 @@ impl ModuleMap {
         &self,
         source: &SourcePath,
     ) -> impl Iterator<Item = (SymbolId, &str, &SourcePath)> {
-        self.source_scope(source)
+        self.visible_root_bindings(source)
+            .filter(|(symbol, _, _)| *symbol != known::STD && *symbol != known::PROGRAM)
+    }
+
+    /// Iterates available aliases, including compiler-owned roots, without mounting the packages.
+    pub fn visible_root_bindings(
+        &self,
+        source: &SourcePath,
+    ) -> impl Iterator<Item = (SymbolId, &str, &SourcePath)> {
+        let scope = self.source_scope(source);
+        scope
             .unwrap_or(&self.entries)
             .iter()
-            .filter(|(symbol, _)| **symbol != known::STD && **symbol != known::PROGRAM)
+            .chain(
+                scope
+                    .filter(|scope| !scope.contains_key(&known::STD))
+                    .and_then(|_| self.entries.get(&known::STD))
+                    .map(|binding| (&known::STD, binding)),
+            )
             .map(|(symbol, binding)| (*symbol, binding.name.as_ref(), &binding.path))
     }
 
