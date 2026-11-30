@@ -221,8 +221,15 @@ fn for_stmt(p: &mut Parser<'_>) -> Option<()> {
 pub(crate) fn match_expr(p: &mut Parser<'_>) -> Option<Parsed> {
     p.node(|p| {
         let start = p.bump().start;
-        exprs::expr_until_tokens(p, &[TokenKind::LBrace])?;
-        p.expect(TokenKind::LBrace, "expected `{` after match target")?;
+        let target = exprs::expr_until_tokens(p, &[TokenKind::LBrace])?;
+        if p.expect(TokenKind::LBrace, "expected `{` after match target")
+            .is_none()
+        {
+            if p.at_any(&[TokenKind::RBrace, TokenKind::Eof]) {
+                return Done::new(SyntaxKind::MatchExpr, Span::new(start, target.span.end));
+            }
+            return None;
+        }
         while !p.at(TokenKind::RBrace) && !p.at(TokenKind::Eof) {
             if match_arm(p).is_none() {
                 recover_match_arm_boundary(p);

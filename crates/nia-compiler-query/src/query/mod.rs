@@ -88,7 +88,7 @@ use nia_query::{
 };
 use nia_source::{SourcePath, SourceVersion};
 use nia_span::Span;
-use nia_symbol::SymbolId;
+use nia_symbol::{SymbolId, ToSymbolId};
 #[cfg(test)]
 use nia_syntax::ParseError;
 use nia_target::TargetConfig;
@@ -505,11 +505,28 @@ impl CompilerDatabase {
                         // A settlement round can select additional providers for the
                         // requesting module. Their names are now available to lookup.
                         let modules = if seen.is_empty() {
+                            if matches!(lookup, SourceReceiverLookup::Completion(_)) {
+                                names.extend(
+                                    nia_ids::BuiltinTraitMethod::ALL
+                                        .into_iter()
+                                        .filter(|method| {
+                                            method.trait_id().generic_count() == 0
+                                                && method.descriptor().name.starts_with(prefix)
+                                        })
+                                        .map(|method| method.symbol_id()),
+                                );
+                            }
                             graph.modules().map(|node| node.id).collect::<Vec<_>>()
                         } else {
                             graph
                                 .get(module)
-                                .map(|node| node.provider_dependencies.clone())
+                                .map(|node| {
+                                    node.provider_dependencies
+                                        .iter()
+                                        .chain(&node.trait_impl_dependencies)
+                                        .copied()
+                                        .collect()
+                                })
                                 .unwrap_or_default()
                         };
                         for id in modules {

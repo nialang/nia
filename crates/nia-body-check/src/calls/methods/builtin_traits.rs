@@ -23,6 +23,29 @@ struct BuiltinAssociatedIntrinsicMethodCall<'a> {
 }
 
 impl<'a> BodyChecker<'a> {
+    pub(super) fn editor_builtin_receiver_method(
+        &mut self,
+        receiver: &Expr,
+        resolution: &MethodReceiverResolution,
+        actual: InternedTyId,
+        name: SymbolId,
+    ) -> bool {
+        let Some(method) = crate::symbols::builtin_trait_method_symbol(name) else {
+            return false;
+        };
+        let trait_id = method.trait_id();
+        if trait_id.generic_count() != 0
+            || (method.receiver_kind() == ReceiverKind::Ref
+                && !self.editor_receiver_accepts_kind(receiver, actual, ReceiverKind::Ref))
+        {
+            return false;
+        }
+        let ty = resolution.receiver_ty;
+        let trait_id = TraitId::Builtin(trait_id);
+        self.record_trait_provider_demand(ty, trait_id, &[]);
+        self.current_context_proves_trait_obligation(ty, trait_id, Vec::new())
+    }
+
     pub(in crate::calls::methods) fn builtin_trait_method_signature_for_inference(
         &mut self,
         receiver_ty: InternedTyId,

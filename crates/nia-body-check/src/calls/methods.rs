@@ -183,6 +183,14 @@ impl<'a> BodyChecker<'a> {
                         declarations.push(candidate.method_id);
                     }
                 }
+                if declarations.is_empty()
+                    && self.editor_builtin_receiver_method(receiver, &resolution, ty, name)
+                {
+                    return Some(EditorMethodCandidate {
+                        name,
+                        declaration: None,
+                    });
+                }
                 let first = *declarations.first()?;
                 let declaration = declarations.iter().all(|&id| id == first).then_some(first);
                 Some(EditorMethodCandidate { name, declaration })
@@ -202,6 +210,15 @@ impl<'a> BodyChecker<'a> {
         if self.in_const_context() && !signature.is_const {
             return false;
         }
+        self.editor_receiver_accepts_kind(receiver, ty, kind)
+    }
+
+    fn editor_receiver_accepts_kind(
+        &mut self,
+        receiver: &Expr,
+        ty: InternedTyId,
+        kind: ReceiverKind,
+    ) -> bool {
         let before = self.diagnostics.len();
         self.check_receiver_match(receiver, ty, kind);
         let accepted = self.diagnostics.len() == before;

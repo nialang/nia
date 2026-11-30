@@ -5884,6 +5884,7 @@ mod tests {
         for (marked, expected) in [
             ("let n = v.|\n    !()", "size"),
             ("defer v.s|\n    !()", "size"),
+            ("_ = match v.s|", "size"),
             ("for x in v.s|", "size"),
             ("_ = match choice { .| };", "One"),
         ] {
@@ -5912,6 +5913,32 @@ mod tests {
                 "{marked}: {items:?}"
             );
         }
+    }
+
+    #[test]
+    fn member_completion_discovers_trait_methods_from_the_receiver_package() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-completion-iterable");
+        let entry = root.join("root.nia");
+        std::fs::write(&entry, "").unwrap();
+        let head = "fun f(m: std::TreeMap[i32, i32]) () { for item in m.i";
+        let document = Document::new(1, format!("{head} }}"));
+        let member = MemberCompletion::at(&document.text, head.len()).unwrap();
+        let documents = Documents::from([(
+            entry.clone(),
+            OpenDocument {
+                uri: uri(&entry).unwrap(),
+                document,
+            },
+        )]);
+        let items = test_session()
+            .complete_members(&documents, &entry, &member, None, &Cancellation::default())
+            .unwrap_or_default();
+        assert!(items.iter().any(|item| item.label == "iter"), "{items:?}");
+        assert!(
+            !items.iter().any(|item| item.label == "iterMut"),
+            "{items:?}"
+        );
     }
 
     #[test]
