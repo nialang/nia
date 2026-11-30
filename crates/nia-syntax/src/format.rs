@@ -262,6 +262,11 @@ fn layout_edits(
     let mut index = 0;
     let mut line_start = 0;
     let mut token_end = 0;
+    let bom_len = if source.starts_with(nia_lexer::UTF8_BOM) {
+        nia_lexer::UTF8_BOM.len()
+    } else {
+        0
+    };
     // Each delimiter remembers the indentation of its opening line. Several
     // openers on one line therefore share a single hanging indent.
     let mut openers = Vec::new();
@@ -291,7 +296,8 @@ fn layout_edits(
             && token_end <= line_start
         {
             let first = first.span().start;
-            let existing = &source[line_start..first];
+            let indent_start = line_start.max(bom_len);
+            let existing = &source[indent_start..first];
             if existing.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
                 let constraint = constraints
                     .iter()
@@ -305,7 +311,10 @@ fn layout_edits(
                 }
                 let indentation = unit.repeat(level);
                 if existing != indentation {
-                    edits.push(TextEdit::replace(Span::new(line_start, first), indentation));
+                    edits.push(TextEdit::replace(
+                        Span::new(indent_start, first),
+                        indentation,
+                    ));
                 }
             }
         }
@@ -343,6 +352,14 @@ fn delimiter(kind: &SyntaxKind) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formatting_preserves_the_utf8_signature() {
+        let source = "\u{feff}  fun sum() i32 {\n  1+2\n}\n";
+        let formatted = format_source(source, Indentation::default()).unwrap();
+        assert_eq!(formatted.text, "\u{feff}fun sum() i32 {\n    1 + 2\n}\n");
+        assert!(formatted.edits.iter().all(|edit| edit.span.start >= 3));
+    }
 
     #[test]
     fn standard_library_is_already_formatted() {

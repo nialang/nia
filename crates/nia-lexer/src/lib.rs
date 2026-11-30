@@ -18,3 +18,6 @@ mod tokenizer;
 
 pub use token::{LexError, LosslessToken, LosslessTokenKind, Token, TokenKind};
 pub use tokenizer::{Tokenizer, tokenize, tokenize_lossless};
+
+/// The optional UTF-8 signature at the beginning of a source file.
+pub const UTF8_BOM: &str = "\u{feff}";

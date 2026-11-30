@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{LexError, LosslessToken, LosslessTokenKind, Token, TokenKind};
+use crate::{LexError, LosslessToken, LosslessTokenKind, Token, TokenKind, UTF8_BOM};
 use nia_span::Span;
 
 /// Tokenizes significant source tokens and appends terminal EOF.
@@ -63,7 +63,8 @@ impl<'a> Tokenizer<'a> {
         let Some(byte) = self.peek() else {
             return self.lossless_token(LosslessTokenKind::Token(TokenKind::Eof), start, start);
         };
-        if byte.is_ascii_whitespace() {
+        let bom = self.consume_bom();
+        if bom || byte.is_ascii_whitespace() {
             self.consume_whitespace();
             return self.lossless_token(LosslessTokenKind::Whitespace, start, self.pos);
         }
@@ -587,6 +588,7 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn skip_trivia(&mut self) {
+        self.consume_bom();
         loop {
             if self.peek().is_some_and(|b| b.is_ascii_whitespace()) {
                 self.consume_whitespace();
@@ -597,6 +599,15 @@ impl<'a> Tokenizer<'a> {
                 continue;
             }
             break;
+        }
+    }
+
+    fn consume_bom(&mut self) -> bool {
+        if self.pos == 0 && self.source.starts_with(UTF8_BOM.as_bytes()) {
+            self.pos += UTF8_BOM.len();
+            true
+        } else {
+            false
         }
     }
 
