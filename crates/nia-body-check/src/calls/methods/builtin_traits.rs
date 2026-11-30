@@ -34,9 +34,11 @@ impl<'a> BodyChecker<'a> {
             return false;
         };
         let trait_id = method.trait_id();
-        if trait_id.generic_count() != 0
-            || (method.receiver_kind() == ReceiverKind::Ref
-                && !self.editor_receiver_accepts_kind(receiver, actual, ReceiverKind::Ref))
+        if !matches!(
+            method,
+            BuiltinTraitMethod::IterableIter | BuiltinTraitMethod::IteratorNext
+        ) || (method.receiver_kind() == ReceiverKind::Ref
+            && !self.editor_receiver_accepts_kind(receiver, actual, ReceiverKind::Ref))
         {
             return false;
         }

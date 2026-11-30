@@ -3469,7 +3469,56 @@ impl Analysis {
     }
 
     pub(crate) fn definition(&self, path: &Path, position: Position) -> Option<Location> {
-        self.symbol_location(self.symbol_at(path, position)?)
+        if let Some(symbol) = self.symbol_at(path, position) {
+            return self.symbol_location(symbol);
+        }
+        let (file, span, _) = self.unindexed_const_local(path, position)?;
+        Some(Location::new(
+            file.uri.clone(),
+            file.lines.range(&file.text, span),
+        ))
+    }
+
+    fn unindexed_const_local(
+        &self,
+        path: &Path,
+        position: Position,
+    ) -> Option<(&File, Span, Option<InternedTyId>)> {
+        let file = self.file(path)?;
+        let offset = file.lines.offset(&file.text, position)?;
+        let name = crate::editing::name_span(&file.text, offset);
+        if name.is_empty() {
+            return None;
+        }
+        let mut node = file.syntax().tree.green_root();
+        loop {
+            if node.kind() == &SyntaxKind::FunctionDecl {
+                node.token(&TokenKind::Const)?;
+                break;
+            }
+            node = node
+                .child_nodes()
+                .find(|child| child.span().start <= name.start && name.end <= child.span().end)?;
+        }
+        let (binding, ty) = self.db.source_local_binding(file.module, name).ok()??;
+        let token = crate::editing::name_span(&file.text, binding.start);
+        let span = if token.is_empty()
+            || file.text[token.start..token.end] != file.text[name.start..name.end]
+        {
+            let spelling = &file.text[name.start..name.end];
+            nia_lexer::tokenize(&file.text[binding.start..binding.end])
+                .into_iter()
+                .find_map(|token| {
+                    let span = Span::new(
+                        binding.start + token.span.start,
+                        binding.start + token.span.end,
+                    );
+                    (file.text[span.start..span.end] == *spelling).then_some(span)
+                })?
+        } else {
+            token
+        };
+        Some((file, span, ty))
     }
 
     pub(crate) fn type_definition(&self, path: &Path, position: Position) -> Option<Vec<Location>> {
@@ -3751,7 +3800,22 @@ impl Analysis {
     }
 
     pub(crate) fn hover(&self, path: &Path, position: Position) -> Option<lsp_types::Hover> {
-        let symbol = self.symbol_at(path, position)?;
+        let Some(symbol) = self.symbol_at(path, position) else {
+            let (file, span, ty) = self.unindexed_const_local(path, position)?;
+            let name = &file.text[span.start..span.end];
+            let value = ty
+                .and_then(|ty| self.type_hint(ty, 16))
+                .map_or_else(|| name.to_owned(), |ty| format!("{name}: {ty}"));
+            return Some(lsp_types::Hover {
+                contents: lsp_types::HoverContents::Scalar(
+                    lsp_types::MarkedString::LanguageString(lsp_types::LanguageString {
+                        language: "nia".into(),
+                        value,
+                    }),
+                ),
+                range: None,
+            });
+        };
         let (header, documentation) = if let Some(callable) = self.callable_declaration(symbol) {
             (callable.signature.to_owned(), callable.documentation())
         } else if matches!(symbol, Symbol::Local(..))
@@ -5630,6 +5694,37 @@ mod tests {
                 hint(13, 12, ": closure(i32) i32"),
             ]
         );
+    }
+
+    #[test]
+    fn navigation_resolves_locals_in_const_only_function_bodies() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-const-local-navigation");
+        let entry = root.join("root.nia");
+        let source = concat!(
+            "const fun count() usize {\n",
+            "    let mut total: usize = 0;\n",
+            "    while total < 10 { total += 1; }\n",
+            "    let result = total;\n",
+            "    result\n",
+            "}\n",
+            "const value: usize = count();\n",
+            "pub fun main() i32 { value as i32 }\n",
+        );
+        std::fs::write(&entry, source).unwrap();
+        let analysis = test_session().analyze(&Documents::new(), &entry).unwrap();
+        for (line, character, name, declaration) in [(2, 11, "total", 1), (4, 6, "result", 3)] {
+            let position = Position::new(line, character);
+            let location = analysis
+                .definition(&entry, position)
+                .unwrap_or_else(|| panic!("missing `{name}`"));
+            assert_eq!(location.range.start.line, declaration);
+            let hover = analysis.hover(&entry, position).unwrap();
+            assert!(
+                matches!(hover.contents, lsp_types::HoverContents::Scalar(lsp_types::MarkedString::LanguageString(text)) if text.value == format!("{name}: usize")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

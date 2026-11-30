@@ -477,6 +477,34 @@ impl CompilerDatabase {
         }))
     }
 
+    /// Returns the binding and type of a local at a source expression site.
+    pub fn source_local_binding(
+        &self,
+        module: ModuleId,
+        expression: Span,
+    ) -> QueryResult<Option<(Span, Option<InternedTyId>)>> {
+        let origins = self.source_origins(module)?;
+        let Some(key) = origins.locator(nia_node_id::SyntaxKind::Expr, expression) else {
+            return Ok(None);
+        };
+        let checked = editor_body_at(&self.db, module, expression, None)?;
+        let Some(nia_sema_ir::SemanticValueUse::Local(local)) =
+            checked.inputs.semantic_uses.node_value_use(&key)
+        else {
+            return Ok(None);
+        };
+        let Some(binding) = checked.inputs.locals.locals.get(local) else {
+            return Ok(None);
+        };
+        let ty = checked
+            .body_check
+            .facts
+            .function_facts
+            .values()
+            .find_map(|facts| facts.local_types.get(&local).copied());
+        Ok(Some((binding.span, ty)))
+    }
+
     /// Resolves a receiver type and its methods in an isolated editor database.
     pub fn source_receiver_members(
         &self,
@@ -507,26 +535,20 @@ impl CompilerDatabase {
                         let modules = if seen.is_empty() {
                             if matches!(lookup, SourceReceiverLookup::Completion(_)) {
                                 names.extend(
-                                    nia_ids::BuiltinTraitMethod::ALL
-                                        .into_iter()
-                                        .filter(|method| {
-                                            method.trait_id().generic_count() == 0
-                                                && method.descriptor().name.starts_with(prefix)
-                                        })
-                                        .map(|method| method.symbol_id()),
+                                    [
+                                        nia_ids::BuiltinTraitMethod::IterableIter,
+                                        nia_ids::BuiltinTraitMethod::IteratorNext,
+                                    ]
+                                    .into_iter()
+                                    .filter(|method| method.name().starts_with(prefix))
+                                    .map(|method| method.symbol_id()),
                                 );
                             }
                             graph.modules().map(|node| node.id).collect::<Vec<_>>()
                         } else {
                             graph
                                 .get(module)
-                                .map(|node| {
-                                    node.provider_dependencies
-                                        .iter()
-                                        .chain(&node.trait_impl_dependencies)
-                                        .copied()
-                                        .collect()
-                                })
+                                .map(|node| node.provider_dependencies.clone())
                                 .unwrap_or_default()
                         };
                         for id in modules {

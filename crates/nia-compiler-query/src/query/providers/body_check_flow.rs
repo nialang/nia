@@ -372,8 +372,8 @@ fn full_body_resolution_inputs(
 pub(in crate::query) struct BodyCheckResolutionInputs {
     pub(super) active_item_tree: Arc<ActiveModuleItemTree>,
     pub(super) values: Arc<ValueResolution>,
-    pub(super) locals: Arc<LocalResolution>,
-    pub(super) semantic_uses: Arc<nia_sema_ir::SemanticUseTable>,
+    pub(in crate::query) locals: Arc<LocalResolution>,
+    pub(in crate::query) semantic_uses: Arc<nia_sema_ir::SemanticUseTable>,
     pub(super) resolution_diagnostics: Vec<nia_diagnostic::DiagnosticBundle>,
 }
 
