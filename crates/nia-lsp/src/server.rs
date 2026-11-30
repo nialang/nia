@@ -1648,7 +1648,7 @@ impl Server {
                             },
                         );
                         self.token_results.remove(&path);
-                        self.invalidate();
+                        self.invalidate_edit(&path);
                     }
                 })
             }
@@ -1847,8 +1847,28 @@ impl Server {
     fn invalidate(&mut self) {
         self.edited = None;
         self.diagnostic_inputs.clear();
-        self.cancel_active();
+        let previous = self.revision;
         self.revision += 1;
+        for (path, revision, request) in &mut self.pending {
+            if *revision == previous
+                && self.documents.contains_key(path)
+                && workspace_retry(&request.method)
+            {
+                *revision = self.revision;
+            }
+        }
+        for active in [&mut self.editor, &mut self.workspace, &mut self.syntax]
+            .into_iter()
+            .flatten()
+        {
+            if active.valid_through == previous
+                && self.documents.contains_key(&active.path)
+                && active.retry.is_some()
+            {
+                active.valid_through = self.revision;
+            }
+            active.cancel.cancel();
+        }
         self.dirty.clear();
         self.dirty.extend(
             self.documents
@@ -3061,8 +3081,9 @@ mod tests {
 
     #[test]
     fn workspace_edits_recheck_changed_inputs_while_the_cursor_is_current() {
-        let origin = PathBuf::from("origin.nia");
-        let other = PathBuf::from("consumer.nia");
+        let root = std::env::current_dir().unwrap();
+        let origin = root.join("origin.nia");
+        let other = root.join("consumer.nia");
         for method in [REFERENCES, RENAME] {
             for outcome in [
                 "success",
@@ -3074,6 +3095,13 @@ mod tests {
                 let (editor, _) = unbounded();
                 let (workspace, jobs) = unbounded();
                 let mut server = Server::default();
+                Arc::make_mut(&mut server.documents).insert(
+                    origin.clone(),
+                    OpenDocument {
+                        uri: analysis::uri(&origin).unwrap(),
+                        document: Document::new(1, String::new()),
+                    },
+                );
                 server.pending.push_back((
                     origin.clone(),
                     0,
@@ -3104,7 +3132,7 @@ mod tests {
                 server
                     .reply(&connection, finished_request(first, Lane::Workspace))
                     .unwrap();
-                if outcome == "success" {
+                if matches!(outcome, "success" | "configuration changed") {
                     assert!(client.receiver.is_empty());
                     server
                         .schedule(&connection, [&editor, &workspace, &editor], false)
@@ -3112,7 +3140,12 @@ mod tests {
                     let WorkerMessage::Analyze(retry) = jobs.try_recv().unwrap() else {
                         panic!("expected retry")
                     };
-                    assert_eq!(retry.revision, 3);
+                    let expected_revision = if outcome == "configuration changed" {
+                        4
+                    } else {
+                        3
+                    };
+                    assert_eq!(retry.revision, expected_revision);
                     assert!(retry.cancel.check().is_ok());
                     server
                         .reply(&connection, finished_request(retry, Lane::Workspace))
@@ -3124,14 +3157,18 @@ mod tests {
                 assert_eq!(response.id, 1.into());
                 match outcome {
                     "success" => assert_eq!(response.response_result.unwrap(), json!(3)),
+                    "configuration changed" => {
+                        assert_eq!(response.response_result.unwrap(), json!(4))
+                    }
                     "canceled" => assert_eq!(
                         response.response_result.unwrap_err().code,
                         ErrorCode::RequestCanceled as i32
                     ),
-                    _ => assert_eq!(
+                    "cursor edited" => assert_eq!(
                         response.response_result.unwrap_err().code,
                         ErrorCode::ContentModified as i32
                     ),
+                    _ => unreachable!(),
                 }
                 assert!(client.receiver.is_empty());
                 assert!(server.pending.is_empty());
