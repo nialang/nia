@@ -2571,20 +2571,9 @@ impl PackageGraph {
             let in_node = |error| dependency_context(&logical_root, error);
             let manifest = match manifest_edits.and_then(|edits| edits.get(&canonical)) {
                 Some(text) => PackageManifest::read_with_text(&canonical, text),
+                None if is_root => PackageManifest::read_or_implicit(&canonical),
                 None => PackageManifest::read(&canonical),
             }
-            .or_else(|error| {
-                if error.kind() == io::ErrorKind::NotFound && is_root {
-                    Ok(PackageManifest::implicit(
-                        canonical
-                            .file_name()
-                            .and_then(|v| v.to_str())
-                            .unwrap_or("root"),
-                    ))
-                } else {
-                    Err(error)
-                }
-            })
             .map_err(in_node)?;
             manifest.validate_protocol_epoch().map_err(in_node)?;
             if let Some(library_path) = &manifest.library_path {
@@ -2993,6 +2982,19 @@ impl PackageManifest {
     pub fn read(root: &Path) -> io::Result<Self> {
         let (raw, workspace) = read_package_manifest(root)?;
         Self::from_raw(root, raw, workspace)
+    }
+
+    /// Reads a root package manifest, using implicit metadata for build-script-only packages.
+    pub fn read_or_implicit(root: &Path) -> io::Result<Self> {
+        if regular_file_exists(&root.join("nia.toml"), "package manifest")? {
+            Self::read(root)
+        } else {
+            Ok(Self::implicit(
+                root.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("root"),
+            ))
+        }
     }
 
     /// Parses proposed package manifest text using the current workspace defaults.

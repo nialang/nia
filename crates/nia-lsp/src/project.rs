@@ -577,7 +577,7 @@ impl Package {
     fn load(root: &Path) -> Result<Self, String> {
         let error = |error: std::io::Error| format!("{}: {error}", root.join("nia.toml").display());
         let layout = BuildLayout::for_package(root).map_err(error)?;
-        let manifest = PackageManifest::read(layout.package_root()).map_err(error)?;
+        let manifest = PackageManifest::read_or_implicit(layout.package_root()).map_err(error)?;
         let plan_path = layout.out_dir().join("build-plan.bin");
         let (plan, configuration) = match read_configured_plan(&plan_path) {
             Ok((draft, config)) => match ConfigureManifest::decode(&draft.observations) {

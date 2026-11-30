@@ -2101,6 +2101,56 @@ pub fun build(b: &mut build::Build) build::Error!() {
     client.shutdown(Duration::from_secs(30));
 }
 
+#[test]
+fn build_script_only_context() {
+    let _resources = acquire_test_resources(TestWorkload::Build);
+    let workspace = Workspace::new("nia-lsp-build-script-only-smoke");
+    let root = workspace.root.as_path();
+    let build = root.join("build.nia");
+    let entry = root.join("main.nia");
+    let build_source = r#"using std::build;
+using std::fs;
+pub fun build(b: &mut build::Build) build::Error!() {
+    let app = b.addModule(build::ModuleOptions::init("app", fs::PathView::init("main.nia"))).?;
+    let exe = b.addExecutable(build::ExecutableOptions::init("app", app)).?;
+    _ = b.addCheckExecutableStep("check", exe).?;
+    !()
+}
+"#;
+    let source = r#"using std::process;
+@[release] fun configured() i32 { 1 }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    _ = configured();
+    !()
+}
+"#;
+    write_text(&build, build_source);
+    write_text(&entry, source);
+    let output = nia_command()
+        .args(["build", "check", "--release"])
+        .current_dir(root)
+        .output_timeout_in_session("nia build check --release");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {} }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &entry, 1, source);
+    diagnostics_of(&mut client, &uri(&entry), Some(1), <[Value]>::is_empty);
+    let target = definition(&mut client, &entry, source, "configured();");
+    assert_eq!(target["uri"], uri(&entry), "{target}");
+    assert_eq!(integer(&target["range"]["start"]["line"]), 1, "{target}");
+    client.shutdown(Duration::from_secs(30));
+}
+
 /// A function body of hundreds of calls is navigated, highlighted, and
 /// rechecked after edits.
 #[test]
