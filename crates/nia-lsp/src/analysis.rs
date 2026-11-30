@@ -631,6 +631,22 @@ impl Session {
             result
         };
         let Some(package) = self.projects.package(entry)? else {
+            for root in self.projects.standalone_candidates(
+                entry,
+                self.overlays.keys(),
+                |path| self.overlays.get(path),
+                cancel,
+            )? {
+                if let Ok(analysis) =
+                    analyze(EditorRequest::standalone(&root, &self.toolchain), None)
+                    && analysis.file(entry).is_some()
+                {
+                    return Ok(analysis);
+                }
+                if let Some(cancel) = cancel {
+                    cancel.check()?;
+                }
+            }
             return analyze(EditorRequest::standalone(entry, &self.toolchain), None);
         };
         let entry_path = normalized(entry);
@@ -4905,6 +4921,43 @@ mod tests {
         );
         assert!(!root.join("nia.lock").exists());
         assert!(!root.join("build").exists());
+    }
+
+    #[test]
+    fn opening_a_standalone_child_uses_its_declared_module_tree() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-standalone-module-tree");
+        let program = root.join("program.nia");
+        let api = root.join("api.nia");
+        let nested = root.join("api/leaf.nia");
+        std::fs::create_dir(root.join("api")).unwrap();
+        std::fs::write(&program, "module api; pub(root) fun seed() i32 { 7 }").unwrap();
+        std::fs::write(&api, "module leaf; pub(root) fun count() i32 { 1 }").unwrap();
+        let source = "pub fun amount() i32 { root::seed() + super::count() }";
+        std::fs::write(&nested, source).unwrap();
+        let documents = Documents::from([(
+            nested.clone(),
+            OpenDocument {
+                uri: uri(&nested).unwrap(),
+                document: Document::new(1, source.to_owned()),
+            },
+        )]);
+        let mut session = test_session();
+        let analysis = session.analyze(&documents, &nested).unwrap();
+        assert_eq!(
+            analysis.request.check.entry_path.as_str(),
+            normalized(&program)
+        );
+        assert_eq!(analysis.first_error(), None);
+        let cancel = Cancellation::default();
+        let index = session
+            .index_workspace(None, &documents, &[root.to_path_buf()], &cancel)
+            .unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(
+            index.entries[0].request.check.entry_path.as_str(),
+            normalized(&program)
+        );
     }
 
     #[test]

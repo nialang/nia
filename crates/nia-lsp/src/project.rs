@@ -25,14 +25,16 @@ use nia_source::{SourceIdentity, SourcePath};
 use nia_syntax::SyntaxKind;
 use nia_target_config::CompilationMode;
 
-use crate::analysis::normalized;
+use crate::analysis::{Documents, normalized};
 
 mod configured;
+mod standalone;
 
 #[derive(Clone, Default)]
 pub(crate) struct Projects {
     packages: HashMap<PathBuf, Package>,
     discovered_folders: HashMap<PathBuf, PackageDiscovery>,
+    standalone_headers: standalone::StandaloneHeaders,
 }
 
 #[derive(Clone, Default)]
@@ -174,13 +176,14 @@ impl Projects {
     pub(crate) fn workspace_requests(
         &mut self,
         entry: Option<&Path>,
-        open: impl Iterator<Item = PathBuf>,
+        open: &Documents,
         folders: &[PathBuf],
         toolchain: &nia_toolchain::ToolchainLayout,
         cancel: &crate::workspace::Cancellation,
     ) -> Result<WorkspaceRequests, String> {
         let mut entries = BTreeMap::new();
         let mut standalone = BTreeSet::new();
+        let mut standalone_roots = BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut editable = BTreeSet::new();
         let mut managed = BTreeSet::new();
@@ -200,7 +203,11 @@ impl Projects {
             roots.extend(discovered.roots.iter().cloned());
             package_errors.extend(discovered.errors.clone());
         }
-        for path in entry.map(Path::to_path_buf).into_iter().chain(open) {
+        for path in entry
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(open.keys().cloned())
+        {
             let package = match self.package(&path) {
                 Ok(package) => package,
                 Err(error) => {
@@ -211,6 +218,17 @@ impl Projects {
             };
             standalone.insert(PathBuf::from(normalized(&path)));
             let Some(package) = package else {
+                for root in self.standalone_candidates(
+                    &path,
+                    open.keys(),
+                    |path| open.get(path).map(|open| &open.document.text),
+                    Some(cancel),
+                )? {
+                    if let Some(parent) = root.parent() {
+                        editable.insert(parent.to_owned());
+                    }
+                    standalone_roots.insert(root);
+                }
                 if let Some(parent) = path.parent() {
                     editable.insert(PathBuf::from(normalized(parent)));
                 }
@@ -305,7 +323,8 @@ impl Projects {
         let mut entries: Vec<_> = entries.into_values().collect();
         entries.extend(configured);
         let mut standalone_requests = Vec::new();
-        for path in standalone {
+        standalone.retain(|path| !standalone_roots.contains(path));
+        for path in standalone_roots.into_iter().chain(standalone) {
             match self.package(&path)? {
                 Some(package) => {
                     match package.editor_request(&path, package.fallback_context(&path), toolchain)

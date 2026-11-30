@@ -201,7 +201,7 @@ impl Session {
             .ok_or("Workspace index is unavailable")?;
         let current = Projects::default().workspace_requests(
             snapshot.anchor.as_deref().map(Path::new),
-            documents.keys().cloned(),
+            documents,
             &snapshot.folders,
             &self.toolchain,
             cancel,
@@ -314,7 +314,7 @@ impl Session {
         }
         let workspace = Arc::new(self.projects.workspace_requests(
             path,
-            documents.keys().cloned(),
+            documents,
             folders,
             &self.toolchain,
             cancel,
