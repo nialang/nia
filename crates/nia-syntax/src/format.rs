@@ -77,6 +77,23 @@ pub fn format_parsed(
         &mut operators,
         &mut continuations,
     );
+    for (index, comment) in tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| token.kind() == &SyntaxKind::LineComment)
+    {
+        let next = tokens[index + 1..]
+            .iter()
+            .find(|token| token.kind() != &SyntaxKind::LineComment);
+        if let Some(next) = next
+            && source[comment.span().end..next.span().start]
+                .bytes()
+                .any(|byte| matches!(byte, b'\r' | b'\n'))
+            && let Some(&anchor) = continuations.get(&next.span().start)
+        {
+            continuations.insert(comment.span().start, anchor);
+        }
+    }
     let unit = match indentation {
         Indentation::Spaces(width) => " ".repeat(width.get().into()),
         Indentation::Tabs => "\t".to_owned(),
@@ -304,8 +321,14 @@ mod tests {
 
     #[test]
     fn standard_library_is_already_formatted() {
-        let mut directories =
-            vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std")];
+        let mut directories = ["std", "runtime/start"]
+            .into_iter()
+            .map(|library| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../lib")
+                    .join(library)
+            })
+            .collect::<Vec<_>>();
         while let Some(directory) = directories.pop() {
             for entry in std::fs::read_dir(directory).unwrap() {
                 let path = entry.unwrap().path();
@@ -323,6 +346,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn continuation_comments_keep_the_continuation_indent() {
+        let source = include_str!("../../../lib/runtime/start/freestanding/windows/x86_64.nia");
+        let formatted = format_source(source, Indentation::default()).unwrap();
+        assert!(formatted.edits.is_empty(), "{}", formatted.text);
     }
 
     #[test]
