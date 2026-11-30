@@ -159,6 +159,9 @@ pub(crate) struct Parser<'s> {
     blocks: Vec<BlockRegion>,
 }
 
+const PARSER_STACK_RED_ZONE: usize = 256 * 1024;
+const PARSER_STACK_SEGMENT: usize = 4 * 1024 * 1024;
+
 /// Alternative interpretation captured from a speculative production.
 #[derive(Clone)]
 pub(crate) struct RawAlternate {
@@ -316,7 +319,7 @@ impl<'s> Parser<'s> {
             kind: None,
             forward_parent: None,
         });
-        match body(self) {
+        match stacker::maybe_grow(PARSER_STACK_RED_ZONE, PARSER_STACK_SEGMENT, || body(self)) {
             Some(done) => {
                 self.complete(start_event, done.kind.clone());
                 Some(Parsed {
@@ -351,7 +354,7 @@ impl<'s> Parser<'s> {
             *forward_parent = Some(start_event - lhs.start_event);
             self.forward_log.push(lhs.start_event);
         }
-        match body(self) {
+        match stacker::maybe_grow(PARSER_STACK_RED_ZONE, PARSER_STACK_SEGMENT, || body(self)) {
             Some(done) => {
                 self.complete(start_event, done.kind.clone());
                 Some(Parsed {

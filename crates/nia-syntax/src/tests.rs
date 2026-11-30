@@ -107,6 +107,17 @@ fn delimiter_limit_matches_across_edits_and_recovers() {
     );
 }
 
+#[test]
+fn deeply_recursive_expression_grammar_grows_the_parser_stack() {
+    let binary = format!("fun sample() i32 {{ {} }}", vec!["1"; 2_000].join(" + "));
+    let parsed = parse(&binary, None).unwrap();
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let unary = format!("fun sample() i32 {{ {}1 }}", "-".repeat(1_000));
+    let parsed = parse(&unary, None).unwrap();
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}
+
 fn kinds(node: &GreenNode, output: &mut Vec<SyntaxKind>) {
     output.push(node.kind().clone());
     for child in node.child_nodes() {

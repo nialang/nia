@@ -12,6 +12,7 @@ nia-literals.workspace = true
 nia-node-id.workspace = true
 nia-source.workspace = true
 nia-span.workspace = true
+stacker.workspace = true
 
 [lib]
 path = "src/lib.rs"
