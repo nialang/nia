@@ -146,22 +146,46 @@ fn layout_inputs<'a>(
     operators: &mut Vec<Span>,
     continuations: &mut BTreeMap<usize, usize>,
 ) {
-    if node.kind() == &SyntaxKind::WhereClause
-        && let Some(keyword) = node.first_token()
-        && let Some(last) = node.last_token()
-    {
-        spans.push(Span::new(keyword.span().end, last.span().end));
+    struct Frame<'a> {
+        node: &'a GreenNode,
+        next_child: usize,
+        start: usize,
+        after_operator: bool,
     }
-    let start = tokens.len();
-    let mut after_operator = false;
-    for child in node.children() {
+
+    let mut stack = vec![Frame {
+        node,
+        next_child: 0,
+        start: tokens.len(),
+        after_operator: false,
+    }];
+    while let Some(mut frame) = stack.pop() {
+        if frame.next_child == 0
+            && frame.node.kind() == &SyntaxKind::WhereClause
+            && let Some(keyword) = frame.node.first_token()
+            && let Some(last) = frame.node.last_token()
+        {
+            spans.push(Span::new(keyword.span().end, last.span().end));
+        }
+        let Some(child) = frame.node.children().get(frame.next_child) else {
+            continue;
+        };
+        frame.next_child += 1;
         match child {
             GreenElement::Node(child) => {
-                if after_operator && let Some(rhs) = child.first_token() {
-                    continuations.insert(rhs.span().start, tokens[start].span().start);
+                if frame.after_operator
+                    && let Some(rhs) = child.first_token()
+                {
+                    continuations.insert(rhs.span().start, tokens[frame.start].span().start);
                 }
-                layout_inputs(child, spans, tokens, operators, continuations);
-                after_operator = false;
+                frame.after_operator = false;
+                stack.push(frame);
+                stack.push(Frame {
+                    node: child,
+                    next_child: 0,
+                    start: tokens.len(),
+                    after_operator: false,
+                });
             }
             GreenElement::Token(token)
                 if !matches!(
@@ -169,20 +193,20 @@ fn layout_inputs<'a>(
                     SyntaxKind::Whitespace | SyntaxKind::Token(TokenKind::Eof)
                 ) =>
             {
-                let operator = spaced_operator(node.kind(), token.kind());
+                let operator = spaced_operator(frame.node.kind(), token.kind());
                 if operator {
                     operators.push(token.span());
                 }
                 if operator
-                    || (node.kind() == &SyntaxKind::FieldInit
+                    || (frame.node.kind() == &SyntaxKind::FieldInit
                         && token.kind().token_kind() == Some(&TokenKind::Colon))
                 {
-                    after_operator = true;
+                    frame.after_operator = true;
                 }
-                if tokens.len() > start
+                if tokens.len() > frame.start
                     && (operator
                         || matches!(
-                            node.kind(),
+                            frame.node.kind(),
                             SyntaxKind::StringExpr
                                 | SyntaxKind::FieldExpr
                                 | SyntaxKind::TupleFieldExpr
@@ -191,10 +215,10 @@ fn layout_inputs<'a>(
                                 | SyntaxKind::QualifiedExpr
                         ) && !token.kind().is_trivia())
                 {
-                    let first = tokens[start].span().start;
+                    let first = tokens[frame.start].span().start;
                     // Adjacent literals form one string. If the entire value begins
                     // on a continuation line, its fragments all share that indent.
-                    let anchor = if node.kind() == &SyntaxKind::StringExpr {
+                    let anchor = if frame.node.kind() == &SyntaxKind::StringExpr {
                         continuations.get(&first).copied().unwrap_or(first)
                     } else {
                         first
@@ -202,8 +226,9 @@ fn layout_inputs<'a>(
                     continuations.insert(token.span().start, anchor);
                 }
                 tokens.push(token);
+                stack.push(frame);
             }
-            GreenElement::Token(_) => {}
+            GreenElement::Token(_) => stack.push(frame),
         }
     }
 }
@@ -353,6 +378,22 @@ mod tests {
         let source = include_str!("../../../lib/runtime/start/freestanding/windows/x86_64.nia");
         let formatted = format_source(source, Indentation::default()).unwrap();
         assert!(formatted.edits.is_empty(), "{}", formatted.text);
+    }
+
+    #[test]
+    fn formats_deep_binary_expression_trees_without_call_stack_recursion() {
+        let expression = vec!["value"; 3_001].join(" + ");
+        let source = format!("fun sum(value: i32) i32 {{ {expression} }}");
+        let formatted = format_source(&source, Indentation::default()).unwrap();
+        assert!(formatted.edits.is_empty());
+    }
+
+    #[test]
+    fn drops_deep_binary_expression_trees_without_call_stack_recursion() {
+        let expression = vec!["value"; 3_001].join(" + ");
+        let source = format!("fun sum(value: i32) i32 {{ {expression} }}");
+        let parsed = parse(&source, None).unwrap();
+        drop(parsed);
     }
 
     #[test]

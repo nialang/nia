@@ -17,6 +17,7 @@ use nia_lexer::{LosslessToken, LosslessTokenKind, TokenKind};
 use nia_node_id::{NodeChildPath, SyntaxKind as NodeSyntaxKind, VersionedNodeKey};
 use nia_source::SourceVersion;
 use nia_span::Span;
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, OnceLock};
 
 use crate::SyntaxKind;
@@ -35,9 +36,9 @@ pub struct SyntaxTree {
 /// Immutable syntax node in the lossless green tree.
 #[derive(Debug, Clone)]
 pub struct GreenNode {
-    data: Arc<GreenNodeData>,
+    data: ManuallyDrop<Arc<GreenNodeData>>,
     start: usize,
-    positioned_children: OnceLock<Arc<[GreenElement]>>,
+    positioned_children: OnceLock<Box<[GreenElement]>>,
 }
 
 /// Position-independent storage. Child positions are relative to this node.
@@ -45,7 +46,7 @@ pub struct GreenNode {
 struct GreenNodeData {
     kind: SyntaxKind,
     width: usize,
-    children: Box<[GreenElement]>,
+    children: ManuallyDrop<Box<[GreenElement]>>,
 }
 
 impl PartialEq for GreenNode {
@@ -399,16 +400,16 @@ impl GreenNode {
     }
 
     fn new(kind: SyntaxKind, span: Span, children: Vec<GreenElement>) -> Self {
-        let children = children
+        let children: Vec<GreenElement> = children
             .into_iter()
             .map(|child| relocate_element(&child, -(span.start as isize)))
             .collect();
         Self {
-            data: Arc::new(GreenNodeData {
+            data: ManuallyDrop::new(Arc::new(GreenNodeData {
                 kind,
                 width: span.len(),
-                children,
-            }),
+                children: ManuallyDrop::new(children.into_boxed_slice()),
+            })),
             start: span.start,
             positioned_children: OnceLock::new(),
         }
@@ -419,7 +420,7 @@ impl GreenNode {
             return self.clone();
         }
         Self {
-            data: self.data.clone(),
+            data: ManuallyDrop::new(Arc::clone(&self.data)),
             start: shift_offset(self.start, delta),
             positioned_children: OnceLock::new(),
         }
@@ -553,6 +554,47 @@ impl GreenNode {
                 GreenElement::Token(token) => text.push_str(&token.text),
             }
         }
+    }
+}
+
+impl Drop for GreenNode {
+    fn drop(&mut self) {
+        let mut pending = vec![unsafe { ManuallyDrop::take(&mut self.data) }];
+        if let Some(children) = self.positioned_children.take() {
+            enqueue_child_nodes(children.into_vec(), &mut pending);
+        }
+        while let Some(data) = pending.pop() {
+            let Ok(mut data) = Arc::try_unwrap(data) else {
+                continue;
+            };
+            let children = unsafe { ManuallyDrop::take(&mut data.children) };
+            enqueue_child_nodes(children.into_vec(), &mut pending);
+        }
+    }
+}
+
+fn enqueue_child_nodes(children: Vec<GreenElement>, pending: &mut Vec<Arc<GreenNodeData>>) {
+    let mut nodes = children
+        .into_iter()
+        .filter_map(|element| match element {
+            GreenElement::Node(node) => Some(node),
+            GreenElement::Token(_) => None,
+        })
+        .collect::<Vec<_>>();
+    while let Some(mut node) = nodes.pop() {
+        if let Some(positioned) = node.positioned_children.take() {
+            nodes.extend(
+                positioned
+                    .into_vec()
+                    .into_iter()
+                    .filter_map(|element| match element {
+                        GreenElement::Node(node) => Some(node),
+                        GreenElement::Token(_) => None,
+                    }),
+            );
+        }
+        pending.push(unsafe { ManuallyDrop::take(&mut node.data) });
+        std::mem::forget(node);
     }
 }
 
