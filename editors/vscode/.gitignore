@@ -1,4 +1,5 @@
 /node_modules/
 /*.vsix
 /assets/*.svg
+/assets/nia-icon.png
 /LICENSE.txt

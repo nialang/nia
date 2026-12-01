@@ -8,6 +8,8 @@
   "repository": { "type": "git", "url": "https://github.com/nialang/nia.git" },
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
+  "keywords": ["nia", "language server", "lsp"],
+  "icon": "assets/nia-icon.png",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
@@ -68,6 +70,6 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "node -e \"const { copyFileSync } = require('node:fs'); for (const file of ['nia-mark.svg', 'nia-mark-dark.svg']) copyFileSync('../../assets/brand/' + file, 'assets/' + file); copyFileSync('../../LICENSES/GPL-3.0-or-later.txt', 'LICENSE.txt')\""
+    "vscode:prepublish": "node -e \"const { copyFileSync, mkdirSync } = require('node:fs'); mkdirSync('assets', { recursive: true }); for (const file of ['nia-mark.svg', 'nia-mark-dark.svg']) copyFileSync('../../assets/brand/' + file, 'assets/' + file); copyFileSync('../../assets/brand/png/nia-icon-512.png', 'assets/nia-icon.png'); copyFileSync('../../LICENSES/GPL-3.0-or-later.txt', 'LICENSE.txt')\""
   }
 }

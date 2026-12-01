@@ -197,6 +197,8 @@ jobs:
           grep -Eq '/bin/nia-lsp$' <<<"${entries}"
           grep -Eq '/lib/toolchain.meta$' <<<"${entries}"
           grep -Eq '/libexec/ld.lld$' <<<"${entries}"
+          grep -Eq '/editors/neovim/lsp/nia.lua$' <<<"${entries}"
+          grep -Eq '/editors/vim/ftdetect/nia.vim$' <<<"${entries}"
           unpacked="$(mktemp -d)"
           tar -xzf "${archive}" -C "${unpacked}"
           server="${unpacked}/nia-${{ needs.validate.outputs.version }}-${{ matrix.platform }}/bin/nia-lsp"
@@ -210,7 +212,7 @@ jobs:
         run: |
           $archive = "nia-source/target/release-package/nia-${{ needs.validate.outputs.version }}-${{ matrix.platform }}.zip"
           $entries = @(tar -tf $archive)
-          foreach ($suffix in @('/bin/nia.exe', '/bin/nia-lsp.exe', '/lib/toolchain.meta', '/libexec/ld.lld.exe')) {
+          foreach ($suffix in @('/bin/nia.exe', '/bin/nia-lsp.exe', '/lib/toolchain.meta', '/libexec/ld.lld.exe', '/editors/neovim/lsp/nia.lua', '/editors/vim/ftdetect/nia.vim')) {
             if (-not ($entries -match [regex]::Escape($suffix) + '$')) { throw "archive is missing $suffix" }
           }
           $unpacked = Join-Path $env:RUNNER_TEMP ("nia-relocated-" + [guid]::NewGuid().ToString("N"))

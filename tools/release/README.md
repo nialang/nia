@@ -60,6 +60,7 @@ nia-<version>-<platform>/
 ├── bin/nia                (bin/nia.exe on Windows)
 ├── bin/nia-lsp            (bin/nia-lsp.exe on Windows)
 ├── lib/                   toolchain.meta, std/, runtime/, imports/
+├── editors/               Neovim and Vim integration with setup instructions
 └── libexec/ld.lld         (libexec/ld.lld.exe on Windows)
 ```
 

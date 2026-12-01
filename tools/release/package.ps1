@@ -40,6 +40,8 @@ Copy-Item $server (Join-Path $stageRoot 'bin\nia-lsp.exe')
 Copy-Item (Join-Path $resourceRoot '*') (Join-Path $stageRoot 'lib') -Recurse
 Copy-Item $lld (Join-Path $stageRoot 'libexec\ld.lld.exe')
 Copy-Item (Join-Path $repoRoot 'README.md'), (Join-Path $repoRoot 'LICENSE.md') $stageRoot
+New-Item -ItemType Directory -Path (Join-Path $stageRoot 'editors') | Out-Null
+Copy-Item (Join-Path $repoRoot 'editors\README.md'), (Join-Path $repoRoot 'editors\neovim'), (Join-Path $repoRoot 'editors\vim') (Join-Path $stageRoot 'editors') -Recurse
 
 $gitRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
 $llvmVersion = (& (Join-Path $llvmPrefix 'bin\llvm-config.exe') --version).Trim()
