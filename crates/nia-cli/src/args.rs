@@ -133,6 +133,8 @@ pub(crate) enum OptionId {
     EmitTarget(EmitKind),
     Help,
     Version,
+    FormatCheck,
+    FormatWrite,
     Optimization,
     Debug,
     Release,
@@ -216,6 +218,22 @@ const EMIT_OPTIMIZED: Scope = Scope::EMIT_CODEGEN.or(Scope::EMIT_OBJ).or(Scope::
 /// entry from the option rows: emit target flags are listed as targets, and
 /// `--release`/`--profile` share the `--debug` row.
 pub(crate) const OPTIONS: &[OptionSpec] = &[
+    OptionSpec {
+        id: OptionId::FormatCheck,
+        names: &["--check"],
+        arity: Arity::Flag,
+        scope: Scope::FORMAT,
+        usage: "--check",
+        about: "report files that need formatting",
+    },
+    OptionSpec {
+        id: OptionId::FormatWrite,
+        names: &["--write"],
+        arity: Arity::Flag,
+        scope: Scope::FORMAT,
+        usage: "--write",
+        about: "format files in place",
+    },
     OptionSpec {
         id: OptionId::EmitTarget(EmitKind::Tokens),
         names: &["--tokens"],

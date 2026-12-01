@@ -11,6 +11,46 @@ mod support;
 
 use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 
+#[test]
+fn formatter_checks_and_writes_directory_sources() {
+    let root = temp_dir("formatter_directory");
+    let file = root.join("src/main.nia");
+    let broken = root.join("broken.nia");
+    let ignored = root.join("notes.txt");
+    let original = "fun main() i32 { 1+2 }\n";
+    let formatted = "fun main() i32 { 1 + 2 }\n";
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(&file, original).unwrap();
+    std::fs::write(&ignored, "plain text").unwrap();
+    let run = |args: &[&str], path: &std::path::Path| {
+        support::nia_command()
+            .arg("fmt")
+            .args(args)
+            .arg(path)
+            .output_timeout_for_compiler("format sources")
+    };
+
+    let print = run(&[], &file);
+    assert!(print.status.success());
+    assert_eq!(print.stdout, formatted.as_bytes());
+    let check = run(&["--check"], &root);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("main.nia"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+    std::fs::write(&broken, "fun {").unwrap();
+    let write = run(&["--write"], &root);
+    assert_eq!(write.status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::remove_file(&broken).unwrap();
+
+    let write = run(&["--write"], &root);
+    assert!(write.status.success(), "{:?}", write);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), formatted);
+    assert_eq!(std::fs::read_to_string(ignored).unwrap(), "plain text");
+    assert!(run(&["--check"], &root).status.success());
+}
+
 fn assert_source_error_json(stderr: &str, code: &str, source: &std::path::Path) {
     let source = source.canonicalize().expect("canonical source path");
     let report: serde_json::Value = serde_json::from_str(stderr).expect("one complete JSON report");

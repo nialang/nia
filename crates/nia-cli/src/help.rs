@@ -200,10 +200,14 @@ fn help_doc(topic: HelpTopic) -> HelpDoc {
         },
         HelpTopic::Format => HelpDoc {
             title: "nia fmt",
-            about: "Print source with four-space indentation to stdout.",
-            usage: &["nia fmt <path>"],
+            about: "Format Nia source with four-space indentation.",
+            usage: &["nia fmt <file>", "nia fmt (--check | --write) <path>"],
             commands: &[],
-            examples: &["nia fmt src/main.nia"],
+            examples: &[
+                "nia fmt src/main.nia",
+                "nia fmt --check src",
+                "nia fmt --write src",
+            ],
         },
         HelpTopic::Check => HelpDoc {
             title: "nia check",

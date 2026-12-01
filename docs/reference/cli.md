@@ -17,7 +17,7 @@ the options they share, and the output formats of `nia build`.
 | `nia update [name ...]` | Refreshes Git revisions and registry versions in `nia.lock`. |
 | `nia clean` | Removes build outputs and caches, keeping fetched dependencies. |
 | `nia check <path>` | Type-checks a source file or a library package without producing output. |
-| `nia fmt <path>` | Prints a source file with normalized layout. |
+| `nia fmt <file>` | Prints a formatted file. Use `--check` or `--write` for files or directories. |
 | `nia emit --<kind> <path>` | Prints an intermediate form of a program, or writes object files or an executable. |
 | `nia help [command]` | Shows the options of a command. |
 
@@ -189,7 +189,9 @@ does not call it follows this rule.
 ## `nia fmt`
 
 ```text
-nia fmt <path>
+nia fmt <file>
+nia fmt --check <file-or-directory>
+nia fmt --write <file-or-directory>
 ```
 
 `nia fmt` formats one source file and prints the result to stdout; the file
@@ -201,9 +203,13 @@ continuation line, such as the next line of a broken condition or method
 chain, is indented one level deeper. Delimiters opened on the same line
 share an indentation level.
 
-The file must parse. On a syntax error, `nia fmt` reports the diagnostic,
-prints nothing to stdout, and exits with status 1. The path must name a file,
-not a directory.
+`--check` prints the paths that need formatting and exits with status 1 if
+there are any. `--write` updates changed files in place. Both options accept
+a directory and recursively select its regular `.nia` files, skipping
+symbolic links and junctions.
+
+On a syntax error, `nia fmt` reports the diagnostic and exits with status 1
+before printing formatted source or writing any file.
 
 ## `nia build`
 

@@ -1123,12 +1123,20 @@ fn discover_package_root(root: Option<&Path>) -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot find package from `{}`: {error}", start.display()))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     nia_compat::create_real_directory(parent)?;
+    let permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     for _ in 0..128 {
         let id = TEMPORARY_ID.fetch_add(1, Ordering::Relaxed);
-        let temporary = parent.join(format!(".nia-manifest-{}-{id}.tmp", std::process::id()));
+        let temporary = parent.join(format!(".nia-{}-{id}.tmp", std::process::id()));
         let mut file = match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1138,7 +1146,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        let result = file.write_all(bytes).and_then(|()| file.sync_all());
+        let result = file.write_all(bytes).and_then(|()| {
+            if let Some(permissions) = &permissions {
+                file.set_permissions(permissions.clone())?;
+            }
+            file.sync_all()
+        });
         drop(file);
         if let Err(error) = result {
             let _ = fs::remove_file(&temporary);
@@ -1152,7 +1165,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "cannot allocate a unique manifest temporary file",
+        "cannot allocate a unique temporary file",
     ))
 }
 

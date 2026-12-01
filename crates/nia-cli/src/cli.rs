@@ -135,6 +135,7 @@ pub(crate) enum CliCommand {
     },
     Format {
         path: String,
+        mode: FormatMode,
     },
     Check {
         path: String,
@@ -147,6 +148,13 @@ pub(crate) enum CliCommand {
         target: EmitTarget,
         opt_report: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormatMode {
+    Print,
+    Check,
+    Write,
 }
 
 #[derive(Debug)]
@@ -307,9 +315,23 @@ pub(crate) fn parse_cli(args: Vec<String>) -> CliResult<CliAction> {
         HelpTopic::Build => parse_build(&scanned)?,
         HelpTopic::Update => parse_update(&scanned),
         HelpTopic::Clean => parse_clean(&scanned)?,
-        HelpTopic::Format => CliCommand::Format {
-            path: single_path(&scanned, topic)?,
-        },
+        HelpTopic::Format => {
+            let mode = match (
+                scanned.has(OptionId::FormatCheck),
+                scanned.has(OptionId::FormatWrite),
+            ) {
+                (true, true) => {
+                    return Err(CliError::new("choose either --check or --write", topic));
+                }
+                (true, false) => FormatMode::Check,
+                (false, true) => FormatMode::Write,
+                (false, false) => FormatMode::Print,
+            };
+            CliCommand::Format {
+                path: single_path(&scanned, topic)?,
+                mode,
+            }
+        }
         HelpTopic::Check => parse_check(&scanned)?,
         HelpTopic::Emit => {
             if rest.is_empty() {

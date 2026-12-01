@@ -38,8 +38,8 @@ mod project;
 
 use cli::{
     Cli, CliAction, CliCommand, CliError, DiagnosticsFormat, EmitExeOptions, EmitObjOptions,
-    EmitTarget, HelpTopic, PackageOptions, ProgressMode, ProjectAction, ProjectAdd, ProjectCreate,
-    RuntimeMode, USAGE_EXIT_CODE,
+    EmitTarget, FormatMode, HelpTopic, PackageOptions, ProgressMode, ProjectAction, ProjectAdd,
+    ProjectCreate, RuntimeMode, USAGE_EXIT_CODE,
 };
 use help::{HelpStyle, error_help_text, help_command, help_text};
 
@@ -284,8 +284,8 @@ fn run_cli(cli: Cli) -> ExitCode {
     if let CliCommand::Clean { root } = &cli.command {
         return run_clean(root.clone(), diagnostics_format);
     }
-    if let CliCommand::Format { path } = &cli.command {
-        return run_format(path, diagnostics_format);
+    if let CliCommand::Format { path, mode } = &cli.command {
+        return run_format(path, *mode, diagnostics_format);
     }
     let toolchain = match resolve_toolchain_layout(cli.resource_root.clone(), cli.target) {
         Ok(toolchain) => toolchain,
@@ -400,37 +400,154 @@ fn run_clean(root: Option<PathBuf>, format: DiagnosticsFormat) -> ExitCode {
     }
 }
 
-fn run_format(path: &str, format: DiagnosticsFormat) -> ExitCode {
-    let source = match nia_source::read_source_text(path) {
-        Ok(source) => source,
+fn run_format(path: &str, mode: FormatMode, format: DiagnosticsFormat) -> ExitCode {
+    let mut files = match format_paths(Path::new(path), mode) {
+        Ok(files) => files,
         Err(error) => {
             report_boundary_error(
                 nia_diagnostic::codes::LOAD,
-                &format!("Cannot read `{path}` ({error})"),
+                &format!("Cannot select sources at `{path}` ({error})"),
                 format,
             );
             return ExitCode::FAILURE;
         }
     };
-    let diagnostic = match nia_syntax::format_source(&source, nia_syntax::Indentation::default()) {
-        Ok(formatted) => return write_stdout(format_args!("{}", formatted.text)),
-        Err(nia_syntax::FormatError::Syntax(error)) => error.to_diagnostic(),
-        Err(nia_syntax::FormatError::InvalidTree) => nia_diagnostic::Diagnostic::internal_error(
-            nia_diagnostic::codes::ICE,
-            "Formatting could not preserve the source syntax tree",
-        )
-        .finish(),
-    };
-    let rendered = match format {
-        DiagnosticsFormat::Text => nia_diagnostic::render_diagnostic(path, &source, &diagnostic),
-        DiagnosticsFormat::Json => nia_diagnostic::render_diagnostics_json_at(
-            path,
-            &[diagnostic],
-            nia_diagnostic::DiagnosticReportConfig::default(),
-        ),
-    };
-    write_diagnostic_report(&rendered, format);
-    ExitCode::FAILURE
+    files.sort_unstable();
+    let mut diagnostics = Vec::new();
+    let mut changed = Vec::new();
+    for file in files {
+        let (source, mut diagnostic) = match format_file(&file) {
+            Ok((_, formatted)) if mode == FormatMode::Print => {
+                return write_stdout(format_args!("{formatted}"));
+            }
+            Ok((source, formatted)) => {
+                if source != formatted {
+                    changed.push((file, (mode == FormatMode::Write).then_some(formatted)));
+                }
+                continue;
+            }
+            Err(error) => *error,
+        };
+        diagnostic.source_path = Some(file.to_string_lossy().into_owned());
+        diagnostics.push((diagnostic, source));
+    }
+    if !diagnostics.is_empty() {
+        let rendered = match format {
+            DiagnosticsFormat::Text => diagnostics
+                .iter()
+                .map(|(diagnostic, source)| {
+                    nia_diagnostic::render_diagnostic(
+                        diagnostic.source_path.as_deref().unwrap_or(path),
+                        source,
+                        diagnostic,
+                    )
+                })
+                .collect(),
+            DiagnosticsFormat::Json => nia_diagnostic::render_diagnostics_json(
+                &diagnostics
+                    .into_iter()
+                    .map(|(item, _)| item)
+                    .collect::<Vec<_>>(),
+                nia_diagnostic::DiagnosticReportConfig::default(),
+            ),
+        };
+        write_diagnostic_report(&rendered, format);
+        return ExitCode::FAILURE;
+    }
+    match mode {
+        FormatMode::Print => ExitCode::SUCCESS,
+        FormatMode::Check if changed.is_empty() => ExitCode::SUCCESS,
+        FormatMode::Check => {
+            let mut stdout = io::stdout().lock();
+            for (file, _) in changed {
+                if let Err(error) = writeln!(stdout, "{}", file.display()) {
+                    write_stderr(format_args!(
+                        "Cannot write format check results ({error})\n"
+                    ));
+                    break;
+                }
+            }
+            ExitCode::FAILURE
+        }
+        FormatMode::Write => {
+            for (file, text) in changed
+                .into_iter()
+                .filter_map(|(file, text)| Some((file, text?)))
+            {
+                if let Err(error) = project::write_atomic(&file, text.as_bytes()) {
+                    report_boundary_error(
+                        nia_diagnostic::codes::LOAD,
+                        &format!("Cannot write `{}` ({error})", file.display()),
+                        format,
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn format_paths(path: &Path, mode: FormatMode) -> io::Result<Vec<PathBuf>> {
+    let metadata = fs::symlink_metadata(path)?;
+    let linked = nia_compat::is_link_or_reparse_point(&metadata);
+    if !metadata.is_dir()
+        && (metadata.is_file() || (linked && mode != FormatMode::Write && path.is_file()))
+    {
+        return Ok(vec![path.to_owned()]);
+    }
+    if linked || !metadata.is_dir() {
+        return Err(io::Error::other("expected a regular file or directory"));
+    }
+    if mode == FormatMode::Print {
+        return Err(io::Error::other(
+            "formatting a directory requires --check or --write",
+        ));
+    }
+    let mut files = Vec::new();
+    let mut directories = vec![path.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if nia_compat::is_link_or_reparse_point(&metadata) {
+                continue;
+            }
+            if metadata.is_dir() {
+                directories.push(path);
+            } else if metadata.is_file() && path.extension().is_some_and(|ext| ext == "nia") {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn format_file(path: &Path) -> Result<(String, String), Box<(String, nia_diagnostic::Diagnostic)>> {
+    let source = nia_source::read_source_text(path).map_err(|error| {
+        Box::new((
+            String::new(),
+            nia_diagnostic::Diagnostic::user_error(
+                nia_diagnostic::codes::LOAD,
+                format!("Cannot read `{}` ({error})", path.display()),
+            )
+            .finish(),
+        ))
+    })?;
+    match nia_syntax::format_source(&source, nia_syntax::Indentation::default()) {
+        Ok(formatted) => Ok((source, formatted.text)),
+        Err(nia_syntax::FormatError::Syntax(error)) => {
+            Err(Box::new((source, error.to_diagnostic())))
+        }
+        Err(nia_syntax::FormatError::InvalidTree) => Err(Box::new((
+            source,
+            nia_diagnostic::Diagnostic::internal_error(
+                nia_diagnostic::codes::ICE,
+                "Formatting could not preserve the source syntax tree",
+            )
+            .finish(),
+        ))),
+    }
 }
 
 /// Compiler settings shared by every command.
