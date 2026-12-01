@@ -148,13 +148,14 @@ pub(crate) fn combined_frontend_snapshot(
 }
 
 pub(crate) const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
+const MAX_WORKSPACE_ENTRY_PARALLELISM: usize = 3;
 
 pub(crate) fn workspace_entry_parallelism() -> usize {
     // Each entry has its own compiler session with a parallel query executor.
     std::thread::available_parallelism()
         .map_or(1, usize::from)
         .div_ceil(2)
-        .min(6)
+        .min(MAX_WORKSPACE_ENTRY_PARALLELISM)
 }
 
 struct MemberProbe {

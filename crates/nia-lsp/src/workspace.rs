@@ -320,24 +320,10 @@ impl Session {
             &self.toolchain,
             cancel,
         )?);
-        let mut entry_paths = workspace
-            .entries
-            .iter()
-            .chain(&workspace.build_candidates)
-            .map(|request| request.check.entry_path.as_str())
-            .collect::<HashSet<_>>();
-        let additional_standalone = workspace
-            .standalone
-            .iter()
-            .filter(|request| entry_paths.insert(request.check.entry_path.as_str()))
-            .count();
-        self.workspace_entry_capacity = workspace
-            .entries
+        self.workspace_entry_capacity = documents
             .len()
-            .saturating_add(workspace.build_candidates.len())
-            .saturating_add(additional_standalone)
-            .min(workspace_entry_parallelism())
-            .max(crate::analysis::MIN_RETAINED_COMPILATION_ENTRIES);
+            .max(crate::analysis::MIN_RETAINED_COMPILATION_ENTRIES)
+            .min(workspace_entry_parallelism());
         let mut entries: Vec<Arc<Entry>> = Vec::new();
         let mut shared_frontend_snapshot = previous
             .as_ref()
@@ -1263,11 +1249,11 @@ mod tests {
                 .iter()
                 .all(|entry| { entry.frontend_snapshot.lock().unwrap().is_none() })
         );
-        assert_eq!(session.workspace_entry_capacity, 3);
-        assert_eq!(session.retained_compilation_entries(), 3);
+        assert_eq!(session.workspace_entry_capacity, 2);
+        assert_eq!(session.retained_compilation_entries(), 2);
         assert!(session.has_cached_frontend_facts());
         session.install_documents(&documents).unwrap();
-        assert_eq!(session.retained_compilation_entries(), 3);
+        assert_eq!(session.retained_compilation_entries(), 2);
     }
 
     #[test]
