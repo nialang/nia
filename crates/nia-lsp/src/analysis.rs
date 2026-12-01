@@ -4799,6 +4799,25 @@ mod tests {
                 .workspace_index(&declaration, &documents, &folders, &canceled)
                 .is_err()
         );
+        let target = analysis
+            .reference_symbol(&declaration, position)
+            .and_then(|symbol| crate::workspace::symbol_site(&analysis, symbol))
+            .unwrap();
+        let filtered_index = session
+            .workspace_references(
+                &declaration,
+                &documents,
+                &folders,
+                target,
+                "amount",
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(filtered_index.entries.len(), 2);
+        let filtered_references = filtered_index
+            .references(&analysis, &declaration, position, false, &cancel)
+            .unwrap();
+        assert_eq!(filtered_references.len(), 4);
         let index = session
             .workspace_index(&declaration, &documents, &folders, &cancel)
             .unwrap();

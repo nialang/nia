@@ -128,10 +128,11 @@ pub(crate) struct WorkspaceIndex {
     calls: OnceLock<CallIndex>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 enum WorkspaceIndexKind {
     Complete,
     Symbols,
+    References { target: Site, name: String },
 }
 
 #[derive(Clone)]
@@ -282,6 +283,35 @@ impl Session {
         )
     }
 
+    pub(crate) fn workspace_references(
+        &mut self,
+        path: &Path,
+        documents: &Documents,
+        folders: &[PathBuf],
+        target: Site,
+        name: &str,
+        cancel: &Cancellation,
+    ) -> Result<Arc<WorkspaceIndex>, String> {
+        self.index_workspace_with(
+            Some(path),
+            documents,
+            folders,
+            cancel,
+            WorkspaceIndexKind::References {
+                target,
+                name: name.to_owned(),
+            },
+            |session, requests| {
+                session.analyze_workspace_entries(
+                    requests,
+                    cancel,
+                    WorkspaceAnalysis::Index,
+                    |request, analysis| Entry::new(request, analysis, cancel, false).map(Arc::new),
+                )
+            },
+        )
+    }
+
     fn index_workspace_with(
         &mut self,
         path: Option<&Path>,
@@ -377,7 +407,7 @@ impl Session {
             .and_then(|snapshot| snapshot.frontend_snapshot.clone());
         let mut reused = 0;
         let mut analyzed = 0;
-        let mut requests = workspace
+        let mut request_list = workspace
             .entries
             .iter()
             .map(|request| (request, EntryKind::Declared))
@@ -393,7 +423,35 @@ impl Session {
                     .iter()
                     .map(|request| (request, EntryKind::Standalone)),
             )
-            .peekable();
+            .collect::<Vec<_>>();
+        if let WorkspaceIndexKind::References { name, .. } = &kind {
+            let mut candidates = Vec::new();
+            let mut scanned = 0;
+            let mut scanned_directories = HashMap::new();
+            for (request, entry_kind) in request_list {
+                cancel.check()?;
+                scanned += 1;
+                let may_contain = request_may_reference(
+                    request,
+                    name,
+                    documents,
+                    &mut scanned_directories,
+                    cancel,
+                );
+                if may_contain {
+                    candidates.push((request, entry_kind));
+                }
+            }
+            if crate::timing_mode().enabled() {
+                nia_timing::emit_counter(
+                    "lsp.reference_candidate_entries",
+                    candidates.len() as u64,
+                );
+                nia_timing::emit_counter("lsp.reference_scanned_entries", scanned as u64);
+            }
+            request_list = candidates;
+        }
+        let mut requests = request_list.into_iter().peekable();
         let reusable = |request: &EditorRequest| {
             previous_entries
                 .get(request.check.entry_path.as_str())
@@ -409,7 +467,9 @@ impl Session {
         };
         let collected = (|| {
             let batch_size = match kind {
-                WorkspaceIndexKind::Complete => workspace_entry_parallelism(),
+                WorkspaceIndexKind::Complete | WorkspaceIndexKind::References { .. } => {
+                    workspace_entry_parallelism()
+                }
                 WorkspaceIndexKind::Symbols => std::thread::available_parallelism()
                     .map_or(1, usize::from)
                     .min(MAX_SYMBOL_INDEX_PARALLELISM),
@@ -574,6 +634,103 @@ impl Session {
         self.changed_disk_sources.clear();
         merged
     }
+}
+
+fn request_may_reference(
+    request: &EditorRequest,
+    name: &str,
+    documents: &Documents,
+    scanned_directories: &mut HashMap<PathBuf, bool>,
+    cancel: &Cancellation,
+) -> bool {
+    // This is a conservative lexical superset. Full compiler bindings are
+    // still built for every candidate and decide whether a token is a use.
+    let entry = Path::new(request.check.entry_path.as_str());
+    if source_has_reference_name(entry, name, documents, cancel) {
+        return true;
+    }
+    for (_, source) in request.check.module_map.all_entries() {
+        let source = Path::new(source.as_str());
+        if source_has_reference_name(source, name, documents, cancel) {
+            return true;
+        }
+        let Some(directory) = source.parent() else {
+            continue;
+        };
+        let directory = PathBuf::from(normalized(directory));
+        let contains = *scanned_directories
+            .entry(directory.clone())
+            .or_insert_with(|| directory_has_reference_name(&directory, name, documents, cancel));
+        if contains {
+            return true;
+        }
+    }
+    false
+}
+
+fn directory_has_reference_name(
+    root: &Path,
+    name: &str,
+    documents: &Documents,
+    cancel: &Cancellation,
+) -> bool {
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        if cancel.check().is_err() {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return true;
+        };
+        for entry in entries {
+            if cancel.check().is_err() {
+                return true;
+            }
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                return true;
+            };
+            if kind.is_symlink() {
+                return true;
+            } else if kind.is_dir() {
+                if matches!(entry.file_name().to_str(), Some(".git" | ".hg" | ".svn")) {
+                    continue;
+                }
+                directories.push(path);
+            } else if kind.is_file()
+                && path.extension().is_some_and(|extension| extension == "nia")
+                && source_has_reference_name(&path, name, documents, cancel)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn source_has_reference_name(
+    source: &Path,
+    name: &str,
+    documents: &Documents,
+    cancel: &Cancellation,
+) -> bool {
+    if cancel.check().is_err() {
+        return true;
+    }
+    let path = PathBuf::from(normalized(source));
+    let text = documents
+        .get(&path)
+        .map(|document| document.document.text.clone())
+        .or_else(|| nia_source::read_source_text(&path).ok().map(Arc::from));
+    let Some(text) = text else {
+        return true;
+    };
+    nia_lexer::tokenize(&text).into_iter().any(|token| {
+        token.kind == nia_lexer::TokenKind::Ident && &text[token.span.start..token.span.end] == name
+    })
 }
 
 impl Entry {

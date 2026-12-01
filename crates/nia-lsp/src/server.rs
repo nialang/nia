@@ -984,11 +984,34 @@ impl AnalysisWorker {
                                         ),
                                     );
                                 };
+                                let Some(target) = crate::workspace::symbol_site(analysis, symbol)
+                                else {
+                                    return Response::new_ok(
+                                        request.id,
+                                        Vec::<lsp_types::Location>::new(),
+                                    );
+                                };
+                                let Some((source, name_span)) = analysis.declaration_source(symbol)
+                                else {
+                                    return Response::new_ok(
+                                        request.id,
+                                        Vec::<lsp_types::Location>::new(),
+                                    );
+                                };
+                                let Some(name) = source.get(name_span.start..name_span.end) else {
+                                    return Response::new_err(
+                                        request.id,
+                                        ErrorCode::RequestFailed as i32,
+                                        "The reference target has an invalid source span".into(),
+                                    );
+                                };
                                 let result = session
-                                    .workspace_index(
+                                    .workspace_references(
                                         &work.path,
                                         &work.documents,
                                         &work.folders,
+                                        target.clone(),
+                                        name,
                                         &work.cancel,
                                     )
                                     .and_then(|index| {
@@ -1000,10 +1023,7 @@ impl AnalysisWorker {
                                             &work.cancel,
                                         )?;
                                         reference_coverage =
-                                            crate::workspace::symbol_site(analysis, symbol)
-                                                .and_then(|target| {
-                                                    index.reference_coverage_warning(&target.source)
-                                                });
+                                            index.reference_coverage_warning(&target.source);
                                         session.generated_workspace_locations(
                                             &index,
                                             &work.documents,
