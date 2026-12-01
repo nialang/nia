@@ -13,6 +13,7 @@ pub(super) fn query_db(loaded: LoadedProgram) -> QueryDb<CompilerContext> {
             inputs,
             observed_graph: Mutex::new(observed_graph),
             loader_facts,
+            provider_demand_owner: crate::ProviderDemandOwner::new().expect("test owner"),
             providers: CompilerQueryProviders::default(),
             executable_fact_session: Arc::new(Mutex::new(ExecutableFactSession::default())),
             executable_fact_scheduler: Mutex::new(()),
@@ -45,11 +46,20 @@ impl crate::LoaderFactProvider for FingerprintedLoadedProgram {
         self.program.provider_facts()
     }
 
-    fn update_provider_demands(
+    fn replace_provider_demand_set(
         &self,
+        _set: crate::ProviderDemandSetId,
         demands: Vec<crate::ProviderDemand>,
     ) -> QueryResult<crate::ProviderGraphUpdate> {
-        self.program.update_provider_demands(demands)
+        self.program.replace_provider_demand_set(_set, demands)
+    }
+
+    fn extend_provider_demand_set(
+        &self,
+        set: crate::ProviderDemandSetId,
+        demands: Vec<crate::ProviderDemand>,
+    ) -> QueryResult<crate::ProviderGraphUpdate> {
+        self.program.extend_provider_demand_set(set, demands)
     }
 
     fn node_store(&self) -> nia_node_id::NodeStore {
@@ -156,6 +166,7 @@ pub(super) fn query_db_with_frontend_cache(
             inputs,
             observed_graph: Mutex::new(observed_graph),
             loader_facts,
+            provider_demand_owner: crate::ProviderDemandOwner::new().expect("test owner"),
             providers: CompilerQueryProviders::default(),
             executable_fact_session: Arc::new(Mutex::new(ExecutableFactSession::default())),
             executable_fact_scheduler: Mutex::new(()),

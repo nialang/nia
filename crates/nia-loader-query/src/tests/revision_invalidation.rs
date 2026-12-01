@@ -407,7 +407,7 @@ fn compiler_loader_update_detaches_current_defs_from_old_source_revision() {
 }
 
 #[test]
-fn non_const_body_edit_with_new_provider_demands_resets_provider_state() {
+fn non_const_body_edit_retires_only_the_edited_source_provider_demands() {
     let main = SourcePath::new("main.nia");
     let child = SourcePath::new("child.nia");
     let loader = LoaderDatabase::new_for_test(test_request(main.as_str()));
@@ -443,8 +443,9 @@ fn non_const_body_edit_with_new_provider_demands_resets_provider_state() {
         .unwrap();
     let after = loader.provider_facts().unwrap();
 
-    assert!(after.reset_revision().is_newer_than(before.revision()));
-    assert!(after.demands().is_empty());
+    assert_eq!(after.reset_revision(), before.reset_revision());
+    assert!(!after.demands().contains(&main_demand));
+    assert!(after.demands().contains(&child_demand));
     loader.module_graph().unwrap();
 }
 

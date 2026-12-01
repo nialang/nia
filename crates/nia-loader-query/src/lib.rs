@@ -359,6 +359,8 @@ impl LoaderDatabase {
             LoaderContext {
                 entry_path,
                 module_map,
+                provider_demand_owner: nia_loader_contract::ProviderDemandOwner::new()
+                    .ok_or_else(|| QueryError::internal("provider demand owner space exhausted"))?,
                 sources: sources.clone(),
                 module_graph_session: ModuleGraphSession::new(sources.source_table())?,
                 source_grammar_revision: Mutex::new(0),
@@ -396,7 +398,7 @@ impl LoaderDatabase {
 
     /// Loads the complete program, replaying a verified provider-demand plan first.
     pub fn load_program(&self) -> QueryResult<LoadedProgram> {
-        self.replay_provider_demand_plan()?;
+        self.replay_provider_demand_plan(self.db.context().provider_demand_owner)?;
         self.db
             .get(LoadedProgramQuery)
             .map(|program| program.to_program())
@@ -408,7 +410,7 @@ impl LoaderDatabase {
         &self,
         cancel: Option<&nia_query::CancellationToken>,
     ) -> QueryResult<()> {
-        self.replay_provider_demand_plan()?;
+        self.replay_provider_demand_plan(self.db.context().provider_demand_owner)?;
         nia_query::with_cancellation(cancel, || self.db.get(graph::ModuleGraphQuery).map(drop))
     }
 
@@ -455,7 +457,7 @@ impl LoaderDatabase {
 
     /// Builds a deterministic source manifest from the discovered module graph.
     pub fn source_input_manifest(&self) -> QueryResult<SourceInputManifest> {
-        self.replay_provider_demand_plan()?;
+        self.replay_provider_demand_plan(self.db.context().provider_demand_owner)?;
         let graph = self.db.get(graph::ModuleGraphQuery)?;
         let mut sources = Vec::with_capacity(graph.semantic.modules().count());
         for module in graph.semantic.modules() {
@@ -551,54 +553,129 @@ impl LoaderDatabase {
         self.db.query_trace()
     }
 
-    /// Adds provider demands and advances the provider graph until callers settle it.
+    /// Replaces one producer's complete demand set and updates the graph.
+    pub fn replace_provider_demand_set(
+        &self,
+        set: nia_loader_contract::ProviderDemandSetId,
+        demands: impl IntoIterator<Item = ProviderDemand>,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        self.update_provider_demand_set_inner(set, demands, false)
+    }
+
+    /// Adds demands to one producer's retained set and updates the graph.
+    pub fn extend_provider_demand_set(
+        &self,
+        set: nia_loader_contract::ProviderDemandSetId,
+        demands: impl IntoIterator<Item = ProviderDemand>,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        self.update_provider_demand_set_inner(set, demands, true)
+    }
+
+    fn release_provider_demand_owner(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        let previous_revision = self.db.get(ProviderDemandsQuery)?.revision();
+        let previous_graph = self.db.get(graph::ModuleGraphQuery)?;
+        let delta = self.db.context().provider_facts.remove_owner(owner)?;
+        if delta.added.is_empty() && delta.removed.is_empty() {
+            return Ok(nia_loader_contract::ProviderGraphUpdate::Stable);
+        }
+        self.db.invalidate_without_report(ProviderDemandsQuery)?;
+        let graph = self.db.get(graph::ModuleGraphQuery)?;
+        self.db.with_retirement(|retirement| {
+            retirement.retire(&graph::ModuleGraphRevisionQuery(previous_revision))?;
+            Ok(())
+        })?;
+        if graph == previous_graph {
+            Ok(nia_loader_contract::ProviderGraphUpdate::Stable)
+        } else {
+            Ok(nia_loader_contract::ProviderGraphUpdate::Changed {
+                invalidates_resolved_body_facts: delta
+                    .removed
+                    .iter()
+                    .any(|demand| demand.request.invalidates_resolved_body_facts()),
+            })
+        }
+    }
+
+    #[cfg(test)]
     pub fn update_provider_demands(
         &self,
         demands: impl IntoIterator<Item = ProviderDemand>,
     ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
-        self.replay_provider_demand_plan()?;
-        self.update_provider_demands_inner(demands)
+        self.replay_provider_demand_plan(self.db.context().provider_demand_owner)?;
+        let set = nia_loader_contract::ProviderDemandSetId::new(
+            self.db.context().provider_demand_owner,
+            nia_loader_contract::ProviderDemandSetKind::EntryCheck,
+        );
+        self.extend_provider_demand_set(set, demands)
     }
 
-    fn update_provider_demands_inner(
+    fn update_provider_demand_set_inner(
         &self,
+        set: nia_loader_contract::ProviderDemandSetId,
         demands: impl IntoIterator<Item = ProviderDemand>,
+        extend: bool,
     ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
         let demands = demands.into_iter().collect::<Vec<_>>();
-        let all_known = self.db.context().provider_facts.contains_all(&demands);
-        if all_known {
-            return Ok(nia_loader_contract::ProviderGraphUpdate::Stable);
-        }
         let previous_revision = self.db.get(ProviderDemandsQuery)?.revision();
         let previous_graph = self.db.get(graph::ModuleGraphQuery)?;
-        let added = self.db.context().provider_facts.insert_new(demands)?;
-        if added.is_empty() {
+        let delta = self
+            .db
+            .context()
+            .provider_facts
+            .update_set(set, demands, extend)?;
+        if delta.added.is_empty() && delta.removed.is_empty() {
             return Ok(nia_loader_contract::ProviderGraphUpdate::Stable);
         }
         self.db.invalidate_without_report(ProviderDemandsQuery)?;
         let graph = self.db.get(graph::ModuleGraphQuery)?;
         let current_revision = self.db.get(ProviderDemandsQuery)?.revision();
-        if !self.db.seal_and_retire_predecessor(
-            &graph::ModuleGraphRevisionQuery(current_revision),
-            &graph::ModuleGraphRevisionQuery(previous_revision),
-        )? {
-            return Err(QueryError::internal(
-                "provider graph predecessor was unavailable for retirement",
-            ));
+        if delta.removed.is_empty() {
+            let sealed = self.db.seal_and_retire_predecessor(
+                &graph::ModuleGraphRevisionQuery(current_revision),
+                &graph::ModuleGraphRevisionQuery(previous_revision),
+            )?;
+            if !sealed {
+                if graph != previous_graph {
+                    return Err(QueryError::internal(
+                        "provider graph predecessor was unavailable for retirement",
+                    ));
+                }
+                self.db.with_retirement(|retirement| {
+                    retirement.retire(&graph::ModuleGraphRevisionQuery(current_revision))?;
+                    Ok(())
+                })?;
+            }
+        } else {
+            self.db.with_retirement(|retirement| {
+                retirement.retire(&graph::ModuleGraphRevisionQuery(previous_revision))?;
+                Ok(())
+            })?;
         }
         if graph == previous_graph {
             Ok(nia_loader_contract::ProviderGraphUpdate::Stable)
         } else {
             Ok(nia_loader_contract::ProviderGraphUpdate::Changed {
-                invalidates_resolved_body_facts: self
-                    .db
-                    .get(graph::ModuleGraphRevisionQuery(current_revision))?
-                    .provider_lookup_changed_graph,
+                invalidates_resolved_body_facts: if delta.removed.is_empty() {
+                    self.db
+                        .get(graph::ModuleGraphRevisionQuery(current_revision))?
+                        .provider_lookup_changed_graph
+                } else {
+                    delta
+                        .removed
+                        .iter()
+                        .any(|demand| demand.request.invalidates_resolved_body_facts())
+                },
             })
         }
     }
 
-    fn replay_provider_demand_plan(&self) -> QueryResult<()> {
+    fn replay_provider_demand_plan(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<()> {
         if self.db.context().verify_frontend_cache {
             return Ok(());
         }
@@ -608,14 +685,12 @@ impl LoaderDatabase {
             .provider_demand_plan_candidate
             .lock()
             .clone();
-        if let Some(candidate) = candidate
-            && !self
-                .db
-                .context()
-                .provider_facts
-                .contains_all(&candidate.demands.iter().cloned().collect::<Vec<_>>())
-        {
-            self.update_provider_demands_inner(candidate.demands)?;
+        if let Some(candidate) = candidate {
+            let set = nia_loader_contract::ProviderDemandSetId::new(
+                owner,
+                nia_loader_contract::ProviderDemandSetKind::CachedPlan,
+            );
+            self.update_provider_demand_set_inner(set, candidate.demands, false)?;
         }
         Ok(())
     }
@@ -636,22 +711,39 @@ impl LoaderDatabase {
         Ok(())
     }
 
-    fn settle_provider_demand_plan(&self) -> QueryResult<()> {
+    fn settle_provider_demand_plan(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
         let context = self.db.context();
+        let candidate = context.provider_demand_plan_candidate.lock().take();
+        let cached_set = nia_loader_contract::ProviderDemandSetId::new(
+            owner,
+            nia_loader_contract::ProviderDemandSetKind::CachedPlan,
+        );
+        let update = self.update_provider_demand_set_inner(cached_set, [], false)?;
+        if let nia_loader_contract::ProviderGraphUpdate::Changed { .. } = update {
+            if let (Some(cache), Some(key), Some(candidate)) = (
+                context.frontend_cache.as_ref(),
+                context.provider_demand_plan_key,
+                candidate,
+            ) {
+                cache.remove_provider_demand_plan_record(key, candidate.record);
+            }
+            return Ok(update);
+        }
         let (Some(cache), Some(key)) = (
             context.frontend_cache.as_ref(),
             context.provider_demand_plan_key,
         ) else {
-            return Ok(());
+            return Ok(update);
         };
-        let provider_facts = self.db.get(ProviderDemandsQuery)?;
-        let candidate = context.provider_demand_plan_candidate.lock().take();
-        if candidate.as_ref().is_some_and(|candidate| {
-            provider_facts
-                .as_snapshot()
-                .is_ok_and(|snapshot| &candidate.demands == snapshot.demands())
-        }) {
-            return Ok(());
+        let provider_facts = self.db.context().provider_facts.demands_for_owner(owner);
+        if candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.demands == provider_facts)
+        {
+            return Ok(update);
         }
         if let Some(candidate) = candidate {
             cache.remove_provider_demand_plan_record(key, candidate.record);
@@ -664,7 +756,6 @@ impl LoaderDatabase {
             .collect::<Vec<_>>();
         let namespace = context.frontend_cache_namespace();
         let module_map = frontend_module_map_fingerprint(&context.module_map);
-        let snapshot = provider_facts.as_snapshot()?;
         let identity = frontend_cache::ProviderDemandPlanIdentity {
             key,
             namespace,
@@ -675,11 +766,11 @@ impl LoaderDatabase {
         let _ = cache.publish_provider_demand_plan(
             identity,
             &source_paths,
-            snapshot.demands(),
+            &provider_facts,
             &context.sources,
             &context.symbols,
         );
-        Ok(())
+        Ok(update)
     }
 
     fn source_id_for_module(
@@ -703,15 +794,34 @@ impl LoaderFactProvider for LoaderDatabase {
         Ok(self.db.get(ProviderDemandsQuery)?.as_snapshot()?)
     }
 
-    fn update_provider_demands(
+    fn replace_provider_demand_set(
         &self,
+        set: nia_loader_contract::ProviderDemandSetId,
         demands: Vec<ProviderDemand>,
     ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
-        LoaderDatabase::update_provider_demands(self, demands)
+        LoaderDatabase::replace_provider_demand_set(self, set, demands)
     }
 
-    fn settle_provider_demands(&self) -> QueryResult<()> {
-        self.settle_provider_demand_plan()
+    fn extend_provider_demand_set(
+        &self,
+        set: nia_loader_contract::ProviderDemandSetId,
+        demands: Vec<ProviderDemand>,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        LoaderDatabase::extend_provider_demand_set(self, set, demands)
+    }
+
+    fn release_provider_demand_owner(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        LoaderDatabase::release_provider_demand_owner(self, owner)
+    }
+
+    fn settle_provider_demands(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
+        self.settle_provider_demand_plan(owner)
     }
 
     fn node_store(&self) -> nia_node_id::NodeStore {
@@ -1122,6 +1232,8 @@ fn load_program_trace(
         LoaderContext {
             entry_path,
             module_map,
+            provider_demand_owner: nia_loader_contract::ProviderDemandOwner::new()
+                .expect("test provider demand owner"),
             sources,
             module_graph_session,
             source_grammar_revision: Mutex::new(0),
@@ -1197,6 +1309,7 @@ fn effective_module_map(
 pub(crate) struct LoaderContext {
     pub(crate) entry_path: SourcePath,
     pub(crate) module_map: ModuleMap,
+    pub(crate) provider_demand_owner: nia_loader_contract::ProviderDemandOwner,
     pub(crate) sources: SourceDatabase,
     pub(crate) module_graph_session: ModuleGraphSession,
     pub(crate) source_grammar_revision: Mutex<u64>,

@@ -269,6 +269,8 @@ fn test_loader_context(
             &RuntimeSpec::Bare,
             Some(test_toolchain_layout().as_ref()),
         ),
+        provider_demand_owner: nia_loader_contract::ProviderDemandOwner::new()
+            .expect("test provider demand owner"),
         sources,
         module_graph_session,
         source_grammar_revision: Mutex::new(0),

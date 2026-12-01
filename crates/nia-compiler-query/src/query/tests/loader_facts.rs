@@ -232,8 +232,17 @@ impl crate::LoaderFactProvider for TestLoaderFacts {
         Ok(self.db.get(TestProviderFactsQuery)?.as_ref().clone())
     }
 
-    fn update_provider_demands(
+    fn replace_provider_demand_set(
         &self,
+        _set: crate::ProviderDemandSetId,
+        _demands: Vec<crate::ProviderDemand>,
+    ) -> QueryResult<crate::ProviderGraphUpdate> {
+        Ok(crate::ProviderGraphUpdate::Stable)
+    }
+
+    fn extend_provider_demand_set(
+        &self,
+        _set: crate::ProviderDemandSetId,
         _demands: Vec<crate::ProviderDemand>,
     ) -> QueryResult<crate::ProviderGraphUpdate> {
         Ok(crate::ProviderGraphUpdate::Stable)

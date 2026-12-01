@@ -31,6 +31,7 @@ pub(super) struct CompilerContext {
     pub(super) inputs: Arc<RwLock<CompilerInputs>>,
     pub(super) observed_graph: Mutex<ModuleGraphSnapshot>,
     pub(super) loader_facts: Arc<dyn crate::LoaderFactProvider>,
+    pub(super) provider_demand_owner: crate::ProviderDemandOwner,
     pub(super) providers: CompilerQueryProviders,
     pub(super) executable_fact_session: Arc<Mutex<ExecutableFactSession>>,
     pub(super) executable_fact_scheduler: Mutex<()>,
@@ -45,6 +46,13 @@ pub(super) struct CompilerContext {
 }
 
 impl CompilerContext {
+    pub(super) fn provider_demand_set(
+        &self,
+        kind: crate::ProviderDemandSetKind,
+    ) -> crate::ProviderDemandSetId {
+        crate::ProviderDemandSetId::new(self.provider_demand_owner, kind)
+    }
+
     pub(super) fn loader_facts(&self) -> &dyn crate::LoaderFactProvider {
         self.loader_facts.as_ref()
     }
@@ -413,6 +421,14 @@ impl CompilerContext {
     }
 }
 
+impl Drop for CompilerContext {
+    fn drop(&mut self) {
+        let _ = self
+            .loader_facts
+            .release_provider_demand_owner(self.provider_demand_owner);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FrontendProgramSource {
     pub(super) module: StableModuleKey,
@@ -515,7 +531,7 @@ impl CompilerInputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ExecutableFactEpoch {
-    pub(super) source_grammar_revision: Option<u64>,
+    pub(super) tracks_source_grammar: bool,
     pub(super) entry_module: ModuleId,
     pub(super) runtime_root_modules: Vec<ModuleId>,
     pub(super) target: TargetConfig,

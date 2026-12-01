@@ -13,7 +13,10 @@
 mod frontend_fingerprint;
 mod program_diagnostics;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use nia_defs::PublicSurfaceModuleFacts;
 use nia_imports::ModuleGraphSnapshot;
@@ -36,6 +39,68 @@ pub use nia_provider_summary::{
 };
 pub use nia_toolchain::RuntimeSpec;
 pub use program_diagnostics::{ProgramDiagnostic, ProgramDiagnosticBundles};
+
+static NEXT_PROVIDER_DEMAND_OWNER: AtomicU64 = AtomicU64::new(1);
+
+/// Identity of one compiler database's provider-demand namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProviderDemandOwner(u64);
+
+impl ProviderDemandOwner {
+    /// Allocates an owner unique within this process.
+    pub fn new() -> Option<Self> {
+        NEXT_PROVIDER_DEMAND_OWNER
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .ok()
+            .map(Self)
+    }
+}
+
+/// Independently replaceable producer set belonging to a compiler database.
+///
+/// The loader's graph input is the union of all live sets. Replacing one set
+/// changes that input only when a demand enters or leaves the union, so one
+/// compiler database cannot withdraw facts still owned by another producer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderDemandSetKind {
+    /// Reachability-driven method, trait, and module discoveries.
+    Discovery,
+    /// Provider facts discovered while checking constant declarations.
+    ConstDeclarations,
+    /// Demands returned by a complete all-module check.
+    ProgramCheck,
+    /// Demands returned by an entry-reachable check.
+    EntryCheck,
+    /// Demands returned by complete code generation.
+    Codegen,
+    /// Demands returned by code-generation preparation.
+    CodegenPreparation,
+    /// Demands observed by individual editor semantic queries.
+    Interactive,
+    /// Demands restored from a persisted provider-demand plan.
+    CachedPlan,
+}
+
+/// Ownership key for one complete provider-demand set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProviderDemandSetId {
+    owner: ProviderDemandOwner,
+    kind: ProviderDemandSetKind,
+}
+
+impl ProviderDemandSetId {
+    /// Associates a producer kind with its compiler database owner.
+    pub const fn new(owner: ProviderDemandOwner, kind: ProviderDemandSetKind) -> Self {
+        Self { owner, kind }
+    }
+
+    /// Returns the compiler database that owns this set.
+    pub const fn owner(self) -> ProviderDemandOwner {
+        self.owner
+    }
+}
 
 /// Returns whether any program diagnostic has error severity.
 pub fn has_error_diagnostics(diagnostics: &[ProgramDiagnostic]) -> bool {
@@ -128,12 +193,27 @@ pub trait LoaderFactProvider: Send + Sync {
         false
     }
     fn provider_facts(&self) -> QueryResult<ProviderFactSnapshot>;
-    fn update_provider_demands(
+    fn replace_provider_demand_set(
         &self,
+        set: ProviderDemandSetId,
         demands: Vec<ProviderDemand>,
     ) -> QueryResult<ProviderGraphUpdate>;
-    fn settle_provider_demands(&self) -> QueryResult<()> {
-        Ok(())
+    fn extend_provider_demand_set(
+        &self,
+        set: ProviderDemandSetId,
+        demands: Vec<ProviderDemand>,
+    ) -> QueryResult<ProviderGraphUpdate>;
+    fn release_provider_demand_owner(
+        &self,
+        _owner: ProviderDemandOwner,
+    ) -> QueryResult<ProviderGraphUpdate> {
+        Ok(ProviderGraphUpdate::Stable)
+    }
+    fn settle_provider_demands(
+        &self,
+        _owner: ProviderDemandOwner,
+    ) -> QueryResult<ProviderGraphUpdate> {
+        Ok(ProviderGraphUpdate::Stable)
     }
     fn node_store(&self) -> NodeStore;
     /// Advances when a source change can alter another module's executable facts,
@@ -243,8 +323,16 @@ impl LoaderFactProvider for LoadedProgram {
     fn provider_facts(&self) -> QueryResult<ProviderFactSnapshot> {
         Ok(ProviderFactSnapshot::empty(self.provider_fact_revision))
     }
-    fn update_provider_demands(
+    fn replace_provider_demand_set(
         &self,
+        _set: ProviderDemandSetId,
+        _demands: Vec<ProviderDemand>,
+    ) -> QueryResult<ProviderGraphUpdate> {
+        Ok(ProviderGraphUpdate::Stable)
+    }
+    fn extend_provider_demand_set(
+        &self,
+        _set: ProviderDemandSetId,
         _demands: Vec<ProviderDemand>,
     ) -> QueryResult<ProviderGraphUpdate> {
         Ok(ProviderGraphUpdate::Stable)

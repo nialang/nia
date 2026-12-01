@@ -159,7 +159,7 @@ impl LoaderDatabase {
                 *self.db.context().provider_demand_plan_candidate.lock() = None;
                 if observed && !preserves_provider_demands {
                     self.advance_source_grammar_revision(retirement)?;
-                    self.reset_provider_facts(retirement)?;
+                    self.remove_provider_demands_for_source(retirement, &path)?;
                 }
             } else if !observed {
                 *self.db.context().provider_demand_plan_candidate.lock() = None;
@@ -193,6 +193,24 @@ impl LoaderDatabase {
                 }
             }
         })
+    }
+
+    fn remove_provider_demands_for_source(
+        &self,
+        retirement: &QueryRetirement<'_, LoaderContext>,
+        source: &SourcePath,
+    ) -> QueryResult<()> {
+        let Some(previous_revision) = self.db.context().provider_facts.revision_if_nonempty()
+        else {
+            return Ok(());
+        };
+        let delta = self.db.context().provider_facts.remove_source(source)?;
+        if delta.removed.is_empty() {
+            return Ok(());
+        }
+        retirement.invalidate_without_report(crate::provider_facts::ProviderDemandsQuery)?;
+        retirement.retire(&crate::graph::ModuleGraphRevisionQuery(previous_revision))?;
+        Ok(())
     }
 }
 

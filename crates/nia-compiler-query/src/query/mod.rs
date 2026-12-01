@@ -427,6 +427,7 @@ impl CompilerDatabase {
         let (resolved, _) = settlement::settle_provider_worklist(
             self,
             None,
+            crate::ProviderDemandSetKind::Interactive,
             |database| {
                 let origins = database.source_origins(module)?;
                 let Some(key) = origins.locator(nia_node_id::SyntaxKind::Expr, call) else {
@@ -517,6 +518,7 @@ impl CompilerDatabase {
         let (receiver, _) = settlement::settle_provider_worklist(
             self,
             None,
+            crate::ProviderDemandSetKind::Interactive,
             |database| {
                 let mut discoveries = discoveries.borrow_mut();
                 let (names, seen) = &mut *discoveries;
@@ -627,7 +629,12 @@ impl CompilerDatabase {
 
     #[doc(hidden)]
     pub fn analyze_program(&self) -> QueryResult<CheckedProgramAnalysis> {
-        self.settle_provider_worklist(false, Self::check_program_once, checked_provider_demands)
+        self.settle_provider_worklist(
+            false,
+            crate::ProviderDemandSetKind::ProgramCheck,
+            Self::check_program_once,
+            settlement::checked_program_provider_demands,
+        )
     }
 
     fn check_program_once(&self) -> QueryResult<CheckedProgramAnalysis> {
@@ -652,6 +659,7 @@ impl CompilerDatabase {
         settlement::settle_provider_worklist(
             self,
             Some(Self::entry_provider_demands),
+            crate::ProviderDemandSetKind::EntryCheck,
             Self::entry_check_program_once,
             checked_provider_demands,
             cancel,
@@ -676,21 +684,32 @@ impl CompilerDatabase {
                 cached.as_ref()
         {
             emit_check_certificate_reuse(self.db.context().timings(), true);
-            self.db.context().loader_facts().settle_provider_demands()?;
-            self.db
+            if self
+                .db
                 .context()
-                .provider_demand_rounds
-                .store(0, std::sync::atomic::Ordering::Relaxed);
-            let graph = self.current_graph()?;
-            return Ok(CheckedProgram {
-                diagnostic_sources: diagnostic_sources(&self.db, &graph, &certificate.diagnostics)?,
-                graph,
-                optimization: self.current_optimization(),
-                diagnostics: certificate.diagnostics.clone(),
-                suppressed_downstream: certificate.suppressed_downstream,
-                checked_body_count: certificate.checked_body_count,
-                reachable_body_count: certificate.reachable_body_count,
-            });
+                .loader_facts()
+                .settle_provider_demands(self.db.context().provider_demand_owner)?
+                == crate::ProviderGraphUpdate::Stable
+            {
+                self.db
+                    .context()
+                    .provider_demand_rounds
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                let graph = self.current_graph()?;
+                return Ok(CheckedProgram {
+                    diagnostic_sources: diagnostic_sources(
+                        &self.db,
+                        &graph,
+                        &certificate.diagnostics,
+                    )?,
+                    graph,
+                    optimization: self.current_optimization(),
+                    diagnostics: certificate.diagnostics.clone(),
+                    suppressed_downstream: certificate.suppressed_downstream,
+                    checked_body_count: certificate.checked_body_count,
+                    reachable_body_count: certificate.reachable_body_count,
+                });
+            }
         }
         emit_check_certificate_reuse(self.db.context().timings(), false);
         let report = match scope {
@@ -792,13 +811,19 @@ impl CompilerDatabase {
 
     /// Produces the complete checked and backend-lowered program.
     pub fn codegen_program(&self) -> QueryResult<CodegenProgram> {
-        self.settle_provider_worklist(true, Self::codegen_program_once, codegen_provider_demands)
+        self.settle_provider_worklist(
+            true,
+            crate::ProviderDemandSetKind::Codegen,
+            Self::codegen_program_once,
+            codegen_provider_demands,
+        )
     }
 
     /// Produces checked executable products before backend module finalization.
     pub fn codegen_preparation(&self) -> QueryResult<CodegenPreparation> {
         self.settle_provider_worklist(
             true,
+            crate::ProviderDemandSetKind::CodegenPreparation,
             Self::codegen_preparation_once,
             codegen_preparation_provider_demands,
         )
@@ -830,12 +855,14 @@ impl CompilerDatabase {
     fn settle_provider_worklist<T>(
         &self,
         discover_executable_providers: bool,
+        demand_set: crate::ProviderDemandSetKind,
         compile: impl Fn(&Self) -> QueryResult<T>,
         provider_demands: impl Fn(&T) -> Vec<crate::ProviderDemand>,
     ) -> QueryResult<T> {
         settlement::settle_provider_worklist(
             self,
             discover_executable_providers.then_some(Self::executable_provider_demands),
+            demand_set,
             compile,
             provider_demands,
             None,
@@ -858,7 +885,9 @@ impl CompilerDatabase {
         &self,
         round: u64,
         phase: &'static str,
+        kind: crate::ProviderDemandSetKind,
         demands: Vec<crate::ProviderDemand>,
+        replace: bool,
     ) -> QueryResult<crate::ProviderGraphUpdate> {
         let timings = self.db.context().timings();
         let context = self.db.context();
@@ -874,7 +903,12 @@ impl CompilerDatabase {
         } else {
             None
         };
-        let update = loader.update_provider_demands(demands)?;
+        let set = context.provider_demand_set(kind);
+        let update = if replace {
+            loader.replace_provider_demand_set(set, demands)?
+        } else {
+            loader.extend_provider_demand_set(set, demands)?
+        };
         if matches!(update, crate::ProviderGraphUpdate::Changed { .. }) {
             // The next edit may remove a module first loaded during this round.
             let graph = loader.module_graph()?;

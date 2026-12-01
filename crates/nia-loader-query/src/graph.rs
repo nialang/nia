@@ -417,6 +417,7 @@ impl QueryKey<LoaderContext> for ModuleGraphRevisionQuery {
                 let seed = db.get(ModuleGraphRevisionQuery(previous))?;
                 build_module_graph(db, Some(&seed.graph), &demands)
             }
+            ProviderFactEvent::Replaced { demands } => build_module_graph(db, None, &demands),
         }?;
         db.context().provider_facts.compact_transition(self.0);
         Ok(graph)
@@ -533,14 +534,38 @@ fn build_module_graph(
     // reaches those targets, then apply semantic/body selection in either the
     // fresh or incremental path.
     let mut pending_provider_targets = Vec::new();
-    for demand in new_provider_demands {
+    let mut target_demands = new_provider_demands
+        .iter()
+        .filter_map(|demand| {
+            let (module_path, kind_order) = match &demand.request {
+                nia_loader_contract::ProviderRequest::ModuleSemantic { module_path } => {
+                    (module_path, 0_u8)
+                }
+                nia_loader_contract::ProviderRequest::ModuleBody { module_path } => {
+                    (module_path, 1_u8)
+                }
+                nia_loader_contract::ProviderRequest::Method { .. }
+                | nia_loader_contract::ProviderRequest::TraitImpl { .. } => return None,
+            };
+            Some((
+                module_path.identity().clone(),
+                kind_order,
+                demand.source_path.identity().clone(),
+                demand,
+            ))
+        })
+        .collect::<Vec<_>>();
+    target_demands.sort_unstable_by(|left, right| {
+        (&left.0, left.1, &left.2).cmp(&(&right.0, right.1, &right.2))
+    });
+    for (_, _, _, demand) in target_demands {
         let (module_path, is_body) = match &demand.request {
             nia_loader_contract::ProviderRequest::ModuleSemantic { module_path } => {
                 (module_path, false)
             }
             nia_loader_contract::ProviderRequest::ModuleBody { module_path } => (module_path, true),
             nia_loader_contract::ProviderRequest::Method { .. }
-            | nia_loader_contract::ProviderRequest::TraitImpl { .. } => continue,
+            | nia_loader_contract::ProviderRequest::TraitImpl { .. } => unreachable!(),
         };
         if let Some(module_id) = ensure_provider_target_module(
             &mut graph,
@@ -567,6 +592,20 @@ fn build_module_graph(
         else {
             continue;
         };
+        let lookup_demands = demands
+            .iter()
+            .copied()
+            .filter(|demand| {
+                matches!(
+                    &demand.request,
+                    nia_loader_contract::ProviderRequest::Method { .. }
+                        | nia_loader_contract::ProviderRequest::TraitImpl { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        if lookup_demands.is_empty() {
+            continue;
+        }
         let declarations = demands
             .iter()
             .any(|demand| {
@@ -585,7 +624,7 @@ fn build_module_graph(
             &mut graph,
             &node,
             imports,
-            demands,
+            &lookup_demands,
             &mut fresh_diagnostics,
             &mut pending_trait_provider_imports,
             &mut fact_memo,

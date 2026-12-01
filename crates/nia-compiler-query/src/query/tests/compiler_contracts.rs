@@ -851,6 +851,7 @@ fn canceled_provider_settlement_can_retry_cached_queries() {
     let interrupted = crate::query::settlement::settle_provider_worklist(
         &database,
         None,
+        crate::ProviderDemandSetKind::EntryCheck,
         |database| {
             let checked = database.entry_check_program_once()?;
             cancel.cancel();

@@ -54,7 +54,8 @@ use nia_value_resolve::ValueResolution;
 
 pub use nia_loader_contract::{
     ActiveModuleItemTreeFactKind, LoadedModule, LoadedProgram, LoaderFactProvider,
-    ProgramDiagnostic, ProgramDiagnosticBundles, ProviderDemand, ProviderFactRevision,
+    ProgramDiagnostic, ProgramDiagnosticBundles, ProviderDemand, ProviderDemandOwner,
+    ProviderDemandSetId, ProviderDemandSetKind, ProviderFactRevision,
     ProviderFactRevisionTransition, ProviderFactSnapshot, ProviderGraphUpdate, ProviderRequest,
     ProviderTypeArgument, has_error_diagnostics,
 };

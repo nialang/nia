@@ -91,11 +91,17 @@ pub(super) fn emit_check_certificate_reuse(timings: TimingMode, hit: bool) {
 pub(super) fn checked_provider_demands(
     program: &CheckedProgramAnalysis,
 ) -> Vec<crate::ProviderDemand> {
-    let mut demands = program
+    program
         .modules
         .iter()
         .flat_map(|module| module.provider_demands.iter().cloned())
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(super) fn checked_program_provider_demands(
+    program: &CheckedProgramAnalysis,
+) -> Vec<crate::ProviderDemand> {
+    let mut demands = checked_provider_demands(program);
     demands.extend(program.modules.iter().filter_map(|module| {
         let needs_body_activation = program
             .graph
@@ -134,6 +140,7 @@ type DiscoverProviders = fn(&CompilerDatabase) -> QueryResult<Vec<crate::Provide
 pub(super) fn settle_provider_worklist<T>(
     database: &CompilerDatabase,
     discover: Option<DiscoverProviders>,
+    demand_set: crate::ProviderDemandSetKind,
     compile: impl Fn(&CompilerDatabase) -> QueryResult<T>,
     provider_demands: impl Fn(&T) -> Vec<crate::ProviderDemand>,
     cancel: Option<&CancellationToken>,
@@ -148,29 +155,49 @@ pub(super) fn settle_provider_worklist<T>(
     let result = (|| {
         let mut skip_executable_discovery = false;
         let mut rounds = 0_u64;
-        loop {
+        'settlement: loop {
             checkpoint()?;
             rounds += 1;
             database.refresh_frontend_program_sources_snapshot()?;
             if let Some(discover) = discover.filter(|_| !skip_executable_discovery) {
                 let timings = database.db.context().timings();
-                let mut demands = nia_timing::time_query(
+                let demands = nia_timing::time_query(
                     timings,
                     &format!("executable_provider_demands.round_{rounds}"),
                     || nia_query::with_cancellation(cancel, || discover(database)),
                 )?;
-                checkpoint()?;
-                demands.extend(nia_query::with_cancellation(cancel, || {
-                    providers::const_declaration_demands(&database.db)
-                })?);
                 checkpoint()?;
                 emit_provider_demand_batch(database.db.context().timings(), rounds, &demands);
                 if let crate::ProviderGraphUpdate::Changed {
                     invalidates_resolved_body_facts,
                 } = database.update_provider_demands_with_telemetry(
                     rounds,
-                    "discovery_and_const_declarations",
+                    "discovery",
+                    crate::ProviderDemandSetKind::Discovery,
                     demands,
+                    false,
+                )? {
+                    emit_provider_graph_change(
+                        database.db.context().timings(),
+                        rounds,
+                        invalidates_resolved_body_facts,
+                    );
+                    skip_executable_discovery = !invalidates_resolved_body_facts;
+                    continue;
+                }
+                let demands = nia_query::with_cancellation(cancel, || {
+                    providers::const_declaration_demands(&database.db)
+                })?;
+                checkpoint()?;
+                emit_provider_demand_batch(database.db.context().timings(), rounds, &demands);
+                if let crate::ProviderGraphUpdate::Changed {
+                    invalidates_resolved_body_facts,
+                } = database.update_provider_demands_with_telemetry(
+                    rounds,
+                    "const_declarations",
+                    crate::ProviderDemandSetKind::ConstDeclarations,
+                    demands,
+                    false,
                 )? {
                     emit_provider_graph_change(
                         database.db.context().timings(),
@@ -191,7 +218,9 @@ pub(super) fn settle_provider_worklist<T>(
                 } = database.update_provider_demands_with_telemetry(
                     rounds,
                     "const_declarations",
+                    crate::ProviderDemandSetKind::ConstDeclarations,
                     demands,
+                    false,
                 )? {
                     emit_provider_graph_change(
                         database.db.context().timings(),
@@ -207,7 +236,14 @@ pub(super) fn settle_provider_worklist<T>(
             match database.update_provider_demands_with_telemetry(
                 rounds,
                 "compile",
+                demand_set,
                 provider_demands(&output),
+                matches!(
+                    demand_set,
+                    crate::ProviderDemandSetKind::EntryCheck
+                        | crate::ProviderDemandSetKind::Codegen
+                        | crate::ProviderDemandSetKind::CodegenPreparation
+                ),
             )? {
                 crate::ProviderGraphUpdate::Changed {
                     invalidates_resolved_body_facts,
@@ -216,11 +252,25 @@ pub(super) fn settle_provider_worklist<T>(
                         discover.is_some() && !invalidates_resolved_body_facts;
                 }
                 crate::ProviderGraphUpdate::Stable => {
-                    database
+                    match database
                         .db
                         .context()
                         .loader_facts()
-                        .settle_provider_demands()?;
+                        .settle_provider_demands(database.db.context().provider_demand_owner)?
+                    {
+                        crate::ProviderGraphUpdate::Changed {
+                            invalidates_resolved_body_facts,
+                        } => {
+                            emit_provider_graph_change(
+                                database.db.context().timings(),
+                                rounds,
+                                invalidates_resolved_body_facts,
+                            );
+                            skip_executable_discovery = !invalidates_resolved_body_facts;
+                            continue 'settlement;
+                        }
+                        crate::ProviderGraphUpdate::Stable => {}
+                    }
                     database
                         .db
                         .context()

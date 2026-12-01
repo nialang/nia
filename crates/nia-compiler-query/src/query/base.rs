@@ -599,8 +599,13 @@ impl QueryKey<CompilerContext> for ExecutableFactEpochQuery {
             })
             .map(|module| module.id)
             .collect();
+        let tracks_source_grammar = db
+            .context()
+            .loader_facts()
+            .source_grammar_revision()?
+            .is_some();
         Ok(ExecutableFactEpoch {
-            source_grammar_revision: db.context().loader_facts().source_grammar_revision()?,
+            tracks_source_grammar,
             entry_module: graph.entry(),
             runtime_root_modules,
             target: *db.get(CompilerTargetQuery)?.as_ref(),

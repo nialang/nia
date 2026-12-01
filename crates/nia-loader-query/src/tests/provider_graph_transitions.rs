@@ -183,7 +183,7 @@ fn source_edit_preserves_demands_for_comments_and_retires_them_for_grammar_chang
         .unwrap();
     assert_ne!(initial.version(), edited.version());
     assert_eq!(facts.revision_if_nonempty(), Some(revision));
-    assert!(facts.contains_all(&[demand]));
+    assert!(facts.contains_all(std::slice::from_ref(&demand)));
 
     database
         .set_source(main.as_str(), "// comment\nfun main() i32 { 2 }\n")
@@ -193,6 +193,123 @@ fn source_edit_preserves_demands_for_comments_and_retires_them_for_grammar_chang
         .set_source(main.as_str(), "// comment\nfun main() i32 { f() }\n")
         .unwrap();
     assert!(facts.revision_if_nonempty().is_none());
+}
+
+#[test]
+fn editing_one_module_preserves_another_modules_provider_demands() {
+    let root = temp_dir("editing_one_module_preserves_other_provider_demands");
+    let main = root.join("main.nia");
+    let child = root.join("child.nia");
+    write(&main, "module child;\nfun main() i32 { 0 }\n");
+    write(&child, "fun value() i32 { 1 }\n");
+    let loader = LoaderDatabase::new_for_test(test_request(main.to_string_lossy()));
+    let graph = loader.module_graph().unwrap();
+    let child_id = graph.module_id_for_path(&child.to_string_lossy()).unwrap();
+    let owner = nia_loader_contract::ProviderDemandOwner::new().unwrap();
+    let set = nia_loader_contract::ProviderDemandSetId::new(
+        owner,
+        nia_loader_contract::ProviderDemandSetKind::EntryCheck,
+    );
+    let body = |source_path: &Path, module_path: &Path| ProviderDemand {
+        source_path: SourcePath::new(source_path.to_string_lossy()),
+        request: nia_compiler_query::ProviderRequest::ModuleBody {
+            module_path: SourcePath::new(module_path.to_string_lossy()),
+        },
+    };
+    loader
+        .replace_provider_demand_set(set, [body(&main, &main), body(&child, &child)])
+        .unwrap();
+
+    loader
+        .set_source(
+            main.to_string_lossy(),
+            "module child;\nfun main() i32 { 2 }\n",
+        )
+        .unwrap();
+
+    let facts = loader.provider_facts().unwrap();
+    assert!(facts.demands().contains(&body(&child, &child)));
+    let graph = loader.module_graph().unwrap();
+    assert!(graph.get(child_id).unwrap().process_used_paths);
+}
+
+#[test]
+fn releasing_one_compiler_owner_preserves_another_owners_graph_demand() {
+    let root = temp_dir("releasing_one_compiler_owner_preserves_shared_demand");
+    let main = root.join("main.nia");
+    let package = root.join("dep/root.nia");
+    let child = root.join("dep/child.nia");
+    write(
+        &main,
+        "using dep;\nusing dep::child;\nfun main() i32 { 0 }\n",
+    );
+    write(&package, "pub module child;\n");
+    write(&child, "fun value() i32 { 1 }\n");
+    let mut module_map = ModuleMap::new();
+    module_map
+        .insert("dep", SourcePath::new(package.to_string_lossy()))
+        .unwrap();
+    let loader = LoaderDatabase::new_for_test(
+        test_request(main.to_string_lossy()).with_module_map(module_map),
+    );
+    let initial = loader.module_graph().unwrap();
+    let child_id = initial
+        .module_id_for_path(&child.to_string_lossy())
+        .unwrap();
+    assert!(!initial.get(child_id).unwrap().process_used_paths);
+    let demand = ProviderDemand {
+        source_path: SourcePath::new(main.to_string_lossy()),
+        request: nia_compiler_query::ProviderRequest::ModuleBody {
+            module_path: SourcePath::new(child.to_string_lossy()),
+        },
+    };
+    let first = nia_loader_contract::ProviderDemandOwner::new().unwrap();
+    let second = nia_loader_contract::ProviderDemandOwner::new().unwrap();
+    let set = |owner| {
+        nia_loader_contract::ProviderDemandSetId::new(
+            owner,
+            nia_loader_contract::ProviderDemandSetKind::EntryCheck,
+        )
+    };
+    loader
+        .replace_provider_demand_set(set(first), [demand.clone()])
+        .unwrap();
+    loader
+        .replace_provider_demand_set(set(second), [demand.clone()])
+        .unwrap();
+
+    nia_compiler_query::LoaderFactProvider::release_provider_demand_owner(&loader, first).unwrap();
+    let retained = loader.module_graph().unwrap();
+    assert!(retained.get(child_id).unwrap().process_used_paths);
+    assert!(loader.provider_facts().unwrap().demands().contains(&demand));
+
+    nia_compiler_query::LoaderFactProvider::release_provider_demand_owner(&loader, second).unwrap();
+    let released = loader.module_graph().unwrap();
+    assert!(!loader.provider_facts().unwrap().demands().contains(&demand));
+    assert!(!released.get(child_id).unwrap().process_used_paths);
+}
+
+#[test]
+fn dropping_compiler_database_releases_its_provider_demand_owner() {
+    let root = temp_dir("dropping_compiler_database_releases_provider_demands");
+    let main = root.join("main.nia");
+    write(
+        &main,
+        "fun main() i32 { helper() }\nfun helper() i32 { 1 }\n",
+    );
+    let loader = LoaderDatabase::new_for_test(test_request(main.to_string_lossy()));
+    let compiler = CompilerDatabase::new(CompileRequest::new(loader.clone())).unwrap();
+    let analyzed = compiler.analyze_entry_program().unwrap();
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(!loader.provider_facts().unwrap().demands().is_empty());
+
+    drop(compiler);
+
+    assert!(loader.provider_facts().unwrap().demands().is_empty());
 }
 
 #[test]

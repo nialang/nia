@@ -2,6 +2,12 @@
 
 use super::*;
 
+fn settle_cached_plan(loader: &LoaderDatabase) {
+    let owner = loader.db.context().provider_demand_owner;
+    nia_compiler_query::LoaderFactProvider::settle_provider_demands(loader, owner)
+        .expect("settle provider-demand cache");
+}
+
 fn persisted_plan_path(loader: &LoaderDatabase) -> PathBuf {
     let context = loader.db.context();
     let directory = context
@@ -107,8 +113,7 @@ fn shared_plans_preserve_concurrent_source_snapshots_and_relocation() {
             let barrier = &barrier;
             scope.spawn(move || {
                 barrier.wait();
-                nia_compiler_query::LoaderFactProvider::settle_provider_demands(loader)
-                    .expect("publish concurrent snapshot");
+                settle_cached_plan(loader);
             });
         }
     });
@@ -175,8 +180,7 @@ fn provider_demand_plan_remaps_logical_toolchain_paths_after_relocation() {
     };
     cold.update_provider_demands([demand])
         .expect("cold provider update");
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&cold)
-        .expect("settle cold provider demands");
+    settle_cached_plan(&cold);
 
     let warm = LoaderDatabase::new_for_test(request(Arc::clone(&second_toolchain)));
     warm.load_program().expect("warm relocated program load");
@@ -246,8 +250,7 @@ fn plan_round_trip(
             },
         }])
         .expect("cold provider update");
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&loader)
-        .expect("settle cold provider demands");
+    settle_cached_plan(&loader);
 
     let restored = LoaderDatabase::new_for_test(warm(request()));
     restored.load_program().expect("warm program load");
@@ -345,8 +348,7 @@ fn replayed_module_semantic_demand_activates_a_lazy_descendant() {
     );
     cold.update_provider_demands([demand.clone()])
         .expect("activate semantic target");
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&cold)
-        .expect("persist semantic target demand");
+    settle_cached_plan(&cold);
     let activated = cold.load_program().expect("load activated graph");
     let child_id = activated
         .graph
@@ -400,8 +402,7 @@ fn replayed_module_semantic_demand_activates_a_lazy_descendant() {
     body_cold
         .update_provider_demands([body_demand])
         .expect("activate body target");
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&body_cold)
-        .expect("persist body target demand");
+    settle_cached_plan(&body_cold);
     let activated = body_cold.load_program().expect("load body graph");
     let child_id = activated
         .graph
@@ -487,8 +488,7 @@ fn provider_demand_plan_remaps_runtime_start_after_toolchain_relocation() {
         },
     }])
     .expect("cold runtime provider update");
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&cold)
-        .expect("settle cold runtime provider demands");
+    settle_cached_plan(&cold);
 
     let warm = LoaderDatabase::new_for_test(request(Arc::clone(&second_toolchain)));
     warm.load_program().expect("warm relocated program load");
@@ -611,8 +611,7 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
             .expect("stable provider update"),
         ProviderGraphUpdate::Stable
     );
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&cold)
-        .expect("settle provider demands");
+    settle_cached_plan(&cold);
     let plan_path = persisted_plan_path(&cold);
     assert!(plan_path.is_file());
 
@@ -696,8 +695,7 @@ fn provider_demand_plan_verification_replaces_semantically_wrong_artifact() {
             .expect("seed provider update"),
         ProviderGraphUpdate::Stable
     );
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&seeded)
-        .expect("settle provider demands");
+    settle_cached_plan(&seeded);
 
     let verified_loader = LoaderDatabase::new_for_test(request(true));
     assert!(
@@ -765,8 +763,7 @@ fn corrupt_provider_demand_plan_is_physically_retired() {
             .expect("seed provider update"),
         ProviderGraphUpdate::Stable
     );
-    nia_compiler_query::LoaderFactProvider::settle_provider_demands(&seeded)
-        .expect("settle provider demands");
+    settle_cached_plan(&seeded);
     let plan_path = persisted_plan_path(&seeded);
     assert!(plan_path.is_file());
     fs::write(&plan_path, b"corrupt").expect("corrupt provider plan");

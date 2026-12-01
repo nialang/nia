@@ -173,7 +173,7 @@ impl ExecutableFactSession {
             || self
                 .epoch
                 .as_ref()
-                .is_some_and(|epoch| epoch.source_grammar_revision.is_some());
+                .is_some_and(|epoch| epoch.tracks_source_grammar);
         let mut retained_modules = self
             .module_versions
             .iter()

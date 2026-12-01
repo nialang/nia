@@ -81,7 +81,24 @@ pub(in crate::query) fn provide_executable_provider_demands(
                 .flatten()
                 .cloned()
                 .collect::<HashSet<_>>();
-            demands.extend(executable_module_body_demands(db, plan.checked.clone())?);
+            let checked = plan
+                .checked
+                .iter()
+                .copied()
+                .filter(|module| !plan.type_only.contains(module))
+                .filter(|module| {
+                    plan.selected
+                        .get(module)
+                        .is_some_and(|selection| selection.body)
+                })
+                .collect();
+            let entry = db.get(ExecutableRootModulesQuery)?.0;
+            let demand_source = db.get(ModulePathQuery(entry))?;
+            demands.extend(executable_module_body_demands(
+                db,
+                checked,
+                demand_source.as_ref(),
+            )?);
             Ok(ExecutableProviderDemands {
                 demands: demands.into_iter().collect(),
                 type_only_modules: plan.type_only.clone(),
@@ -1439,13 +1456,24 @@ fn executable_check_in_session(
         reachability,
         &reachability_by_module,
     );
-    let module_body_demands = match executable_module_body_demands(db, checked_module_ids) {
-        Ok(demands) => demands,
+    let demand_source = match db
+        .get(ExecutableRootModulesQuery)
+        .and_then(|roots| db.get(ModulePathQuery(roots.0)))
+    {
+        Ok(path) => path,
         Err(error) => {
             drop(executable_program_layouts);
             return_session_error!(error)
         }
     };
+    let module_body_demands =
+        match executable_module_body_demands(db, checked_module_ids, demand_source.as_ref()) {
+            Ok(demands) => demands,
+            Err(error) => {
+                drop(executable_program_layouts);
+                return_session_error!(error)
+            }
+        };
     if let Some(module) = codegen_modules.first_mut() {
         Arc::make_mut(&mut module.provider_demands).extend(module_body_demands);
     }
@@ -1728,26 +1756,6 @@ fn executable_type_only_modules<'a>(
     })
 }
 
-/// Body activation for every module final checking produces. Discovery and
-/// finalization request the same set, so finalization never activates a
-/// module, such as one reached only through its constants, in a later round.
-fn executable_module_body_demands(
-    db: &QueryDb<CompilerContext>,
-    module_ids: Vec<ModuleId>,
-) -> QueryResult<Vec<crate::ProviderDemand>> {
-    let module_paths = db.get_many(module_ids.iter().copied().map(ModulePathQuery))?;
-    Ok(module_paths
-        .into_iter()
-        .map(|module_path| {
-            let module_path = module_path.as_ref().clone();
-            crate::ProviderDemand {
-                source_path: module_path.clone(),
-                request: crate::ProviderRequest::ModuleBody { module_path },
-            }
-        })
-        .collect())
-}
-
 pub(in crate::query) fn const_declaration_demands(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<Vec<crate::ProviderDemand>> {
@@ -1762,6 +1770,24 @@ pub(in crate::query) fn const_declaration_demands(
         .get_many(checks)?
         .iter()
         .flat_map(|check| check.provider_demands.iter().cloned())
+        .collect())
+}
+
+fn executable_module_body_demands(
+    db: &QueryDb<CompilerContext>,
+    module_ids: Vec<ModuleId>,
+    source_path: &nia_source::SourcePath,
+) -> QueryResult<Vec<crate::ProviderDemand>> {
+    let module_paths = db.get_many(module_ids.iter().copied().map(ModulePathQuery))?;
+    Ok(module_paths
+        .into_iter()
+        .map(|module_path| {
+            let module_path = module_path.as_ref().clone();
+            crate::ProviderDemand {
+                source_path: source_path.clone(),
+                request: crate::ProviderRequest::ModuleBody { module_path },
+            }
+        })
         .collect())
 }
 

@@ -1,5 +1,7 @@
 use crate::LoaderContext;
-use nia_loader_contract::{ProviderDemand, ProviderFactRevision, ProviderFactSnapshot};
+use nia_loader_contract::{
+    ProviderDemand, ProviderDemandSetId, ProviderFactRevision, ProviderFactSnapshot,
+};
 use nia_query::{QueryDb, QueryError, QueryFingerprintPolicy, QueryKey, QueryResult};
 use parking_lot::Mutex;
 use std::{collections::HashSet, sync::Arc};
@@ -39,12 +41,19 @@ pub(crate) enum ProviderFactEvent {
         previous: ProviderFactRevision,
         demands: HashSet<ProviderDemand>,
     },
+    Replaced {
+        demands: HashSet<ProviderDemand>,
+    },
 }
 
 #[derive(Debug)]
 struct ProviderFactState {
     current: ProviderFacts,
     transition: Option<ProviderFactEvent>,
+    sets: std::collections::HashMap<
+        ProviderDemandSetId,
+        std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+    >,
 }
 
 #[derive(Clone)]
@@ -76,6 +85,7 @@ impl ProviderFactStore {
                     demands: HashSet::new(),
                 },
                 transition: None,
+                sets: Default::default(),
             })),
         }
     }
@@ -87,6 +97,7 @@ impl ProviderFactStore {
         (!state.current.demands.is_empty()).then_some(state.current.revision)
     }
 
+    #[cfg(test)]
     pub(crate) fn contains_all(&self, demands: &[ProviderDemand]) -> bool {
         let state = self.state.lock();
         demands
@@ -94,33 +105,173 @@ impl ProviderFactStore {
             .all(|demand| state.current.demands.contains(demand))
     }
 
-    pub(crate) fn insert_new(
+    pub(crate) fn update_set(
         &self,
+        set: ProviderDemandSetId,
         demands: impl IntoIterator<Item = ProviderDemand>,
-    ) -> QueryResult<HashSet<ProviderDemand>> {
+        extend: bool,
+    ) -> QueryResult<ProviderGraphDelta> {
         let mut state = self.state.lock();
-        let added = demands
-            .into_iter()
-            .filter(|demand| !state.current.demands.contains(demand))
+        let mut replacement = if extend {
+            state.sets.get(&set).cloned().unwrap_or_default()
+        } else {
+            std::collections::HashMap::new()
+        };
+        for demand in demands {
+            replacement
+                .entry(demand.source_path.identity())
+                .or_default()
+                .insert(demand);
+        }
+        if state.sets.get(&set) == Some(&replacement) {
+            return Ok(ProviderGraphDelta::default());
+        }
+        let previous_demands = state.current.demands.clone();
+        let current_demands = all_demands_replacing_set(&state.sets, set, &replacement);
+        let added = current_demands
+            .difference(&previous_demands)
+            .cloned()
             .collect::<HashSet<_>>();
-        if !added.is_empty() {
-            let previous = state.current.revision;
-            let revision = previous
-                .next()
-                .ok_or_else(|| QueryError::internal("provider fact revision overflow"))?;
-            state.current.revision = revision;
-            state.current.demands.extend(added.iter().cloned());
-            state.transition = Some(ProviderFactEvent::Added {
+        let removed = previous_demands
+            .difference(&current_demands)
+            .cloned()
+            .collect::<HashSet<_>>();
+        if added.is_empty() && removed.is_empty() {
+            install_set(&mut state.sets, set, replacement);
+            return Ok(ProviderGraphDelta::default());
+        }
+        let previous = state.current.revision;
+        let revision = previous
+            .next()
+            .ok_or_else(|| QueryError::internal("provider fact revision overflow"))?;
+        install_set(&mut state.sets, set, replacement);
+        state.current.demands = current_demands;
+        state.current.revision = revision;
+        state.transition = Some(if removed.is_empty() {
+            ProviderFactEvent::Added {
                 previous,
                 demands: added.clone(),
+            }
+        } else {
+            ProviderFactEvent::Replaced {
+                demands: state.current.demands.clone(),
+            }
+        });
+        Ok(ProviderGraphDelta { added, removed })
+    }
+
+    pub(crate) fn remove_owner(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<ProviderGraphDelta> {
+        let mut state = self.state.lock();
+        if !state.sets.keys().any(|set| set.owner() == owner) {
+            return Ok(ProviderGraphDelta::default());
+        }
+        let previous_demands = state.current.demands.clone();
+        let current_demands = all_demands_without_owner(&state.sets, owner);
+        let removed = previous_demands
+            .difference(&current_demands)
+            .cloned()
+            .collect::<HashSet<_>>();
+        if removed.is_empty() {
+            state.sets.retain(|set, _| set.owner() != owner);
+            return Ok(ProviderGraphDelta::default());
+        }
+        let revision = state
+            .current
+            .revision
+            .next()
+            .ok_or_else(|| QueryError::internal("provider fact revision overflow"))?;
+        state.sets.retain(|set, _| set.owner() != owner);
+        state.current.demands = current_demands;
+        state.current.revision = revision;
+        if state.current.demands.is_empty() {
+            state.current.reset_revision = revision;
+            state.sets.clear();
+            state.transition = None;
+            return Ok(ProviderGraphDelta {
+                added: HashSet::new(),
+                removed,
             });
         }
-        Ok(added)
+        state.transition = Some(ProviderFactEvent::Replaced {
+            demands: state.current.demands.clone(),
+        });
+        Ok(ProviderGraphDelta {
+            added: HashSet::new(),
+            removed,
+        })
+    }
+
+    pub(crate) fn remove_source(
+        &self,
+        source: &nia_source::SourcePath,
+    ) -> QueryResult<ProviderGraphDelta> {
+        let mut state = self.state.lock();
+        if !state
+            .sets
+            .values()
+            .any(|sources| sources.contains_key(&source.identity()))
+        {
+            return Ok(ProviderGraphDelta::default());
+        }
+        let previous_demands = state.current.demands.clone();
+        let current_demands = all_demands_without_source(&state.sets, &source.identity());
+        let removed = previous_demands
+            .difference(&current_demands)
+            .cloned()
+            .collect::<HashSet<_>>();
+        if removed.is_empty() {
+            for sources in state.sets.values_mut() {
+                sources.remove(&source.identity());
+            }
+            state.sets.retain(|_, sources| !sources.is_empty());
+            return Ok(ProviderGraphDelta::default());
+        }
+        let revision = state
+            .current
+            .revision
+            .next()
+            .ok_or_else(|| QueryError::internal("provider fact revision overflow"))?;
+        for sources in state.sets.values_mut() {
+            sources.remove(&source.identity());
+        }
+        state.sets.retain(|_, sources| !sources.is_empty());
+        state.current.demands = current_demands;
+        state.current.revision = revision;
+        if state.current.demands.is_empty() {
+            state.current.reset_revision = revision;
+            state.sets.clear();
+            state.transition = None;
+        } else {
+            state.transition = Some(ProviderFactEvent::Replaced {
+                demands: state.current.demands.clone(),
+            });
+        }
+        Ok(ProviderGraphDelta {
+            added: HashSet::new(),
+            removed,
+        })
+    }
+
+    pub(crate) fn demands_for_owner(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> HashSet<ProviderDemand> {
+        self.state
+            .lock()
+            .sets
+            .iter()
+            .filter(|(set, _)| set.owner() == owner)
+            .flat_map(|(_, sources)| sources.values().flat_map(|demands| demands.iter().cloned()))
+            .collect()
     }
 
     pub(crate) fn clear(&self) -> QueryResult<Option<ProviderFactRevision>> {
         let mut state = self.state.lock();
         if state.current.demands.is_empty() {
+            state.sets.clear();
             Ok(None)
         } else {
             let previous = state.current.revision;
@@ -128,6 +279,7 @@ impl ProviderFactStore {
                 .next()
                 .ok_or_else(|| QueryError::internal("provider fact revision overflow"))?;
             state.current.demands.clear();
+            state.sets.clear();
             state.current.revision = revision;
             state.current.reset_revision = revision;
             state.transition = None;
@@ -164,6 +316,81 @@ impl ProviderFactStore {
     }
 }
 
+fn all_demands_replacing_set(
+    sets: &std::collections::HashMap<
+        ProviderDemandSetId,
+        std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+    >,
+    replaced_set: ProviderDemandSetId,
+    replacement: &std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+) -> HashSet<ProviderDemand> {
+    let mut demands = sets
+        .iter()
+        .filter(|(set, _)| **set != replaced_set)
+        .flat_map(|(_, sources)| sources.values())
+        .flat_map(|demands| demands.iter().cloned())
+        .collect::<HashSet<_>>();
+    demands.extend(
+        replacement
+            .values()
+            .flat_map(|demands| demands.iter().cloned()),
+    );
+    demands
+}
+
+fn all_demands_without_owner(
+    sets: &std::collections::HashMap<
+        ProviderDemandSetId,
+        std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+    >,
+    removed_owner: nia_loader_contract::ProviderDemandOwner,
+) -> HashSet<ProviderDemand> {
+    sets.iter()
+        .filter(|(set, _)| set.owner() != removed_owner)
+        .flat_map(|(_, sources)| sources.values())
+        .flat_map(|demands| demands.iter().cloned())
+        .collect()
+}
+
+fn all_demands_without_source(
+    sets: &std::collections::HashMap<
+        ProviderDemandSetId,
+        std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+    >,
+    removed_source: &nia_source::SourceIdentity,
+) -> HashSet<ProviderDemand> {
+    sets.values()
+        .flat_map(|sources| {
+            sources
+                .iter()
+                .filter(|(source, _)| *source != removed_source)
+                .map(|(_, demands)| demands)
+        })
+        .flat_map(|demands| demands.iter().cloned())
+        .collect()
+}
+
+fn install_set(
+    sets: &mut std::collections::HashMap<
+        ProviderDemandSetId,
+        std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+    >,
+    set: ProviderDemandSetId,
+    replacement: std::collections::HashMap<nia_source::SourceIdentity, HashSet<ProviderDemand>>,
+) {
+    if replacement.is_empty() {
+        sets.remove(&set);
+    } else {
+        sets.insert(set, replacement);
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct ProviderGraphDelta {
+    pub(crate) added: HashSet<ProviderDemand>,
+    pub(crate) removed: HashSet<ProviderDemand>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ProviderDemandsQuery;
 
@@ -192,10 +419,18 @@ mod tests {
     use nia_source::SourcePath;
     use nia_symbol::SymbolId;
 
+    fn test_set() -> ProviderDemandSetId {
+        ProviderDemandSetId::new(
+            nia_loader_contract::ProviderDemandOwner::new().expect("test owner"),
+            nia_loader_contract::ProviderDemandSetKind::Interactive,
+        )
+    }
+
     #[test]
     fn provider_fact_store_retains_only_the_current_transition() {
         assert_eq!(std::mem::size_of::<ProviderFactRevision>(), 16);
         let store = ProviderFactStore::default();
+        let set = test_set();
         let demand = ProviderDemand {
             source_path: SourcePath::new("main.nia"),
             request: ProviderRequest::Method {
@@ -214,8 +449,9 @@ mod tests {
 
         assert_eq!(
             store
-                .insert_new([demand.clone()])
+                .update_set(set, [demand.clone()], false)
                 .expect("insert test demand")
+                .added
                 .len(),
             1
         );
@@ -225,8 +461,9 @@ mod tests {
         assert_eq!(store.retained_transition_count(), 1);
         assert!(
             store
-                .insert_new([demand])
+                .update_set(set, [demand], true)
                 .expect("repeat test demand")
+                .added
                 .is_empty()
         );
         assert_eq!(store.snapshot().revision(), added.revision());
@@ -267,9 +504,12 @@ mod tests {
         };
         assert_eq!(
             store
-                .insert_new([replacement.clone()])
+                .update_set(set, [replacement.clone()], false)
                 .expect("insert replacement demand"),
-            HashSet::from([replacement])
+            ProviderGraphDelta {
+                added: HashSet::from([replacement]),
+                removed: HashSet::new(),
+            }
         );
         let replaced = store.snapshot();
         assert!(store.event(cleared.revision()).is_none());
@@ -290,5 +530,72 @@ mod tests {
                 }])
             })
         );
+    }
+
+    #[test]
+    fn provider_sets_form_a_union_and_replacement_preserves_shared_demands() {
+        let store = ProviderFactStore::default();
+        let first = test_set();
+        let second = test_set();
+        let demand = ProviderDemand {
+            source_path: SourcePath::new("shared.nia"),
+            request: ProviderRequest::Method {
+                target_type_name: None,
+                target_package: nia_symbol::known::STD,
+                target_module_segments: Vec::new(),
+                method_name: Some(SymbolId::default()),
+            },
+        };
+
+        assert_eq!(
+            store.update_set(first, [demand.clone()], false).unwrap(),
+            ProviderGraphDelta {
+                added: HashSet::from([demand.clone()]),
+                removed: HashSet::new(),
+            }
+        );
+        assert_eq!(
+            store.update_set(second, [demand.clone()], false).unwrap(),
+            ProviderGraphDelta::default()
+        );
+        assert_eq!(
+            store.update_set(first, [], false).unwrap(),
+            ProviderGraphDelta::default()
+        );
+        assert!(store.snapshot().demands.contains(&demand));
+        assert_eq!(
+            store.update_set(second, [], false).unwrap(),
+            ProviderGraphDelta {
+                added: HashSet::new(),
+                removed: HashSet::from([demand]),
+            }
+        );
+        assert!(store.snapshot().demands.is_empty());
+    }
+
+    #[test]
+    fn replacing_one_source_bucket_preserves_other_sources_in_the_same_set() {
+        let store = ProviderFactStore::default();
+        let set = test_set();
+        let demand = |path: &str, name| ProviderDemand {
+            source_path: SourcePath::new(path),
+            request: ProviderRequest::Method {
+                target_type_name: None,
+                target_package: nia_symbol::known::STD,
+                target_module_segments: Vec::new(),
+                method_name: Some(name),
+            },
+        };
+        let main = demand("main.nia", SymbolId::default());
+        let child = demand("child.nia", SymbolId::default());
+        store
+            .update_set(set, [main.clone(), child.clone()], false)
+            .expect("install both module buckets");
+        let removed = store
+            .remove_source(&SourcePath::new("main.nia"))
+            .expect("remove edited source bucket");
+
+        assert_eq!(removed.removed, HashSet::from([main]));
+        assert_eq!(store.demands_for_owner(set.owner()), HashSet::from([child]));
     }
 }

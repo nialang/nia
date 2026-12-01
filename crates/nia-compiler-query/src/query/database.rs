@@ -48,6 +48,8 @@ pub(super) fn compiler_database_with_providers_in_session(
     });
     let verify_frontend_cache = request.verify_frontend_cache;
     let loader_facts = Arc::clone(&request.loader_facts);
+    let provider_demand_owner = crate::ProviderDemandOwner::new()
+        .ok_or_else(|| QueryError::internal("provider demand owner space exhausted"))?;
     let observed_graph = loader_facts.module_graph()?;
     if let Some(loader_session) = loader_facts.query_session()
         && !session.ptr_eq(&loader_session)
@@ -65,6 +67,7 @@ pub(super) fn compiler_database_with_providers_in_session(
             inputs: inputs.clone(),
             observed_graph: Mutex::new(observed_graph),
             loader_facts,
+            provider_demand_owner,
             providers,
             executable_fact_session,
             executable_fact_scheduler: Mutex::new(()),
