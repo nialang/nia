@@ -422,7 +422,10 @@ fn run_format(path: &str, mode: FormatMode, format: DiagnosticsFormat) -> ExitCo
             }
             Ok((source, formatted)) => {
                 if source != formatted {
-                    changed.push((file, (mode == FormatMode::Write).then_some(formatted)));
+                    changed.push((
+                        file,
+                        (mode == FormatMode::Write).then_some((source, formatted)),
+                    ));
                 }
                 continue;
             }
@@ -470,11 +473,21 @@ fn run_format(path: &str, mode: FormatMode, format: DiagnosticsFormat) -> ExitCo
             ExitCode::FAILURE
         }
         FormatMode::Write => {
-            for (file, text) in changed
+            for (file, (original, text)) in changed
                 .into_iter()
                 .filter_map(|(file, text)| Some((file, text?)))
             {
-                if let Err(error) = project::write_atomic(&file, text.as_bytes()) {
+                let result = (|| {
+                    let metadata = fs::symlink_metadata(&file)?;
+                    if !metadata.is_file() || nia_compat::is_link_or_reparse_point(&metadata) {
+                        return Err(io::Error::other("expected a regular source file"));
+                    }
+                    if nia_source::read_source_text(&file)? != original {
+                        return Err(io::Error::other("source changed during formatting"));
+                    }
+                    project::write_atomic(&file, text.as_bytes())
+                })();
+                if let Err(error) = result {
                     report_boundary_error(
                         nia_diagnostic::codes::LOAD,
                         &format!("Cannot write `{}` ({error})", file.display()),
@@ -491,9 +504,7 @@ fn run_format(path: &str, mode: FormatMode, format: DiagnosticsFormat) -> ExitCo
 fn format_paths(path: &Path, mode: FormatMode) -> io::Result<Vec<PathBuf>> {
     let metadata = fs::symlink_metadata(path)?;
     let linked = nia_compat::is_link_or_reparse_point(&metadata);
-    if !metadata.is_dir()
-        && (metadata.is_file() || (linked && mode != FormatMode::Write && path.is_file()))
-    {
+    if (!linked && metadata.is_file()) || (linked && mode != FormatMode::Write && path.is_file()) {
         return Ok(vec![path.to_owned()]);
     }
     if linked || !metadata.is_dir() {
