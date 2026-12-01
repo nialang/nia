@@ -108,7 +108,8 @@ impl LoaderDatabase {
                             format!("failed to reparse grammar tree: {error:?}"),
                         )
                     })?;
-                    let change = syntax.same_provider_interface(&edited)
+                    let change = syntax
+                        .same_provider_interface(&edited, self.db.context().recover_declarations)
                         || (classify(&syntax, &edited, edit)
                             && syntax.changes_runtime_integer_value(&edited, edit));
                     let preserves_demands = syntax.same_provider_demand_syntax(&edited);
@@ -125,7 +126,12 @@ impl LoaderDatabase {
                         .and_then(|after| {
                             nia_syntax::parse(&previous.text, Some(previous_version))
                                 .ok()
-                                .map(|before| before.same_provider_interface(after))
+                                .map(|before| {
+                                    before.same_provider_interface(
+                                        after,
+                                        self.db.context().recover_declarations,
+                                    )
+                                })
                         })
                         .unwrap_or_default();
                     let preserves_demands = parsed

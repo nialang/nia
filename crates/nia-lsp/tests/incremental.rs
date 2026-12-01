@@ -537,6 +537,15 @@ fn array_list_body() {
 }
 
 #[test]
+fn array_list_incomplete_body() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let mut workload = array_list_workload("body");
+    workload.probes = vec![("self.asSlice().iter()", "asSlice")];
+    workload.edit.1 = replace_once(&workload.original[0].1, "self.len() == 0", "self.len() ==");
+    audit("array-list", "incomplete body", workload);
+}
+
+#[test]
 fn array_list_signature() {
     audit_array_list("signature");
 }

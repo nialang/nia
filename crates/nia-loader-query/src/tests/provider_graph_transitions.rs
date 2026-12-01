@@ -234,6 +234,54 @@ fn editing_one_module_preserves_another_modules_provider_demands() {
 }
 
 #[test]
+fn recovered_body_edit_preserves_independent_provider_demands() {
+    let root = temp_dir("recovered_body_preserves_provider_demands");
+    let main = root.join("main.nia");
+    let child = root.join("child.nia");
+    write(&main, "module child;\nfun main() i32 { child::value() }\n");
+    write(&child, "pub fun value() i32 { 1 }\n");
+    let loader = LoaderDatabase::new_for_test(
+        test_request(main.to_string_lossy()).with_declaration_recovery(true),
+    );
+    loader.load_program().unwrap();
+    let demand = |path: &Path| ProviderDemand {
+        source_path: SourcePath::new(path.to_string_lossy()),
+        request: nia_compiler_query::ProviderRequest::ModuleBody {
+            module_path: SourcePath::new(path.to_string_lossy()),
+        },
+    };
+    let child_demand = demand(&child);
+    loader
+        .update_provider_demands([demand(&main), child_demand.clone()])
+        .unwrap();
+    let reset = loader.provider_facts().unwrap().reset_revision();
+    loader
+        .set_source(
+            main.to_string_lossy(),
+            "module child;\nfun main() i32 { child::value(). }\n",
+        )
+        .unwrap();
+    let facts = loader.provider_facts().unwrap();
+    assert_eq!(facts.reset_revision(), reset);
+    assert!(!facts.demands().contains(&demand(&main)));
+    assert!(facts.demands().contains(&child_demand));
+    loader.module_graph().unwrap();
+    loader
+        .set_source(
+            main.to_string_lossy(),
+            "module child;\nfun main() i32 { child::value() }\n",
+        )
+        .unwrap();
+    assert!(
+        loader
+            .provider_facts()
+            .unwrap()
+            .demands()
+            .contains(&child_demand)
+    );
+}
+
+#[test]
 fn releasing_one_compiler_owner_preserves_another_owners_graph_demand() {
     let root = temp_dir("releasing_one_compiler_owner_preserves_shared_demand");
     let main = root.join("main.nia");

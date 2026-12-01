@@ -127,7 +127,10 @@ fn provider_interface_ignores_only_non_const_function_bodies() {
         "using std::io;\npub fun read(value: i32) i32 { value + 2 }\n",
         "using std::io;\npub fun read(value: i32) i32 { value + helper() }\n",
     ] {
-        assert!(original.same_provider_interface(&parse(edited)), "{edited}");
+        assert!(
+            original.same_provider_interface(&parse(edited), false),
+            "{edited}"
+        );
     }
     for edited in [
         "using std::mem;\npub fun read(value: i32) i32 { value + 1 }\n",
@@ -136,9 +139,27 @@ fn provider_interface_ignores_only_non_const_function_bodies() {
         "using std::io;\nconst fun read(value: i32) i32 { value + 1 }\n",
     ] {
         assert!(
-            !original.same_provider_interface(&parse(edited)),
+            !original.same_provider_interface(&parse(edited), false),
             "{edited}"
         );
+    }
+}
+
+#[test]
+fn provider_interface_recovery_is_confined_to_runtime_function_bodies() {
+    let original = parse("fun read(value: i32) i32 { value + 1 }", None).unwrap();
+    let incomplete = parse("fun read(value: i32) i32 { value. }", None).unwrap();
+    assert!(!incomplete.errors.is_empty());
+    assert!(!original.same_provider_interface(&incomplete, false));
+    assert!(original.same_provider_interface(&incomplete, true));
+    assert!(incomplete.same_provider_interface(&original, true));
+    for edited in [
+        "fun read(value: ) i32 { value + 1 }",
+        "fun read(value: i32) i32 { value.",
+        "const fun read(value: i32) i32 { value. }",
+    ] {
+        let edited = parse(edited, None).unwrap();
+        assert!(!original.same_provider_interface(&edited, true));
     }
 }
 

@@ -341,13 +341,46 @@ impl Parse {
     /// Whether a source edit leaves module declarations and all non-const
     /// function signatures unchanged. Function bodies are omitted because
     /// their provider demands belong to the function's source module.
-    pub fn same_provider_interface(&self, other: &Self) -> bool {
-        self.errors.is_empty()
-            && other.errors.is_empty()
+    pub fn same_provider_interface(&self, other: &Self, recover_declarations: bool) -> bool {
+        self.provider_interface_available(recover_declarations)
+            && other.provider_interface_available(recover_declarations)
             && self
                 .tree
                 .green_root()
                 .same_provider_interface(other.tree.green_root())
+    }
+
+    fn provider_interface_available(&self, recover_declarations: bool) -> bool {
+        if self.errors.is_empty() {
+            return true;
+        }
+        if !recover_declarations {
+            return false;
+        }
+        // Recovered declarations can retain their interface when every error
+        // lies inside a delimited, non-const function body. A missing closing
+        // delimiter or an error in a signature has no such isolation proof.
+        let mut blocks = Vec::new();
+        let mut nodes = vec![self.tree.green_root()];
+        while let Some(node) = nodes.pop() {
+            if node.kind() == &SyntaxKind::FunctionDecl
+                && node.token(&TokenKind::Const).is_none()
+                && let Some(body) = node
+                    .child_nodes()
+                    .find(|child| child.kind() == &SyntaxKind::Block)
+                && let Some(open) = body.token(&TokenKind::LBrace)
+                && let Some(close) = body.token(&TokenKind::RBrace)
+            {
+                blocks.push(Span::new(open.span().end, close.span().end));
+                continue;
+            }
+            nodes.extend(node.child_nodes());
+        }
+        self.errors.iter().all(|error| {
+            blocks
+                .iter()
+                .any(|block| block.start <= error.span.start && error.span.end <= block.end)
+        })
     }
 
     /// Whether changes can affect the set of provider demands emitted by
