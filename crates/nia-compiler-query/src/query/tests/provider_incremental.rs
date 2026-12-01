@@ -143,7 +143,7 @@ fn additive_module_growth_discards_diagnostic_executable_facts() {
         .expect("entry executable facts")
         .checked_functions
         .len();
-    let stats = session.synchronize_module_versions(&grown_versions, false);
+    let stats = session.synchronize_module_versions(&grown_versions, false, &HashMap::new());
 
     assert_eq!(stats.added_modules, 1);
     assert_eq!(stats.removed_or_changed_modules, 0);

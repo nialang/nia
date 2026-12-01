@@ -861,6 +861,24 @@ impl FunctionSemanticFacts {
         }
     }
 
+    /// Retags node locators after the containing unchanged function moves to a
+    /// new source revision.
+    pub fn with_source_revision(self, revision: nia_source::SourceRevision) -> Self {
+        let store = self.node_expr_types.node_store().clone();
+        let mut builder = self.into_builder();
+        retag_node_keys(&mut builder.node_expr_types, revision);
+        retag_node_keys(&mut builder.node_bracket_suffix_resolutions, revision);
+        retag_node_keys(&mut builder.node_expr_adjustments, revision);
+        retag_node_keys(&mut builder.node_builtin_values, revision);
+        retag_node_keys(&mut builder.node_associated_const_projections, revision);
+        retag_node_keys(&mut builder.node_array_repeat_counts, revision);
+        retag_node_keys(&mut builder.node_pattern_values, revision);
+        retag_node_keys(&mut builder.node_omitted_variants, revision);
+        retag_node_keys(&mut builder.node_resolved_calls, revision);
+        retag_node_keys(&mut builder.node_function_references, revision);
+        builder.finish(&store)
+    }
+
     fn into_node_store(self, store: &NodeStore) -> Self {
         if self.store_id() == store.id() {
             self
@@ -868,6 +886,17 @@ impl FunctionSemanticFacts {
             self.into_builder().finish(store)
         }
     }
+}
+
+fn retag_node_keys<V>(
+    nodes: &mut FastHashMap<VersionedNodeKey, V>,
+    revision: nia_source::SourceRevision,
+) {
+    let old = std::mem::take(nodes);
+    nodes.extend(
+        old.into_iter()
+            .map(|(key, value)| (key.with_revision(revision), value)),
+    );
 }
 
 impl FunctionSemanticFactsBuilder {
@@ -1583,6 +1612,39 @@ mod tests {
             table.node_value_use(&key),
             Some(SemanticValueUse::Local(LocalId(2)))
         );
+    }
+
+    #[test]
+    fn retained_function_facts_retag_node_keys_to_the_new_source_revision() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let store = NodeStore::new();
+        let old_key = key();
+        let reference = FunctionReference {
+            def_id: GlobalDefId {
+                module_id,
+                def_id: nia_ids::DefId(1),
+            },
+            arg_module_id: module_id,
+            args: Vec::new(),
+            const_args: Vec::new(),
+        };
+        let mut builder = FunctionSemanticFactsBuilder::default();
+        builder
+            .node_function_references
+            .insert(old_key.clone(), reference.clone());
+        let facts = builder
+            .finish(&store)
+            .with_source_revision(SourceRevision(1));
+        let new_key = old_key.clone().with_revision(SourceRevision(1));
+
+        assert_eq!(
+            facts.node_function_references.get(&new_key),
+            Some(&reference)
+        );
+        assert!(!facts.node_function_references.contains_key(&old_key));
     }
 
     #[test]

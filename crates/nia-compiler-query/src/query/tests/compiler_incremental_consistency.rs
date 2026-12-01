@@ -181,7 +181,7 @@ fn method_provider_change_removes_only_affected_function_diagnostics() {
         session.apply_provider_fact_worklist(&worklist, &database.db.context().type_store);
     assert_eq!(invalidation.invalidating_changes, provider_change_count);
     assert_eq!(invalidation.invalidated_functions, 1);
-    let module_sync = session.synchronize_module_versions(&module_versions, true);
+    let module_sync = session.synchronize_module_versions(&module_versions, true, &HashMap::new());
     assert_eq!(module_sync.added_modules, 1);
     assert_eq!(module_sync.discarded_diagnostic_modules, 0);
     assert_eq!(module_sync.discarded_functions, 0);

@@ -28,7 +28,7 @@ mod body_executable;
 mod body_signature_lookup;
 pub(in crate::query) mod codegen;
 pub(super) mod const_eval;
-mod executable_reachability;
+pub(in crate::query) mod executable_reachability;
 mod extension_providers;
 mod frontend;
 mod layout_roots;

@@ -607,6 +607,142 @@ fn executable_check(
     output
 }
 
+pub(in crate::query) fn prepare_prefix_body_retention(
+    db: &QueryDb<CompilerContext>,
+    session: &ExecutableFactSession,
+    module_versions: &HashMap<ModuleId, nia_source::SourceVersion>,
+    tracks_source_grammar: bool,
+) -> QueryResult<HashMap<ModuleId, PrefixBodyRetention>> {
+    if !tracks_source_grammar {
+        return Ok(HashMap::new());
+    }
+    let mut retention = HashMap::new();
+    for (&module_id, &version) in module_versions {
+        let Some(previous_version) = session.module_versions.get(&module_id).copied() else {
+            continue;
+        };
+        if previous_version == version {
+            continue;
+        }
+        let Some(previous) = session.modules.get(&module_id) else {
+            continue;
+        };
+        if !previous.checked_globals.is_empty()
+            || !previous.body_ir.global_inits.is_empty()
+            || !previous.unowned_provider_demands.is_empty()
+            || !previous.global_type_issues.is_empty()
+            || !previous.body_check_rejections.functions.is_empty()
+            || !previous.body_check_rejections.initializers.is_empty()
+            || previous.diagnostic_owners.len() != previous.diagnostics.len()
+            || previous.diagnostic_owners.iter().any(Option::is_none)
+        {
+            continue;
+        }
+
+        let active_item_tree = Arc::clone(&db.get(FullActiveModuleItemTreeQuery(module_id))?);
+        if !previous.active_item_tree.declaration_eq(&active_item_tree)
+            || active_item_tree.items.iter().any(|item| {
+                !matches!(
+                    item.kind,
+                    nia_item_tree::ItemTreeNodeKind::Function(_)
+                        | nia_item_tree::ItemTreeNodeKind::Using(_)
+                )
+            })
+        {
+            continue;
+        }
+        let source_text = db
+            .context()
+            .loader_facts()
+            .module_source_text(module_id)?
+            .unwrap_or_else(|| Arc::from(""));
+        let edit = nia_syntax::TextEdit::between(&previous.source_text, &source_text);
+        let defs = full_module_defs_semantic(db, module_id)?;
+        let old_functions = function_items_by_global_id(&previous.active_item_tree, &previous.defs);
+        let new_functions = function_items_by_global_id(&active_item_tree, &defs);
+        if old_functions.len() != new_functions.len() {
+            continue;
+        }
+        let changed_function_found = old_functions.iter().any(|(def_id, function)| {
+            let Some(body) = function.body.as_ref() else {
+                return false;
+            };
+            let is_inside_body = edit.span.start >= body.span.start.saturating_add(1)
+                && edit.span.end <= body.span.end.saturating_sub(1);
+            is_inside_body && !function.is_const && new_functions.contains_key(def_id)
+        });
+        if !changed_function_found {
+            continue;
+        }
+        if old_functions
+            .keys()
+            .any(|def_id| !new_functions.contains_key(def_id))
+        {
+            continue;
+        }
+        let functions = old_functions
+            .iter()
+            .filter_map(|(def_id, function)| {
+                let facts = previous.semantic_facts.function_facts.get(def_id)?;
+                let has_revision_sensitive_facts =
+                    !facts.generic_instantiations.is_empty()
+                        || !facts.node_array_repeat_counts.is_empty()
+                        || previous
+                            .provider_demands_by_function
+                            .get(def_id)
+                            .is_some_and(|demands| !demands.is_empty())
+                        || facts.global_value_uses.iter().any(|reference| {
+                            reference.module_id != module_id
+                                || !previous.defs.defs.get(reference.def_id).is_some_and(
+                                    |definition| definition.kind == nia_defs::DefKind::Function,
+                                )
+                        })
+                        || facts.node_function_references.values().any(|reference| {
+                            !reference.args.is_empty() || !reference.const_args.is_empty()
+                        });
+                (function.span.end <= edit.span.start
+                    && new_functions.contains_key(def_id)
+                    && function.generics.is_empty()
+                    && !has_revision_sensitive_facts)
+                    .then_some(*def_id)
+            })
+            .collect::<HashSet<_>>();
+        retention.insert(
+            module_id,
+            PrefixBodyRetention {
+                source_revision: version.revision,
+                functions,
+                defs,
+                active_item_tree,
+                source_text,
+            },
+        );
+    }
+    Ok(retention)
+}
+
+fn function_items_by_global_id<'a>(
+    tree: &'a nia_item_tree::ActiveModuleItemTree,
+    defs: &nia_defs::DefCollection,
+) -> HashMap<GlobalDefId, &'a nia_ast::FunctionItem> {
+    tree.items
+        .iter()
+        .filter_map(|item| {
+            let nia_item_tree::ItemTreeNodeKind::Function(function) = &item.kind else {
+                return None;
+            };
+            let def_id = defs.def_nodes.get(&function.node_key)?;
+            Some((
+                GlobalDefId {
+                    module_id: defs.module_id,
+                    def_id,
+                },
+                function,
+            ))
+        })
+        .collect()
+}
+
 fn executable_check_in_session(
     db: &QueryDb<CompilerContext>,
     product: ExecutableCheckProduct,
@@ -645,6 +781,21 @@ fn executable_check_in_session(
         emit_executable_check_counter(db, product, "epoch_session_resets", 1);
     }
     session.enter_epoch(&executable_fact_epoch);
+    emit_executable_check_counter(
+        db,
+        product,
+        "source_grammar_tracking_available",
+        u64::from(executable_fact_epoch.tracks_source_grammar),
+    );
+    let prefix_retention = match prepare_prefix_body_retention(
+        db,
+        &session,
+        module_versions,
+        executable_fact_epoch.tracks_source_grammar,
+    ) {
+        Ok(retention) => retention,
+        Err(error) => return (Err(error), session),
+    };
     let precise_provider_growth = session.can_preserve_diagnostic_facts_for_provider_growth(
         &provider_fact_worklist,
         module_versions,
@@ -652,10 +803,12 @@ fn executable_check_in_session(
     let (module_sync, invalidation) = if precise_provider_growth {
         let invalidation =
             session.apply_provider_fact_worklist(&provider_fact_worklist, &db.context().type_store);
-        let module_sync = session.synchronize_module_versions(module_versions, true);
+        let module_sync =
+            session.synchronize_module_versions(module_versions, true, &prefix_retention);
         (module_sync, invalidation)
     } else {
-        let module_sync = session.synchronize_module_versions(module_versions, false);
+        let module_sync =
+            session.synchronize_module_versions(module_versions, false, &prefix_retention);
         session.apply_body_activation_worklist(&body_activation_worklist);
         let invalidation =
             session.apply_provider_fact_worklist(&provider_fact_worklist, &db.context().type_store);
@@ -1607,6 +1760,18 @@ fn emit_module_version_sync_counters(
         product,
         "module_sync_discarded_functions",
         stats.discarded_functions as u64,
+    );
+    emit_executable_check_counter(
+        db,
+        product,
+        "module_sync_prefix_retained_modules",
+        stats.prefix_retained_modules as u64,
+    );
+    emit_executable_check_counter(
+        db,
+        product,
+        "module_sync_prefix_retained_functions",
+        stats.prefix_retained_functions as u64,
     );
     emit_executable_check_counter(
         db,

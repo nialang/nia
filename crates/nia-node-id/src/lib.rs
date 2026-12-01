@@ -169,6 +169,13 @@ impl VersionedNodeKey {
         }
     }
 
+    /// Retags this locator after an unchanged syntax node moves to a new
+    /// revision of the same source.
+    pub fn with_revision(mut self, revision: SourceRevision) -> Self {
+        self.revision = revision;
+        self
+    }
+
     /// Returns the revision-independent site.
     pub fn site(&self) -> &NodeSite {
         &self.site
