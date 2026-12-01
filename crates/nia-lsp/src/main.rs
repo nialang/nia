@@ -11,6 +11,7 @@ mod rename;
 mod rewrite;
 mod server;
 mod structure;
+mod transport;
 mod watch;
 mod workspace;
 

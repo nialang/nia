@@ -71,16 +71,39 @@ impl Session {
             let Some(span) = item.diagnostic.primary_span() else {
                 continue;
             };
+            let quick_fix = |title, edit| CodeAction {
+                title,
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![diagnostic.clone()]),
+                edit: Some(text_workspace_edit(
+                    vec![TextDocumentEdit {
+                        text_document: OptionalVersionedTextDocumentIdentifier {
+                            uri: open.uri.clone(),
+                            version: Some(open.document.version),
+                        },
+                        edits: vec![OneOf::Left(edit)],
+                    }],
+                    versioned,
+                )),
+                ..CodeAction::default()
+            };
             let summary = &item.diagnostic.summary;
             let (span, candidates) = if let Some(name) = summary
                 .strip_prefix("unknown method `")
                 .and_then(|name| name.strip_suffix('`'))
             {
-                let Some(span) = method_name_span(file.syntax().tree.green_root(), span) else {
+                let Some((span, call)) = method_call_spans(file.syntax().tree.green_root(), span)
+                else {
                     continue;
                 };
                 if file.text.get(span.start..span.end) != Some(name) {
                     continue;
+                }
+                if let Some(edit) = self
+                    .verified_method_spelling_edit(analysis, documents, path, span, call, cancel)
+                {
+                    let title = format!("Change method name to `{}`", edit.new_text);
+                    actions.push(quick_fix(title, edit));
                 }
                 (
                     span,
@@ -138,26 +161,69 @@ impl Session {
                 ) else {
                     continue;
                 };
-                let edit = TextDocumentEdit {
-                    text_document: OptionalVersionedTextDocumentIdentifier {
-                        uri: open.uri.clone(),
-                        version: Some(open.document.version),
-                    },
-                    edits: vec![OneOf::Left(import)],
-                };
-                let action = CodeAction {
-                    title: format!("Import `{}`", candidate.path),
-                    kind: Some(CodeActionKind::QUICKFIX),
-                    diagnostics: Some(vec![diagnostic.clone()]),
-                    edit: Some(text_workspace_edit(vec![edit], versioned)),
-                    ..CodeAction::default()
-                };
+                let action = quick_fix(format!("Import `{}`", candidate.path), import);
                 if !actions.contains(&action) {
                     actions.push(action);
                 }
             }
         }
         actions
+    }
+
+    fn verified_method_spelling_edit(
+        &mut self,
+        analysis: &Analysis,
+        documents: &Documents,
+        path: &Path,
+        span: Span,
+        call: Span,
+        cancel: &Cancellation,
+    ) -> Option<TextEdit> {
+        let file = analysis.file(path)?;
+        let name = file.text.get(span.start..span.end)?;
+        let receiver = MemberCompletion::at(&file.text, span.end)?.receiver(file)?;
+        let members = analysis
+            .db
+            .source_receiver_members(
+                file.module,
+                receiver,
+                nia_compiler_query::SourceReceiverLookup::Completion(""),
+                Some(cancel.token()),
+            )
+            .ok()??;
+        let replacement = nia_symbol::closest_text_candidate(
+            name,
+            members.methods.into_iter().filter_map(|method| {
+                analysis
+                    .db
+                    .source_symbol_text(method.name)
+                    .map(|text| text.to_string())
+            }),
+        )?;
+        let open = documents.get(path)?;
+        let mut updated = documents.clone();
+        let mut text = file.text.to_string();
+        text.replace_range(span.start..span.end, &replacement);
+        updated.get_mut(path)?.document = Document::new(open.document.version, text);
+        let after = self
+            .analyze_snapshot(&updated, &analysis.request, cancel, AnalysisMode::Full)
+            .ok()?;
+        let source = normalized(path);
+        let edits = Edits::from([(
+            source.clone(),
+            BTreeMap::from([(span, replacement.clone())]),
+        )]);
+        let offsets = EditOffsets::new(&edits);
+        let updated_call = offsets.diagnostic_span(&source, call)?;
+        after
+            .db
+            .source_resolved_call(after.file(path)?.module, updated_call, Some(cancel.token()))
+            .ok()??;
+        verified_import_context(analysis, &after, &offsets, None, cancel)?;
+        Some(TextEdit::new(
+            file.lines.range(&file.text, span),
+            replacement,
+        ))
     }
 
     pub(super) fn complete_imports(
@@ -802,7 +868,7 @@ impl Analysis {
     }
 }
 
-fn method_name_span(node: &nia_syntax::GreenNode, callee: Span) -> Option<Span> {
+fn method_call_spans(node: &nia_syntax::GreenNode, callee: Span) -> Option<(Span, Span)> {
     use nia_syntax::SyntaxKind;
     if node.kind() == &SyntaxKind::CallExpr
         && node
@@ -812,11 +878,11 @@ fn method_name_span(node: &nia_syntax::GreenNode, callee: Span) -> Option<Span> 
             == Some(callee)
         && let Some((name, true)) = crate::editing::call_target(node)
     {
-        return Some(name);
+        return Some((name, node.token_span()?));
     }
     node.child_nodes()
         .find(|child| child.span().start <= callee.start && callee.end <= child.span().end)
-        .and_then(|child| method_name_span(child, callee))
+        .and_then(|child| method_call_spans(child, callee))
 }
 
 fn is_method_callee(node: &nia_syntax::GreenNode, member: Span) -> bool {

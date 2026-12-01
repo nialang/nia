@@ -70,7 +70,7 @@ struct Initialize {
 }
 
 pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error> {
-    let (connection, io) = Connection::stdio();
+    let (connection, io) = crate::transport::stdio()?;
     let (id, params) = connection.initialize_start()?;
     let params = decode::<Initialize>(params)?;
     let folders: Vec<_> = params.workspace_folders.map_or_else(
@@ -252,7 +252,7 @@ pub(crate) fn run(toolchain: nia_toolchain::ToolchainLayout) -> Result<(), Error
     syntax_worker
         .join()
         .map_err(|_| "Nia syntax thread panicked")?;
-    io.join()?;
+    io.join(result.is_ok())?;
     result
 }
 

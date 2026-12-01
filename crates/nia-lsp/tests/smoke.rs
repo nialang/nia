@@ -27,6 +27,83 @@ use support::{
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[test]
+fn invalid_payloads_do_not_end_the_stdio_session() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-bad-payload");
+    let root = workspace.root.as_path();
+    let mut client = Client::start(root, TIMEOUT);
+    client.send_payload("{");
+    assert_eq!(client.wait(None)["error"]["code"], -32700);
+    client.call("initialize", json!({ "capabilities": {} }));
+    client.notify("initialized", json!({}));
+    client.send_payload("42");
+    assert_eq!(client.wait(None)["error"]["code"], -32600);
+    let duplicate = client.request("initialize", json!({ "capabilities": {} }));
+    assert_eq!(client.wait(duplicate)["error"]["code"], -32600);
+    client.shutdown(Duration::from_secs(30));
+}
+
+#[test]
+fn misspelled_method_offers_a_checked_name_replacement() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-method-spelling");
+    let root = workspace.root.as_path();
+    let main = root.join("main.nia");
+    let source = "struct Counter {}\nextend Counter { fun measure(&self) i32 { 42 } }\nfun read(counter: &Counter) i32 { counter.mesure() }\nfun main() i32 { let counter = Counter {}; read(&counter) }\n";
+    write_text(&main, source);
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {
+            "workspace": { "workspaceEdit": { "documentChanges": true } }
+        } }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &main, 1, source);
+    let actions = |client: &mut Client, version| {
+        let diagnostics = diagnostics_of(client, &uri(&main), Some(version), |items| {
+            mentions(items, "unknown method `mesure`")
+        });
+        let diagnostic = diagnostics
+            .iter()
+            .find(|item| string(&item["message"]).contains("unknown method"))
+            .unwrap();
+        client.call(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri(&main) },
+                "range": diagnostic["range"],
+                "context": { "diagnostics": [diagnostic], "only": ["quickfix"] }
+            }),
+        )
+    };
+    let fixes = actions(&mut client, 1);
+    let fix = array(&fixes)
+        .iter()
+        .find(|fix| fix["title"] == "Change method name to `measure`")
+        .expect("spelling replacement");
+    let change = single(&fix["edit"]["documentChanges"]);
+    assert_eq!(change["textDocument"]["version"], 1);
+    let edit = single(&change["edits"]);
+    assert_eq!(edit["newText"], "measure");
+    assert_eq!(edit["range"]["start"], position(source, "mesure()"));
+
+    let wrong_arguments = source.replace("mesure()", "mesure(1)");
+    replace_text(
+        &mut client,
+        &json!({ "uri": uri(&main) }),
+        2,
+        &wrong_arguments,
+    );
+    assert!(
+        !array(&actions(&mut client, 2))
+            .iter()
+            .any(|fix| fix["title"] == "Change method name to `measure`")
+    );
+    client.shutdown(Duration::from_secs(30));
+}
+
+#[test]
 fn consults_unopened_files_after_edits_without_client_watching() {
     let _resources = acquire_test_resources(TestWorkload::Compiler);
     let workspace = Workspace::new("nia-lsp-server-file-watch");

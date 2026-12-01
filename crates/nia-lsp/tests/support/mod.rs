@@ -191,7 +191,7 @@ pub struct Client {
     messages: Receiver<Received>,
     timeout: Duration,
     sequence: i64,
-    responses: HashMap<i64, Value>,
+    responses: HashMap<Option<i64>, Value>,
     diagnostics: HashMap<(String, Option<i64>), Published>,
     /// The methods of the requests the server sent, and when the last of
     /// each arrived.
@@ -234,7 +234,10 @@ impl Client {
 
     fn send(&mut self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
-        let body = message.to_string();
+        self.send_payload(&message.to_string());
+    }
+
+    pub fn send_payload(&mut self, body: &str) {
         let stdin = self.stdin.as_mut().expect("the server's input is open");
         let written = stdin
             .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
@@ -258,13 +261,14 @@ impl Client {
     }
 
     /// The whole response to request `id`.
-    pub fn wait(&mut self, id: i64) -> Value {
+    pub fn wait(&mut self, id: impl Into<Option<i64>>) -> Value {
+        let id = id.into();
         let deadline = Instant::now() + self.timeout;
         loop {
             if let Some(response) = self.responses.remove(&id) {
                 return response;
             }
-            self.receive(deadline, &format!("the response to request {id}"));
+            self.receive(deadline, &format!("the response to request {id:?}"));
         }
     }
 
@@ -309,7 +313,13 @@ impl Client {
                 }
             }
             None => {
-                if let Some(id) = message.get("id").and_then(Value::as_i64) {
+                if let Some(id) = message.get("id").and_then(|id| {
+                    if id.is_null() {
+                        Some(None)
+                    } else {
+                        id.as_i64().map(Some)
+                    }
+                }) {
                     self.responses.insert(id, message);
                 }
             }

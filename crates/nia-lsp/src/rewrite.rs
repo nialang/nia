@@ -112,7 +112,7 @@ impl<'a> EditOffsets<'a> {
         Span::new(start, start + length)
     }
 
-    fn diagnostic_span(&self, source: &str, span: Span) -> Option<Span> {
+    pub(crate) fn diagnostic_span(&self, source: &str, span: Span) -> Option<Span> {
         let Some(edits) = self.0.get(source) else {
             return Some(span);
         };
