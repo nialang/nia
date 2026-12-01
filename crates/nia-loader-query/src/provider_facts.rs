@@ -268,6 +268,20 @@ impl ProviderFactStore {
             .collect()
     }
 
+    /// Changes ownership without altering the union or its revision.
+    pub(crate) fn transfer_set(&self, from: ProviderDemandSetId, to: ProviderDemandSetId) {
+        if from == to {
+            return;
+        }
+        let mut state = self.state.lock();
+        if let Some(sources) = state.sets.remove(&from) {
+            let target = state.sets.entry(to).or_default();
+            for (source, demands) in sources {
+                target.entry(source).or_default().extend(demands);
+            }
+        }
+    }
+
     pub(crate) fn clear(&self) -> QueryResult<Option<ProviderFactRevision>> {
         let mut state = self.state.lock();
         if state.current.demands.is_empty() {

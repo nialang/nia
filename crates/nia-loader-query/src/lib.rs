@@ -721,7 +721,32 @@ impl LoaderDatabase {
             owner,
             nia_loader_contract::ProviderDemandSetKind::CachedPlan,
         );
+        let bootstrap_set = nia_loader_contract::ProviderDemandSetId::new(
+            context.provider_demand_owner,
+            nia_loader_contract::ProviderDemandSetKind::CachedPlan,
+        );
+        // A replayed plan is a bootstrap input, with its own loader owner.
+        // Actual compiler observations must independently justify its demands.
+        let bootstrap_update = if candidate.is_some() && bootstrap_set != cached_set {
+            self.update_provider_demand_set_inner(bootstrap_set, [], false)?
+        } else {
+            nia_loader_contract::ProviderGraphUpdate::Stable
+        };
         let update = self.update_provider_demand_set_inner(cached_set, [], false)?;
+        let update = match (bootstrap_update, update) {
+            (nia_loader_contract::ProviderGraphUpdate::Stable, update)
+            | (update, nia_loader_contract::ProviderGraphUpdate::Stable) => update,
+            (
+                nia_loader_contract::ProviderGraphUpdate::Changed {
+                    invalidates_resolved_body_facts: first,
+                },
+                nia_loader_contract::ProviderGraphUpdate::Changed {
+                    invalidates_resolved_body_facts: second,
+                },
+            ) => nia_loader_contract::ProviderGraphUpdate::Changed {
+                invalidates_resolved_body_facts: first || second,
+            },
+        };
         if let nia_loader_contract::ProviderGraphUpdate::Changed { .. } = update {
             if let (Some(cache), Some(key), Some(candidate)) = (
                 context.frontend_cache.as_ref(),
@@ -822,6 +847,23 @@ impl LoaderFactProvider for LoaderDatabase {
         owner: nia_loader_contract::ProviderDemandOwner,
     ) -> QueryResult<nia_loader_contract::ProviderGraphUpdate> {
         self.settle_provider_demand_plan(owner)
+    }
+
+    fn accept_provider_demand_plan(
+        &self,
+        owner: nia_loader_contract::ProviderDemandOwner,
+    ) -> QueryResult<()> {
+        use nia_loader_contract::{ProviderDemandSetId, ProviderDemandSetKind};
+        let context = self.db.context();
+        context.provider_facts.transfer_set(
+            ProviderDemandSetId::new(
+                context.provider_demand_owner,
+                ProviderDemandSetKind::CachedPlan,
+            ),
+            ProviderDemandSetId::new(owner, ProviderDemandSetKind::CachedPlan),
+        );
+        context.provider_demand_plan_candidate.lock().take();
+        Ok(())
     }
 
     fn node_store(&self) -> nia_node_id::NodeStore {

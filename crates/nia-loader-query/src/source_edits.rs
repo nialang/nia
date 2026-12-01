@@ -162,13 +162,13 @@ impl LoaderDatabase {
                 && preserves_provider_interface
                 && !is_build_script(&path)
             {
-                *self.db.context().provider_demand_plan_candidate.lock() = None;
+                self.discard_cached_provider_plan(retirement)?;
                 if observed && !preserves_provider_demands {
                     self.advance_source_grammar_revision(retirement)?;
                     self.remove_provider_demands_for_source(retirement, &path)?;
                 }
             } else if !observed {
-                *self.db.context().provider_demand_plan_candidate.lock() = None;
+                self.discard_cached_provider_plan(retirement)?;
             } else {
                 self.advance_source_grammar_revision(retirement)?;
                 self.reset_provider_facts(retirement)?;
@@ -216,6 +216,35 @@ impl LoaderDatabase {
         }
         retirement.invalidate_without_report(crate::provider_facts::ProviderDemandsQuery)?;
         retirement.retire(&crate::graph::ModuleGraphRevisionQuery(previous_revision))?;
+        Ok(())
+    }
+
+    fn discard_cached_provider_plan(
+        &self,
+        retirement: &QueryRetirement<'_, LoaderContext>,
+    ) -> QueryResult<()> {
+        use nia_loader_contract::{ProviderDemandSetId, ProviderDemandSetKind};
+        let context = self.db.context();
+        if context
+            .provider_demand_plan_candidate
+            .lock()
+            .take()
+            .is_none()
+        {
+            return Ok(());
+        }
+        let Some(previous_revision) = context.provider_facts.revision_if_nonempty() else {
+            return Ok(());
+        };
+        let set = ProviderDemandSetId::new(
+            context.provider_demand_owner,
+            ProviderDemandSetKind::CachedPlan,
+        );
+        let delta = context.provider_facts.update_set(set, [], false)?;
+        if !delta.removed.is_empty() {
+            retirement.invalidate_without_report(crate::provider_facts::ProviderDemandsQuery)?;
+            retirement.retire(&crate::graph::ModuleGraphRevisionQuery(previous_revision))?;
+        }
         Ok(())
     }
 }

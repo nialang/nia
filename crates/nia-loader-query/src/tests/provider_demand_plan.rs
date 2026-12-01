@@ -660,6 +660,93 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
 }
 
 #[test]
+fn replayed_plan_is_reconciled_with_actual_compiler_demands() {
+    let root = temp_dir("provider_demand_plan_reconciled");
+    let cache_root = root.join("cache");
+    let main_path = root.join("main.nia");
+    write(&main_path, "fun main() i32 { 0 }");
+    let request = || {
+        test_request(main_path.to_string_lossy()).with_frontend_cache_dir(Some(cache_root.clone()))
+    };
+    let seeded = LoaderDatabase::new_for_test(request());
+    let fake = ProviderDemand {
+        source_path: SourcePath::new(main_path.to_string_lossy()),
+        request: nia_compiler_query::ProviderRequest::Method {
+            target_type_name: None,
+            target_package: nia_symbol::known::STD,
+            target_module_segments: Vec::new(),
+            method_name: Some(
+                seeded
+                    .db
+                    .context()
+                    .symbols
+                    .intern("unused_cached_method")
+                    .unwrap(),
+            ),
+        },
+    };
+    seeded.load_program().unwrap();
+    seeded.update_provider_demands([fake.clone()]).unwrap();
+    settle_cached_plan(&seeded);
+
+    let edited = LoaderDatabase::new_for_test(request());
+    edited.load_program().unwrap();
+    assert!(edited.provider_facts().unwrap().demands().contains(&fake));
+    edited
+        .set_source(main_path.to_string_lossy(), "fun main() i32 { 1 }")
+        .unwrap();
+    assert!(!edited.provider_facts().unwrap().demands().contains(&fake));
+
+    let warm = LoaderDatabase::new_for_test(request());
+    warm.load_program().unwrap();
+    assert!(warm.provider_facts().unwrap().demands().contains(&fake));
+    let compiler = CompilerDatabase::new(
+        CompileRequest::new(warm.clone()).with_frontend_cache_dir(Some(cache_root.clone())),
+    )
+    .unwrap();
+    assert!(!has_error_diagnostics(
+        &compiler.analyze_entry_program().unwrap().diagnostics
+    ));
+    assert!(!warm.provider_facts().unwrap().demands().contains(&fake));
+    drop(compiler);
+    assert!(warm.provider_facts().unwrap().demands().is_empty());
+}
+
+#[test]
+fn check_certificate_transfers_replayed_plan_to_its_compiler_owner() {
+    let root = temp_dir("provider_demand_plan_certificate_owner");
+    let cache_root = root.join("cache");
+    let main_path = root.join("main.nia");
+    write(&main_path, "fun main() i32 { 0 }");
+    let request = || {
+        test_request(main_path.to_string_lossy()).with_frontend_cache_dir(Some(cache_root.clone()))
+    };
+    let compile = |loader: &LoaderDatabase| {
+        loader.load_program().unwrap();
+        let compiler = CompilerDatabase::new(
+            CompileRequest::new(loader.clone()).with_frontend_cache_dir(Some(cache_root.clone())),
+        )
+        .unwrap();
+        assert!(!has_error_diagnostics(
+            &compiler.entry_check_program().unwrap().diagnostics
+        ));
+        compiler
+    };
+    let cold = LoaderDatabase::new_for_test(request());
+    let first = compile(&cold);
+    assert!(first.provider_demand_rounds() > 0);
+    let demands = cold.provider_facts().unwrap().demands().clone();
+    assert!(!demands.is_empty());
+    drop(first);
+    let warm = LoaderDatabase::new_for_test(request());
+    let second = compile(&warm);
+    assert_eq!(second.provider_demand_rounds(), 0);
+    assert_eq!(warm.provider_facts().unwrap().demands(), &demands);
+    drop(second);
+    assert!(warm.provider_facts().unwrap().demands().is_empty());
+}
+
+#[test]
 fn provider_demand_plan_verification_replaces_semantically_wrong_artifact() {
     let root = temp_dir("provider_demand_plan_verification_replaces_wrong_artifact");
     let cache_root = root.join("cache");

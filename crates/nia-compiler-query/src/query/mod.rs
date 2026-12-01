@@ -684,32 +684,24 @@ impl CompilerDatabase {
                 cached.as_ref()
         {
             emit_check_certificate_reuse(self.db.context().timings(), true);
-            if self
-                .db
+            self.db
                 .context()
                 .loader_facts()
-                .settle_provider_demands(self.db.context().provider_demand_owner)?
-                == crate::ProviderGraphUpdate::Stable
-            {
-                self.db
-                    .context()
-                    .provider_demand_rounds
-                    .store(0, std::sync::atomic::Ordering::Relaxed);
-                let graph = self.current_graph()?;
-                return Ok(CheckedProgram {
-                    diagnostic_sources: diagnostic_sources(
-                        &self.db,
-                        &graph,
-                        &certificate.diagnostics,
-                    )?,
-                    graph,
-                    optimization: self.current_optimization(),
-                    diagnostics: certificate.diagnostics.clone(),
-                    suppressed_downstream: certificate.suppressed_downstream,
-                    checked_body_count: certificate.checked_body_count,
-                    reachable_body_count: certificate.reachable_body_count,
-                });
-            }
+                .accept_provider_demand_plan(self.db.context().provider_demand_owner)?;
+            self.db
+                .context()
+                .provider_demand_rounds
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            let graph = self.current_graph()?;
+            return Ok(CheckedProgram {
+                diagnostic_sources: diagnostic_sources(&self.db, &graph, &certificate.diagnostics)?,
+                graph,
+                optimization: self.current_optimization(),
+                diagnostics: certificate.diagnostics.clone(),
+                suppressed_downstream: certificate.suppressed_downstream,
+                checked_body_count: certificate.checked_body_count,
+                reachable_body_count: certificate.reachable_body_count,
+            });
         }
         emit_check_certificate_reuse(self.db.context().timings(), false);
         let report = match scope {

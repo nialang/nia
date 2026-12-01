@@ -215,6 +215,11 @@ pub trait LoaderFactProvider: Send + Sync {
     ) -> QueryResult<ProviderGraphUpdate> {
         Ok(ProviderGraphUpdate::Stable)
     }
+    /// Transfers replayed provider facts to a compiler whose check certificate
+    /// matches the exact source, graph and demand snapshot.
+    fn accept_provider_demand_plan(&self, _owner: ProviderDemandOwner) -> QueryResult<()> {
+        Ok(())
+    }
     fn node_store(&self) -> NodeStore;
     /// Advances when a source change can alter another module's executable facts,
     /// including disk invalidation. The edited module also has its own source version.
