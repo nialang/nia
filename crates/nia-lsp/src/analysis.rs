@@ -147,7 +147,7 @@ pub(crate) fn combined_frontend_snapshot(
     Some(combined)
 }
 
-pub(crate) const MIN_RETAINED_COMPILATION_ENTRIES: usize = 2;
+pub(crate) const MIN_RETAINED_COMPILATION_ENTRIES: usize = 1;
 const MAX_WORKSPACE_ENTRY_PARALLELISM: usize = 3;
 
 pub(crate) fn workspace_entry_parallelism() -> usize {

@@ -1249,11 +1249,11 @@ mod tests {
                 .iter()
                 .all(|entry| { entry.frontend_snapshot.lock().unwrap().is_none() })
         );
-        assert_eq!(session.workspace_entry_capacity, 2);
-        assert_eq!(session.retained_compilation_entries(), 2);
+        assert_eq!(session.workspace_entry_capacity, 1);
+        assert_eq!(session.retained_compilation_entries(), 1);
         assert!(session.has_cached_frontend_facts());
         session.install_documents(&documents).unwrap();
-        assert_eq!(session.retained_compilation_entries(), 2);
+        assert_eq!(session.retained_compilation_entries(), 1);
     }
 
     #[test]
