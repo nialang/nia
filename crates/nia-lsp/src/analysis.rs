@@ -170,6 +170,7 @@ struct MemberProbe {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkspaceAnalysis {
     Index,
+    Symbols,
     RenameVerification,
 }
 
@@ -185,6 +186,12 @@ impl AnalysisMode<'_> {
     fn can_reuse(self, analysis: &Analysis) -> bool {
         if let Some(focus) = &analysis.declaration_focus {
             return matches!(self, Self::Declarations(Some(path)) if focus == path);
+        }
+        if analysis.declaration_only {
+            return matches!(
+                self,
+                Self::Declarations(None) | Self::Workspace(WorkspaceAnalysis::Symbols)
+            );
         }
         analysis.supports_navigation()
             || matches!(self, Self::Publication(path) if analysis.publication.as_ref().is_some_and(|snapshot| snapshot.focus == path))
@@ -844,7 +851,11 @@ impl Session {
             .overlays
             .len()
             .max(self.workspace_entry_capacity)
-            .max(requests.len())
+            .max(if product == WorkspaceAnalysis::Symbols {
+                0
+            } else {
+                requests.len()
+            })
             .max(MIN_RETAINED_COMPILATION_ENTRIES);
         let needs_snapshot = requests.iter().any(|request| {
             !self
@@ -1389,8 +1400,12 @@ fn analyze_request(
     let cancel = cancel.map(Cancellation::token);
     let check = check.with_timings(crate::timing_mode());
     let result = match mode {
-        AnalysisMode::Full | AnalysisMode::Workspace(_) | AnalysisMode::Publication(_) => driver
-            .analyze_for_editor(check, cancel, |db, program, loader| {
+        AnalysisMode::Full
+        | AnalysisMode::Workspace(
+            WorkspaceAnalysis::Index | WorkspaceAnalysis::RenameVerification,
+        )
+        | AnalysisMode::Publication(_) => {
+            driver.analyze_for_editor(check, cancel, |db, program, loader| {
                 Analysis::from_program(
                     loader,
                     db,
@@ -1404,31 +1419,39 @@ fn analyze_request(
                     },
                     cancel,
                 )
-            }),
-        AnalysisMode::Declarations(_) => driver.inspect_for_editor(check, cancel, |db, loader| {
-            nia_timing::time_stage(
-                crate::timing_mode(),
-                nia_timing::TimingLevel::Summary,
-                "lsp.completion_declarations",
-                || {
-                    nia_query::with_cancellation(cancel, || {
-                        Analysis::from_program(
-                            loader,
-                            db,
-                            ProgramSources {
-                                request,
-                                graph: loader.module_graph()?,
-                                modules: Vec::new(),
-                                diagnostics: Arc::default(),
-                                consulted_sources: loader.consulted_sources()?,
-                                mode,
-                            },
-                            cancel,
-                        )
-                    })
-                },
-            )
-        }),
+            })
+        }
+        AnalysisMode::Declarations(_) | AnalysisMode::Workspace(WorkspaceAnalysis::Symbols) => {
+            driver.inspect_for_editor(check, cancel, |db, loader| {
+                nia_timing::time_stage(
+                    crate::timing_mode(),
+                    nia_timing::TimingLevel::Summary,
+                    "lsp.completion_declarations",
+                    || {
+                        nia_query::with_cancellation(cancel, || {
+                            Analysis::from_program(
+                                loader,
+                                db,
+                                ProgramSources {
+                                    request,
+                                    graph: loader.module_graph()?,
+                                    modules: Vec::new(),
+                                    diagnostics: Arc::default(),
+                                    consulted_sources: loader.consulted_sources()?,
+                                    mode: match mode {
+                                        AnalysisMode::Workspace(WorkspaceAnalysis::Symbols) => {
+                                            AnalysisMode::Declarations(None)
+                                        }
+                                        _ => mode,
+                                    },
+                                },
+                                cancel,
+                            )
+                        })
+                    },
+                )
+            })
+        }
     };
     result.map_err(|error| error.to_string())
 }
@@ -1509,6 +1532,7 @@ pub(crate) struct Analysis {
     request: EditorRequest,
     publication: Option<PublicationSnapshot>,
     declaration_focus: Option<String>,
+    declaration_only: bool,
     pub(crate) files: BTreeMap<String, File>,
     pub(crate) definitions: HashMap<Symbol, (String, Span)>,
     hover_constants: HashMap<ModuleId, HoverConstants>,
@@ -1612,7 +1636,7 @@ impl Analysis {
     }
 
     pub(crate) fn supports_navigation(&self) -> bool {
-        self.publication.is_none() && self.declaration_focus.is_none()
+        self.publication.is_none() && self.declaration_focus.is_none() && !self.declaration_only
     }
 
     fn project_snapshot(
@@ -1676,6 +1700,7 @@ impl Analysis {
                 AnalysisMode::Declarations(Some(path)) => Some(path.to_owned()),
                 _ => None,
             },
+            declaration_only: matches!(program.mode, AnalysisMode::Declarations(_)),
             files: BTreeMap::new(),
             definitions: HashMap::new(),
             hover_constants: program
@@ -5243,14 +5268,25 @@ mod tests {
         let mut session = test_session();
         let cancel = Cancellation::default();
         let folders = [root.to_path_buf()];
-        let index = session
-            .index_workspace(None, &Documents::new(), &folders, &cancel)
+        let symbol_index = session
+            .workspace_symbols(&Documents::new(), &folders, &cancel)
             .unwrap();
-        let symbols = index.symbols("APP::types::DiskValue", &cancel).unwrap();
+        assert!(
+            symbol_index
+                .entries
+                .iter()
+                .all(|entry| entry.bindings.is_empty())
+        );
+        let symbols = symbol_index
+            .symbols("APP::types::DiskValue", &cancel)
+            .unwrap();
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].location.uri, uri(&path).unwrap());
         assert_eq!(symbols[0].kind, lsp_types::SymbolKind::STRUCT);
-        assert!(index.symbols("Hidden", &cancel).unwrap().is_empty());
+        assert!(symbol_index.symbols("Hidden", &cancel).unwrap().is_empty());
+        let index = session
+            .index_workspace(None, &Documents::new(), &folders, &cancel)
+            .unwrap();
 
         let other_entry = normalized(&other_entry);
         let cached_other = index

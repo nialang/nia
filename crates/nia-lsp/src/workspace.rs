@@ -23,6 +23,8 @@ use crate::{
     project::{EditorRequest, Projects, WorkspaceRequests, declares_build_hook},
 };
 
+const MAX_SYMBOL_INDEX_PARALLELISM: usize = 24;
+
 #[derive(Clone, Default)]
 pub(crate) struct Cancellation(nia_query::CancellationToken);
 
@@ -76,6 +78,7 @@ struct CallIndex {
 
 pub(crate) struct Entry {
     pub(crate) request: EditorRequest,
+    symbols_only: bool,
     frontend_snapshot: Mutex<Option<nia_loader_query::SourceFrontendSnapshot>>,
     pub(crate) bindings: Bindings,
     references: OnceLock<HashMap<Site, Vec<Site>>>,
@@ -125,9 +128,16 @@ pub(crate) struct WorkspaceIndex {
     calls: OnceLock<CallIndex>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WorkspaceIndexKind {
+    Complete,
+    Symbols,
+}
+
 #[derive(Clone)]
 pub(crate) struct WorkspaceSnapshot {
     state: WorkspaceIndexState,
+    kind: WorkspaceIndexKind,
     frontend_snapshot: Option<nia_loader_query::SourceFrontendSnapshot>,
     configuration: Arc<WorkspaceRequests>,
     folders: Vec<PathBuf>,
@@ -232,14 +242,44 @@ impl Session {
         folders: &[PathBuf],
         cancel: &Cancellation,
     ) -> Result<Arc<WorkspaceIndex>, String> {
-        self.index_workspace_with(path, documents, folders, cancel, |session, requests| {
-            session.analyze_workspace_entries(
-                requests,
-                cancel,
-                WorkspaceAnalysis::Index,
-                |request, analysis| Entry::new(request, analysis, cancel).map(Arc::new),
-            )
-        })
+        self.index_workspace_with(
+            path,
+            documents,
+            folders,
+            cancel,
+            WorkspaceIndexKind::Complete,
+            |session, requests| {
+                session.analyze_workspace_entries(
+                    requests,
+                    cancel,
+                    WorkspaceAnalysis::Index,
+                    |request, analysis| Entry::new(request, analysis, cancel, false).map(Arc::new),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn workspace_symbols(
+        &mut self,
+        documents: &Documents,
+        folders: &[PathBuf],
+        cancel: &Cancellation,
+    ) -> Result<Arc<WorkspaceIndex>, String> {
+        self.index_workspace_with(
+            None,
+            documents,
+            folders,
+            cancel,
+            WorkspaceIndexKind::Symbols,
+            |session, requests| {
+                session.analyze_workspace_entries(
+                    requests,
+                    cancel,
+                    WorkspaceAnalysis::Symbols,
+                    |request, analysis| Entry::new(request, analysis, cancel, true).map(Arc::new),
+                )
+            },
+        )
     }
 
     fn index_workspace_with(
@@ -248,6 +288,7 @@ impl Session {
         documents: &Documents,
         folders: &[PathBuf],
         cancel: &Cancellation,
+        kind: WorkspaceIndexKind,
         mut analyze: impl FnMut(&mut Self, Vec<EditorRequest>) -> Vec<Result<Arc<Entry>, String>>,
     ) -> Result<Arc<WorkspaceIndex>, String> {
         cancel.check()?;
@@ -272,6 +313,7 @@ impl Session {
         }
         if let Some(previous) = &previous
             && let Some(index) = previous.state.index()
+            && (previous.kind == kind || previous.kind == WorkspaceIndexKind::Complete)
             && previous.folders == folders
             && previous.anchor == anchor
             && previous.overlays == overlays
@@ -307,18 +349,23 @@ impl Session {
                 }
             }
             for entry in previous.state.entries() {
+                if entry.symbols_only && kind == WorkspaceIndexKind::Complete {
+                    continue;
+                }
                 previous_entries
                     .entry(entry.request.check.entry_path.as_str())
                     .or_default()
                     .push(entry);
             }
         }
-        let workspace = Arc::new(self.projects.workspace_requests(
-            path,
-            documents,
-            folders,
-            &self.toolchain,
-            cancel,
+        let workspace = Arc::new(nia_timing::time_stage(
+            crate::timing_mode(),
+            nia_timing::TimingLevel::Summary,
+            "lsp.workspace_discovery",
+            || {
+                self.projects
+                    .workspace_requests(path, documents, folders, &self.toolchain, cancel)
+            },
         )?);
         self.workspace_entry_capacity = documents
             .len()
@@ -355,12 +402,18 @@ impl Session {
                 .copied()
                 .find(|entry| {
                     entry.request == *request
+                        && (kind == WorkspaceIndexKind::Symbols || !entry.symbols_only)
                         && entry.consulted_sources.is_some()
                         && changed.iter().all(|path| !entry.depends_on(path))
                 })
         };
         let collected = (|| {
-            let batch_size = workspace_entry_parallelism();
+            let batch_size = match kind {
+                WorkspaceIndexKind::Complete => workspace_entry_parallelism(),
+                WorkspaceIndexKind::Symbols => std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(MAX_SYMBOL_INDEX_PARALLELISM),
+            };
             while let Some((_, EntryKind::Declared)) = requests.peek() {
                 cancel.check()?;
                 let mut batch = Vec::new();
@@ -378,7 +431,13 @@ impl Session {
                     }
                 }
                 analyzed += pending.len() as u64;
-                let mut results = analyze(self, pending).into_iter();
+                let mut results = nia_timing::time_stage(
+                    crate::timing_mode(),
+                    nia_timing::TimingLevel::Summary,
+                    "lsp.workspace_entry_analysis",
+                    || analyze(self, pending),
+                )
+                .into_iter();
                 let mut error = None;
                 let first_entry = entries.len();
                 for entry in batch {
@@ -448,6 +507,9 @@ impl Session {
                 && index.configuration.incomplete_inputs == workspace.incomplete_inputs
                 && index.configuration.package_names == workspace.package_names
                 && index.configuration.declared_entries == workspace.declared_entries
+                && previous.as_ref().is_some_and(|snapshot| {
+                    snapshot.kind == kind || snapshot.kind == WorkspaceIndexKind::Complete
+                })
                 && index.entries.len() == entries.len()
                 && index
                     .entries
@@ -493,6 +555,7 @@ impl Session {
         };
         self.workspace_index = Some(WorkspaceSnapshot {
             state,
+            kind,
             frontend_snapshot: merged
                 .is_err()
                 .then_some(shared_frontend_snapshot.clone())
@@ -525,6 +588,7 @@ impl Entry {
         request: EditorRequest,
         analysis: Result<Analysis, String>,
         cancel: &Cancellation,
+        symbols_only: bool,
     ) -> Result<Self, String> {
         cancel.check()?;
         let analysis = match analysis {
@@ -532,6 +596,7 @@ impl Entry {
             Err(error) => {
                 return Ok(Self {
                     request,
+                    symbols_only,
                     frontend_snapshot: Mutex::new(None),
                     coverage: Coverage::Unavailable(error),
                     embedded_resources: Default::default(),
@@ -559,7 +624,11 @@ impl Entry {
         } else {
             Coverage::Partial(diagnostics)
         };
-        let bindings = bindings(&analysis, cancel)?;
+        let bindings = if symbols_only {
+            Bindings::new()
+        } else {
+            bindings(&analysis, cancel)?
+        };
         let mut symbols = Vec::new();
         for (source, span, name, kind, container) in analysis.workspace_declarations() {
             cancel.check()?;
@@ -602,35 +671,48 @@ impl Entry {
             .collect();
         let frontend_snapshot = analysis.frontend_snapshot().ok();
         let mut calls = Vec::new();
-        for (caller, callee, span) in analysis.workspace_calls() {
-            cancel.check()?;
-            if let (Some(caller), Some(callee)) = (
-                symbol_site(&analysis, caller),
-                symbol_site(&analysis, callee),
-            ) {
-                calls.push(CallEdge {
-                    caller,
-                    callee,
-                    span,
-                });
+        if !symbols_only {
+            for (caller, callee, span) in analysis.workspace_calls() {
+                cancel.check()?;
+                if let (Some(caller), Some(callee)) = (
+                    symbol_site(&analysis, caller),
+                    symbol_site(&analysis, callee),
+                ) {
+                    calls.push(CallEdge {
+                        caller,
+                        callee,
+                        span,
+                    });
+                }
             }
         }
         Ok(Self {
             request,
+            symbols_only,
             frontend_snapshot: Mutex::new(frontend_snapshot),
             coverage,
             bindings,
             references: OnceLock::new(),
-            inactive: analysis
-                .files
-                .iter()
-                .filter_map(|(source, file)| Some((source.clone(), file.inactive.clone()?)))
-                .collect(),
-            unchecked_bodies: analysis
-                .files
-                .iter()
-                .filter_map(|(source, file)| Some((source.clone(), file.unchecked_bodies.clone()?)))
-                .collect(),
+            inactive: if symbols_only {
+                BTreeMap::new()
+            } else {
+                analysis
+                    .files
+                    .iter()
+                    .filter_map(|(source, file)| Some((source.clone(), file.inactive.clone()?)))
+                    .collect()
+            },
+            unchecked_bodies: if symbols_only {
+                BTreeMap::new()
+            } else {
+                analysis
+                    .files
+                    .iter()
+                    .filter_map(|(source, file)| {
+                        Some((source.clone(), file.unchecked_bodies.clone()?))
+                    })
+                    .collect()
+            },
             consulted_sources: Some(analysis.consulted_sources),
             embedded_resources: analysis.embedded_resources,
             symbols,
@@ -1305,6 +1387,7 @@ mod tests {
                 &documents,
                 &[],
                 &cancel,
+                WorkspaceIndexKind::Complete,
                 |session, requests| {
                     requests
                         .into_iter()
@@ -1314,7 +1397,7 @@ mod tests {
                                 cancel.cancel();
                             }
                             let analysis = session.analyze_request(request.clone(), &cancel);
-                            Entry::new(request, analysis, &cancel).map(Arc::new)
+                            Entry::new(request, analysis, &cancel, false).map(Arc::new)
                         })
                         .collect()
                 },
@@ -1364,8 +1447,13 @@ mod tests {
             .get_mut(&root.join("second.nia"))
             .unwrap()
             .document = Document::new(2, "pub fun updatedSecondName() i32 { 42 }\n".into());
-        let interrupted =
-            session.index_workspace_with(None, &documents, &[], &cancel, |_, requests| {
+        let interrupted = session.index_workspace_with(
+            None,
+            &documents,
+            &[],
+            &cancel,
+            WorkspaceIndexKind::Complete,
+            |_, requests| {
                 let [request] = requests.as_slice() else {
                     panic!("only the changed entry requires analysis");
                 };
@@ -1375,7 +1463,8 @@ mod tests {
                 );
                 cancel.cancel();
                 vec![Err(cancel.check().unwrap_err())]
-            });
+            },
+        );
         assert!(interrupted.is_err());
         let retry = Cancellation::default();
         let index = session

@@ -1143,7 +1143,7 @@ fn workspace_query(session: &mut Session, work: &Work, request: Request) -> Resp
     } else {
         decode::<lsp_types::WorkspaceSymbolParams>(request.params).map(|params| {
             session
-                .index_workspace(None, &work.documents, &work.folders, &work.cancel)
+                .workspace_symbols(&work.documents, &work.folders, &work.cancel)
                 .and_then(|index| index.symbols(&params.query, &work.cancel))
                 .map(|symbols| json!(symbols))
         })
