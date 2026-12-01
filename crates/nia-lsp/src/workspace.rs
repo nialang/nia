@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use crate::structure::FlatSymbol;
@@ -76,7 +76,7 @@ struct CallIndex {
 
 pub(crate) struct Entry {
     pub(crate) request: EditorRequest,
-    frontend_snapshot: Option<nia_loader_query::SourceFrontendSnapshot>,
+    frontend_snapshot: Mutex<Option<nia_loader_query::SourceFrontendSnapshot>>,
     pub(crate) bindings: Bindings,
     references: OnceLock<HashMap<Site, Vec<Site>>>,
     pub(crate) coverage: Coverage,
@@ -128,6 +128,7 @@ pub(crate) struct WorkspaceIndex {
 #[derive(Clone)]
 pub(crate) struct WorkspaceSnapshot {
     state: WorkspaceIndexState,
+    frontend_snapshot: Option<nia_loader_query::SourceFrontendSnapshot>,
     configuration: Arc<WorkspaceRequests>,
     folders: Vec<PathBuf>,
     anchor: Option<String>,
@@ -338,6 +339,9 @@ impl Session {
             .min(workspace_entry_parallelism())
             .max(crate::analysis::MIN_RETAINED_COMPILATION_ENTRIES);
         let mut entries: Vec<Arc<Entry>> = Vec::new();
+        let mut shared_frontend_snapshot = previous
+            .as_ref()
+            .and_then(|snapshot| snapshot.frontend_snapshot.clone());
         let mut reused = 0;
         let mut analyzed = 0;
         let mut requests = workspace
@@ -390,6 +394,7 @@ impl Session {
                 analyzed += pending.len() as u64;
                 let mut results = analyze(self, pending).into_iter();
                 let mut error = None;
+                let first_entry = entries.len();
                 for entry in batch {
                     match entry.map_or_else(|| results.next().expect("one result per request"), Ok)
                     {
@@ -399,6 +404,7 @@ impl Session {
                         }
                     }
                 }
+                merge_frontend_snapshots(&mut shared_frontend_snapshot, &entries[first_entry..]);
                 if let Some(error) = error {
                     return Err(error);
                 }
@@ -424,6 +430,10 @@ impl Session {
                         .expect("one result per request")?
                 };
                 entries.push(entry);
+                merge_frontend_snapshots(
+                    &mut shared_frontend_snapshot,
+                    &entries[entries.len() - 1..],
+                );
             }
             Ok(())
         })();
@@ -497,6 +507,10 @@ impl Session {
         };
         self.workspace_index = Some(WorkspaceSnapshot {
             state,
+            frontend_snapshot: merged
+                .is_err()
+                .then_some(shared_frontend_snapshot.clone())
+                .flatten(),
             configuration: workspace,
             folders: folders.to_vec(),
             anchor,
@@ -504,14 +518,9 @@ impl Session {
         });
         if merged.is_ok() {
             let capacity = self.workspace_entry_capacity;
-            let snapshots = self
-                .workspace_index
-                .as_ref()
-                .into_iter()
-                .flat_map(|snapshot| snapshot.state.entries())
-                .filter_map(|entry| entry.frontend_snapshot.clone())
-                .collect::<Vec<_>>();
-            self.retain_workspace_frontend_facts(capacity, snapshots);
+            if let Some(snapshot) = shared_frontend_snapshot {
+                self.retain_workspace_frontend_facts(capacity, [snapshot]);
+            }
         }
         self.changed_disk_sources.clear();
         merged
@@ -519,6 +528,13 @@ impl Session {
 }
 
 impl Entry {
+    fn take_frontend_snapshot(&self) -> Option<nia_loader_query::SourceFrontendSnapshot> {
+        self.frontend_snapshot
+            .lock()
+            .expect("workspace frontend snapshot lock poisoned")
+            .take()
+    }
+
     fn new(
         request: EditorRequest,
         analysis: Result<Analysis, String>,
@@ -530,7 +546,7 @@ impl Entry {
             Err(error) => {
                 return Ok(Self {
                     request,
-                    frontend_snapshot: None,
+                    frontend_snapshot: Mutex::new(None),
                     coverage: Coverage::Unavailable(error),
                     embedded_resources: Default::default(),
                     inactive: BTreeMap::new(),
@@ -615,7 +631,7 @@ impl Entry {
         }
         Ok(Self {
             request,
-            frontend_snapshot,
+            frontend_snapshot: Mutex::new(frontend_snapshot),
             coverage,
             bindings,
             references: OnceLock::new(),
@@ -711,6 +727,23 @@ impl Entry {
                 let source = Path::new(source);
                 source.starts_with(from) || source.starts_with(to)
             })
+    }
+}
+
+fn merge_frontend_snapshots(
+    shared: &mut Option<nia_loader_query::SourceFrontendSnapshot>,
+    entries: &[Arc<Entry>],
+) {
+    for snapshot in entries
+        .iter()
+        .filter_map(|entry| entry.take_frontend_snapshot())
+    {
+        *shared = match shared.take() {
+            Some(current) => {
+                nia_loader_query::SourceFrontendSnapshot::combine_shared([current, snapshot])
+            }
+            None => Some(snapshot),
+        };
     }
 }
 
@@ -1224,6 +1257,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(index.entries.len(), 3);
+        assert!(
+            index
+                .entries
+                .iter()
+                .all(|entry| { entry.frontend_snapshot.lock().unwrap().is_none() })
+        );
         assert_eq!(session.workspace_entry_capacity, 3);
         assert_eq!(session.retained_compilation_entries(), 3);
         assert!(session.has_cached_frontend_facts());
@@ -1303,6 +1342,14 @@ mod tests {
             let [first] = entries.as_slice() else {
                 panic!("only the first entry completed");
             };
+            assert!(
+                session
+                    .workspace_index
+                    .as_ref()
+                    .unwrap()
+                    .frontend_snapshot
+                    .is_some()
+            );
             let first = first.clone();
             if edit_before_retry {
                 documents.get_mut(&root.join("first.nia")).unwrap().document =
