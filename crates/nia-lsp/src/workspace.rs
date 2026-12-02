@@ -843,6 +843,45 @@ impl Entry {
                 }
             }
         }
+        let inactive = if symbols_only {
+            BTreeMap::new()
+        } else {
+            analysis
+                .files
+                .iter()
+                .filter_map(|(source, file)| Some((source.clone(), file.inactive.clone()?)))
+                .collect()
+        };
+        let unchecked_bodies = if symbols_only {
+            BTreeMap::new()
+        } else {
+            analysis
+                .files
+                .iter()
+                .filter_map(|(source, file)| Some((source.clone(), file.unchecked_bodies.clone()?)))
+                .collect()
+        };
+        let files = if symbols_only {
+            let symbol_sources = symbols
+                .iter()
+                .map(|(site, _)| site.source.as_ref())
+                .collect::<HashSet<_>>();
+            analysis
+                .files
+                .into_iter()
+                .filter_map(|(source, file)| {
+                    symbol_sources
+                        .contains(source.as_str())
+                        .then_some((source, (file.uri, file.text)))
+                })
+                .collect()
+        } else {
+            analysis
+                .files
+                .into_iter()
+                .map(|(source, file)| (source, (file.uri, file.text)))
+                .collect()
+        };
         Ok(Self {
             request,
             symbols_only,
@@ -850,37 +889,15 @@ impl Entry {
             coverage,
             bindings,
             references: OnceLock::new(),
-            inactive: if symbols_only {
-                BTreeMap::new()
-            } else {
-                analysis
-                    .files
-                    .iter()
-                    .filter_map(|(source, file)| Some((source.clone(), file.inactive.clone()?)))
-                    .collect()
-            },
-            unchecked_bodies: if symbols_only {
-                BTreeMap::new()
-            } else {
-                analysis
-                    .files
-                    .iter()
-                    .filter_map(|(source, file)| {
-                        Some((source.clone(), file.unchecked_bodies.clone()?))
-                    })
-                    .collect()
-            },
+            inactive,
+            unchecked_bodies,
             consulted_sources: Some(analysis.consulted_sources),
             embedded_resources: analysis.embedded_resources,
             symbols,
             implementations,
             module_declarations,
             calls,
-            files: analysis
-                .files
-                .into_iter()
-                .map(|(source, file)| (source, (file.uri, file.text)))
-                .collect(),
+            files,
         })
     }
 
