@@ -36,6 +36,8 @@ pub struct BodyCheck {
 pub enum BodyCheckProduct {
     /// Emit facts, Body IR, and static initializer products.
     Full,
+    /// Check lowering diagnostics without regenerating previously verified bodies.
+    Diagnostics,
     /// Emit semantic facts only.
     FactsOnly,
     /// Emit Body IR without static initializer products.
@@ -57,6 +59,8 @@ pub struct PrecheckedBodyCheck {
     pub body_check_rejections: nia_const_check::BodyCheckRejections,
     /// Previously checked function identities.
     pub checked_functions: HashSet<GlobalDefId>,
+    /// Unchanged functions whose lowering emitted no diagnostics or extra facts.
+    pub verified_lowerings: Arc<HashSet<GlobalDefId>>,
     /// Diagnostic ownership for retained diagnostics.
     pub diagnostic_owners: Vec<Option<GlobalDefId>>,
     /// Previously emitted diagnostics.

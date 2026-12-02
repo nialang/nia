@@ -62,11 +62,38 @@ pub(in crate::query) fn provide_executable_checked_module_facts(
         "executable_checked_module_facts",
         || match executable_check(db, ExecutableCheckProduct::Modules)? {
             ExecutableCheckOutput::Modules(set) => Ok(set),
-            ExecutableCheckOutput::Plan(_) => Err(QueryError::internal(
-                "module executable check returned a reachability plan",
+            _ => Err(QueryError::internal(
+                "executable check did not return compilation products",
             )),
         },
     )
+}
+
+pub(super) fn checked_modules_for_editor(
+    db: &QueryDb<CompilerContext>,
+) -> QueryResult<Vec<Arc<CheckedModule>>> {
+    let plan = db.get(ExecutableReachabilityPlanQuery)?;
+    if !plan.reachable.globals().is_empty()
+        || db
+            .get_many(
+                plan.checked
+                    .iter()
+                    .copied()
+                    .map(ModuleClosureFunctionsQuery),
+            )?
+            .iter()
+            .any(|closures| !closures.is_empty())
+    {
+        // Static and interprocedural closure checks can consume checked bodies
+        // in other modules. Their callers require the complete product.
+        return checked_modules_for_diagnostics(db);
+    }
+    match executable_check(db, ExecutableCheckProduct::ModulesForDiagnostics)? {
+        ExecutableCheckOutput::EditorModules(modules) => Ok(modules),
+        _ => Err(QueryError::internal(
+            "executable check did not return editor modules",
+        )),
+    }
 }
 
 pub(in crate::query) fn provide_executable_provider_demands(
@@ -98,11 +125,13 @@ pub(in crate::query) fn provide_executable_provider_demands(
 enum ExecutableCheckProduct {
     Reachability,
     Modules,
+    ModulesForDiagnostics,
 }
 
 enum ExecutableCheckOutput {
     Plan(ExecutableReachabilityPlan),
     Modules(ExecutableCheckedModuleFacts),
+    EditorModules(Vec<Arc<CheckedModule>>),
 }
 
 struct QueryExecutableExtensionLookup<'a> {
@@ -580,7 +609,7 @@ fn executable_check(
     db: &QueryDb<CompilerContext>,
     product: ExecutableCheckProduct,
 ) -> QueryResult<ExecutableCheckOutput> {
-    let non_function_signatures = matches!(product, ExecutableCheckProduct::Modules)
+    let non_function_signatures = (!matches!(product, ExecutableCheckProduct::Reachability))
         .then(|| executable_program_non_function_signatures(db))
         .transpose()?;
     let _scheduler = db.context().executable_fact_scheduler.lock();
@@ -635,13 +664,19 @@ fn executable_check_in_session(
         "source_grammar_tracking_available",
         u64::from(executable_fact_epoch.tracks_source_grammar),
     );
-    let unchanged_bodies = match prepare_unchanged_body_retention(
-        db,
-        &session,
-        module_versions,
-        executable_fact_epoch.tracks_source_grammar,
-        &provider_fact_worklist,
-        &body_activation_worklist,
+    let unchanged_bodies = match time_provider(
+        db.context().timings(),
+        "executable_check.prepare_retention",
+        || {
+            prepare_unchanged_body_retention(
+                db,
+                &session,
+                module_versions,
+                executable_fact_epoch.tracks_source_grammar,
+                &provider_fact_worklist,
+                &body_activation_worklist,
+            )
+        },
     ) {
         Ok(retention) => retention,
         Err(error) => return (Err(error), session),
@@ -1239,14 +1274,28 @@ fn executable_check_in_session(
     let reachability = &plan.reachable;
     let reachability_by_module = reachability.by_module();
     let analyzable_modules = parse_ok;
+    let final_product = match product {
+        ExecutableCheckProduct::ModulesForDiagnostics => FinalBodyProduct::Diagnostics,
+        _ => FinalBodyProduct::All,
+    };
     let (mut checked_modules_by_id, const_modules) = match time_provider(
         db.context().timings(),
         "executable_checked_module_facts.finalize",
-        || final_executable_checked_modules(db, &plan),
+        || final_executable_checked_modules(db, &plan, final_product),
     ) {
         Ok(modules) => modules,
         Err(error) => return_session_error!(error),
     };
+    if final_product == FinalBodyProduct::Diagnostics {
+        for (id, module) in &checked_modules_by_id {
+            if let Some(state) = fact_by_id.get_mut(id)
+                && module.body_diagnostics.is_empty()
+                && module.provider_demands.is_empty()
+            {
+                state.record_verified_lowerings(module);
+            }
+        }
+    }
     let mut codegen_modules = time_provider(
         db.context().timings(),
         "executable_checked_modules.final.codegen_modules",
@@ -1407,42 +1456,43 @@ fn executable_check_in_session(
         drop(executable_program_layouts);
         return_session_error!(error);
     }
-    let aggregate_roots = match time_provider(
-        db.context().timings(),
-        "executable_checked_modules.final.aggregate_roots",
-        || {
-            executable_reachable_aggregate_roots(
-                &db.context().type_store,
-                &function_signature,
-                &struct_signature,
-                &union_signature,
-                &codegen_modules,
-            )
-        },
-    ) {
-        Ok(roots) => roots,
-        Err(error) => {
-            drop(executable_program_layouts);
-            return_session_error!(QueryError::Internal(error))
-        }
-    };
+    if final_product == FinalBodyProduct::All {
+        let aggregate_roots = match time_provider(
+            db.context().timings(),
+            "executable_checked_modules.final.aggregate_roots",
+            || {
+                executable_reachable_aggregate_roots(
+                    &db.context().type_store,
+                    &function_signature,
+                    &struct_signature,
+                    &union_signature,
+                    &codegen_modules,
+                )
+            },
+        ) {
+            Ok(roots) => roots,
+            Err(error) => {
+                drop(executable_program_layouts);
+                return_session_error!(QueryError::Internal(error))
+            }
+        };
+        time_provider(
+            db.context().timings(),
+            "executable_checked_modules.final.store_aggregate_roots",
+            || {
+                let reachable_structs = Arc::new(aggregate_roots.structs);
+                let reachable_unions = Arc::new(aggregate_roots.unions);
+                for module in &mut codegen_modules {
+                    module.executable_reachable_structs = Some(Arc::clone(&reachable_structs));
+                    module.executable_reachable_unions = Some(Arc::clone(&reachable_unions));
+                }
+            },
+        );
+    }
     if let Some(error) = query_failure.borrow_mut().take() {
         drop(executable_program_layouts);
         return_session_error!(error);
     }
-    time_provider(
-        db.context().timings(),
-        "executable_checked_modules.final.store_aggregate_roots",
-        || {
-            let reachable_structs = std::sync::Arc::new(aggregate_roots.structs);
-            let reachable_unions = std::sync::Arc::new(aggregate_roots.unions);
-            for module in &mut codegen_modules {
-                module.executable_reachable_structs =
-                    Some(std::sync::Arc::clone(&reachable_structs));
-                module.executable_reachable_unions = Some(std::sync::Arc::clone(&reachable_unions));
-            }
-        },
-    );
     let module_body_demands = match executable_module_body_demands(db, &plan.checked) {
         Ok(demands) => demands,
         Err(error) => {
@@ -1454,33 +1504,35 @@ fn executable_check_in_session(
         Arc::make_mut(&mut module.provider_demands).extend(module_body_demands);
     }
     drop(executable_program_layouts);
-    let mut runtime_functions = reachability.functions().iter().copied().collect::<Vec<_>>();
-    runtime_functions.sort_unstable();
-    let mut runtime_globals = reachability.globals().iter().copied().collect::<Vec<_>>();
-    runtime_globals.sort_unstable();
-    let reachable_body_modules =
-        match executable_reachable_body_modules(db, &reachability_by_module) {
-            Ok(modules) => modules,
-            Err(error) => return_session_error!(error),
-        };
-    let mut function_bodies = HashMap::new();
-    for module in &mut codegen_modules {
-        let body_ir = Arc::make_mut(&mut module.body_ir);
-        function_bodies.extend(body_ir.function_bodies.drain());
-    }
-    let output = match extension_lookup.take_failure() {
-        Some(error) => Err(error),
-        None => Ok(ExecutableCheckOutput::Modules(
-            ExecutableCheckedModuleFacts {
+    let output = (|| {
+        let output = if final_product == FinalBodyProduct::Diagnostics {
+            ExecutableCheckOutput::EditorModules(
+                codegen_modules.into_iter().map(Arc::new).collect(),
+            )
+        } else {
+            let mut runtime_functions =
+                reachability.functions().iter().copied().collect::<Vec<_>>();
+            runtime_functions.sort_unstable();
+            let mut runtime_globals = reachability.globals().iter().copied().collect::<Vec<_>>();
+            runtime_globals.sort_unstable();
+            let reachable_body_modules =
+                executable_reachable_body_modules(db, &reachability_by_module)?;
+            let mut function_bodies = HashMap::new();
+            for module in &mut codegen_modules {
+                let body_ir = Arc::make_mut(&mut module.body_ir);
+                function_bodies.extend(body_ir.function_bodies.drain());
+            }
+            ExecutableCheckOutput::Modules(ExecutableCheckedModuleFacts {
                 modules: codegen_modules.into_iter().map(Arc::new).collect(),
                 function_bodies,
                 const_modules,
                 runtime_functions,
                 runtime_globals,
                 reachable_body_modules,
-            },
-        )),
-    };
+            })
+        };
+        extension_lookup.take_failure().map_or(Ok(output), Err)
+    })();
     (
         output,
         ExecutableFactSession {
@@ -1509,7 +1561,9 @@ fn emit_executable_check_counter(
     }
     let product = match product {
         ExecutableCheckProduct::Reachability => "reachability",
-        ExecutableCheckProduct::Modules => "modules",
+        ExecutableCheckProduct::Modules | ExecutableCheckProduct::ModulesForDiagnostics => {
+            "modules"
+        }
     };
     nia_timing::emit_counter(
         format!("compiler.executable_checked_modules.{product}.{name}"),
@@ -1810,7 +1864,7 @@ fn entry_root_defs(
 ) -> QueryResult<(Vec<GlobalDefId>, Vec<GlobalDefId>)> {
     match db.get(CompilerRuntimeQuery)?.as_ref() {
         RuntimeSpec::Bare => {
-            let defs = full_module_defs_semantic(db, entry)?;
+            let defs = module_defs_semantic(db, entry)?;
             let signatures = db.get(SignatureItemSignaturesQuery(
                 entry,
                 nia_item_tree::SignatureItemSet::Functions,
@@ -1952,7 +2006,7 @@ fn exported_extern_definitions(
         if graph.current_package_root(module_id) != package_root {
             continue;
         }
-        let defs = full_module_defs_semantic(db, module_id)?;
+        let defs = module_defs_semantic(db, module_id)?;
         let signatures = db.get(SignatureItemSignaturesQuery(
             module_id,
             nia_item_tree::SignatureItemSet::Functions,
@@ -1995,7 +2049,7 @@ fn tree_root_defs(
         {
             continue;
         }
-        let defs = full_module_defs_semantic(db, module_id)?;
+        let defs = module_defs_semantic(db, module_id)?;
         let signatures = db.get(SignatureItemSignaturesQuery(
             module_id,
             nia_item_tree::SignatureItemSet::Functions,
@@ -2044,7 +2098,7 @@ fn named_top_level_function(
     module_id: ModuleId,
     name: SymbolId,
 ) -> QueryResult<Option<GlobalDefId>> {
-    let defs = full_module_defs_semantic(db, module_id)?;
+    let defs = module_defs_semantic(db, module_id)?;
     Ok(defs.defs.iter().find_map(|(def_id, def)| {
         (def.kind == DefKind::Function && def.parent.is_none() && def.name == name)
             .then_some(GlobalDefId { module_id, def_id })
@@ -2059,9 +2113,10 @@ type FinalModuleProducts = (
 fn final_executable_checked_modules(
     db: &QueryDb<CompilerContext>,
     plan: &ExecutableReachabilityPlan,
+    product: FinalBodyProduct,
 ) -> QueryResult<FinalModuleProducts> {
     let ids = plan.checked.iter().copied();
-    let modules = db.get_many(ids.clone().map(ExecutableFinalBodyQuery))?;
+    let modules = db.get_many(ids.clone().map(|id| ExecutableFinalBodyQuery(id, product)))?;
     let mut lowered = HashMap::new();
     let checked = ids
         .zip(modules)

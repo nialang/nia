@@ -209,10 +209,14 @@ fn body_check_collects_local_signature_subsets_with_full_type_lowering() {
         dependency.from.name == "body_check" && dependency.to.name == "type_lowering"
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
-        dependency.from.name == "body_check" && dependency.to.name == "signature_item_tree"
+        dependency.from.name == "body_check" && dependency.to.name == "body_local_item_signatures"
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
-        dependency.from.name == "body_check"
+        dependency.from.name == "body_local_item_signatures"
+            && dependency.to.name == "type_lowering"
+    }));
+    assert!(trace.dependencies.iter().any(|dependency| {
+        dependency.from.name == "body_local_item_signatures"
             && dependency.to.name == "signature_item_tree"
             && dependency.to.description.contains("ExtensionFunctions")
     }));

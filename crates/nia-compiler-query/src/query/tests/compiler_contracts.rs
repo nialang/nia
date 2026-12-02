@@ -8,7 +8,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
         .expect("create compiler query registry")
         .descriptors();
 
-    assert_eq!(descriptors.len(), 159);
+    assert_eq!(descriptors.len(), 160);
     assert!(
         !descriptors
             .iter()
@@ -16,6 +16,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
     );
     for name in [
         "body_activation_worklist",
+        "body_local_item_signatures",
         "compiler_cpu_features",
         "concrete_type_layout",
         "const_declaration_check",
@@ -118,6 +119,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
             | "backend_module_function_instance_plan"
             | "backend_module_source_item_plan"
             | "body_activation_worklist"
+            | "body_local_item_signatures"
             | "constructor_check"
             | "const_declaration_check"
             | "const_array_lengths"

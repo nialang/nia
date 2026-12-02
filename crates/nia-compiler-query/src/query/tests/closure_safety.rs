@@ -1017,7 +1017,7 @@ pub fun leak(base: i32) &Fun(i32) i32 {
 
     let executable = fixture.freestanding_program();
     let executable_db = query_db(executable);
-    let entry_checked = executable_db.expect_get(EntryCheckedProgramQuery);
+    let entry_checked = executable_db.expect_get(EntryCheckedProgramQuery(false));
     assert!(closure_diagnostics(&entry_checked).is_empty());
 
     let executable_fixture = LoadedProgramFixture::new(

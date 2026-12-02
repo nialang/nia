@@ -634,11 +634,10 @@ pub(in crate::query) fn provide_backend_lowering_inputs(
                                     .as_ref()
                                     .clone());
                             }
-                            body_local_item_signatures(
-                                db,
-                                checked_module.id,
-                                &checked_module.type_lowering,
-                            )
+                            Ok(db
+                                .get(BodyLocalItemSignaturesQuery(checked_module.id))?
+                                .as_ref()
+                                .clone())
                         })
                         .collect::<QueryResult<Vec<_>>>()
                 },

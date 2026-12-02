@@ -165,7 +165,16 @@ impl QueryKey<CompilerContext> for ExecutableFinalLayoutQuery {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::query) struct ExecutableFinalBodyQuery(pub(in crate::query) ModuleId);
+pub(in crate::query) struct ExecutableFinalBodyQuery(
+    pub(in crate::query) ModuleId,
+    pub(super) FinalBodyProduct,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum FinalBodyProduct {
+    All,
+    Diagnostics,
+}
 
 impl QueryKey<CompilerContext> for ExecutableFinalBodyQuery {
     type Value = (CheckedModule, Arc<nia_const_ir::ResolvedConstModule>);
@@ -217,7 +226,12 @@ impl QueryKey<CompilerContext> for ExecutableFinalBodyQuery {
                     const_module_cache: None,
                     const_inputs: None,
                     program_function_signature_cache: None,
-                    product: nia_body_check::BodyCheckProduct::Full,
+                    product: match self.1 {
+                        FinalBodyProduct::All => nia_body_check::BodyCheckProduct::Full,
+                        FinalBodyProduct::Diagnostics => {
+                            nia_body_check::BodyCheckProduct::Diagnostics
+                        }
+                    },
                     prechecked: prechecked.as_deref().cloned(),
                 },
             )

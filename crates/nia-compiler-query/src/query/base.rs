@@ -20,7 +20,7 @@ impl QueryKey<CompilerContext> for CheckedProgramQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct EntryCheckedProgramQuery;
+pub(super) struct EntryCheckedProgramQuery(pub(super) bool);
 
 impl QueryKey<CompilerContext> for EntryCheckedProgramQuery {
     type Value = CheckedProgramAnalysis;
@@ -30,7 +30,7 @@ impl QueryKey<CompilerContext> for EntryCheckedProgramQuery {
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        (db.context().providers.entry_checked_program)(db)
+        (db.context().providers.entry_checked_program)(db, self.0)
     }
 }
 

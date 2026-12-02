@@ -298,6 +298,54 @@ fn unchanged_function_bodies_before_and_after_an_edit_are_reused_safely() {
 }
 
 #[test]
+fn editor_reuses_only_lowerings_that_preserve_diagnostics() {
+    let before = concat!(
+        "pub fun stable() i32 { 1 }\n",
+        "pub fun edited(ptr: &i32) &i32 { ptr }\n",
+        "pub fun suffix() i32 { 2 }\n",
+    );
+    let broken = before.replace("{ ptr }", "{ let local: i32 = 3; &local }");
+    let mut fixture = LoadedProgramFixture::new("main.nia", before);
+    let module_id = fixture.entry_id();
+    let database = CompilerDatabase::with_source_grammar_tracking(
+        CompileRequest::new(fixture.program()),
+        true,
+    );
+
+    let first = database.analyze_entry_program_for_editor(None).unwrap();
+    assert!(first.diagnostics.is_empty());
+    assert_eq!(first.modules[0].body_ir.function_bodies.len(), 3);
+
+    for (revision, source) in [(1, broken.as_str()), (2, before)] {
+        fixture.update_module_source(module_id, source, SourceRevision(revision));
+        database.update(CompileRequest::new(fixture.program()));
+
+        let incremental = database.analyze_entry_program_for_editor(None).unwrap();
+        let fresh = LoadedProgramFixture::new("main.nia", source)
+            .database()
+            .analyze_entry_program()
+            .unwrap();
+        assert_eq!(incremental.diagnostics, fresh.diagnostics);
+        assert_eq!(
+            incremental.modules[0].semantic_facts.function_facts.len(),
+            3
+        );
+        assert_eq!(incremental.modules[0].body_ir.function_bodies.len(), 1);
+        if revision == 1 {
+            assert!(incremental.diagnostics.iter().any(|reported| {
+                reported.diagnostic.primary_span().is_some()
+                    && reported
+                        .diagnostic
+                        .summary
+                        .contains("does not outlive this call")
+            }));
+        } else {
+            assert!(incremental.diagnostics.is_empty());
+        }
+    }
+}
+
+#[test]
 fn randomized_incremental_checks_match_clean_recomputation() {
     #[derive(Debug, PartialEq)]
     struct ObservableCheck {

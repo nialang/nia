@@ -110,7 +110,7 @@ fn backend_lowering_uses_executable_per_item_ir() {
     }));
     assert!(trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "backend_lowering_inputs"
-            && dependency.to.name == "signature_item_tree"
+            && dependency.to.name == "body_local_item_signatures"
     }));
     assert!(!trace.dependencies.iter().any(|dependency| {
         dependency.from.name == "backend_lowering"

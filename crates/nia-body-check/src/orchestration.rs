@@ -248,10 +248,13 @@ fn check_bodies<'a>(
         pending_functions: VecDeque::new(),
         profile: nia_timing::TimingAccumulator::default(),
     });
-    if let Some(prechecked) = prechecked {
+    let verified_lowerings = prechecked
+        .as_ref()
+        .map(|checked| Arc::clone(&checked.verified_lowerings));
+    let mut retained_function_facts = if let Some(prechecked) = prechecked {
         time_body_stage(timing, "body_check.load_checked_facts", module_id, || {
-            checker.load_checked_body_facts(module_id, prechecked);
-        });
+            checker.load_checked_body_facts(module_id, prechecked)
+        })
     } else {
         time_body_stage(
             timing,
@@ -267,15 +270,19 @@ fn check_bodies<'a>(
         time_body_stage(timing, "body_check.check_module", module_id, || {
             checker.check_module(input.active_item_tree, timing, module_id);
         });
-    }
+        HashMap::new()
+    };
     if let Some(error) = checker.failure.internal_error() {
         checker.print_profile();
         return body_check_internal_error(error);
     }
     match checker.product {
-        BodyCheckProduct::Full | BodyCheckProduct::BodyOnly => {
+        BodyCheckProduct::Full | BodyCheckProduct::Diagnostics | BodyCheckProduct::BodyOnly => {
+            let omit = (checker.product == BodyCheckProduct::Diagnostics)
+                .then_some(verified_lowerings.as_deref())
+                .flatten();
             time_body_stage(timing, "body_check.lower_checked", module_id, || {
-                checker.lower_checked_module(input.active_item_tree, timing, module_id);
+                checker.lower_checked_module(input.active_item_tree, timing, module_id, omit);
             });
         }
         BodyCheckProduct::StaticInitOnly => {
@@ -290,6 +297,12 @@ fn check_bodies<'a>(
         return body_check_internal_error(error);
     }
     time_body_stage(timing, "body_check.finish", module_id, || {
+        retained_function_facts.extend(
+            checker
+                .function_facts
+                .into_iter()
+                .map(|(def_id, facts)| (def_id, facts.finish(input.semantic_uses.node_store()))),
+        );
         let facts = SemanticFactsBuilder {
             global_types: checker
                 .global_types
@@ -302,11 +315,7 @@ fn check_bodies<'a>(
                 .map(|(def_id, ty)| (GlobalDefId { module_id, def_id }, ty))
                 .collect(),
             generic_instantiations: checker.generic_instantiations,
-            function_facts: checker
-                .function_facts
-                .into_iter()
-                .map(|(def_id, facts)| (def_id, facts.finish(input.semantic_uses.node_store())))
-                .collect(),
+            function_facts: retained_function_facts,
             node_expr_types: checker.node_expr_types,
             node_bracket_suffix_resolutions: checker.node_bracket_suffix_resolutions,
             node_expr_adjustments: checker.node_expr_adjustments,

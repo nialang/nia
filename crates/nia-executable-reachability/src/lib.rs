@@ -18,8 +18,7 @@ use std::sync::Arc;
 
 use nia_defs::ExtensionMethods;
 pub use nia_executable_facts::{
-    ExecutableItemRefs, ReachableModuleInput, filter_semantic_facts_for_reachable_functions,
-    filter_semantic_facts_for_reachable_items,
+    ExecutableItemRefs, ReachableModuleInput, filter_semantic_facts_for_reachable_items,
 };
 use nia_hash::{FastHashMap, FastHashSet};
 use nia_ids::{

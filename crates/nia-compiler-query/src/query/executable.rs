@@ -88,6 +88,7 @@ pub(super) struct ExecutableFactModuleState {
     pub(super) checked_globals: HashSet<GlobalDefId>,
     pub(super) diagnostic_owners: Vec<Option<GlobalDefId>>,
     pub(super) diagnostics: Vec<nia_diagnostic::Diagnostic>,
+    pub(super) verified_lowerings: Arc<HashSet<GlobalDefId>>,
     prechecked_snapshot: Option<Arc<nia_body_check::PrecheckedBodyCheck>>,
 }
 
@@ -221,6 +222,8 @@ impl ExecutableFactSession {
                 if before != state.checked_functions.len() {
                     stats.discarded_diagnostic_modules += 1;
                 }
+            } else {
+                state.clear_verified_lowerings();
             }
             retained
         });
@@ -266,6 +269,9 @@ impl ExecutableFactSession {
             .collect::<Vec<_>>();
         if pending_activations.is_empty() {
             return;
+        }
+        for state in self.modules.values_mut() {
+            state.clear_verified_lowerings();
         }
         let pending_module_ids = pending_activations
             .iter()
@@ -375,9 +381,34 @@ impl ExecutableFactSession {
 }
 
 impl ExecutableFactModuleState {
+    pub(super) fn record_verified_lowerings(&mut self, module: &CheckedModule) {
+        // Lowering can add diagnostics and refine facts. Reuse only a completed
+        // lowering whose observable facts already match the reachability facts.
+        let verified = Arc::make_mut(&mut self.verified_lowerings);
+        let previous = verified.len();
+        verified.extend(module.body_ir.function_bodies.keys().copied().filter(|id| {
+            self.semantic_facts
+                .function_facts
+                .get(id)
+                .is_some_and(|facts| module.semantic_facts.function_facts.get(id) == Some(facts))
+        }));
+        if verified.len() != previous {
+            self.prechecked_snapshot = None;
+        }
+    }
+
+    fn clear_verified_lowerings(&mut self) {
+        if !self.verified_lowerings.is_empty() {
+            self.verified_lowerings = Arc::default();
+            self.prechecked_snapshot = None;
+        }
+    }
+
     fn retain_unchanged_function_bodies(&mut self, retained: UnchangedBodyRetention) {
         debug_assert!(self.body_ir.function_bodies.is_empty());
         self.checked_functions = Arc::new(retained.functions.keys().copied().collect());
+        Arc::make_mut(&mut self.verified_lowerings)
+            .retain(|function| self.checked_functions.contains(function));
         self.executable_refs
             .functions
             .retain(|function, _| self.checked_functions.contains(function));
@@ -401,6 +432,7 @@ impl ExecutableFactModuleState {
         provider_changes: &HashSet<ProviderDemand>,
         type_store: &nia_ty::TypeStore,
     ) -> bool {
+        self.clear_verified_lowerings();
         if self.unowned_provider_demands.iter().any(|demand| {
             provider_change_invalidates_facts(demand) && provider_changes.contains(demand)
         }) {
@@ -529,6 +561,7 @@ impl ExecutableFactModuleState {
             checked_globals,
             diagnostic_owners,
             diagnostics: Arc::unwrap_or_clone(diagnostics),
+            verified_lowerings: Arc::default(),
             prechecked_snapshot: None,
         };
         state.executable_refs =
@@ -558,6 +591,7 @@ impl ExecutableFactModuleState {
                 global_type_issues: self.global_type_issues.clone(),
                 body_check_rejections: self.body_check_rejections.clone(),
                 checked_functions: self.checked_functions.as_ref().clone(),
+                verified_lowerings: Arc::clone(&self.verified_lowerings),
                 diagnostic_owners: self.diagnostic_owners.clone(),
                 diagnostics: self.diagnostics.clone(),
             })

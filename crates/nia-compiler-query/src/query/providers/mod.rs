@@ -41,7 +41,8 @@ mod unused_imports;
 
 use self::body_check_flow::*;
 pub(in crate::query) use self::body_check_flow::{
-    BodyCheckResolutionInputs, BodyCheckWithResolutionInputs, full_body_check_resolution_inputs,
+    BodyCheckResolutionInputs, BodyCheckWithResolutionInputs, BodyLocalItemSignaturesQuery,
+    full_body_check_resolution_inputs,
 };
 use self::body_executable::*;
 pub(in crate::query) use self::body_executable::{
@@ -479,7 +480,7 @@ pub(super) struct CompilerQueryProviders {
     pub(super) checked_program:
         fn(&QueryDb<CompilerContext>) -> QueryResult<CheckedProgramAnalysis>,
     pub(super) entry_checked_program:
-        fn(&QueryDb<CompilerContext>) -> QueryResult<CheckedProgramAnalysis>,
+        fn(&QueryDb<CompilerContext>, bool) -> QueryResult<CheckedProgramAnalysis>,
     pub(super) codegen_program: fn(&QueryDb<CompilerContext>) -> QueryResult<CodegenProgram>,
     pub(super) analyzable_module_ids:
         fn(&QueryDb<CompilerContext>) -> QueryResult<StableModuleSequence>,

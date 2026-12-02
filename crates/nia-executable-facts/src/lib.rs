@@ -20,6 +20,7 @@ use nia_sema_ir::{ExprAdjustment, GenericInstantiation, ResolvedCall, SemanticFa
 use nia_static_ir::StaticInit;
 use nia_symbol::{SymbolId, known};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 /// Borrowed module products required to extract executable dependencies.
@@ -1246,58 +1247,42 @@ fn builtin_method_trait(
     }
 }
 
-/// Retains semantic facts owned by reachable functions.
-///
-/// This compatibility entry point preserves all global facts.
-pub fn filter_semantic_facts_for_reachable_functions(
-    facts: SemanticFacts,
-    reachable_functions: &HashSet<GlobalDefId>,
-) -> SemanticFacts {
-    let reachable_globals = facts.global_types.keys().copied().collect::<HashSet<_>>();
-    filter_semantic_facts_for_reachable_items(facts, reachable_functions, &reachable_globals)
-}
-
 /// Retains owner-indexed semantic facts for reachable executable items.
 ///
 /// Module-wide node facts are preserved because their owner cannot be
 /// reconstructed from the node key alone. Function and global maps, whose
-/// ownership is explicit, are filtered to the supplied sets.
+/// ownership is explicit, are filtered to the supplied sets. A snapshot that
+/// already contains only the selected items stays shared.
 pub fn filter_semantic_facts_for_reachable_items(
-    facts: SemanticFacts,
+    facts: &mut Arc<SemanticFacts>,
     reachable_functions: &HashSet<GlobalDefId>,
     reachable_globals: &HashSet<GlobalDefId>,
-) -> SemanticFacts {
-    let node_store = facts.node_store().clone();
-    let mut reachable_facts = SemanticFacts::with_node_store(&node_store);
-    reachable_facts.global_types = facts
+) {
+    if facts
         .global_types
-        .into_iter()
-        .filter(|(def_id, _)| reachable_globals.contains(def_id))
-        .collect();
-    reachable_facts.const_types = facts.const_types;
-    reachable_facts.generic_instantiations.extend(
-        facts
+        .keys()
+        .all(|def_id| reachable_globals.contains(def_id))
+        && facts
             .generic_instantiations
-            .into_iter()
-            .filter(|instantiation| instantiation.source_def_id.is_none()),
-    );
-    reachable_facts.node_builtin_associated_values = facts.node_builtin_associated_values;
-    reachable_facts.node_expr_types = facts.node_expr_types;
-    reachable_facts.node_bracket_suffix_resolutions = facts.node_bracket_suffix_resolutions;
-    reachable_facts.node_expr_adjustments = facts.node_expr_adjustments;
-    reachable_facts.node_builtin_values = facts.node_builtin_values;
-    reachable_facts.node_associated_const_projections = facts.node_associated_const_projections;
-    reachable_facts.node_array_repeat_counts = facts.node_array_repeat_counts;
-    reachable_facts.node_pattern_values = facts.node_pattern_values;
-    reachable_facts.node_omitted_variants = facts.node_omitted_variants;
-    reachable_facts.node_resolved_calls = facts.node_resolved_calls;
-    reachable_facts.node_function_references = facts.node_function_references;
-    reachable_facts.function_facts = facts
+            .iter()
+            .all(|instantiation| instantiation.source_def_id.is_none())
+        && facts
+            .function_facts
+            .keys()
+            .all(|def_id| reachable_functions.contains(def_id))
+    {
+        return;
+    }
+    let facts = Arc::make_mut(facts);
+    facts
+        .global_types
+        .retain(|def_id, _| reachable_globals.contains(def_id));
+    facts
+        .generic_instantiations
+        .retain(|instantiation| instantiation.source_def_id.is_none());
+    facts
         .function_facts
-        .into_iter()
-        .filter(|(def_id, _)| reachable_functions.contains(def_id))
-        .collect();
-    reachable_facts
+        .retain(|def_id, _| reachable_functions.contains(def_id));
 }
 
 #[cfg(test)]
@@ -1688,8 +1673,10 @@ mod tests {
         let reachable_functions = HashSet::from([reachable_function]);
         let reachable_globals = HashSet::from([reachable_global]);
 
-        let filtered = filter_semantic_facts_for_reachable_items(
-            facts,
+        let unfiltered = Arc::new(facts);
+        let mut filtered = Arc::clone(&unfiltered);
+        filter_semantic_facts_for_reachable_items(
+            &mut filtered,
             &reachable_functions,
             &reachable_globals,
         );
@@ -1710,6 +1697,18 @@ mod tests {
                 .collect::<HashSet<_>>(),
             reachable_globals
         );
+        assert!(
+            unfiltered
+                .function_facts
+                .contains_key(&unreachable_function)
+        );
+        let previous = Arc::clone(&filtered);
+        filter_semantic_facts_for_reachable_items(
+            &mut filtered,
+            &reachable_functions,
+            &reachable_globals,
+        );
+        assert!(Arc::ptr_eq(&previous, &filtered));
     }
 
     #[test]

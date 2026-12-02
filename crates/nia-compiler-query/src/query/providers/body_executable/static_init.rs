@@ -65,6 +65,7 @@ pub(in crate::query) fn provide_executable_static_init(
                 global_type_issues: module.global_type_issues.as_ref().clone(),
                 body_check_rejections: module.body_check_rejections.as_ref().clone(),
                 checked_functions: HashSet::new(),
+                verified_lowerings: Arc::default(),
                 diagnostic_owners: Vec::new(),
                 diagnostics: Vec::new(),
             }),

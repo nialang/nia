@@ -145,7 +145,7 @@ fn bare_entry_checked_program_uses_rooted_diagnostics_without_freestanding_start
     );
     let db = query_db(fixture.program());
 
-    let checked = db.expect_get(EntryCheckedProgramQuery);
+    let checked = db.expect_get(EntryCheckedProgramQuery(false));
     let trace = db.query_trace().expect("query trace");
 
     assert!(
@@ -191,7 +191,7 @@ pub fun main() i32 { _ = W; 0 }
 "#,
     ] {
         let fixture = LoadedProgramFixture::new("main.nia", source);
-        let checked = query_db(fixture.program()).expect_get(EntryCheckedProgramQuery);
+        let checked = query_db(fixture.program()).expect_get(EntryCheckedProgramQuery(false));
         let capability_errors = checked
             .diagnostics
             .iter()
@@ -220,7 +220,7 @@ fn freestanding_entry_checked_program_uses_executable_reachability() {
     loaded.runtime = test_freestanding_runtime();
     let db = query_db(loaded);
 
-    let checked = db.expect_get(EntryCheckedProgramQuery);
+    let checked = db.expect_get(EntryCheckedProgramQuery(false));
     let trace = db.query_trace().expect("query trace");
 
     assert!(

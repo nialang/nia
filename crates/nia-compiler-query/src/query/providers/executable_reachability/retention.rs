@@ -104,6 +104,7 @@ pub(in crate::query) fn prepare_unchanged_body_retention(
         return Ok(HashMap::new());
     };
 
+    let resolution = db.get(FullBodyResolutionInputsQuery(module_id))?;
     // Const expression handles can be embedded in interned types. They carry
     // a source revision, so these products need fresh type facts.
     if !db
@@ -117,7 +118,6 @@ pub(in crate::query) fn prepare_unchanged_body_retention(
     let map_node = |key: nia_node_id::VersionedNodeKey| {
         key.with_source_edit(version.revision, edit.span, edit.replacement.len())
     };
-    let resolution = db.get(FullBodyResolutionInputsQuery(module_id))?;
     // Local constants are evaluated by a separate module product, including
     // calls whose values can depend on source coordinates.
     if [&previous.locals, &resolution.locals]

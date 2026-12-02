@@ -129,6 +129,8 @@ impl Driver {
     ///
     /// The consumer runs against the checked revision, including when the
     /// program contains user errors, so it can resolve source origins.
+    /// It receives semantic facts and diagnostics; the runtime bodies may
+    /// omit previously verified functions.
     pub fn analyze_for_editor<T>(
         &self,
         request: CheckRequest,
@@ -145,7 +147,7 @@ impl Driver {
                 timings,
                 nia_timing::TimingLevel::Summary,
                 "editor.semantic_queries",
-                || database.analyze_entry_program_with_cancellation(cancel),
+                || database.analyze_entry_program_for_editor(cancel),
             )?;
             if let Some(cancel) = cancel {
                 cancel.check()?;

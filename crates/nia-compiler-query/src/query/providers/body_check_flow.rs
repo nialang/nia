@@ -4,35 +4,46 @@ use super::*;
 pub(super) fn active_item_tree_for_body_check_filter(
     module_id: ModuleId,
     defs: &DefCollection,
-    active_item_tree: &ActiveModuleItemTree,
+    active_item_tree: &Arc<ActiveModuleItemTree>,
     filter: nia_body_check::BodyCheckFilter<'_>,
-) -> ActiveModuleItemTree {
-    ActiveModuleItemTree::from_shared_parts(
-        nia_item_tree::ItemTreeItems::from_shared_items(
-            active_item_tree
-                .items
-                .shared_items()
-                .map(|mut item| {
-                    filter_item_tree_node_for_body_check(module_id, defs, &mut item, filter);
-                    item
-                })
-                .collect(),
-        ),
+) -> Arc<ActiveModuleItemTree> {
+    let Some(first_trimmed) = active_item_tree
+        .items
+        .iter()
+        .position(|item| body_check_filter_trims_item(module_id, defs, item, filter))
+    else {
+        return Arc::clone(active_item_tree);
+    };
+    let items = active_item_tree
+        .items
+        .shared_items()
+        .enumerate()
+        .map(|(index, mut item)| {
+            if index >= first_trimmed
+                && body_check_filter_trims_item(module_id, defs, &item, filter)
+            {
+                trim_item_tree_node_for_body_check(module_id, defs, &mut item, filter);
+            }
+            item
+        })
+        .collect();
+    Arc::new(ActiveModuleItemTree::from_shared_parts(
+        nia_item_tree::ItemTreeItems::from_shared_items(items),
         Arc::clone(&active_item_tree.inactive_spans),
-    )
+    ))
 }
 
-fn filter_item_tree_node_for_body_check(
+fn body_check_filter_trims_item(
     module_id: ModuleId,
     defs: &DefCollection,
-    item: &mut Arc<nia_item_tree::ItemTreeNode>,
+    item: &nia_item_tree::ItemTreeNode,
     filter: nia_body_check::BodyCheckFilter<'_>,
-) {
+) -> bool {
     let trim_function = |function: &nia_ast::FunctionItem| {
         function.body.is_some()
             && !body_check_filter_includes_function(module_id, defs, &function.node_key, filter)
     };
-    let trim = match &item.kind {
+    match &item.kind {
         nia_item_tree::ItemTreeNodeKind::Function(function) => trim_function(function),
         nia_item_tree::ItemTreeNodeKind::Binding(binding) => {
             binding.value.is_some()
@@ -48,10 +59,19 @@ fn filter_item_tree_node_for_body_check(
             .iter()
             .any(|method| trim_function(&method.function)),
         _ => false,
-    };
-    if !trim {
-        return;
     }
+}
+
+fn trim_item_tree_node_for_body_check(
+    module_id: ModuleId,
+    defs: &DefCollection,
+    item: &mut Arc<nia_item_tree::ItemTreeNode>,
+    filter: nia_body_check::BodyCheckFilter<'_>,
+) {
+    let trim_function = |function: &nia_ast::FunctionItem| {
+        function.body.is_some()
+            && !body_check_filter_includes_function(module_id, defs, &function.node_key, filter)
+    };
     match &mut Arc::make_mut(item).kind {
         nia_item_tree::ItemTreeNodeKind::Function(function) => function.body = None,
         nia_item_tree::ItemTreeNodeKind::Binding(binding) => binding.value = None,
@@ -183,7 +203,7 @@ pub(super) fn body_check_resolution_inputs_for_filter(
             full_body_resolution_inputs(db, module_id, context.active_item_tree)
         }
         _ => {
-            let filtered_active_item_tree = Arc::new(time_module_provider(
+            let filtered_active_item_tree = time_module_provider(
                 db,
                 "executable_body_check.filter_item_tree",
                 module_id,
@@ -195,7 +215,13 @@ pub(super) fn body_check_resolution_inputs_for_filter(
                         filter,
                     )
                 },
-            ));
+            );
+            if Arc::ptr_eq(&filtered_active_item_tree, &context.active_item_tree) {
+                return Ok(db
+                    .get(FullBodyResolutionInputsQuery(module_id))?
+                    .as_ref()
+                    .clone());
+            }
             let graph = QueryModuleGraphLookup::new(db)?;
             let public_surfaces = QueryPublicSurfaceLookup::new(db);
             let using_scope = time_module_provider(
@@ -347,6 +373,15 @@ pub(in crate::query) fn full_body_check_resolution_inputs(
     module_id: ModuleId,
 ) -> QueryResult<BodyCheckResolutionInputs> {
     let active_item_tree = db.get(FullActiveModuleItemTreeQuery(module_id))?;
+    // Both sets of facts feed the semantic-use table. For large modules
+    // resolve types independently of the value and local binding chain.
+    if active_item_tree.items.len() >= 256 && db.session().executor_parallelism() > 1 {
+        let resolve: [fn(QueryDb<CompilerContext>, ModuleId) -> _; 2] = [
+            |db, id| db.get(TypeLoweringQuery(id)).map(drop),
+            |db, id| db.get(LocalResolutionQuery(id)).map(drop),
+        ];
+        db.map_tasks(resolve.map(|resolve| move |db| resolve(db, module_id)))?;
+    }
     full_body_resolution_inputs(db, module_id, active_item_tree)
 }
 
@@ -395,7 +430,28 @@ pub(super) struct BodyCheckResolutionContext<'a> {
     pub(super) lowered: &'a TypeLowering,
 }
 
-pub(super) fn body_local_item_signatures(
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::query) struct BodyLocalItemSignaturesQuery(pub(in crate::query) ModuleId);
+
+impl QueryKey<CompilerContext> for BodyLocalItemSignaturesQuery {
+    type Value = ItemSignatures;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
+    fn name() -> &'static str {
+        "body_local_item_signatures"
+    }
+
+    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
+        let lowered = type_lowering_semantic(db, self.0)?;
+        body_local_item_signatures(db, self.0, &lowered)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
+}
+
+fn body_local_item_signatures(
     db: &QueryDb<CompilerContext>,
     module_id: ModuleId,
     lowered: &TypeLowering,

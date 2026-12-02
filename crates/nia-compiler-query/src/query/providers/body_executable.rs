@@ -1231,7 +1231,7 @@ fn body_check_with_inputs(
         .loader_facts()
         .module_source_text(module_id)?
         .unwrap_or_else(|| Arc::from(""));
-    let signatures = body_local_item_signatures(db, module_id, &lowered)?;
+    let signatures = db.get(BodyLocalItemSignaturesQuery(module_id))?;
     let normalization = db.get(TypeNormalizationQuery(module_id))?;
     let extension_method_normalization = |module_id| {
         capture_query_failure(
@@ -1920,7 +1920,7 @@ fn body_check_with_inputs(
             _,
         ) => filtered_inputs,
         (
-            nia_body_check::BodyCheckProduct::Full,
+            nia_body_check::BodyCheckProduct::Full | nia_body_check::BodyCheckProduct::Diagnostics,
             nia_body_check::BodyCheckFilter::ReachableItems {
                 globals,
                 already_checked_functions,
@@ -1950,7 +1950,7 @@ fn body_check_with_inputs(
             )?
         }
         (
-            nia_body_check::BodyCheckProduct::Full,
+            nia_body_check::BodyCheckProduct::Full | nia_body_check::BodyCheckProduct::Diagnostics,
             nia_body_check::BodyCheckFilter::ReachableFunctions(_)
             | nia_body_check::BodyCheckFilter::All
             | nia_body_check::BodyCheckFilter::ConstDeclarations
@@ -2831,11 +2831,11 @@ pub(super) fn filter_checked_module_for_codegen(
     Arc::make_mut(&mut module.body_ir)
         .global_inits
         .retain(|def_id, _| reachable_globals.contains(def_id));
-    module.semantic_facts = Arc::new(filter_semantic_facts_for_reachable_items(
-        Arc::unwrap_or_clone(module.semantic_facts),
+    filter_semantic_facts_for_reachable_items(
+        &mut module.semantic_facts,
         reachable_functions,
         reachable_globals,
-    ));
+    );
     let layouts = rooted_layouts_for_checked_module(
         db,
         &module,

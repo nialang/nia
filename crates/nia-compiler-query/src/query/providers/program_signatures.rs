@@ -345,15 +345,20 @@ pub(super) fn executable_program_functions_for_modules(
     module_ids
         .into_iter()
         .map(|module_id| {
-            let lowered = type_lowering_semantic(db, module_id)?;
-            let signatures = body_local_item_signatures(db, module_id, &lowered)?;
+            let signatures = db.get(BodyLocalItemSignaturesQuery(module_id))?;
             Ok(signatures
                 .functions
-                .into_iter()
-                .map(move |(def_id, signature)| {
+                .iter()
+                .map(move |(&def_id, signature)| {
                     let global_def_id = GlobalDefId { module_id, def_id };
                     let name = signature.name;
-                    (global_def_id, ProgramFunctionSignature { name, signature })
+                    (
+                        global_def_id,
+                        ProgramFunctionSignature {
+                            name,
+                            signature: signature.clone(),
+                        },
+                    )
                 })
                 .collect::<HashMap<_, _>>())
         })

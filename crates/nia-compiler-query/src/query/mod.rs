@@ -668,8 +668,29 @@ impl CompilerDatabase {
 
     fn entry_check_program_once(&self) -> QueryResult<CheckedProgramAnalysis> {
         self.db
-            .get(EntryCheckedProgramQuery)
+            .get(EntryCheckedProgramQuery(false))
             .map(Arc::unwrap_or_clone)
+    }
+
+    /// Checks an entry for the editor without regenerating unchanged bodies
+    /// whose lowering diagnostics have already been verified.
+    pub fn analyze_entry_program_for_editor(
+        &self,
+        cancel: Option<&CancellationToken>,
+    ) -> QueryResult<CheckedProgramAnalysis> {
+        settlement::settle_provider_worklist(
+            self,
+            Some(Self::entry_provider_demands),
+            crate::ProviderDemandSetKind::EntryCheck,
+            |database| {
+                database
+                    .db
+                    .get(EntryCheckedProgramQuery(true))
+                    .map(Arc::unwrap_or_clone)
+            },
+            checked_provider_demands,
+            cancel,
+        )
     }
 
     fn check_report(&self, scope: FrontendCheckScope) -> QueryResult<CheckedProgram> {

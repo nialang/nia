@@ -13,6 +13,7 @@ macro_rules! module_queries {
             BackendModuleFunctionInstancePlanQuery,
             BackendModuleSourceItemPlanQuery,
             BodyCheckQuery,
+            BodyLocalItemSignaturesQuery,
             CheckedModuleQuery,
             ConstArrayLengthsQuery,
             ConstDeclarationCheckQuery,

@@ -75,13 +75,14 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         module_id: ModuleId,
         prechecked: PrecheckedBodyCheck,
-    ) {
+    ) -> HashMap<GlobalDefId, nia_sema_ir::FunctionSemanticFacts> {
         let PrecheckedBodyCheck {
             ir,
             facts,
             global_type_issues,
             body_check_rejections,
             checked_functions,
+            verified_lowerings,
             diagnostic_owners,
             diagnostics,
         } = prechecked;
@@ -101,11 +102,15 @@ impl<'a> BodyChecker<'a> {
         );
         let facts = facts.into_builder();
         self.generic_instantiations = facts.generic_instantiations;
-        self.function_facts = facts
-            .function_facts
-            .into_iter()
-            .map(|(def_id, facts)| (def_id, facts.into_builder()))
-            .collect();
+        let mut retained = HashMap::new();
+        for (def_id, facts) in facts.function_facts {
+            if self.product == BodyCheckProduct::Diagnostics && verified_lowerings.contains(&def_id)
+            {
+                retained.insert(def_id, facts);
+            } else {
+                self.function_facts.insert(def_id, facts.into_builder());
+            }
+        }
         self.node_expr_types = facts.node_expr_types;
         self.node_bracket_suffix_resolutions = facts.node_bracket_suffix_resolutions;
         self.node_expr_adjustments = facts.node_expr_adjustments;
@@ -116,6 +121,7 @@ impl<'a> BodyChecker<'a> {
         self.node_omitted_variants = facts.node_omitted_variants;
         self.node_resolved_calls = facts.node_resolved_calls;
         self.node_function_references = facts.node_function_references;
+        retained
     }
 
     pub(super) fn load_type_facts(&mut self, module_id: ModuleId, seed: BodyCheckSeed<'_>) {
@@ -140,9 +146,15 @@ impl<'a> BodyChecker<'a> {
         active_item_tree: &ActiveModuleItemTree,
         timing: bool,
         module_id: ModuleId,
+        omit: Option<&HashSet<GlobalDefId>>,
     ) {
         let function_items = self.function_items_by_id(active_item_tree);
-        let functions = self.checked_functions.iter().copied().collect::<Vec<_>>();
+        let functions = self
+            .checked_functions
+            .iter()
+            .copied()
+            .filter(|id| omit.is_none_or(|omitted| !omitted.contains(id)))
+            .collect::<Vec<_>>();
         for def_id in functions {
             self.lower_checked_function_by_id(def_id, &function_items, timing, module_id);
         }
@@ -682,7 +694,7 @@ impl<'a> BodyChecker<'a> {
                             .insert(global_def_id, init.value_refs(self.defs.module_id));
                     }
                 }
-                BodyCheckProduct::Full => {
+                BodyCheckProduct::Full | BodyCheckProduct::Diagnostics => {
                     if let Some(init) = self.lower_global_static_init_checked(value, global_ty) {
                         self.global_inits.insert(global_def_id, Arc::new(init));
                     }
