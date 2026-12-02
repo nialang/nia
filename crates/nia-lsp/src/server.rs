@@ -22,7 +22,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    analysis::{self, Analysis, Documents, OpenDocument, Session},
+    analysis::{self, Analysis, Documents, EditorProjection, OpenDocument, Session},
     document::Document,
     highlight::{self, Resolved},
     rename::Rename,
@@ -409,8 +409,8 @@ impl QueryResponse {
 
 struct Publication {
     inputs: Option<Vec<Arc<BTreeSet<String>>>>,
-    diagnostics: Result<Vec<Diagnostic>, String>,
-    highlights: Arc<Resolved>,
+    diagnostics: Option<Result<Vec<Diagnostic>, String>>,
+    highlights: Option<Arc<Resolved>>,
     disk_sources: Option<nia_source::SourceDatabase>,
 }
 
@@ -420,7 +420,7 @@ struct CurrentAnalysis {
     source_revision: u64,
     path: PathBuf,
     analysis: Result<Arc<Analysis>, String>,
-    highlights: Arc<Resolved>,
+    highlights: Option<Arc<Resolved>>,
 }
 
 fn install_analysis_sources(
@@ -506,8 +506,8 @@ fn analyze(
                         path,
                         publication: (lane == Lane::Editor).then(|| Publication {
                             inputs: None,
-                            diagnostics: Err(error.into()),
-                            highlights: Arc::new(Resolved::new()),
+                            diagnostics: Some(Err(error.into())),
+                            highlights: None,
                             disk_sources: None,
                         }),
                         response: request.map(|id| {
@@ -673,7 +673,9 @@ impl AnalysisWorker {
                         | SIGNATURE_HELP
                 )
             });
-        let current_analysis = cached_for_path.and_then(|current| current.analysis.as_deref().ok());
+        let current_analysis = cached_for_path
+            .and_then(|current| current.analysis.as_deref().ok())
+            .filter(|analysis| analysis.has_document_index());
         if installed.is_ok()
             && work.unavailable.is_none()
             && current_analysis.is_none()
@@ -753,10 +755,13 @@ impl AnalysisWorker {
                 configuration_changed: false,
             };
         }
-        let reusable = cached_for_path.filter(|current| {
-            local_analysis
-                || !matches!(&current.analysis, Ok(analysis) if !analysis.supports_navigation())
+        let reusable = cached_for_path.filter(|current| match &current.analysis {
+            Ok(analysis) if work.request.is_some() => {
+                analysis.has_document_index() && (local_analysis || analysis.supports_navigation())
+            }
+            _ => true,
         });
+        let publish_diagnostics = work.diagnostics_pending || cached_for_path.is_none();
         let reused = reusable.is_some();
         let current = if let Some(current) = reusable {
             Arc::clone(current)
@@ -787,7 +792,11 @@ impl AnalysisWorker {
                 session.project_editor(
                     &work.path,
                     &work.cancel,
-                    local_analysis,
+                    match &work.request {
+                        None if lane == Lane::Editor => EditorProjection::Diagnostics,
+                        _ if local_analysis => EditorProjection::Document,
+                        _ => EditorProjection::Full,
+                    },
                     previous,
                     |result| match result {
                         Ok(analysis) => {
@@ -799,16 +808,12 @@ impl AnalysisWorker {
                     },
                 )
             });
-            let highlights = Arc::new(analysis.as_ref().map_or_else(
-                |_| Resolved::new(),
-                |analysis| {
-                    if lane == Lane::Editor && work.cancel.check().is_ok() {
-                        analysis.semantic_highlights(&work.path)
-                    } else {
-                        Resolved::new()
-                    }
-                },
-            ));
+            let highlights = analysis.as_ref().ok().and_then(|analysis| {
+                (lane == Lane::Editor
+                    && analysis.has_document_index()
+                    && work.cancel.check().is_ok())
+                .then(|| Arc::new(analysis.semantic_highlights(&work.path)))
+            });
             let current = Arc::new(CurrentAnalysis {
                 inputs: analysis.is_ok().then_some(inputs).flatten(),
                 revision: work.revision,
@@ -848,8 +853,8 @@ impl AnalysisWorker {
                 path: work.path,
                 publication: Some(Publication {
                     inputs: current.inputs.clone(),
-                    diagnostics: Ok(Vec::new()),
-                    highlights: Arc::default(),
+                    diagnostics: Some(Ok(Vec::new())),
+                    highlights: None,
                     disk_sources: None,
                 }),
                 response: work.request.map(|request| {
@@ -860,26 +865,29 @@ impl AnalysisWorker {
             };
         }
         let document = &work.documents[&work.path].document;
-        let publication =
-            (lane == Lane::Editor && (work.diagnostics_pending || !reused)).then(|| {
-                nia_timing::time_stage(
-                    crate::timing_mode(),
-                    nia_timing::TimingLevel::Summary,
-                    "lsp.diagnostics.prepare",
-                    || Publication {
-                        inputs: current.inputs.clone(),
-                        diagnostics: analysis
+        let publication = (lane == Lane::Editor
+            && (publish_diagnostics || !reused && highlights.is_some()))
+        .then(|| {
+            nia_timing::time_stage(
+                crate::timing_mode(),
+                nia_timing::TimingLevel::Summary,
+                "lsp.diagnostics.prepare",
+                || Publication {
+                    inputs: current.inputs.clone(),
+                    diagnostics: publish_diagnostics.then(|| {
+                        analysis
                             .as_ref()
                             .map(|analysis| analysis.diagnostics(&work.path, document))
-                            .map_err(Clone::clone),
-                        highlights: highlights.clone(),
-                        disk_sources: analysis
-                            .as_ref()
-                            .ok()
-                            .map(|analysis| analysis.disk_sources()),
-                    },
-                )
-            });
+                            .map_err(Clone::clone)
+                    }),
+                    highlights: highlights.clone(),
+                    disk_sources: analysis
+                        .as_ref()
+                        .ok()
+                        .map(|analysis| analysis.disk_sources()),
+                },
+            )
+        });
         let mut reference_coverage = None;
         let semantic = work.request.take_if(|request| {
             matches!(
@@ -1644,7 +1652,9 @@ impl Server {
             request.method.as_str(),
             SEMANTIC_FULL | SEMANTIC_DELTA | SEMANTIC_RANGE
         ) {
-            if self.highlights.contains_key(&path) || self.semantic_refresh {
+            if self.highlights.contains_key(&path)
+                || self.semantic_refresh && self.dirty.contains(&path)
+            {
                 connection
                     .sender
                     .send(self.semantic_tokens(&path, request).into())?;
@@ -2210,43 +2220,49 @@ impl Server {
             && let Some(open) = self.documents.get(&reply.path)
             && let Some(publication) = reply.publication
         {
-            self.dirty.remove(&reply.path);
-            if let Some(inputs) = publication.inputs {
-                if let Some(watcher) = &self.watcher {
-                    watcher.update(&reply.path, inputs.clone(), publication.disk_sources);
-                }
-                self.diagnostic_inputs.insert(reply.path.clone(), inputs);
-            } else {
-                self.diagnostic_inputs.remove(&reply.path);
-            }
             if self.syntax_sent.remove(&reply.path)
-                && open.document.has_refinements(&publication.highlights)
+                && publication.highlights.as_ref().map_or_else(
+                    || matches!(&publication.diagnostics, Some(Ok(_))),
+                    |highlights| open.document.has_refinements(highlights),
+                )
             {
                 self.refresh_needed = true;
             }
-            self.highlights
-                .insert(reply.path.clone(), publication.highlights);
-            let diagnostics = publication.diagnostics.unwrap_or_else(|error| {
-                vec![Diagnostic {
-                    source: Some("nia-lsp".into()),
-                    severity: Some(lsp_types::DiagnosticSeverity::ERROR),
-                    message: error,
-                    ..Diagnostic::default()
-                }]
-            });
-            nia_timing::time_stage(
-                crate::timing_mode(),
-                nia_timing::TimingLevel::Summary,
-                "lsp.diagnostics.enqueue_notification",
-                || {
-                    publish(
-                        connection,
-                        open.uri.clone(),
-                        Some(open.document.version),
-                        diagnostics,
-                    )
-                },
-            )?;
+            if let Some(highlights) = publication.highlights {
+                self.highlights.insert(reply.path.clone(), highlights);
+            }
+            if let Some(diagnostics) = publication.diagnostics {
+                self.dirty.remove(&reply.path);
+                if let Some(inputs) = publication.inputs {
+                    if let Some(watcher) = &self.watcher {
+                        watcher.update(&reply.path, inputs.clone(), publication.disk_sources);
+                    }
+                    self.diagnostic_inputs.insert(reply.path.clone(), inputs);
+                } else {
+                    self.diagnostic_inputs.remove(&reply.path);
+                }
+                let diagnostics = diagnostics.unwrap_or_else(|error| {
+                    vec![Diagnostic {
+                        source: Some("nia-lsp".into()),
+                        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                        message: error,
+                        ..Diagnostic::default()
+                    }]
+                });
+                nia_timing::time_stage(
+                    crate::timing_mode(),
+                    nia_timing::TimingLevel::Summary,
+                    "lsp.diagnostics.enqueue_notification",
+                    || {
+                        publish(
+                            connection,
+                            open.uri.clone(),
+                            Some(open.document.version),
+                            diagnostics,
+                        )
+                    },
+                )?;
+            }
         }
         if let Some(response) = reply.response {
             let current_origin = active
@@ -2486,9 +2502,9 @@ mod tests {
             },
         )]));
         let mut worker = AnalysisWorker::new(&toolchain);
-        // Each job reuses the same snapshot. Only the ones that still owe
-        // diagnostics to the client should produce another publication.
-        for (id, pending) in [(1, true), (2, false), (3, true)] {
+        // The first job publishes diagnostics without preparing hover or
+        // highlighting. The first hover indexes the checked snapshot.
+        for (id, pending) in [(0, true), (1, false), (2, false), (3, true)] {
             let reply = worker.analyze(
                 Lane::Editor,
                 Work {
@@ -2500,7 +2516,7 @@ mod tests {
                     documents: documents.clone(),
                     unavailable: None,
                     path: path.clone(),
-                    request: Some(Request::new(
+                    request: (id != 0).then(|| Request::new(
                         id.into(),
                         HOVER.into(),
                         json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 4}}),
@@ -2512,9 +2528,29 @@ mod tests {
                     cancel: Cancellation::default(),
                 },
             );
-            assert_eq!(reply.publication.is_some(), pending);
-            if let Some(publication) = reply.publication {
-                assert!(!publication.diagnostics.unwrap().is_empty());
+            let publication = reply.publication.as_ref();
+            let diagnostics = publication.and_then(|publication| publication.diagnostics.as_ref());
+            assert_eq!(diagnostics.is_some(), pending);
+            if let Some(diagnostics) = diagnostics {
+                assert!(!diagnostics.as_ref().unwrap().is_empty());
+            }
+            if id == 0 {
+                assert!(publication.unwrap().highlights.is_none());
+                assert!(reply.response.is_none());
+                assert!(
+                    !worker
+                        .cached
+                        .as_ref()
+                        .unwrap()
+                        .analysis
+                        .as_ref()
+                        .unwrap()
+                        .has_document_index()
+                );
+                continue;
+            }
+            if id == 1 {
+                assert!(publication.unwrap().highlights.is_some());
             }
             let Some(QueryResponse::Value(response)) = reply.response else {
                 panic!("expected a hover response");
@@ -2580,7 +2616,7 @@ mod tests {
             response.response_result.unwrap_err().code,
             ErrorCode::InternalError as i32
         );
-        assert!(failed.publication.unwrap().diagnostics.is_err());
+        assert!(failed.publication.unwrap().diagnostics.unwrap().is_err());
         let recovered = replies.recv().unwrap();
         assert_eq!(recovered.revision, 2);
         assert!(
@@ -2588,6 +2624,7 @@ mod tests {
                 .publication
                 .unwrap()
                 .diagnostics
+                .unwrap()
                 .unwrap()
                 .is_empty()
         );
@@ -2634,7 +2671,13 @@ mod tests {
         let mut cached = None;
         install_analysis_sources(&mut session, &work, &mut cached).unwrap();
         let snapshot = session
-            .project_editor(&path, &work.cancel, true, None, |_| {})
+            .project_editor(
+                &path,
+                &work.cancel,
+                EditorProjection::Document,
+                None,
+                |_| {},
+            )
             .unwrap();
         let old_projection = Arc::downgrade(&snapshot);
         cached = Some(Arc::new(CurrentAnalysis {
@@ -2643,7 +2686,7 @@ mod tests {
             source_revision: session.source_revision(),
             path: path.clone(),
             analysis: Ok(snapshot),
-            highlights: Arc::default(),
+            highlights: None,
         }));
 
         work.revision += 1;
@@ -2664,7 +2707,13 @@ mod tests {
         assert!(cached.is_none());
         assert!(old_projection.upgrade().is_none());
         let current = session
-            .project_editor(&path, &work.cancel, true, None, |_| {})
+            .project_editor(
+                &path,
+                &work.cancel,
+                EditorProjection::Document,
+                None,
+                |_| {},
+            )
             .unwrap();
         assert_eq!(current.source_text(&path).as_deref(), Some(edited));
     }
@@ -2842,6 +2891,8 @@ mod tests {
                 .unwrap()
                 .diagnostics
                 .as_ref()
+                .unwrap()
+                .as_ref()
                 .unwrap();
             let fresh = Session::new(toolchain.clone())
                 .analyze(&server.documents, &path)
@@ -2920,8 +2971,8 @@ mod tests {
                     path,
                     publication: Some(Publication {
                         inputs: None,
-                        diagnostics: Ok(Vec::new()),
-                        highlights: Arc::default(),
+                        diagnostics: Some(Ok(Vec::new())),
+                        highlights: None,
                         disk_sources: None,
                     }),
                     response: Some(QueryResponse::Value(Response::new_ok(1.into(), ()))),
@@ -3212,64 +3263,6 @@ mod tests {
     }
 
     #[test]
-    fn dispatched_documents_keep_their_version_across_edits_and_close() {
-        let (connection, _client) = Connection::memory();
-        let (editor, jobs) = unbounded();
-        let (workspace, _) = unbounded();
-        let mut server = Server::default();
-        let uri = analysis::uri(&std::env::current_dir().unwrap().join("snapshot.nia")).unwrap();
-        let path = analysis::path(&uri).unwrap();
-        server.notification(&connection, Notification::new("textDocument/didOpen".into(),
-            json!({"textDocument":{"uri":uri,"version":1,"languageId":"nia","text":"a\r\nb"}}))).unwrap();
-        server
-            .request(
-                &connection,
-                Request::new(
-                    1.into(),
-                    FORMATTING.into(),
-                    json!({"textDocument":{"uri":uri}}),
-                ),
-            )
-            .unwrap();
-        server
-            .schedule(&connection, [&editor, &workspace, &editor], false)
-            .unwrap();
-        let WorkerMessage::Analyze(work) = jobs.recv().unwrap() else {
-            panic!("expected formatting request")
-        };
-        assert!(Arc::ptr_eq(&work.documents, &server.documents));
-        for version in [1, 2] {
-            server.notification(&connection, Notification::new("textDocument/didChange".into(),
-                json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":"edited"}]}))).unwrap();
-            assert_eq!(
-                Arc::ptr_eq(&work.documents, &server.documents),
-                version == 1
-            );
-        }
-        let edited = Arc::clone(&server.documents);
-        server
-            .notification(
-                &connection,
-                Notification::new(
-                    "textDocument/didClose".into(),
-                    json!({"textDocument":{"uri":uri}}),
-                ),
-            )
-            .unwrap();
-        assert!(server.documents.is_empty());
-        let old = &work.documents[&path].document;
-        assert_eq!(
-            (old.version, old.text.as_ref(), old.lines.line_start(1)),
-            (1, "a\r\nb", 3)
-        );
-        let new = &edited[&path].document;
-        assert_eq!(
-            (new.version, new.text.as_ref(), new.lines.next_line_start(0)),
-            (2, "edited", None)
-        );
-    }
-
-    #[test]
     fn definition_retries_after_disk_changes_while_the_cursor_is_current() {
         let path = std::env::current_dir().unwrap().join("origin.nia");
         let uri = analysis::uri(&path).unwrap();
@@ -3328,6 +3321,64 @@ mod tests {
                 assert_eq!(response.response_result.unwrap(), json!(1));
             }
         }
+    }
+
+    #[test]
+    fn dispatched_documents_keep_their_version_across_edits_and_close() {
+        let (connection, _client) = Connection::memory();
+        let (editor, jobs) = unbounded();
+        let (workspace, _) = unbounded();
+        let mut server = Server::default();
+        let uri = analysis::uri(&std::env::current_dir().unwrap().join("snapshot.nia")).unwrap();
+        let path = analysis::path(&uri).unwrap();
+        server.notification(&connection, Notification::new("textDocument/didOpen".into(),
+            json!({"textDocument":{"uri":uri,"version":1,"languageId":"nia","text":"a\r\nb"}}))).unwrap();
+        server
+            .request(
+                &connection,
+                Request::new(
+                    1.into(),
+                    FORMATTING.into(),
+                    json!({"textDocument":{"uri":uri}}),
+                ),
+            )
+            .unwrap();
+        server
+            .schedule(&connection, [&editor, &workspace, &editor], false)
+            .unwrap();
+        let WorkerMessage::Analyze(work) = jobs.recv().unwrap() else {
+            panic!("expected formatting request")
+        };
+        assert!(Arc::ptr_eq(&work.documents, &server.documents));
+        for version in [1, 2] {
+            server.notification(&connection, Notification::new("textDocument/didChange".into(),
+                json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":"edited"}]}))).unwrap();
+            assert_eq!(
+                Arc::ptr_eq(&work.documents, &server.documents),
+                version == 1
+            );
+        }
+        let edited = Arc::clone(&server.documents);
+        server
+            .notification(
+                &connection,
+                Notification::new(
+                    "textDocument/didClose".into(),
+                    json!({"textDocument":{"uri":uri}}),
+                ),
+            )
+            .unwrap();
+        assert!(server.documents.is_empty());
+        let old = &work.documents[&path].document;
+        assert_eq!(
+            (old.version, old.text.as_ref(), old.lines.line_start(1)),
+            (1, "a\r\nb", 3)
+        );
+        let new = &edited[&path].document;
+        assert_eq!(
+            (new.version, new.text.as_ref(), new.lines.next_line_start(0)),
+            (2, "edited", None)
+        );
     }
 
     #[test]

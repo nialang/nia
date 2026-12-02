@@ -179,7 +179,15 @@ enum AnalysisMode<'a> {
     Full,
     Workspace(WorkspaceAnalysis),
     Declarations(Option<&'a str>),
+    Diagnostics(&'a str),
     Publication(&'a str),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EditorProjection {
+    Diagnostics,
+    Document,
+    Full,
 }
 
 impl AnalysisMode<'_> {
@@ -193,8 +201,10 @@ impl AnalysisMode<'_> {
                 Self::Declarations(None) | Self::Workspace(WorkspaceAnalysis::Symbols)
             );
         }
-        analysis.supports_navigation()
+        matches!(self, Self::Diagnostics(_))
+            || analysis.supports_navigation()
             || matches!(self, Self::Publication(path) if analysis.publication.as_ref().is_some_and(|snapshot| snapshot.focus == path))
+                && !analysis.diagnostics_only
     }
 }
 
@@ -320,15 +330,15 @@ impl Session {
         &mut self,
         entry: &Path,
         cancel: &Cancellation,
-        focused: bool,
+        projection: EditorProjection,
         previous: Option<(u64, &Arc<Analysis>)>,
         observe: impl FnMut(&Result<Arc<Analysis>, String>),
     ) -> Result<Arc<Analysis>, String> {
         let path = normalized(entry);
-        let mode = if focused {
-            AnalysisMode::Publication(&path)
-        } else {
-            AnalysisMode::Full
+        let mode = match projection {
+            EditorProjection::Diagnostics => AnalysisMode::Diagnostics(&path),
+            EditorProjection::Document => AnalysisMode::Publication(&path),
+            EditorProjection::Full => AnalysisMode::Full,
         };
         self.analyze_installed(entry, Some(cancel), mode, previous, observe)
     }
@@ -658,7 +668,7 @@ impl Session {
             )? {
                 if let Ok(analysis) =
                     analyze(EditorRequest::standalone(&root, &self.toolchain), None)
-                    && analysis.file(entry).is_some()
+                    && analysis.source_text(entry).is_some()
                 {
                     return Ok(analysis);
                 }
@@ -684,7 +694,7 @@ impl Session {
         let mut failure = None;
         for request in configured {
             match analyze(request, None) {
-                Ok(analysis) if analysis.files.contains_key(&entry_path) => return Ok(analysis),
+                Ok(analysis) if analysis.source_text(entry).is_some() => return Ok(analysis),
                 Ok(_) => {}
                 Err(error) => {
                     failure.get_or_insert(error);
@@ -699,7 +709,7 @@ impl Session {
                 .editor_request(&path, context, &self.toolchain)
                 .and_then(|request| analyze(request, configuration_warning.as_deref()));
             match analysis {
-                Ok(analysis) if analysis.files.contains_key(&entry_path) => return Ok(analysis),
+                Ok(analysis) if analysis.source_text(entry).is_some() => return Ok(analysis),
                 Ok(_) => {}
                 Err(error) => {
                     failure.get_or_insert(error);
@@ -1404,7 +1414,8 @@ fn analyze_request(
         | AnalysisMode::Workspace(
             WorkspaceAnalysis::Index | WorkspaceAnalysis::RenameVerification,
         )
-        | AnalysisMode::Publication(_) => {
+        | AnalysisMode::Publication(_)
+        | AnalysisMode::Diagnostics(_) => {
             driver.analyze_for_editor(check, cancel, |db, program, loader| {
                 Analysis::from_program(
                     loader,
@@ -1533,6 +1544,7 @@ pub(crate) struct Analysis {
     publication: Option<PublicationSnapshot>,
     declaration_focus: Option<String>,
     declaration_only: bool,
+    diagnostics_only: bool,
     pub(crate) files: BTreeMap<String, File>,
     pub(crate) definitions: HashMap<Symbol, (String, Span)>,
     hover_constants: HashMap<ModuleId, HoverConstants>,
@@ -1639,6 +1651,10 @@ impl Analysis {
         self.publication.is_none() && self.declaration_focus.is_none() && !self.declaration_only
     }
 
+    pub(crate) fn has_document_index(&self) -> bool {
+        !self.diagnostics_only
+    }
+
     fn project_snapshot(
         &self,
         snapshot: &PublicationSnapshot,
@@ -1681,16 +1697,18 @@ impl Analysis {
     ) -> nia_query::QueryResult<Self> {
         let checkpoint = || cancel.map_or(Ok(()), nia_query::CancellationToken::check);
         let publication = match program.mode {
-            AnalysisMode::Publication(focus) => Some(PublicationSnapshot {
-                focus: focus.to_owned(),
-                modules: program.modules.clone(),
-                foreign_sources: program
-                    .graph
-                    .modules()
-                    .filter(|node| node.path.as_str() != focus)
-                    .map(|node| (node.id, OnceLock::new()))
-                    .collect(),
-            }),
+            AnalysisMode::Publication(focus) | AnalysisMode::Diagnostics(focus) => {
+                Some(PublicationSnapshot {
+                    focus: focus.to_owned(),
+                    modules: program.modules.clone(),
+                    foreign_sources: program
+                        .graph
+                        .modules()
+                        .filter(|node| node.path.as_str() != focus)
+                        .map(|node| (node.id, OnceLock::new()))
+                        .collect(),
+                })
+            }
             _ => None,
         };
         let mut result = Self {
@@ -1701,6 +1719,7 @@ impl Analysis {
                 _ => None,
             },
             declaration_only: matches!(program.mode, AnalysisMode::Declarations(_)),
+            diagnostics_only: matches!(program.mode, AnalysisMode::Diagnostics(_)),
             files: BTreeMap::new(),
             definitions: HashMap::new(),
             hover_constants: program
@@ -1738,6 +1757,9 @@ impl Analysis {
                 .collect(),
             types: db.type_store(),
         };
+        if result.diagnostics_only {
+            return Ok(result);
+        }
         let modules: HashMap<_, _> = program
             .modules
             .iter()
