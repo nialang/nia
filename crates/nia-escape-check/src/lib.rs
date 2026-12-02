@@ -31,7 +31,7 @@ use nia_ty::{TyKind, TypeStore};
 
 mod discovery;
 
-use discovery::collect_body_closures;
+use discovery::{collect_body_closures, collect_stack_address_sources};
 
 /// Parameter-level escape facts published for a source function.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -108,6 +108,10 @@ pub fn stack_address_escapes(
     body: &TypedBody,
     type_store: &TypeStore,
 ) -> Result<Vec<StackAddressEscape>, Ice> {
+    let mut closures = HashMap::new();
+    if !collect_stack_address_sources(body, type_store, &mut closures) {
+        return Ok(Vec::new());
+    }
     let params = body
         .locals
         .iter()
@@ -119,8 +123,6 @@ pub fn stack_address_escapes(
         params,
         body,
     }];
-    let mut closures = HashMap::new();
-    collect_body_closures(body, &mut closures);
     let mut closures = closures.into_iter().collect::<Vec<_>>();
     closures.sort_by_key(|(key, _)| *key);
     callables.extend(closures.into_iter().map(|(_, callable)| callable));
@@ -135,6 +137,23 @@ pub fn stack_address_escapes(
     let mut escapes = escapes.into_iter().collect::<Vec<_>>();
     escapes.sort_by_key(|escape| (escape.span.start, escape.site.start, escape.sink));
     Ok(escapes)
+}
+
+// The intraprocedural analysis starts without any stack provenance. These
+// are the only expressions that can introduce it during analysis.
+fn stack_address_operand<'a>(expr: &'a TypedExpr, types: &TypeStore) -> Option<&'a TypedExpr> {
+    match &expr.kind {
+        TypedExprKind::Unary {
+            op: nia_ast::UnaryOp::Ref | nia_ast::UnaryOp::RefReadOnly,
+            expr,
+        } => Some(expr),
+        TypedExprKind::Slice { lhs, .. }
+            if matches!(types.get(lhs.ty), Some(TyKind::Array { .. })) =>
+        {
+            Some(lhs)
+        }
+        _ => None,
+    }
 }
 
 /// State of a stack address check over one callable body.
@@ -1105,7 +1124,9 @@ impl<'a> Analyzer<'a> {
                 let mut value = self.analyze_expr(inner, env).all();
                 match op {
                     nia_ast::UnaryOp::Ref | nia_ast::UnaryOp::RefReadOnly => {
-                        if let Some(storage) = self.addressed_stack_storage(inner) {
+                        if let Some(storage) = stack_address_operand(expr, self.type_store)
+                            .and_then(|operand| self.addressed_stack_storage(operand))
+                        {
                             value.insert(self.stack_address(storage, expr.span));
                         }
                     }
@@ -1211,8 +1232,8 @@ impl<'a> Analyzer<'a> {
             }
             TypedExprKind::Slice { lhs, range, .. } => {
                 let mut value = self.analyze_expr(lhs, env).all();
-                if matches!(self.type_store.get(lhs.ty), Some(TyKind::Array { .. }))
-                    && let Some(storage) = self.addressed_stack_storage(lhs)
+                if let Some(storage) = stack_address_operand(expr, self.type_store)
+                    .and_then(|operand| self.addressed_stack_storage(operand))
                 {
                     value.insert(self.stack_address(storage, expr.span));
                 }
