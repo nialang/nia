@@ -131,3 +131,49 @@ fn invalidation_during_validation_cannot_restore_stale_green_value() {
     assert_eq!(derived.stats.validations, 1);
     assert_eq!(derived.stats.green_validations, 0);
 }
+
+#[test]
+fn waiting_readers_preserve_equal_value_fingerprint_after_red_validation() {
+    let control = Arc::new((Mutex::new(ValidationRaceState::default()), Condvar::new()));
+    let db = QueryDb::new_for_test(ValidationRaceContext {
+        input: AtomicUsize::new(7),
+        input_executions: AtomicUsize::new(0),
+        derived_executions: AtomicUsize::new(0),
+        control: Arc::clone(&control),
+    });
+    let first = db.expect_get(ValidationRaceDerived);
+    let slot = db.slot_for(&ValidationRaceDerived).unwrap();
+    let fingerprint = slot.fingerprint().expect("initial fingerprint");
+    db.context().input.store(9, Ordering::SeqCst);
+    db.validate_input(ValidationRaceInput, &9).unwrap();
+
+    std::thread::scope(|scope| {
+        let owner = scope.spawn(|| db.expect_get(ValidationRaceDerived));
+        let (lock, ready) = &*control;
+        let mut state = lock.lock();
+        while !state.started {
+            ready.wait(&mut state);
+        }
+        drop(state);
+
+        const READERS: usize = 8;
+        let readers = (0..READERS)
+            .map(|_| scope.spawn(|| db.expect_get(ValidationRaceDerived)))
+            .collect::<Vec<_>>();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while slot.stats().waits < READERS && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        lock.lock().release = true;
+        ready.notify_all();
+
+        let current = owner.join().unwrap();
+        for reader in readers {
+            assert!(Arc::ptr_eq(&reader.join().unwrap(), &current));
+        }
+        assert_eq!(*current, *first);
+        assert!(slot.stats().waits >= READERS);
+    });
+    assert_eq!(slot.fingerprint(), Some(fingerprint));
+    assert_eq!(db.context().derived_executions.load(Ordering::SeqCst), 2);
+}

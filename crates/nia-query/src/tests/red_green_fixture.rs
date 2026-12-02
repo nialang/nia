@@ -323,7 +323,7 @@ struct ValidationRaceDerived;
 impl QueryKey<ValidationRaceContext> for ValidationRaceDerived {
     type Value = usize;
 
-    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::StableValue;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
 
     fn name() -> &'static str {
         "validation_race_derived"
@@ -336,11 +336,8 @@ impl QueryKey<ValidationRaceContext> for ValidationRaceDerived {
         Ok(*db.get(ValidationRaceInput)? % 2)
     }
 
-    fn fingerprint(&self, value: &Self::Value) -> Option<QueryFingerprint> {
-        Some(test_usize_fingerprint(
-            FingerprintDomain::new("nia.query.test.validation-race-derived"),
-            *value,
-        ))
+    fn values_equal(&self, old: &usize, new: &usize) -> bool {
+        old == new
     }
 }
 

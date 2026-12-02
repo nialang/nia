@@ -627,8 +627,7 @@ impl<C> QueryDb<C> {
         nia_timing::time_detail(detail_timing, "query.record_dependency", || {
             record_dependency_on_current_stack(self.inner.session.inner.id, node_id)
         });
-        let mut stale_value = None;
-        loop {
+        let stale_value = loop {
             cancellation_checkpoint()?;
             let mut state = slot.state.lock();
             match &*state {
@@ -780,9 +779,10 @@ impl<C> QueryDb<C> {
                         );
                         return Ok(value);
                     }
-                    stale_value = Some((value, fingerprint));
-                    *state = QueryState::Empty;
-                    slot.ready.notify_all();
+                    // Keep ownership through recomputation so waiting readers
+                    // cannot publish a value without comparing the old fingerprint.
+                    *state = QueryState::Computing { invalidated: false };
+                    break (!was_invalidated).then_some((value, fingerprint));
                 }
                 QueryState::Computing { .. } | QueryState::Validating { .. } => {
                     self.check_not_recursive_node(node_id)?;
@@ -809,142 +809,146 @@ impl<C> QueryDb<C> {
                         });
                     }
                     *state = QueryState::Computing { invalidated: false };
-                    drop(state);
-
-                    self.clear_dependencies_from(node_id);
-                    let entry = QueryStackEntry {
-                        session_id: self.inner.session.inner.id,
-                        node_id,
-                        identity: Arc::clone(&slot.identity),
-                        dependencies: FastHashSet::default(),
-                        dependency_fingerprints: (K::FINGERPRINT != QueryFingerprintPolicy::None)
-                            .then(DependencyFingerprints::default),
-                    };
-                    let mut guard = self.enter_query(entry)?;
-                    nia_timing::time_detail(detail_timing, "query.record_execution", || {
-                        slot.stats.record_execution()
-                    });
-                    let value =
-                        match nia_timing::time_detail(detail_timing, "query.provider", || {
-                            nia_timing::time_detail(
-                                detail_timing,
-                                &format!("query.provider.{}", K::name()),
-                                || {
-                                    let result = key.execute_result(self);
-                                    cancellation_checkpoint().and(result)
-                                },
-                            )
-                        }) {
-                            Ok(value) => value,
-                            Err(error) => {
-                                let mut state = slot.state.lock();
-                                *state = QueryState::Empty;
-                                // Dependencies recorded during a failed execution are speculative:
-                                // keeping them would make future invalidations report a query value
-                                // that was never cached and can no longer be reused.
-                                guard.discard();
-                                self.clear_dependencies_from(node_id);
-                                slot.ready.notify_all();
-                                drop(state);
-                                let error = error.with_query_context(query_frame::<C, K>(&key));
-                                if let QueryError::Internal(ice) = &error {
-                                    self.inner.session.inner.record_failure(ice.clone());
-                                }
-                                return Err(error);
-                            }
-                        };
-
-                    let fingerprint = match K::FINGERPRINT {
-                        QueryFingerprintPolicy::None => {
-                            if key.fingerprint(&value).is_some() {
-                                Err(Self::internal_query_error(
-                                    &key,
-                                    "query returned a fingerprint without declaring a policy",
-                                ))
-                            } else {
-                                Ok(None)
-                            }
-                        }
-                        QueryFingerprintPolicy::StableValue => {
-                            key.fingerprint(&value).map(Some).ok_or_else(|| {
-                                Self::internal_query_error(
-                                    &key,
-                                    "stable value query did not produce a fingerprint",
-                                )
-                            })
-                        }
-                        QueryFingerprintPolicy::SemanticValue => {
-                            if key.fingerprint(&value).is_some() {
-                                Err(Self::internal_query_error(
-                                    &key,
-                                    "semantic value query must use values_equal, not fingerprint",
-                                ))
-                            } else {
-                                Ok(Some(
-                                    stale_value
-                                        .take()
-                                        .filter(|(old, _)| key.values_equal(old, &value))
-                                        .map_or_else(
-                                            || slot.next_semantic_fingerprint(K::name()),
-                                            |(_, fingerprint)| fingerprint,
-                                        ),
-                                ))
-                            }
-                        }
-                    };
-                    let fingerprint = match fingerprint {
-                        Ok(fingerprint) => fingerprint,
-                        Err(error) => {
-                            let mut state = slot.state.lock();
-                            *state = QueryState::Empty;
-                            guard.discard();
-                            self.clear_dependencies_from(node_id);
-                            slot.ready.notify_all();
-                            return Err(error);
-                        }
-                    };
-                    let cached = Arc::new(value);
-                    let output = Arc::clone(&cached);
-                    let mut state = slot.state.lock();
-                    let was_invalidated =
-                        matches!(&*state, QueryState::Computing { invalidated: true });
-                    let evidence = if was_invalidated {
-                        *state = QueryState::Empty;
-                        // The value was computed from an input that changed while this query was
-                        // running. Return it to the caller that did the work, but drop the cache
-                        // entry and its edges so the next request recomputes against fresh inputs.
-                        guard.discard();
-                        self.clear_dependencies_from(node_id);
-                        DependencyValue::Unavailable
-                    } else {
-                        let dependencies = guard.take_dependencies();
-                        self.replace_dependencies_from(node_id, dependencies.nodes);
-                        *state = QueryState::Ready {
-                            value: cached,
-                            fingerprint,
-                            dependency_fingerprints: dependencies.fingerprints.unwrap_or_default(),
-                        };
-                        fingerprint.map_or_else(
-                            || {
-                                DependencyValue::Publication(
-                                    slot.fingerprint_revision
-                                        .fetch_add(1, Ordering::Relaxed)
-                                        .wrapping_add(1),
-                                )
-                            },
-                            DependencyValue::Fingerprint,
-                        )
-                    };
-                    slot.ready.notify_all();
-                    record_dependency_fingerprint_on_current_stack(
-                        self.inner.session.inner.id,
-                        node_id,
-                        evidence,
-                    );
-                    return Ok(output);
+                    break None;
                 }
             }
-        }
+        };
+
+        self.clear_dependencies_from(node_id);
+        let entry = QueryStackEntry {
+            session_id: self.inner.session.inner.id,
+            node_id,
+            identity: Arc::clone(&slot.identity),
+            dependencies: FastHashSet::default(),
+            dependency_fingerprints: (K::FINGERPRINT != QueryFingerprintPolicy::None)
+                .then(DependencyFingerprints::default),
+        };
+        let mut guard = match self.enter_query(entry) {
+            Ok(guard) => guard,
+            Err(error) => {
+                *slot.state.lock() = QueryState::Empty;
+                slot.ready.notify_all();
+                return Err(error);
+            }
+        };
+        nia_timing::time_detail(detail_timing, "query.record_execution", || {
+            slot.stats.record_execution()
+        });
+        let value = match nia_timing::time_detail(detail_timing, "query.provider", || {
+            nia_timing::time_detail(
+                detail_timing,
+                &format!("query.provider.{}", K::name()),
+                || {
+                    let result = cancellation_checkpoint().and_then(|()| key.execute_result(self));
+                    cancellation_checkpoint().and(result)
+                },
+            )
+        }) {
+            Ok(value) => value,
+            Err(error) => {
+                let mut state = slot.state.lock();
+                *state = QueryState::Empty;
+                // Dependencies recorded during a failed execution are speculative:
+                // keeping them would make future invalidations report a query value
+                // that was never cached and can no longer be reused.
+                guard.discard();
+                self.clear_dependencies_from(node_id);
+                slot.ready.notify_all();
+                drop(state);
+                let error = error.with_query_context(query_frame::<C, K>(&key));
+                if let QueryError::Internal(ice) = &error {
+                    self.inner.session.inner.record_failure(ice.clone());
+                }
+                return Err(error);
+            }
+        };
+
+        let fingerprint = match K::FINGERPRINT {
+            QueryFingerprintPolicy::None => {
+                if key.fingerprint(&value).is_some() {
+                    Err(Self::internal_query_error(
+                        &key,
+                        "query returned a fingerprint without declaring a policy",
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+            QueryFingerprintPolicy::StableValue => {
+                key.fingerprint(&value).map(Some).ok_or_else(|| {
+                    Self::internal_query_error(
+                        &key,
+                        "stable value query did not produce a fingerprint",
+                    )
+                })
+            }
+            QueryFingerprintPolicy::SemanticValue => {
+                if key.fingerprint(&value).is_some() {
+                    Err(Self::internal_query_error(
+                        &key,
+                        "semantic value query must use values_equal, not fingerprint",
+                    ))
+                } else {
+                    Ok(Some(
+                        stale_value
+                            .filter(|(old, _)| key.values_equal(old, &value))
+                            .map_or_else(
+                                || slot.next_semantic_fingerprint(K::name()),
+                                |(_, fingerprint)| fingerprint,
+                            ),
+                    ))
+                }
+            }
+        };
+        let fingerprint = match fingerprint {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => {
+                let mut state = slot.state.lock();
+                *state = QueryState::Empty;
+                guard.discard();
+                self.clear_dependencies_from(node_id);
+                slot.ready.notify_all();
+                return Err(error);
+            }
+        };
+        let cached = Arc::new(value);
+        let output = Arc::clone(&cached);
+        let mut state = slot.state.lock();
+        let was_invalidated = matches!(&*state, QueryState::Computing { invalidated: true });
+        let evidence = if was_invalidated {
+            *state = QueryState::Empty;
+            // The value was computed from an input that changed while this query was
+            // running. Return it to the caller that did the work, but drop the cache
+            // entry and its edges so the next request recomputes against fresh inputs.
+            guard.discard();
+            self.clear_dependencies_from(node_id);
+            DependencyValue::Unavailable
+        } else {
+            let dependencies = guard.take_dependencies();
+            self.replace_dependencies_from(node_id, dependencies.nodes);
+            *state = QueryState::Ready {
+                value: cached,
+                fingerprint,
+                dependency_fingerprints: dependencies.fingerprints.unwrap_or_default(),
+            };
+            fingerprint.map_or_else(
+                || {
+                    DependencyValue::Publication(
+                        slot.fingerprint_revision
+                            .fetch_add(1, Ordering::Relaxed)
+                            .wrapping_add(1),
+                    )
+                },
+                DependencyValue::Fingerprint,
+            )
+        };
+        slot.ready.notify_all();
+        record_dependency_fingerprint_on_current_stack(
+            self.inner.session.inner.id,
+            node_id,
+            evidence,
+        );
+        Ok(output)
     }
 
     /// Evaluates shared queries in parallel and returns values in input order.
