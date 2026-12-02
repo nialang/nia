@@ -83,24 +83,9 @@ pub(in crate::query) fn provide_executable_provider_demands(
                 .flatten()
                 .cloned()
                 .collect::<HashSet<_>>();
-            let checked = plan
-                .checked
-                .iter()
-                .copied()
-                .filter(|module| !plan.type_only.contains(module))
-                .filter(|module| {
-                    plan.selected
-                        .get(module)
-                        .is_some_and(|selection| selection.body)
-                })
-                .collect();
-            let entry = db.get(ExecutableRootModulesQuery)?.0;
-            let demand_source = db.get(ModulePathQuery(entry))?;
-            demands.extend(executable_module_body_demands(
-                db,
-                checked,
-                demand_source.as_ref(),
-            )?);
+            // The checked set also contains the entry and reachable
+            // const-only modules. Finalization reads their full inputs.
+            demands.extend(executable_module_body_demands(db, &plan.checked)?);
             Ok(ExecutableProviderDemands {
                 demands: demands.into_iter().collect(),
                 type_only_modules: plan.type_only.clone(),
@@ -1257,16 +1242,7 @@ fn executable_check_in_session(
     let (mut checked_modules_by_id, const_modules) = match time_provider(
         db.context().timings(),
         "executable_checked_module_facts.finalize",
-        || {
-            final_executable_checked_modules(
-                db,
-                analyzable_modules,
-                entry_module,
-                reachability,
-                &reachability_by_module,
-                &plan.demands,
-            )
-        },
+        || final_executable_checked_modules(db, &plan),
     ) {
         Ok(modules) => modules,
         Err(error) => return_session_error!(error),
@@ -1467,30 +1443,13 @@ fn executable_check_in_session(
             }
         },
     );
-    let checked_module_ids = executable_checked_module_ids(
-        analyzable_modules,
-        entry_module,
-        reachability,
-        &reachability_by_module,
-    );
-    let demand_source = match db
-        .get(ExecutableRootModulesQuery)
-        .and_then(|roots| db.get(ModulePathQuery(roots.0)))
-    {
-        Ok(path) => path,
+    let module_body_demands = match executable_module_body_demands(db, &plan.checked) {
+        Ok(demands) => demands,
         Err(error) => {
             drop(executable_program_layouts);
             return_session_error!(error)
         }
     };
-    let module_body_demands =
-        match executable_module_body_demands(db, checked_module_ids, demand_source.as_ref()) {
-            Ok(demands) => demands,
-            Err(error) => {
-                drop(executable_program_layouts);
-                return_session_error!(error)
-            }
-        };
     if let Some(module) = codegen_modules.first_mut() {
         Arc::make_mut(&mut module.provider_demands).extend(module_body_demands);
     }
@@ -1804,16 +1763,17 @@ pub(in crate::query) fn const_declaration_demands(
 
 fn executable_module_body_demands(
     db: &QueryDb<CompilerContext>,
-    module_ids: Vec<ModuleId>,
-    source_path: &nia_source::SourcePath,
+    module_ids: &[ModuleId],
 ) -> QueryResult<Vec<crate::ProviderDemand>> {
+    let entry = db.get(ExecutableRootModulesQuery)?.0;
+    let source_path = db.get(ModulePathQuery(entry))?;
     let module_paths = db.get_many(module_ids.iter().copied().map(ModulePathQuery))?;
     Ok(module_paths
         .into_iter()
         .map(|module_path| {
             let module_path = module_path.as_ref().clone();
             crate::ProviderDemand {
-                source_path: source_path.clone(),
+                source_path: source_path.as_ref().clone(),
                 request: crate::ProviderRequest::ModuleBody { module_path },
             }
         })
@@ -2098,23 +2058,17 @@ type FinalModuleProducts = (
 
 fn final_executable_checked_modules(
     db: &QueryDb<CompilerContext>,
-    parse_ok: &[ModuleId],
-    entry_module: ModuleId,
-    reachability: &nia_executable_reachability::ExecutableReachability,
-    reachability_by_module: &nia_executable_reachability::ExecutableReachabilityByModule,
-    demands: &HashMap<ModuleId, HashSet<crate::ProviderDemand>>,
+    plan: &ExecutableReachabilityPlan,
 ) -> QueryResult<FinalModuleProducts> {
-    let ids =
-        executable_checked_module_ids(parse_ok, entry_module, reachability, reachability_by_module);
-    let modules = db.get_many(ids.iter().copied().map(ExecutableFinalBodyQuery))?;
+    let ids = plan.checked.iter().copied();
+    let modules = db.get_many(ids.clone().map(ExecutableFinalBodyQuery))?;
     let mut lowered = HashMap::new();
     let checked = ids
-        .into_iter()
         .zip(modules)
         .map(|(id, checked)| {
             let mut module = checked.0.clone();
             lowered.insert(id, Arc::clone(&checked.1));
-            if let Some(demands) = demands.get(&id) {
+            if let Some(demands) = plan.demands.get(&id) {
                 Arc::make_mut(&mut module.provider_demands).extend(demands.iter().cloned());
             }
             (id, module)
