@@ -861,22 +861,43 @@ impl FunctionSemanticFacts {
         }
     }
 
-    /// Retags node locators after the containing unchanged function moves to a
-    /// new source revision.
-    pub fn with_source_revision(self, revision: nia_source::SourceRevision) -> Self {
-        let store = self.node_expr_types.node_store().clone();
-        let mut builder = self.into_builder();
-        retag_node_keys(&mut builder.node_expr_types, revision);
-        retag_node_keys(&mut builder.node_bracket_suffix_resolutions, revision);
-        retag_node_keys(&mut builder.node_expr_adjustments, revision);
-        retag_node_keys(&mut builder.node_builtin_values, revision);
-        retag_node_keys(&mut builder.node_associated_const_projections, revision);
-        retag_node_keys(&mut builder.node_array_repeat_counts, revision);
-        retag_node_keys(&mut builder.node_pattern_values, revision);
-        retag_node_keys(&mut builder.node_omitted_variants, revision);
-        retag_node_keys(&mut builder.node_resolved_calls, revision);
-        retag_node_keys(&mut builder.node_function_references, revision);
-        builder.finish(&store)
+    /// Carries the facts of an unchanged function into a new source revision.
+    ///
+    /// The caller proves that the node paths and semantic inputs are unchanged.
+    /// Locals must be mapped explicitly because their IDs are allocated for
+    /// the entire module, including the edited function.
+    pub fn remap_source(
+        &self,
+        map_node: impl Fn(VersionedNodeKey) -> VersionedNodeKey,
+        map_local: impl Fn(LocalId) -> Option<LocalId>,
+    ) -> Option<Self> {
+        let local_types = self
+            .local_types
+            .iter()
+            .map(|(&id, &ty)| Some((map_local(id)?, ty)))
+            .collect::<Option<HashMap<_, _>>>()?;
+        Some(Self {
+            local_types,
+            global_value_uses: self.global_value_uses.clone(),
+            generic_instantiations: self.generic_instantiations.clone(),
+            node_expr_types: remap_node_keys(&self.node_expr_types, &map_node),
+            node_bracket_suffix_resolutions: remap_node_keys(
+                &self.node_bracket_suffix_resolutions,
+                &map_node,
+            ),
+            node_expr_adjustments: remap_node_keys(&self.node_expr_adjustments, &map_node),
+            node_builtin_values: remap_node_keys(&self.node_builtin_values, &map_node),
+            node_associated_const_projections: remap_node_keys(
+                &self.node_associated_const_projections,
+                &map_node,
+            ),
+            node_array_repeat_counts: remap_node_keys(&self.node_array_repeat_counts, &map_node),
+            node_pattern_values: remap_node_keys(&self.node_pattern_values, &map_node),
+            node_omitted_variants: remap_node_keys(&self.node_omitted_variants, &map_node),
+            node_resolved_calls: remap_node_keys(&self.node_resolved_calls, &map_node),
+            node_function_references: remap_node_keys(&self.node_function_references, &map_node),
+            trait_method_refs: self.trait_method_refs.clone(),
+        })
     }
 
     fn into_node_store(self, store: &NodeStore) -> Self {
@@ -888,15 +909,17 @@ impl FunctionSemanticFacts {
     }
 }
 
-fn retag_node_keys<V>(
-    nodes: &mut FastHashMap<VersionedNodeKey, V>,
-    revision: nia_source::SourceRevision,
-) {
-    let old = std::mem::take(nodes);
-    nodes.extend(
-        old.into_iter()
-            .map(|(key, value)| (key.with_revision(revision), value)),
+fn remap_node_keys<V: Clone>(
+    nodes: &NodeMap<V>,
+    map_node: &impl Fn(VersionedNodeKey) -> VersionedNodeKey,
+) -> NodeMap<V> {
+    let mut mapped = NodeMap::builder(nodes.node_store());
+    mapped.extend(
+        nodes
+            .iter()
+            .map(|(key, value)| (map_node(key), value.clone())),
     );
+    mapped.finish()
 }
 
 impl FunctionSemanticFactsBuilder {
@@ -1615,13 +1638,20 @@ mod tests {
     }
 
     #[test]
-    fn retained_function_facts_retag_node_keys_to_the_new_source_revision() {
+    fn retained_function_facts_rebase_node_keys_across_source_edits() {
         let module_id = ModuleIdAllocator::new()
             .expect("create module ID allocator")
             .allocate()
             .expect("allocate module ID");
         let store = NodeStore::new();
-        let old_key = key();
+        let old_key = VersionedNodeKey::span(
+            SourceVersion {
+                id: test_source_id(),
+                revision: SourceRevision::INITIAL,
+            },
+            SyntaxKind::Expr,
+            nia_span::Span::new(30, 34),
+        );
         let reference = FunctionReference {
             def_id: GlobalDefId {
                 module_id,
@@ -1635,10 +1665,19 @@ mod tests {
         builder
             .node_function_references
             .insert(old_key.clone(), reference.clone());
+        let edit = nia_span::Span::new(10, 12);
         let facts = builder
             .finish(&store)
-            .with_source_revision(SourceRevision(1));
-        let new_key = old_key.clone().with_revision(SourceRevision(1));
+            .remap_source(|key| key.with_source_edit(SourceRevision(1), edit, 5), Some)
+            .expect("remap retained facts");
+        let new_key = VersionedNodeKey::span(
+            SourceVersion {
+                id: test_source_id(),
+                revision: SourceRevision(1),
+            },
+            SyntaxKind::Expr,
+            nia_span::Span::new(33, 37),
+        );
 
         assert_eq!(
             facts.node_function_references.get(&new_key),

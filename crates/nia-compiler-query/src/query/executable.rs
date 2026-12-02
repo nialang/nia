@@ -73,6 +73,7 @@ pub(super) struct ExecutableFactModuleState {
     pub(super) defs: Arc<DefCollection>,
     pub(super) active_item_tree: Arc<nia_item_tree::ActiveModuleItemTree>,
     pub(super) source_text: Arc<str>,
+    pub(super) locals: Arc<nia_local_resolve::LocalResolution>,
     pub(super) body_ir: nia_body_ir::BodyIr,
     pub(super) static_init_refs: HashMap<GlobalDefId, nia_function_ir::FunctionBodyRefs>,
     pub(super) semantic_facts: nia_sema_ir::SemanticFacts,
@@ -83,19 +84,19 @@ pub(super) struct ExecutableFactModuleState {
     pub(super) provider_demands_by_function: HashMap<GlobalDefId, HashSet<ProviderDemand>>,
     pub(super) unowned_provider_demands: HashSet<ProviderDemand>,
     pub(super) executable_refs: ExecutableModuleRefs,
-    pub(super) checked_functions: HashSet<GlobalDefId>,
+    pub(super) checked_functions: Arc<HashSet<GlobalDefId>>,
     pub(super) checked_globals: HashSet<GlobalDefId>,
     pub(super) diagnostic_owners: Vec<Option<GlobalDefId>>,
     pub(super) diagnostics: Vec<nia_diagnostic::Diagnostic>,
     prechecked_snapshot: Option<Arc<nia_body_check::PrecheckedBodyCheck>>,
 }
 
-pub(super) struct PrefixBodyRetention {
-    pub(super) source_revision: nia_source::SourceRevision,
-    pub(super) functions: HashSet<GlobalDefId>,
+pub(super) struct UnchangedBodyRetention {
+    pub(super) functions: HashMap<GlobalDefId, nia_sema_ir::FunctionSemanticFacts>,
     pub(super) defs: Arc<DefCollection>,
     pub(super) active_item_tree: Arc<nia_item_tree::ActiveModuleItemTree>,
     pub(super) source_text: Arc<str>,
+    pub(super) locals: Arc<nia_local_resolve::LocalResolution>,
 }
 
 #[derive(Default)]
@@ -131,8 +132,8 @@ pub(super) struct ModuleVersionSyncStats {
     pub(super) removed_or_changed_modules: usize,
     pub(super) discarded_diagnostic_modules: usize,
     pub(super) discarded_functions: usize,
-    pub(super) prefix_retained_modules: usize,
-    pub(super) prefix_retained_functions: usize,
+    pub(super) reused_unchanged_modules: usize,
+    pub(super) reused_unchanged_functions: usize,
     pub(super) reset_reachability: bool,
 }
 
@@ -159,7 +160,7 @@ impl ExecutableFactSession {
         &mut self,
         module_versions: &HashMap<ModuleId, nia_source::SourceVersion>,
         precise_provider_changes_applied: bool,
-        prefix_retention: &HashMap<ModuleId, PrefixBodyRetention>,
+        mut unchanged_bodies: HashMap<ModuleId, UnchangedBodyRetention>,
     ) -> ModuleVersionSyncStats {
         if self.module_versions == *module_versions {
             return ModuleVersionSyncStats::default();
@@ -202,24 +203,20 @@ impl ExecutableFactSession {
         self.modules.retain(|module_id, state| {
             let source_retained = retained_modules.contains(module_id);
             let unchanged = preserve_cross_module_facts && source_retained;
-            let prefix = prefix_retention.get(module_id);
+            let unchanged_bodies = unchanged_bodies.remove(module_id);
             let retained = preserve_cross_module_facts
                 && ((unchanged && (!discard_diagnostic_modules || state.diagnostics.is_empty()))
-                    || prefix.is_some());
+                    || unchanged_bodies.is_some());
             if !retained {
                 stats.discarded_functions += state.checked_functions.len();
                 if preserve_cross_module_facts && source_retained {
                     stats.discarded_diagnostic_modules += 1;
                 }
-            } else if let Some(prefix) = prefix {
-                stats.prefix_retained_modules += 1;
-                stats.prefix_retained_functions += prefix
-                    .functions
-                    .iter()
-                    .filter(|function| state.checked_functions.contains(function))
-                    .count();
+            } else if let Some(unchanged_bodies) = unchanged_bodies {
+                stats.reused_unchanged_modules += 1;
+                stats.reused_unchanged_functions += unchanged_bodies.functions.len();
                 let before = state.checked_functions.len();
-                state.retain_function_prefix(prefix);
+                state.retain_unchanged_function_bodies(unchanged_bodies);
                 stats.discarded_functions += before.saturating_sub(state.checked_functions.len());
                 if before != state.checked_functions.len() {
                     stats.discarded_diagnostic_modules += 1;
@@ -378,44 +375,24 @@ impl ExecutableFactSession {
 }
 
 impl ExecutableFactModuleState {
-    fn retain_function_prefix(&mut self, prefix: &PrefixBodyRetention) {
-        self.body_ir
-            .function_bodies
-            .retain(|function, _| prefix.functions.contains(function));
-        self.semantic_facts
-            .function_facts
-            .retain(|function, facts| {
-                if prefix.functions.contains(function) {
-                    *facts = facts.clone().with_source_revision(prefix.source_revision);
-                    true
-                } else {
-                    false
-                }
-            });
-        self.checked_functions
-            .retain(|function| prefix.functions.contains(function));
+    fn retain_unchanged_function_bodies(&mut self, retained: UnchangedBodyRetention) {
+        debug_assert!(self.body_ir.function_bodies.is_empty());
+        self.checked_functions = Arc::new(retained.functions.keys().copied().collect());
         self.executable_refs
             .functions
-            .retain(|function, _| prefix.functions.contains(function));
-        self.provider_demands_by_function
-            .retain(|function, _| prefix.functions.contains(function));
+            .retain(|function, _| self.checked_functions.contains(function));
+        self.semantic_facts =
+            nia_sema_ir::SemanticFacts::with_node_store(self.semantic_facts.node_store());
+        self.semantic_facts.function_facts = retained.functions;
+        self.provider_demands_by_function.clear();
         self.rebuild_provider_demands();
-        let mut diagnostic_index = 0usize;
-        self.diagnostics.retain(|_| {
-            let retained = self
-                .diagnostic_owners
-                .get(diagnostic_index)
-                .copied()
-                .flatten()
-                .is_some_and(|owner| prefix.functions.contains(&owner));
-            diagnostic_index += 1;
-            retained
-        });
-        self.diagnostic_owners
-            .retain(|owner| owner.is_some_and(|owner| prefix.functions.contains(&owner)));
-        self.defs = Arc::clone(&prefix.defs);
-        self.active_item_tree = Arc::clone(&prefix.active_item_tree);
-        self.source_text = Arc::clone(&prefix.source_text);
+        self.body_check_rejections.functions.clear();
+        self.diagnostics.clear();
+        self.diagnostic_owners.clear();
+        self.defs = retained.defs;
+        self.active_item_tree = retained.active_item_tree;
+        self.source_text = retained.source_text;
+        self.locals = retained.locals;
         self.prechecked_snapshot = None;
     }
 
@@ -442,10 +419,11 @@ impl ExecutableFactModuleState {
         if invalidated_functions.is_empty() {
             return true;
         }
+        let checked_functions = Arc::make_mut(&mut self.checked_functions);
         for function in &invalidated_functions {
             self.body_ir.function_bodies.remove(function);
             self.semantic_facts.function_facts.remove(function);
-            self.checked_functions.remove(function);
+            checked_functions.remove(function);
             self.provider_demands_by_function.remove(function);
         }
         self.prechecked_snapshot = None;
@@ -505,7 +483,7 @@ impl ExecutableFactModuleState {
     ) -> QueryResult<Self> {
         let BodyCheckWithResolutionInputs {
             body_check,
-            inputs: _,
+            inputs,
             const_eval,
             ..
         } = body_check;
@@ -537,6 +515,7 @@ impl ExecutableFactModuleState {
                 .loader_facts()
                 .module_source_text(module_id)?
                 .unwrap_or_else(|| Arc::from("")),
+            locals: inputs.locals,
             body_ir: Arc::unwrap_or_clone(ir),
             static_init_refs,
             semantic_facts: Arc::unwrap_or_clone(facts),
@@ -546,7 +525,7 @@ impl ExecutableFactModuleState {
             provider_demands_by_function,
             unowned_provider_demands,
             executable_refs: ExecutableModuleRefs::default(),
-            checked_functions,
+            checked_functions: Arc::new(checked_functions),
             checked_globals,
             diagnostic_owners,
             diagnostics: Arc::unwrap_or_clone(diagnostics),
@@ -578,7 +557,7 @@ impl ExecutableFactModuleState {
                 facts: self.semantic_facts.clone(),
                 global_type_issues: self.global_type_issues.clone(),
                 body_check_rejections: self.body_check_rejections.clone(),
-                checked_functions: self.checked_functions.clone(),
+                checked_functions: self.checked_functions.as_ref().clone(),
                 diagnostic_owners: self.diagnostic_owners.clone(),
                 diagnostics: self.diagnostics.clone(),
             })
@@ -649,7 +628,7 @@ impl ExecutableFactModuleState {
         self.diagnostic_owners.extend(diagnostic_owners);
         self.rebuild_provider_demands();
         self.executable_refs.extend(executable_refs);
-        self.checked_functions.extend(checked_functions);
+        Arc::make_mut(&mut self.checked_functions).extend(checked_functions);
         self.checked_globals.extend(checked_globals);
         self.diagnostics.extend(Arc::unwrap_or_clone(diagnostics));
         Ok(())

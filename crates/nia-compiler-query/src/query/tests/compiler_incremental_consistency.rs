@@ -181,7 +181,7 @@ fn method_provider_change_removes_only_affected_function_diagnostics() {
         session.apply_provider_fact_worklist(&worklist, &database.db.context().type_store);
     assert_eq!(invalidation.invalidating_changes, provider_change_count);
     assert_eq!(invalidation.invalidated_functions, 1);
-    let module_sync = session.synchronize_module_versions(&module_versions, true, &HashMap::new());
+    let module_sync = session.synchronize_module_versions(&module_versions, true, HashMap::new());
     assert_eq!(module_sync.added_modules, 1);
     assert_eq!(module_sync.discarded_diagnostic_modules, 0);
     assert_eq!(module_sync.discarded_functions, 0);
@@ -195,6 +195,106 @@ fn method_provider_change_removes_only_affected_function_diagnostics() {
     assert!(state.diagnostics.is_empty(), "{:?}", state.diagnostics);
     assert_eq!(state.diagnostic_owners.len(), state.diagnostics.len());
     assert!(!session.caches.fact_layouts.lock().contains_key(&entry_id));
+}
+
+#[test]
+fn unchanged_function_bodies_before_and_after_an_edit_are_reused_safely() {
+    let before = concat!(
+        "@[trackCaller] pub fun first(value: i32) i32 { value + 1 }\n",
+        "pub fun edited(value: i32) i32 { value + 2 }\n",
+        "pub fun last(value: i32) i32 { let next = first(value); next + 3 }\n",
+        "pub fun broken() i32 { true }\n",
+    );
+    let after = concat!(
+        "@[trackCaller] pub fun first(value: i32) i32 { value + 1 }\n",
+        "pub fun edited(value: i32) i32 {\n let amount = 20; value + amount\n }\n",
+        "pub fun last(value: i32) i32 { let next = first(value); next + 3 }\n",
+        "pub fun broken() i32 { true }\n",
+    );
+    let mut fixture = LoadedProgramFixture::new("main.nia", before);
+    let module_id = fixture.entry_id();
+    let database = CompilerDatabase::with_source_grammar_tracking(
+        CompileRequest::new(fixture.program()),
+        true,
+    );
+    let _ = database
+        .executable_provider_demands()
+        .expect("initial executable body analysis");
+
+    fixture.update_module_source(module_id, after, SourceRevision(1));
+    database.update(CompileRequest::new(fixture.program()));
+    let module_versions = fixture
+        .modules
+        .iter()
+        .map(|module| (module.id, module.source_version))
+        .collect::<HashMap<_, _>>();
+    let retention = {
+        let session = database.db.context().executable_fact_session.lock();
+        let provider_facts = database.db.expect_get(ProviderFactWorklistQuery);
+        let body_activations = database.db.expect_get(BodyActivationWorklistQuery);
+        super::super::providers::executable_reachability::prepare_unchanged_body_retention(
+            &database.db,
+            &session,
+            &module_versions,
+            true,
+            &provider_facts,
+            &body_activations,
+        )
+        .expect("prepare unchanged function retention")
+    };
+    assert_eq!(retention.len(), 1);
+    assert_eq!(retention[&module_id].functions.len(), 2);
+
+    let locals = &retention[&module_id].locals.locals;
+    let last_param = after.find("last(value").expect("last parameter") + "last(".len();
+    let (last_param, _) = locals
+        .iter()
+        .find(|(_, local)| local.span.start == last_param)
+        .expect("local resolution for last parameter");
+    assert_eq!(
+        last_param,
+        nia_ids::LocalId(3),
+        "edit inserts a preceding local"
+    );
+    assert!(
+        retention[&module_id]
+            .functions
+            .values()
+            .any(|facts| facts.local_types.contains_key(&last_param)),
+        "retained facts must use the new local identity"
+    );
+
+    let incremental = database
+        .analyze_entry_program()
+        .expect("incremental analysis");
+    let clean_fixture = LoadedProgramFixture::new("main.nia", after);
+    let clean = clean_fixture
+        .database()
+        .analyze_entry_program()
+        .expect("clean analysis");
+    assert!(!clean.diagnostics.is_empty());
+    assert_eq!(incremental.diagnostics, clean.diagnostics);
+    let products = database.db.expect_get(ExecutableCheckedModuleFactsQuery);
+    let (_, last) = products
+        .function_bodies
+        .iter()
+        .find(|(_, body)| {
+            body.span.start > after.find("pub fun last").unwrap()
+                && body.span.end < after.find("pub fun broken").unwrap()
+        })
+        .expect("lowered suffix function");
+    assert_eq!(last.locals[0].id, last_param);
+    let nia_body_ir::TypedStmtKind::Binding(binding) = &last.stmts[0].kind else {
+        panic!("expected initializer binding");
+    };
+    let nia_body_ir::TypedExprKind::Call { callee, .. } = &binding.value.as_ref().unwrap().kind
+    else {
+        panic!("expected call initializer");
+    };
+    let nia_body_ir::TypedCallee::Tracked { location, .. } = callee else {
+        panic!("expected tracked caller");
+    };
+    assert_eq!((location.line, location.column), (5, 43));
 }
 
 #[test]

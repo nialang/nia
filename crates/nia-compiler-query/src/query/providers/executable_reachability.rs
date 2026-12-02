@@ -442,10 +442,9 @@ struct PreparedExecutableBodyCheck {
     module_id: ModuleId,
     module_functions: HashSet<GlobalDefId>,
     module_globals: HashSet<GlobalDefId>,
-    already_checked_functions: Option<HashSet<GlobalDefId>>,
+    already_checked_functions: Option<Arc<HashSet<GlobalDefId>>>,
     already_checked_globals: Option<HashSet<GlobalDefId>>,
-    seed_facts: Option<nia_sema_ir::SemanticFacts>,
-    seed_global_type_issues: HashMap<GlobalDefId, nia_item_signatures::ProgramGlobalTypeIssue>,
+    seed: Option<InferredModuleValueTypes>,
     reachable_functions: Arc<HashSet<GlobalDefId>>,
     reachable_globals: Arc<HashSet<GlobalDefId>>,
     reachable_body_modules: Arc<HashSet<ModuleId>>,
@@ -496,8 +495,7 @@ fn executable_body_check_for_prepared_module(
         module_globals,
         already_checked_functions,
         already_checked_globals,
-        seed_facts,
-        seed_global_type_issues,
+        seed,
         reachable_functions,
         reachable_globals,
         reachable_body_modules,
@@ -512,15 +510,14 @@ fn executable_body_check_for_prepared_module(
     let filter = nia_body_check::BodyCheckFilter::ReachableItems {
         functions: &module_functions,
         globals: &module_globals,
-        already_checked_functions: already_checked_functions.as_ref(),
+        already_checked_functions: already_checked_functions.as_deref(),
         already_checked_globals: already_checked_globals.as_ref(),
     };
-    let seed = seed_facts
-        .as_ref()
-        .map(|facts| nia_body_check::BodyCheckSeed {
-            facts,
-            global_type_issues: Some(&seed_global_type_issues),
-        });
+    let seed = seed.as_ref().map(|seed| nia_body_check::BodyCheckSeed {
+        global_types: &seed.global_types,
+        const_types: &seed.const_types,
+        global_type_issues: Some(&seed.global_type_issues),
+    });
     let layouts = time_provider(
         db.context().timings(),
         "executable_checked_modules.module_layouts",
@@ -607,118 +604,217 @@ fn executable_check(
     output
 }
 
-pub(in crate::query) fn prepare_prefix_body_retention(
+pub(in crate::query) fn prepare_unchanged_body_retention(
     db: &QueryDb<CompilerContext>,
     session: &ExecutableFactSession,
     module_versions: &HashMap<ModuleId, nia_source::SourceVersion>,
     tracks_source_grammar: bool,
-) -> QueryResult<HashMap<ModuleId, PrefixBodyRetention>> {
-    if !tracks_source_grammar {
+    provider_facts: &crate::ProviderFactSnapshot,
+    body_activations: &BodyActivationWorklist,
+) -> QueryResult<HashMap<ModuleId, UnchangedBodyRetention>> {
+    if !tracks_source_grammar
+        || session.module_versions.len() != module_versions.len()
+        || provider_facts.demands() != &session.applied_provider_changes
+        || session
+            .applied_provider_fact_revision
+            .is_some_and(|revision| provider_facts.reset_revision().is_newer_than(revision))
+        || body_activations.modules.len() != session.applied_body_activations.len()
+        || body_activations
+            .modules
+            .keys()
+            .any(|key| !session.applied_body_activations.contains(key))
+    {
         return Ok(HashMap::new());
     }
-    let mut retention = HashMap::new();
-    for (&module_id, &version) in module_versions {
-        let Some(previous_version) = session.module_versions.get(&module_id).copied() else {
-            continue;
-        };
-        if previous_version == version {
-            continue;
-        }
-        let Some(previous) = session.modules.get(&module_id) else {
-            continue;
-        };
-        if !previous.checked_globals.is_empty()
-            || !previous.body_ir.global_inits.is_empty()
-            || !previous.unowned_provider_demands.is_empty()
-            || !previous.global_type_issues.is_empty()
-            || !previous.body_check_rejections.functions.is_empty()
-            || !previous.body_check_rejections.initializers.is_empty()
-            || previous.diagnostic_owners.len() != previous.diagnostics.len()
-            || previous.diagnostic_owners.iter().any(Option::is_none)
-        {
-            continue;
-        }
-
-        let active_item_tree = Arc::clone(&db.get(FullActiveModuleItemTreeQuery(module_id))?);
-        if !previous.active_item_tree.declaration_eq(&active_item_tree)
-            || active_item_tree.items.iter().any(|item| {
-                !matches!(
-                    item.kind,
-                    nia_item_tree::ItemTreeNodeKind::Function(_)
-                        | nia_item_tree::ItemTreeNodeKind::Using(_)
-                )
-            })
-        {
-            continue;
-        }
-        let source_text = db
-            .context()
-            .loader_facts()
-            .module_source_text(module_id)?
-            .unwrap_or_else(|| Arc::from(""));
-        let edit = nia_syntax::TextEdit::between(&previous.source_text, &source_text);
-        let defs = full_module_defs_semantic(db, module_id)?;
-        let old_functions = function_items_by_global_id(&previous.active_item_tree, &previous.defs);
-        let new_functions = function_items_by_global_id(&active_item_tree, &defs);
-        if old_functions.len() != new_functions.len() {
-            continue;
-        }
-        let changed_function_found = old_functions.iter().any(|(def_id, function)| {
-            let Some(body) = function.body.as_ref() else {
-                return false;
-            };
-            let is_inside_body = edit.span.start >= body.span.start.saturating_add(1)
-                && edit.span.end <= body.span.end.saturating_sub(1);
-            is_inside_body && !function.is_const && new_functions.contains_key(def_id)
-        });
-        if !changed_function_found {
-            continue;
-        }
-        if old_functions
-            .keys()
-            .any(|def_id| !new_functions.contains_key(def_id))
-        {
-            continue;
-        }
-        let functions = old_functions
-            .iter()
-            .filter_map(|(def_id, function)| {
-                let facts = previous.semantic_facts.function_facts.get(def_id)?;
-                let has_revision_sensitive_facts =
-                    !facts.generic_instantiations.is_empty()
-                        || !facts.node_array_repeat_counts.is_empty()
-                        || previous
-                            .provider_demands_by_function
-                            .get(def_id)
-                            .is_some_and(|demands| !demands.is_empty())
-                        || facts.global_value_uses.iter().any(|reference| {
-                            reference.module_id != module_id
-                                || !previous.defs.defs.get(reference.def_id).is_some_and(
-                                    |definition| definition.kind == nia_defs::DefKind::Function,
-                                )
-                        })
-                        || facts.node_function_references.values().any(|reference| {
-                            !reference.args.is_empty() || !reference.const_args.is_empty()
-                        });
-                (function.span.end <= edit.span.start
-                    && new_functions.contains_key(def_id)
-                    && function.generics.is_empty()
-                    && !has_revision_sensitive_facts)
-                    .then_some(*def_id)
-            })
-            .collect::<HashSet<_>>();
-        retention.insert(
-            module_id,
-            PrefixBodyRetention {
-                source_revision: version.revision,
-                functions,
-                defs,
-                active_item_tree,
-                source_text,
-            },
-        );
+    let mut changed_modules = session
+        .module_versions
+        .iter()
+        .filter(|(module, version)| module_versions.get(module) != Some(*version));
+    let Some((&module_id, old_version)) = changed_modules.next() else {
+        return Ok(HashMap::new());
+    };
+    let Some(&version) = module_versions.get(&module_id) else {
+        return Ok(HashMap::new());
+    };
+    if changed_modules.next().is_some() || old_version.id != version.id {
+        return Ok(HashMap::new());
     }
-    Ok(retention)
+    let Some(previous) = session.modules.get(&module_id) else {
+        return Ok(HashMap::new());
+    };
+    // The session holds facts used to plan reachability. Its final typed IR
+    // is lowered separately, so source locations come from the current AST.
+    if !previous.checked_globals.is_empty()
+        || !previous.body_ir.function_bodies.is_empty()
+        || !previous.body_ir.global_inits.is_empty()
+        || !previous.unowned_provider_demands.is_empty()
+        || !previous.global_type_issues.is_empty()
+        || !previous.body_check_rejections.initializers.is_empty()
+        || previous.diagnostic_owners.len() != previous.diagnostics.len()
+        || previous.diagnostic_owners.iter().any(Option::is_none)
+    {
+        return Ok(HashMap::new());
+    }
+
+    let active_item_tree = Arc::clone(&db.get(FullActiveModuleItemTreeQuery(module_id))?);
+    if !previous.active_item_tree.declaration_eq(&active_item_tree)
+        || active_item_tree.items.iter().any(|item| {
+            !matches!(
+                item.kind,
+                nia_item_tree::ItemTreeNodeKind::Function(_)
+                    | nia_item_tree::ItemTreeNodeKind::Using(_)
+            )
+        })
+    {
+        return Ok(HashMap::new());
+    }
+    let Some(source_text) = db.context().loader_facts().module_source_text(module_id)? else {
+        return Ok(HashMap::new());
+    };
+    let edit = nia_syntax::TextEdit::between(&previous.source_text, &source_text);
+    let defs = full_module_defs_semantic(db, module_id)?;
+    if [&previous.defs, &defs].iter().any(|defs| {
+        defs.defs
+            .iter()
+            .any(|(_, def)| def.kind == nia_defs::DefKind::Global)
+    }) {
+        return Ok(HashMap::new());
+    }
+    let old_functions = function_items_by_global_id(&previous.active_item_tree, &previous.defs);
+    let new_functions = function_items_by_global_id(&active_item_tree, &defs);
+    if old_functions.len() != new_functions.len()
+        || old_functions
+            .keys()
+            .any(|id| !new_functions.contains_key(id))
+    {
+        return Ok(HashMap::new());
+    }
+    // Restrict the edit to one runtime body in both trees. Text and item
+    // position checks then prove that the other functions' child paths remain
+    // valid, and that neither declarations nor const bodies were edited.
+    let replacement_end = edit.span.start + edit.replacement.len();
+    let edited_function = old_functions.iter().find_map(|(id, old)| {
+        let old_body = old.body.as_ref()?;
+        let new_body = new_functions[id].body.as_ref()?;
+        (!old.is_const
+            && old_body.span.start < edit.span.start
+            && edit.span.end < old_body.span.end
+            && new_body.span.start < edit.span.start
+            && replacement_end < new_body.span.end)
+            .then_some(*id)
+    });
+    let Some(edited_function) = edited_function else {
+        return Ok(HashMap::new());
+    };
+
+    // Const expression handles can be embedded in interned types. They carry
+    // a source revision, so these products need fresh type facts.
+    if !db
+        .get(TypeLoweringQuery(module_id))?
+        .semantic
+        .const_exprs
+        .is_empty()
+    {
+        return Ok(HashMap::new());
+    }
+    let map_node = |key: nia_node_id::VersionedNodeKey| {
+        key.with_source_edit(version.revision, edit.span, edit.replacement.len())
+    };
+    let resolution = db.get(FullBodyResolutionInputsQuery(module_id))?;
+    let local_defs = &resolution.locals.node_local_defs;
+    let mut local_ids = vec![None; previous.locals.locals.len()];
+    for (key, &old_id) in previous.locals.node_local_defs.iter() {
+        let Some(new_id) = local_defs.get(&map_node(key)) else {
+            continue;
+        };
+        local_ids[old_id.0 as usize] = Some(*new_id);
+    }
+    let diagnosed = previous
+        .diagnostic_owners
+        .iter()
+        .copied()
+        .flatten()
+        .collect::<HashSet<_>>();
+    let functions = previous
+        .semantic_facts
+        .function_facts
+        .iter()
+        .filter_map(|(&id, facts)| {
+            let old = old_functions.get(&id)?;
+            let new = new_functions.get(&id)?;
+            if id == edited_function
+                || old.is_const
+                || old.body.is_none()
+                || !old.generics.is_empty()
+                || diagnosed.contains(&id)
+                || previous.body_check_rejections.functions.contains(&id)
+                || !previous.checked_functions.contains(&id)
+                || map_node(old.node_key.clone()) != new.node_key
+                || old
+                    .span
+                    .shifted_after_edit(edit.span, edit.replacement.len())
+                    != new.span
+                || previous.source_text.get(old.span.start..old.span.end)?
+                    != source_text.get(new.span.start..new.span.end)?
+                || !function_facts_can_cross_source_edit(previous, id, facts)
+            {
+                return None;
+            }
+            let facts = facts.remap_source(map_node, |id| {
+                local_ids.get(id.0 as usize).copied().flatten()
+            })?;
+            Some((id, facts))
+        })
+        .collect::<HashMap<_, _>>();
+    if functions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(HashMap::from([(
+        module_id,
+        UnchangedBodyRetention {
+            functions,
+            defs,
+            active_item_tree,
+            source_text,
+            locals: Arc::clone(&resolution.locals),
+        },
+    )]))
+}
+
+fn function_facts_can_cross_source_edit(
+    module: &ExecutableFactModuleState,
+    function: GlobalDefId,
+    facts: &nia_sema_ir::FunctionSemanticFacts,
+) -> bool {
+    facts.generic_instantiations.is_empty()
+        && facts.node_array_repeat_counts.is_empty()
+        && facts.node_associated_const_projections.is_empty()
+        && module
+            .provider_demands_by_function
+            .get(&function)
+            .is_none_or(HashSet::is_empty)
+        && facts.global_value_uses.iter().all(|reference| {
+            reference.module_id == module.module_id
+                && module
+                    .defs
+                    .defs
+                    .get(reference.def_id)
+                    .is_some_and(|definition| definition.kind == nia_defs::DefKind::Function)
+        })
+        && facts
+            .node_function_references
+            .values()
+            .all(|reference| reference.args.is_empty() && reference.const_args.is_empty())
+        && facts.node_resolved_calls.values().all(|call| {
+            matches!(
+                call,
+                nia_sema_ir::ResolvedCall::BuiltinFunction { .. }
+                    | nia_sema_ir::ResolvedCall::Function(_)
+                    | nia_sema_ir::ResolvedCall::BuiltinTraitMethod { .. }
+                    | nia_sema_ir::ResolvedCall::BuiltinMethod { .. }
+                    | nia_sema_ir::ResolvedCall::BuiltinTraitMethodCall { .. }
+            )
+        })
 }
 
 fn function_items_by_global_id<'a>(
@@ -787,11 +883,13 @@ fn executable_check_in_session(
         "source_grammar_tracking_available",
         u64::from(executable_fact_epoch.tracks_source_grammar),
     );
-    let prefix_retention = match prepare_prefix_body_retention(
+    let unchanged_bodies = match prepare_unchanged_body_retention(
         db,
         &session,
         module_versions,
         executable_fact_epoch.tracks_source_grammar,
+        &provider_fact_worklist,
+        &body_activation_worklist,
     ) {
         Ok(retention) => retention,
         Err(error) => return (Err(error), session),
@@ -804,11 +902,11 @@ fn executable_check_in_session(
         let invalidation =
             session.apply_provider_fact_worklist(&provider_fact_worklist, &db.context().type_store);
         let module_sync =
-            session.synchronize_module_versions(module_versions, true, &prefix_retention);
+            session.synchronize_module_versions(module_versions, true, unchanged_bodies);
         (module_sync, invalidation)
     } else {
         let module_sync =
-            session.synchronize_module_versions(module_versions, false, &prefix_retention);
+            session.synchronize_module_versions(module_versions, false, unchanged_bodies);
         session.apply_body_activation_worklist(&body_activation_worklist);
         let invalidation =
             session.apply_provider_fact_worklist(&provider_fact_worklist, &db.context().type_store);
@@ -1100,7 +1198,7 @@ fn executable_check_in_session(
             for module_id in stale {
                 let already_checked_functions = fact_by_id
                     .get(&module_id)
-                    .map(|state| state.checked_functions.clone());
+                    .map(|state| Arc::clone(&state.checked_functions));
                 let already_checked_globals = fact_by_id
                     .get(&module_id)
                     .map(|state| state.checked_globals.clone());
@@ -1116,7 +1214,7 @@ fn executable_check_in_session(
                             module_id,
                             module_functions,
                             &module_globals,
-                            already_checked_functions.as_ref(),
+                            already_checked_functions.as_deref(),
                         )
                     },
                 ) {
@@ -1134,7 +1232,7 @@ fn executable_check_in_session(
                                 module_id,
                                 module_functions,
                                 &module_globals,
-                                already_checked_functions.as_ref(),
+                                already_checked_functions.as_deref(),
                             )
                         },
                     ) {
@@ -1159,13 +1257,13 @@ fn executable_check_in_session(
                             .is_some_and(|def| def.kind == DefKind::Global)
                     });
                 }
-                let seed_facts = fact_by_id
+                let seed = fact_by_id
                     .get(&module_id)
-                    .map(|state| state.semantic_facts.clone());
-                let seed_global_type_issues = fact_by_id
-                    .get(&module_id)
-                    .map(|state| state.global_type_issues.clone())
-                    .unwrap_or_default();
+                    .map(|state| InferredModuleValueTypes {
+                        global_types: state.semantic_facts.global_types.clone(),
+                        const_types: state.semantic_facts.const_types.clone(),
+                        global_type_issues: state.global_type_issues.clone(),
+                    });
                 let reachability = reachability_state.reachability();
                 let snapshot_key = (reachability.functions().len(), reachability.globals().len());
                 let (reachable_functions, reachable_globals) = match &reachable_snapshot {
@@ -1186,8 +1284,7 @@ fn executable_check_in_session(
                     module_globals,
                     already_checked_functions,
                     already_checked_globals,
-                    seed_facts,
-                    seed_global_type_issues,
+                    seed,
                     reachable_functions,
                     reachable_globals,
                     reachable_body_modules: Arc::clone(&round_reachable_body_modules),
@@ -1764,14 +1861,14 @@ fn emit_module_version_sync_counters(
     emit_executable_check_counter(
         db,
         product,
-        "module_sync_prefix_retained_modules",
-        stats.prefix_retained_modules as u64,
+        "module_sync_reused_unchanged_modules",
+        stats.reused_unchanged_modules as u64,
     );
     emit_executable_check_counter(
         db,
         product,
-        "module_sync_prefix_retained_functions",
-        stats.prefix_retained_functions as u64,
+        "module_sync_reused_unchanged_functions",
+        stats.reused_unchanged_functions as u64,
     );
     emit_executable_check_counter(
         db,
@@ -2317,12 +2414,16 @@ fn extend_reachability_from_value_ref_edges(
         .into_iter()
         .map(|(module_id, module_functions, module_globals)| {
             let db = db.clone();
+            let already_checked = fact_by_id
+                .get(&module_id)
+                .map(|state| Arc::clone(&state.checked_functions));
             move || {
                 Ok(executable_value_ref_edges_from_reachable_items(
                     &db,
                     module_id,
                     &module_functions,
                     &module_globals,
+                    already_checked.as_deref(),
                 )
                 .map(|(edges, closure_functions)| {
                     (module_id, module_globals, closure_functions, edges)

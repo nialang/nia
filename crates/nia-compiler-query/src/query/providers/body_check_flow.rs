@@ -135,11 +135,9 @@ pub(super) fn provide_body_check(
 ) -> QueryResult<ModuleBodyCheck> {
     time_module_provider(db, "body_check", module_id, || {
         let inferred = db.get(InferredModuleValueTypesQuery(module_id))?;
-        let mut facts = nia_sema_ir::SemanticFacts::default();
-        facts.global_types.clone_from(&inferred.global_types);
-        facts.const_types.clone_from(&inferred.const_types);
         let seed = nia_body_check::BodyCheckSeed {
-            facts: &facts,
+            global_types: &inferred.global_types,
+            const_types: &inferred.const_types,
             global_type_issues: Some(&inferred.global_type_issues),
         };
         let mut body_check = body_check_with_filter(

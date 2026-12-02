@@ -54,6 +54,7 @@ enum TestLoaderFactKey {
     Graph,
     LoadedModuleSourceIdentities,
     ModulePath(ModuleId),
+    ModuleSourceText(ModuleId),
     ModuleSourceVersion(ModuleId),
     ModuleProviderSummary(ModuleId),
     ModuleOrigins(ModuleId),
@@ -71,6 +72,7 @@ enum TestLoaderFactValue {
     Graph(ModuleGraphSnapshot),
     LoadedModuleSourceIdentities(Vec<SourceIdentity>),
     ModulePath(Option<SourcePath>),
+    ModuleSourceText(Option<Arc<str>>),
     ModuleSourceVersion(Option<SourceVersion>),
     ModuleProviderSummary(Option<nia_provider_summary::ProviderSummary>),
     ModuleOrigins(Option<NodeOriginTable>),
@@ -112,6 +114,9 @@ impl QueryKey<TestLoaderContext> for TestLoaderFactQuery {
             TestLoaderFactKey::ModulePath(module_id) => {
                 Self::Value::ModulePath(module(module_id).map(|module| module.path.clone()))
             }
+            TestLoaderFactKey::ModuleSourceText(module_id) => Self::Value::ModuleSourceText(
+                module(module_id).map(|module| Arc::clone(&module.source_text)),
+            ),
             TestLoaderFactKey::ModuleSourceVersion(module_id) => Self::Value::ModuleSourceVersion(
                 module(module_id).map(|module| module.source_version),
             ),
@@ -160,10 +165,15 @@ impl QueryKey<TestLoaderContext> for TestLoaderFactQuery {
 #[derive(Clone)]
 pub(super) struct TestLoaderFacts {
     db: QueryDb<TestLoaderContext>,
+    tracks_source_grammar: bool,
 }
 
 impl TestLoaderFacts {
-    pub(super) fn new(program: LoadedProgram, provider_facts: crate::ProviderFactSnapshot) -> Self {
+    pub(super) fn new(
+        program: LoadedProgram,
+        provider_facts: crate::ProviderFactSnapshot,
+        tracks_source_grammar: bool,
+    ) -> Self {
         let mut registry = nia_query::QueryRegistry::new();
         registry
             .register::<TestLoaderContext, TestLoadedProgramQuery>()
@@ -184,6 +194,7 @@ impl TestLoaderFacts {
                 registry,
             )
             .expect("create test loader database"),
+            tracks_source_grammar,
         }
     }
 
@@ -224,6 +235,11 @@ impl TestLoaderFacts {
 }
 
 impl crate::LoaderFactProvider for TestLoaderFacts {
+    fn source_grammar_revision(&self) -> QueryResult<Option<u64>> {
+        // Specialized fixtures opt in to tests with a stable provider grammar.
+        Ok(self.tracks_source_grammar.then_some(0))
+    }
+
     fn query_session(&self) -> Option<nia_query::QuerySession> {
         Some(self.db.session())
     }
@@ -286,6 +302,14 @@ impl crate::LoaderFactProvider for TestLoaderFacts {
             unreachable!()
         };
         Ok(*version)
+    }
+
+    fn module_source_text(&self, module_id: ModuleId) -> QueryResult<Option<Arc<str>>> {
+        let fact = self.fact(TestLoaderFactKey::ModuleSourceText(module_id));
+        let TestLoaderFactValue::ModuleSourceText(text) = fact.as_ref() else {
+            unreachable!()
+        };
+        Ok(text.clone())
     }
 
     fn module_source_fingerprint(

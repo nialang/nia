@@ -945,13 +945,15 @@ pub(in crate::query) fn provide_inferred_module_value_types(
             .iter()
             .filter(|(_, def)| matches!(def.kind, DefKind::Global | DefKind::Const))
             .count();
-        let mut seed_facts = nia_sema_ir::SemanticFacts::default();
+        let mut global_types = HashMap::new();
+        let mut const_types = HashMap::new();
         let mut final_check = None;
         let mut reached_fixed_point = false;
 
         for _ in 0..=value_count {
             let seed = nia_body_check::BodyCheckSeed {
-                facts: &seed_facts,
+                global_types: &global_types,
+                const_types: &const_types,
                 global_type_issues: None,
             };
             let checked = body_check_with_filter_and_layouts_with_inputs(
@@ -975,13 +977,13 @@ pub(in crate::query) fn provide_inferred_module_value_types(
             let global_types_changed = merge_inferred_value_types(
                 &db.context().type_store,
                 "global",
-                &mut seed_facts.global_types,
+                &mut global_types,
                 &checked.body_check.facts.global_types,
             )?;
             let const_types_changed = merge_inferred_value_types(
                 &db.context().type_store,
                 "const",
-                &mut seed_facts.const_types,
+                &mut const_types,
                 &checked.body_check.facts.const_types,
             )?;
             let changed = global_types_changed || const_types_changed;
@@ -1002,10 +1004,10 @@ pub(in crate::query) fn provide_inferred_module_value_types(
             QueryError::internal("module value type inference did not execute a body-check pass")
         })?;
         let mut type_issues = checked.global_type_issues.clone();
-        type_issues.retain(|global_id, _| !seed_facts.global_types.contains_key(global_id));
+        type_issues.retain(|global_id, _| !global_types.contains_key(global_id));
         Ok(InferredModuleValueTypes {
-            global_types: seed_facts.global_types,
-            const_types: seed_facts.const_types,
+            global_types,
+            const_types,
             global_type_issues: type_issues,
         })
     })
@@ -2754,6 +2756,7 @@ pub(super) fn executable_value_ref_edges_from_reachable_items(
     module_id: ModuleId,
     module_functions: &HashSet<GlobalDefId>,
     module_globals: &HashSet<GlobalDefId>,
+    already_checked: Option<&HashSet<GlobalDefId>>,
 ) -> QueryResult<(ExecutableValueRefEdges, HashSet<GlobalDefId>)> {
     let mut scan_functions = module_functions.clone();
     let mut all_edges = ExecutableValueRefEdges::default();
@@ -2763,7 +2766,7 @@ pub(super) fn executable_value_ref_edges_from_reachable_items(
             module_id,
             &mut scan_functions,
             module_globals,
-            None,
+            already_checked,
             |def_id| all_edges.functions.insert(def_id),
             |def_id| all_edges.globals.insert(def_id),
         )

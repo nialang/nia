@@ -10,12 +10,19 @@ pub(super) struct CompilerDatabase {
 
 impl CompilerDatabase {
     pub(super) fn new(request: CompileRequest) -> Self {
+        Self::with_source_grammar_tracking(request, false)
+    }
+
+    pub(super) fn with_source_grammar_tracking(
+        request: CompileRequest,
+        tracks_source_grammar: bool,
+    ) -> Self {
         let provider_facts = request
             .loader_facts
             .provider_facts()
             .expect("test provider facts");
         let program = materialize_loader_facts(request.loader_facts.as_ref());
-        let loader = TestLoaderFacts::new(program, provider_facts);
+        let loader = TestLoaderFacts::new(program, provider_facts, tracks_source_grammar);
         let request = request.with_loader_facts(loader.clone());
         let compiler = super::super::CompilerDatabase::new_for_test(request);
         Self { compiler, loader }

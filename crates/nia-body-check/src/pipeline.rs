@@ -91,7 +91,14 @@ impl<'a> BodyChecker<'a> {
         self.checked_functions = checked_functions;
         self.diagnostic_owners = diagnostic_owners;
         self.diagnostics = diagnostics;
-        self.load_type_facts(module_id, &facts, None);
+        self.load_type_facts(
+            module_id,
+            BodyCheckSeed {
+                global_types: &facts.global_types,
+                const_types: &facts.const_types,
+                global_type_issues: None,
+            },
+        );
         let facts = facts.into_builder();
         self.generic_instantiations = facts.generic_instantiations;
         self.function_facts = facts
@@ -111,23 +118,16 @@ impl<'a> BodyChecker<'a> {
         self.node_function_references = facts.node_function_references;
     }
 
-    pub(super) fn load_type_facts(
-        &mut self,
-        module_id: ModuleId,
-        facts: &SemanticFacts,
-        global_type_issues: Option<
-            &HashMap<GlobalDefId, nia_item_signatures::ProgramGlobalTypeIssue>,
-        >,
-    ) {
+    pub(super) fn load_type_facts(&mut self, module_id: ModuleId, seed: BodyCheckSeed<'_>) {
         self.global_types
-            .extend(facts.global_types.iter().filter_map(|(def_id, ty)| {
+            .extend(seed.global_types.iter().filter_map(|(def_id, ty)| {
                 (def_id.module_id == module_id).then_some((def_id.def_id, *ty))
             }));
         self.const_types
-            .extend(facts.const_types.iter().filter_map(|(def_id, ty)| {
+            .extend(seed.const_types.iter().filter_map(|(def_id, ty)| {
                 (def_id.module_id == module_id).then_some((def_id.def_id, *ty))
             }));
-        if let Some(global_type_issues) = global_type_issues {
+        if let Some(global_type_issues) = seed.global_type_issues {
             self.global_type_issues
                 .extend(global_type_issues.iter().filter_map(|(def_id, issue)| {
                     (def_id.module_id == module_id).then_some((*def_id, *issue))

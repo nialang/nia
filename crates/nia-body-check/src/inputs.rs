@@ -342,8 +342,10 @@ pub struct BodyCheckInput<'a> {
 #[derive(Clone, Copy)]
 /// Seed semantic facts reused by an incremental body-check query.
 pub struct BodyCheckSeed<'a> {
-    /// Previously collected semantic facts.
-    pub facts: &'a SemanticFacts,
+    /// Previously inferred global types.
+    pub global_types: &'a HashMap<GlobalDefId, InternedTyId>,
+    /// Previously inferred constant types.
+    pub const_types: &'a HashMap<GlobalDefId, InternedTyId>,
     /// Source-level issues from global type inference.
     pub global_type_issues:
         Option<&'a HashMap<GlobalDefId, nia_item_signatures::ProgramGlobalTypeIssue>>,

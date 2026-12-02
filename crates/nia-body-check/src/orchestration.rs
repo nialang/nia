@@ -260,7 +260,7 @@ fn check_bodies<'a>(
             || {
                 checker.seed_module_value_types();
                 if let Some(seed) = seed {
-                    checker.load_type_facts(module_id, seed.facts, seed.global_type_issues);
+                    checker.load_type_facts(module_id, seed);
                 }
             },
         );

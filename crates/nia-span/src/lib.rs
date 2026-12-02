@@ -29,6 +29,29 @@ impl Span {
     pub const fn is_empty(self) -> bool {
         self.start == self.end
     }
+
+    /// Moves a source span across an edit when it lies after the replaced
+    /// range. Spans before or overlapping the edit remain at their original
+    /// offsets.
+    pub fn shifted_after_edit(self, replaced: Self, replacement_len: usize) -> Self {
+        if self.start < replaced.end {
+            return self;
+        }
+        let removed_len = replaced.end.saturating_sub(replaced.start);
+        if replacement_len >= removed_len {
+            let delta = replacement_len - removed_len;
+            Self::new(
+                self.start.saturating_add(delta),
+                self.end.saturating_add(delta),
+            )
+        } else {
+            let delta = removed_len - replacement_len;
+            Self::new(
+                self.start.saturating_sub(delta),
+                self.end.saturating_sub(delta),
+            )
+        }
+    }
 }
 
 #[cfg(test)]

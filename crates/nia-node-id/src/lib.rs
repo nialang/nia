@@ -169,10 +169,17 @@ impl VersionedNodeKey {
         }
     }
 
-    /// Retags this locator after an unchanged syntax node moves to a new
-    /// revision of the same source.
-    pub fn with_revision(mut self, revision: SourceRevision) -> Self {
+    /// Retags this locator and moves span-based identity across a source edit.
+    pub fn with_source_edit(
+        mut self,
+        revision: SourceRevision,
+        replaced: Span,
+        replacement_len: usize,
+    ) -> Self {
         self.revision = revision;
+        if let NodePosition::Span(span) = &mut self.site.position {
+            *span = span.shifted_after_edit(replaced, replacement_len);
+        }
         self
     }
 
