@@ -285,6 +285,14 @@ fn workspace_retry(method: &str) -> bool {
     matches!(method, REFERENCES | RENAME)
 }
 
+fn disk_change_retry(method: &str) -> bool {
+    workspace_retry(method)
+        || matches!(
+            method,
+            DEFINITION | TYPE_DEFINITION | HOVER | DOCUMENT_HIGHLIGHT
+        )
+}
+
 impl StructureOptions {
     fn query(&self, open: &OpenDocument, request: Request) -> Response {
         if matches!(request.method.as_str(), FORMATTING | RANGE_FORMATTING) {
@@ -1371,7 +1379,7 @@ struct Server {
 
 struct Active {
     request: Option<RequestId>,
-    // Only positional workspace requests may need their parameters again.
+    // Positional requests that can be retried while their cursor stays valid.
     retry: Option<Request>,
     syntax_only: bool,
     path: PathBuf,
@@ -1865,14 +1873,16 @@ impl Server {
     }
 
     fn invalidate(&mut self) {
+        self.invalidate_with_retry(workspace_retry);
+    }
+
+    fn invalidate_with_retry(&mut self, retry: fn(&str) -> bool) {
         self.edited = None;
         self.diagnostic_inputs.clear();
         let previous = self.revision;
         self.revision += 1;
         for (path, revision, request) in &mut self.pending {
-            if *revision == previous
-                && self.documents.contains_key(path)
-                && workspace_retry(&request.method)
+            if *revision == previous && self.documents.contains_key(path) && retry(&request.method)
             {
                 *revision = self.revision;
             }
@@ -1883,7 +1893,8 @@ impl Server {
         {
             if active.valid_through == previous
                 && self.documents.contains_key(&active.path)
-                && active.retry.is_some()
+                && let Some(request) = &active.retry
+                && retry(&request.method)
             {
                 active.valid_through = self.revision;
             }
@@ -1920,7 +1931,11 @@ impl Server {
         {
             if active.valid_through == previous
                 && active.path != path
-                && (active.syntax_only || active.retry.is_some())
+                && (active.syntax_only
+                    || active
+                        .retry
+                        .as_ref()
+                        .is_some_and(|request| workspace_retry(&request.method)))
             {
                 active.valid_through = self.revision;
                 if active.syntax_only {
@@ -1985,7 +2000,7 @@ impl Server {
     fn disk_changed(&mut self, changes: DiskChanges) {
         self.editor_disk_changes.merge(&changes);
         self.workspace_disk_changes.merge(&changes);
-        self.invalidate();
+        self.invalidate_with_retry(disk_change_retry);
         self.refresh_needed = self.semantic_refresh && !self.documents.is_empty();
     }
 
@@ -2140,7 +2155,7 @@ impl Server {
                 request: request.as_ref().map(|request| request.id.clone()),
                 retry: request
                     .as_ref()
-                    .filter(|request| workspace_retry(&request.method))
+                    .filter(|request| disk_change_retry(&request.method))
                     .cloned(),
                 syntax_only: request
                     .as_ref()
@@ -2238,8 +2253,8 @@ impl Server {
                 .as_ref()
                 .filter(|active| active.valid_through == self.revision);
             let client_canceled = active.as_ref().is_some_and(|active| active.client_canceled);
-            // A reference list or workspace edit may include the changed file.
-            // Recompute it before replying while the original cursor is valid.
+            // Only invalidations that preserved the request's cursor advance
+            // valid_through. Recompute those requests with the new inputs.
             if reply.revision != self.revision
                 && !client_canceled
                 && let Some(request) = current_origin.and_then(|active| active.retry.as_ref())
@@ -3252,6 +3267,67 @@ mod tests {
             (new.version, new.text.as_ref(), new.lines.next_line_start(0)),
             (2, "edited", None)
         );
+    }
+
+    #[test]
+    fn definition_retries_after_disk_changes_while_the_cursor_is_current() {
+        let path = std::env::current_dir().unwrap().join("origin.nia");
+        let uri = analysis::uri(&path).unwrap();
+        for edit_origin in [false, true] {
+            let (connection, client) = Connection::memory();
+            let (editor, jobs) = unbounded();
+            let (workspace, _) = unbounded();
+            let mut server = Server::default();
+            Arc::make_mut(&mut server.documents).insert(
+                path.clone(),
+                OpenDocument {
+                    uri: uri.clone(),
+                    document: Document::new(1, String::new()),
+                },
+            );
+            server.pending.push_back((
+                path.clone(),
+                0,
+                Request::new(1.into(), DEFINITION.into(), ()),
+            ));
+            server
+                .schedule(&connection, [&editor, &workspace, &editor], false)
+                .unwrap();
+            let WorkerMessage::Analyze(first) = jobs.try_recv().unwrap() else {
+                panic!("expected definition request");
+            };
+            server.disk_changed(DiskChanges::Configuration);
+            if edit_origin {
+                server.invalidate_edit(&path);
+            }
+            assert!(first.cancel.check().is_err());
+            server
+                .reply(&connection, finished_request(first, Lane::Editor))
+                .unwrap();
+            if !edit_origin {
+                assert!(client.receiver.is_empty());
+                server
+                    .schedule(&connection, [&editor, &workspace, &editor], false)
+                    .unwrap();
+                let WorkerMessage::Analyze(retry) = jobs.try_recv().unwrap() else {
+                    panic!("expected definition retry");
+                };
+                server
+                    .reply(&connection, finished_request(retry, Lane::Editor))
+                    .unwrap();
+            }
+            let Message::Response(response) = client.receiver.try_recv().unwrap() else {
+                panic!("expected definition response");
+            };
+            if edit_origin {
+                assert_eq!(
+                    response.response_result.unwrap_err().code,
+                    ErrorCode::ContentModified as i32
+                );
+            } else {
+                assert_eq!(response.response_result.unwrap(), json!(1));
+            }
+        }
     }
 
     #[test]
