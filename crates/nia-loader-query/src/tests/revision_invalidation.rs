@@ -302,6 +302,52 @@ fn loader_edits_reuse_syntax_and_match_clean_lowering_through_recovery() {
 }
 
 #[test]
+fn body_edits_reuse_module_dependency_facts_with_current_spans() {
+    let path = SourcePath::new("main.nia");
+    let original = "fun main() i32 { 1 } module child; using dependency::{Widget};";
+    let mut module_map = ModuleMap::new();
+    module_map
+        .insert("dependency", SourcePath::new("dependency/root.nia"))
+        .unwrap();
+    let request = || test_request(path.as_str()).with_module_map(module_map.clone());
+    let loader = LoaderDatabase::new_for_test(request());
+    let file = loader.set_source(path.as_str(), original).unwrap();
+    let before = loader
+        .db
+        .expect_get(module_declarations_query(&loader.db, &path));
+    let start = file.text.rfind('1').unwrap();
+    let edit = nia_syntax::TextEdit::replace(nia_span::Span::new(start, start + 1), "200");
+    let edited = loader.edit_source(file.version(), &edit).unwrap();
+    let incremental = loader
+        .db
+        .expect_get(module_declarations_query(&loader.db, &path));
+    assert!(
+        loader
+            .query_trace()
+            .unwrap()
+            .queries
+            .iter()
+            .all(|query| { query.frame.name != "parsed_module" })
+    );
+    let clean = LoaderDatabase::new_for_test(request());
+    clean
+        .set_source_path(path.clone(), edited.text.clone())
+        .unwrap();
+    let clean_declarations = clean
+        .db
+        .expect_get(module_declarations_query(&clean.db, &path));
+    assert_eq!(incremental.semantic, clean_declarations.semantic);
+    assert_eq!(
+        incremental.semantic.declarations[0].span.start,
+        before.semantic.declarations[0].span.start + 2,
+    );
+    assert_eq!(
+        incremental.semantic.explicit_imports[0].name_span.start,
+        before.semantic.explicit_imports[0].name_span.start + 2,
+    );
+}
+
+#[test]
 fn rejected_and_lazy_loader_edits_preserve_revision_ownership() {
     let sources = SourceDatabase::new();
     let path = SourcePath::new("main.nia");

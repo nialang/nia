@@ -2,7 +2,7 @@
 //! Prepare incremental syntax before retiring the old source under session admission.
 
 use super::*;
-use crate::queries::SyntaxModuleQuery;
+use crate::queries::{ModuleDeclarationsQuery, SyntaxModuleQuery};
 use nia_syntax::TextEdit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,6 +146,24 @@ impl LoaderDatabase {
                 }
                 _ => (None, false, false),
             };
+            let reusable_declarations = if !self.db.context().verify_frontend_cache
+                && preserves_provider_interface
+                && preserves_provider_demands
+            {
+                retirement
+                    .cached(&ModuleDeclarationsQuery(source_id))?
+                    .filter(|declarations| {
+                        declarations.readable && declarations.diagnostics.is_empty()
+                    })
+                    .and_then(|declarations| {
+                        remap_module_declaration_spans(
+                            declarations.semantic.clone(),
+                            edit.as_ref()?,
+                        )
+                    })
+            } else {
+                None
+            };
             let same_path = previous
                 .as_ref()
                 .is_some_and(|previous| previous.path.as_str() == path.as_str());
@@ -186,7 +204,18 @@ impl LoaderDatabase {
             // Source replacement commits last; no query can observe the prepared
             // syntax until session admission reopens.
             match self.sources.set_source(path, text) {
-                Ok(file) => Ok(file),
+                Ok(file) => {
+                    let mut prepared = self.db.context().module_declarations_reuse.lock();
+                    if let Some(semantic) = reusable_declarations {
+                        prepared.insert(
+                            source_id,
+                            crate::CachedModuleDeclarations { version, semantic },
+                        );
+                    } else {
+                        prepared.remove(&source_id);
+                    }
+                    Ok(file)
+                }
                 Err(error) => {
                     if published
                         && let Err(cleanup) = retirement.retire(&SyntaxModuleQuery(version))
@@ -247,6 +276,23 @@ impl LoaderDatabase {
         }
         Ok(())
     }
+}
+
+fn remap_module_declaration_spans(
+    mut declarations: crate::used_paths::ModuleDeclarations,
+    edit: &TextEdit,
+) -> Option<crate::used_paths::ModuleDeclarations> {
+    let map = |span: nia_span::Span| {
+        (span.end <= edit.span.start || edit.span.end <= span.start)
+            .then(|| nia_syntax::shift_span(span, edit))
+    };
+    for declaration in &mut declarations.declarations {
+        declaration.span = map(declaration.span)?;
+    }
+    for import in &mut declarations.explicit_imports {
+        import.name_span = map(import.name_span)?;
+    }
+    Some(declarations)
 }
 
 fn is_build_script(path: &SourcePath) -> bool {

@@ -51,7 +51,7 @@ use nia_loader_contract::{
     source_content_fingerprint,
 };
 use nia_query::{QueryDb, QueryError, QueryResult, QueryRetirement, QuerySession};
-use nia_source::{SourceDatabase, SourceFile, SourcePath, SourceRevision, SourceVersion};
+use nia_source::{SourceDatabase, SourceFile, SourceId, SourcePath, SourceRevision, SourceVersion};
 use nia_symbol_table::SymbolTable;
 use nia_target::TargetConfig;
 use nia_target_config::{BuildProfile, CompilationMode, ConditionContext};
@@ -60,7 +60,11 @@ use nia_toolchain::{RuntimeSpec, SourceRuntimeSpec};
 use parking_lot::Mutex;
 use provider_facts::{ProviderDemandsQuery, ProviderFactStore};
 use queries::{LoadedProgramQuery, SourceTextQuery};
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 /// Returns the physical and relocation-independent identity of the selected
 /// private runtime source package.
@@ -364,6 +368,7 @@ impl LoaderDatabase {
                 sources: sources.clone(),
                 module_graph_session: ModuleGraphSession::new(sources.source_table())?,
                 source_grammar_revision: Mutex::new(0),
+                module_declarations_reuse: Mutex::new(HashMap::new()),
                 frontend_snapshot,
                 node_store: nia_node_id::NodeStore::new(),
                 diagnostic_store: Arc::new(nia_diagnostic::DiagnosticStore::new()?),
@@ -544,6 +549,11 @@ impl LoaderDatabase {
                 .context()
                 .node_store
                 .retire_revision(previous_version);
+            self.db
+                .context()
+                .module_declarations_reuse
+                .lock()
+                .remove(&source_id);
             Ok(invalidation)
         })
     }
@@ -1279,6 +1289,7 @@ fn load_program_trace(
             sources,
             module_graph_session,
             source_grammar_revision: Mutex::new(0),
+            module_declarations_reuse: Mutex::new(HashMap::new()),
             frontend_snapshot: SourceFrontendSnapshot::default(),
             node_store: nia_node_id::NodeStore::new(),
             diagnostic_store: Arc::new(
@@ -1355,6 +1366,7 @@ pub(crate) struct LoaderContext {
     pub(crate) sources: SourceDatabase,
     pub(crate) module_graph_session: ModuleGraphSession,
     pub(crate) source_grammar_revision: Mutex<u64>,
+    pub(crate) module_declarations_reuse: Mutex<HashMap<SourceId, CachedModuleDeclarations>>,
     frontend_snapshot: SourceFrontendSnapshot,
     pub(crate) node_store: nia_node_id::NodeStore,
     pub(crate) diagnostic_store: Arc<nia_diagnostic::DiagnosticStore>,
@@ -1375,6 +1387,11 @@ pub(crate) struct LoaderContext {
     pub(crate) provider_demand_plan_key: Option<FrontendProviderDemandPlanCacheKey>,
     pub(crate) provider_demand_plan_candidate:
         Mutex<Option<frontend_cache::CachedProviderDemandPlan>>,
+}
+
+pub(crate) struct CachedModuleDeclarations {
+    pub(crate) version: SourceVersion,
+    pub(crate) semantic: used_paths::ModuleDeclarations,
 }
 
 impl LoaderContext {

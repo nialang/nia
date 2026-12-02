@@ -49,13 +49,25 @@ impl Parse {
             }) {
                 continue;
             }
-            let mut parser = Parser::new(source, tokens.to_vec());
-            parser.seek(span.start);
+            let end = shift_offset(span.end, edit);
+            let first = tokens.partition_point(|token| token.span.start < span.start);
+            let after = tokens.partition_point(|token| token.span.start < end);
+            // Keep one real lookahead token. A read across the block boundary
+            // falls back to declaration parsing with unrestricted lookahead.
+            let Some(lookahead) = tokens.get(after..).and_then(|suffix| {
+                suffix
+                    .iter()
+                    .position(|token| matches!(token.kind, LosslessTokenKind::Token(_)))
+            }) else {
+                continue;
+            };
+            let mut parser = Parser::new(source, tokens[first..=after + lookahead].to_vec());
             let Some(parsed) = grammar::block(&mut parser) else {
                 continue;
             };
-            if parsed.span != Span::new(span.start, shift_offset(span.end, edit))
+            if parsed.span != Span::new(span.start, end)
                 || !parser.errors.is_empty()
+                || parser.read_end() > end
             {
                 continue;
             }
@@ -67,7 +79,14 @@ impl Parse {
                 blocks,
             } = parser.into_parts()?;
             let replacement = GreenNode::from_events(source, span.start, events)?;
-            let Some(tree) = self.tree.splice_node(&path, replacement, edit, version) else {
+            let Some(tree) = self.tree.splice_parsed_block(
+                source,
+                parsed.span,
+                &path,
+                replacement,
+                edit,
+                version,
+            ) else {
                 continue;
             };
             let first = self

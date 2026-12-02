@@ -46,18 +46,39 @@ pub(crate) fn lower_module(
     let mut lower = Lower {
         parse,
         tokens,
+        item_tokens: 0..0,
         symbols,
         errors: parse.errors.clone(),
         origins: NodeOriginTable::builder(node_store),
         fallback_version,
     };
-    let items = parse
+    let mut items = Vec::new();
+    for node in parse
         .tree
         .green_root()
         .child_nodes()
         .filter(|node| *node.kind() == SyntaxKind::Item)
-        .filter_map(|node| lower.item(node))
-        .collect();
+    {
+        let span = node.span();
+        let mut start = lower.item_tokens.end;
+        while lower
+            .tokens
+            .get(start)
+            .is_some_and(|token| token.kind != TokenKind::Eof && token.span.end <= span.start)
+        {
+            start += 1;
+        }
+        let mut end = start;
+        while lower
+            .tokens
+            .get(end)
+            .is_some_and(|token| token.kind != TokenKind::Eof && token.span.start < span.end)
+        {
+            end += 1;
+        }
+        lower.item_tokens = start..end;
+        items.extend(lower.item(node));
+    }
     LoweredModule {
         module: Module { items },
         errors: lower.errors,
@@ -68,6 +89,7 @@ pub(crate) fn lower_module(
 pub(crate) struct Lower<'a> {
     parse: &'a Parse,
     tokens: Vec<SyntaxToken>,
+    item_tokens: std::ops::Range<usize>,
     symbols: SymbolTable,
     errors: Vec<ParseError>,
     origins: NodeOriginTableBuilder,
@@ -152,27 +174,40 @@ impl Lower<'_> {
     // ---- identity -----------------------------------------------------------
 
     pub(crate) fn node_key(&mut self, kind: NodeSyntaxKind, span: Span) -> VersionedNodeKey {
-        let start = self
-            .tokens
-            .partition_point(|token| token.kind != TokenKind::Eof && token.span.end <= span.start);
-        let end = self
-            .tokens
-            .partition_point(|token| token.kind != TokenKind::Eof && token.span.start < span.end);
-        let first = self.tokens[start..]
-            .iter()
-            .find(|token| token.kind != TokenKind::Eof);
-        let last = self.tokens[..end]
-            .iter()
-            .rev()
-            .find(|token| token.kind != TokenKind::Eof);
-        let key = match (first, last) {
-            (Some(first), Some(last)) => VersionedNodeKey::child_path_range(
+        // Ordinary AST spans only need the tokens of their own item.
+        // Recovery can produce empty spans at an item boundary, where the
+        // original file-wide lookup may select tokens from different items.
+        let range = |tokens: &[SyntaxToken]| {
+            let start = tokens.partition_point(|token| {
+                token.kind != TokenKind::Eof && token.span.end <= span.start
+            });
+            let end = tokens.partition_point(|token| {
+                token.kind != TokenKind::Eof && token.span.start < span.end
+            });
+            (start, end)
+        };
+        let item_tokens = &self.tokens[self.item_tokens.clone()];
+        let (start, end) = range(item_tokens);
+        let within_item = start < end
+            && item_tokens[0].span.start <= span.start
+            && span.end <= item_tokens[item_tokens.len() - 1].span.end;
+        let tokens = if span.is_empty() || !within_item {
+            let (start, end) = range(&self.tokens);
+            self.tokens
+                .get(start)
+                .filter(|token| token.kind != TokenKind::Eof)
+                .zip(end.checked_sub(1).and_then(|index| self.tokens.get(index)))
+        } else {
+            Some((&item_tokens[start], &item_tokens[end - 1]))
+        };
+        let key = match tokens {
+            Some((first, last)) => VersionedNodeKey::child_path_range(
                 first.source_version().unwrap_or(self.fallback_version),
                 kind,
                 first.child_path().clone(),
                 last.child_path().clone(),
             ),
-            _ => VersionedNodeKey::span(self.fallback_version, kind, span),
+            None => VersionedNodeKey::span(self.fallback_version, kind, span),
         };
         self.origins.insert(kind, span, key.clone());
         key

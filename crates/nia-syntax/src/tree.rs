@@ -374,6 +374,27 @@ impl SyntaxTree {
         };
         (tree.full_text() == tree.source).then_some(tree)
     }
+
+    pub(crate) fn splice_parsed_block(
+        &self,
+        source: &str,
+        block: Span,
+        path: &[u32],
+        replacement: GreenNode,
+        edit: &TextEdit,
+        version: Option<SourceVersion>,
+    ) -> Option<Self> {
+        if replacement.span() != block {
+            return None;
+        }
+        // The parser built this fragment from a contiguous range of the
+        // edited source. Other children lie entirely outside the edit.
+        Some(Self {
+            root: splice_green(&self.root, path, replacement, edit, source.len())?,
+            source: source.to_owned(),
+            version,
+        })
+    }
 }
 
 impl GreenNode {
@@ -438,6 +459,10 @@ impl GreenNode {
         }
         if self.kind() != other.kind() {
             return false;
+        }
+        // Attribute literals can control which paths are active.
+        if *self.kind() == SyntaxKind::Attribute {
+            return self.same_grammar(other);
         }
         let function_body = *self.kind() == SyntaxKind::FunctionDecl
             && self.token(&TokenKind::Const).is_none()

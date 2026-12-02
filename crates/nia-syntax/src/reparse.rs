@@ -51,6 +51,12 @@ impl Parse {
             return Ok(parse);
         }
         let has_lexical_errors = has_lexical_errors(&tokens);
+        if !has_lexical_errors
+            && source != self.tree.source()
+            && let Some(reparsed) = self.reparse_block(edit, version, &source, &tokens)?
+        {
+            return Ok(reparsed);
+        }
         let mut old_tokens = Vec::new();
         collect_tokens(self.tree.green_root(), &mut old_tokens);
         let equal = |old: &&GreenToken, new: &LosslessToken| token_matches(old, new, &source);
@@ -87,11 +93,6 @@ impl Parse {
         let suffix_start = old_tokens
             .get(old_tokens.len() - suffix)
             .map(|token| token.span().start);
-        if !has_lexical_errors
-            && let Some(reparsed) = self.reparse_block(edit, version, &source, &tokens)?
-        {
-            return Ok(reparsed);
-        }
         let mut first = self
             .iterations
             .iter()

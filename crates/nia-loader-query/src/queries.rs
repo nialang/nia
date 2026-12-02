@@ -723,6 +723,19 @@ impl QueryKey<LoaderContext> for ModuleDeclarationsQuery {
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
         let version = source_version(db, self.0)?;
+        if let Some(cached) = db
+            .context()
+            .module_declarations_reuse
+            .lock()
+            .remove(&self.0)
+            .filter(|cached| cached.version == version)
+        {
+            return Ok(ModuleDeclarationsValue {
+                semantic: cached.semantic,
+                diagnostics: Arc::from([]),
+                readable: true,
+            });
+        }
         if db.context().frontend_snapshot.reuses_module_map_facts()
             && let Some(declarations) =
                 borrowed_source_fact(db, version, |facts| &facts.declarations)?
