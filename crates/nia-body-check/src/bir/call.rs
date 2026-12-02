@@ -716,11 +716,7 @@ impl<'a> BodyChecker<'a> {
         }
         TypedCallee::Tracked {
             callee: Box::new(callee),
-            location: nia_source::SourceLocation::at(
-                self.source_path,
-                self.source_text,
-                call.span.start,
-            ),
+            location: self.source_location(call.span.start),
         }
     }
 

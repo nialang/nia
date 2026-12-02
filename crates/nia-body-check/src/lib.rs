@@ -234,6 +234,7 @@ struct BodyChecker<'a> {
     program_const_module: &'a dyn Fn(ModuleId) -> Option<Arc<ResolvedConstModule>>,
     source_path: &'a SourcePath,
     source_text: &'a str,
+    source_lines: std::cell::OnceCell<nia_source::SourceLineIndex>,
     symbols: &'a SymbolTable,
     extension_methods_by_id: Arc<HashMap<GlobalDefId, ExtensionMethodLookup>>,
     extension_method_lookup_cache: FastHashMap<GlobalDefId, ExtensionMethodLookup>,
@@ -289,6 +290,7 @@ struct BodyChecker<'a> {
     current_naked: bool,
     closure_ordinals: FastHashMap<VersionedNodeKey, u32>,
     current_param_locals: Vec<LocalId>,
+    local_starts: std::cell::OnceCell<Vec<(usize, LocalId)>>,
     const_context_depth: usize,
     body_filter: ActiveBodyCheckFilter<'a>,
     /// Syntax-level control-flow facts for the function currently lowered.

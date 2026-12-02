@@ -158,17 +158,37 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn lower_locals(&self, body_span: Span) -> Vec<TypedLocal> {
+        let starts = self.local_starts.get_or_init(|| {
+            let mut starts = self
+                .locals
+                .locals
+                .iter()
+                .map(|(id, local)| (local.span.start, id))
+                .collect::<Vec<_>>();
+            starts.sort_unstable_by_key(|&(start, _)| start);
+            starts
+        });
+        let first = starts.partition_point(|&(start, _)| start < body_span.start);
+        let starts = &starts[first..];
+        let last = starts.partition_point(|&(start, _)| start <= body_span.end);
+        let mut ids = self.current_param_locals.clone();
+        ids.extend(starts[..last].iter().filter_map(|&(_, id)| {
+            self.locals
+                .locals
+                .get(id)
+                .filter(|local| local.span.end <= body_span.end)
+                .map(|_| id)
+        }));
+        // Local resolution allocates by evaluation order, which can differ
+        // from source order. Keep that order in the lowered product.
+        ids.sort_unstable();
+        ids.dedup();
         // Runtime body IR intentionally excludes const bindings: their
         // values are available to later phases through evaluated constants, not
         // through storage-bearing locals.
-        self.locals
-            .locals
-            .iter()
-            .filter(|(id, local)| {
-                self.current_param_locals.contains(id)
-                    || (body_span.start <= local.span.start && local.span.end <= body_span.end)
-            })
-            .filter_map(|(id, local)| {
+        ids.into_iter()
+            .filter_map(|id| {
+                let local = self.locals.locals.get(id)?;
                 let kind = match local.kind {
                     LocalKind::Param => TypedLocalKind::Param,
                     LocalKind::MutableBinding => TypedLocalKind::MutableBinding,
@@ -188,6 +208,12 @@ impl<'a> BodyChecker<'a> {
                 })
             })
             .collect()
+    }
+
+    fn source_location(&self, offset: usize) -> nia_source::SourceLocation {
+        self.source_lines
+            .get_or_init(|| nia_source::SourceLineIndex::new(self.source_path, self.source_text))
+            .location(offset)
     }
 
     fn lower_stmt(&mut self, stmt: &Stmt) -> TypedStmt {
@@ -1533,13 +1559,9 @@ impl<'a> BodyChecker<'a> {
                             source_ty: self_ty,
                             target_ty,
                             trait_args,
-                            location: method.tracks_caller().then(|| {
-                                nia_source::SourceLocation::at(
-                                    self.source_path,
-                                    self.source_text,
-                                    expr.span.start,
-                                )
-                            }),
+                            location: method
+                                .tracks_caller()
+                                .then(|| self.source_location(expr.span.start)),
                         }),
                     _ => None,
                 };
@@ -1884,9 +1906,9 @@ impl<'a> BodyChecker<'a> {
             };
         }
         match (builtin, args) {
-            (nia_ids::BuiltinFunction::CallerLocation, []) => TypedExprKind::CallerLocation(
-                nia_source::SourceLocation::at(self.source_path, self.source_text, expr.span.start),
-            ),
+            (nia_ids::BuiltinFunction::CallerLocation, []) => {
+                TypedExprKind::CallerLocation(self.source_location(expr.span.start))
+            }
             (nia_ids::BuiltinFunction::Trap, []) => TypedExprKind::Trap,
             (nia_ids::BuiltinFunction::SizeOf | nia_ids::BuiltinFunction::AlignOf, []) => {
                 self.lower_builtin_value_expr(expr)
