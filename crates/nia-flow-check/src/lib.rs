@@ -13,9 +13,10 @@ use nia_ast::{
     Stmt, StmtKind,
 };
 use nia_diagnostic::{Diagnostic, codes};
-use nia_ids::{DefId, GlobalDefId, ModuleId};
+use nia_ids::{DefId, GlobalDefId, InternedTyId, ModuleId};
 use nia_item_signatures::{FunctionSignature, ItemSignatures};
 use nia_item_tree::{ActiveModuleItemTree, ItemTreeItems, ItemTreeNodeKind, ModuleItemTree};
+use nia_span::Span;
 use nia_symbol::SymbolId;
 use nia_ty::{TyKind, TypeStore};
 use std::collections::{HashMap, HashSet};
@@ -299,18 +300,26 @@ pub fn check_active_module_flow_with_signatures_and_filter(
     signatures: FlowCheckSignatures<'_>,
     filter: FlowCheckFilter<'_>,
 ) -> FlowCheck {
+    let mut signatures_by_span = HashMap::with_capacity(signatures.functions.len());
+    for (&id, signature) in signatures.functions {
+        signatures_by_span
+            .entry(signature.span)
+            .or_insert((id, signature.return_type));
+    }
     let mut checker = FlowChecker {
-        function_context: Some(FunctionFlowContext {
-            type_store,
-            signatures,
-            filter,
-        }),
         diagnostics: Vec::new(),
         loop_depth: 0,
         block_flows: HashMap::new(),
         stmt_flows: HashMap::new(),
     };
-    checker.check_active_module(item_tree);
+    checker.check_items(
+        &item_tree.items,
+        FunctionFlowContext {
+            type_store,
+            signatures_by_span: &signatures_by_span,
+            filter,
+        },
+    );
     FlowCheck {
         diagnostics: checker.diagnostics,
     }
@@ -332,7 +341,6 @@ pub fn block_falls_through(block: &Block) -> bool {
 /// alive; callers should consume this map within that AST operation.
 pub fn block_flow_summary(block: &Block) -> HashMap<*const Block, bool> {
     let mut checker = FlowChecker {
-        function_context: None,
         diagnostics: Vec::new(),
         loop_depth: 0,
         block_flows: HashMap::new(),
@@ -349,35 +357,30 @@ pub fn block_flow_summary(block: &Block) -> HashMap<*const Block, bool> {
 #[derive(Clone, Copy)]
 struct FunctionFlowContext<'a> {
     type_store: &'a TypeStore,
-    signatures: FlowCheckSignatures<'a>,
+    signatures_by_span: &'a HashMap<Span, (DefId, InternedTyId)>,
     filter: FlowCheckFilter<'a>,
 }
 
-struct FlowChecker<'a> {
-    function_context: Option<FunctionFlowContext<'a>>,
+struct FlowChecker {
     diagnostics: Vec<Diagnostic>,
     loop_depth: usize,
     block_flows: HashMap<*const Block, Flow>,
     stmt_flows: HashMap<*const Stmt, Flow>,
 }
 
-impl FlowChecker<'_> {
-    fn check_active_module(&mut self, item_tree: &ActiveModuleItemTree) {
-        self.check_items(&item_tree.items);
-    }
-
-    fn check_items(&mut self, items: &ItemTreeItems) {
+impl FlowChecker {
+    fn check_items(&mut self, items: &ItemTreeItems, context: FunctionFlowContext<'_>) {
         for item in items.iter() {
             match &item.kind {
-                ItemTreeNodeKind::Function(function) => self.check_function(function),
+                ItemTreeNodeKind::Function(function) => self.check_function(function, context),
                 ItemTreeNodeKind::Trait(item_trait) => {
                     for method in &item_trait.methods {
-                        self.check_function(&method.function);
+                        self.check_function(&method.function, context);
                     }
                 }
                 ItemTreeNodeKind::Extend(extend) => {
                     for method in &extend.methods {
-                        self.check_function(&method.function);
+                        self.check_function(&method.function, context);
                     }
                 }
                 ItemTreeNodeKind::Module(_)
@@ -391,24 +394,23 @@ impl FlowChecker<'_> {
         }
     }
 
-    fn check_function(&mut self, function: &FunctionItem) {
-        let signature = self.signature_for_function(function);
-        if let Some((def_id, _)) = signature
-            && self
-                .function_context
-                .is_some_and(|context| !context.filter.includes(def_id))
-        {
-            return;
-        }
+    fn check_function(&mut self, function: &FunctionItem, context: FunctionFlowContext<'_>) {
         let Some(body) = &function.body else {
             return;
         };
+        let requires_return = match context.signatures_by_span.get(&function.span) {
+            Some(&(id, _)) if !context.filter.includes(id) => return,
+            Some(&(_, ty)) => !context.type_store.get(ty).is_some_and(TyKind::is_unit),
+            None => false,
+        };
         let flow = self.check_block(body);
-        let tail_returns = body
-            .tail
-            .as_deref()
-            .is_some_and(|tail| self.tail_expr_returns_on_all_paths(tail));
-        if self.function_requires_return(function) && flow.falls_through && !tail_returns {
+        if requires_return
+            && flow.falls_through
+            && !body
+                .tail
+                .as_deref()
+                .is_some_and(|tail| self.tail_expr_returns_on_all_paths(tail))
+        {
             let summary = "non-unit function does not return on all reachable paths";
             self.diagnostics.push(
                 Diagnostic::user_error(codes::STATIC_CHECK, summary)
@@ -422,32 +424,8 @@ impl FlowChecker<'_> {
                     .finish(),
             );
         }
-    }
-
-    fn function_requires_return(&self, function: &FunctionItem) -> bool {
-        let Some(context) = self.function_context else {
-            return false;
-        };
-        let Some((_, signature)) = self.signature_for_function(function) else {
-            return false;
-        };
-        !context
-            .type_store
-            .get(signature.return_type)
-            .is_some_and(TyKind::is_unit)
-    }
-
-    fn signature_for_function(
-        &self,
-        function: &FunctionItem,
-    ) -> Option<(DefId, &FunctionSignature)> {
-        self.function_context?
-            .signatures
-            .functions
-            .iter()
-            .find_map(|(def_id, signature)| {
-                (signature.span == function.span).then_some((*def_id, signature))
-            })
+        self.block_flows.clear();
+        self.stmt_flows.clear();
     }
 
     fn check_block(&mut self, block: &Block) -> Flow {
