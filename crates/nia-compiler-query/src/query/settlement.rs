@@ -154,6 +154,12 @@ pub(super) fn settle_provider_worklist<T>(
     database.db.context().begin_frontend_cache_publications()?;
     let result = (|| {
         let mut skip_executable_discovery = false;
+        let mut replace_compiled_demands = matches!(
+            demand_set,
+            crate::ProviderDemandSetKind::EntryCheck
+                | crate::ProviderDemandSetKind::Codegen
+                | crate::ProviderDemandSetKind::CodegenPreparation
+        );
         let mut rounds = 0_u64;
         'settlement: loop {
             checkpoint()?;
@@ -238,12 +244,7 @@ pub(super) fn settle_provider_worklist<T>(
                 "compile",
                 demand_set,
                 provider_demands(&output),
-                matches!(
-                    demand_set,
-                    crate::ProviderDemandSetKind::EntryCheck
-                        | crate::ProviderDemandSetKind::Codegen
-                        | crate::ProviderDemandSetKind::CodegenPreparation
-                ),
+                std::mem::replace(&mut replace_compiled_demands, false),
             )? {
                 crate::ProviderGraphUpdate::Changed {
                     invalidates_resolved_body_facts,
