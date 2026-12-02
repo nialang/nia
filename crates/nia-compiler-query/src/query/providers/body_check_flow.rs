@@ -8,16 +8,16 @@ pub(super) fn active_item_tree_for_body_check_filter(
     filter: nia_body_check::BodyCheckFilter<'_>,
 ) -> ActiveModuleItemTree {
     ActiveModuleItemTree::from_shared_parts(
-        active_item_tree
-            .items
-            .iter()
-            .cloned()
-            .map(|mut item| {
-                filter_item_tree_node_for_body_check(module_id, defs, &mut item, filter);
-                item
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        nia_item_tree::ItemTreeItems::from_shared_items(
+            active_item_tree
+                .items
+                .shared_items()
+                .map(|mut item| {
+                    filter_item_tree_node_for_body_check(module_id, defs, &mut item, filter);
+                    item
+                })
+                .collect(),
+        ),
         Arc::clone(&active_item_tree.inactive_spans),
     )
 }
@@ -25,42 +25,46 @@ pub(super) fn active_item_tree_for_body_check_filter(
 fn filter_item_tree_node_for_body_check(
     module_id: ModuleId,
     defs: &DefCollection,
-    item: &mut nia_item_tree::ItemTreeNode,
+    item: &mut Arc<nia_item_tree::ItemTreeNode>,
     filter: nia_body_check::BodyCheckFilter<'_>,
 ) {
-    match &mut item.kind {
-        nia_item_tree::ItemTreeNodeKind::Function(function) => {
-            if !body_check_filter_includes_function(module_id, defs, &function.node_key, filter) {
-                function.body = None;
-            }
-        }
+    let trim_function = |function: &nia_ast::FunctionItem| {
+        function.body.is_some()
+            && !body_check_filter_includes_function(module_id, defs, &function.node_key, filter)
+    };
+    let trim = match &item.kind {
+        nia_item_tree::ItemTreeNodeKind::Function(function) => trim_function(function),
         nia_item_tree::ItemTreeNodeKind::Binding(binding) => {
-            if !binding.is_const()
+            binding.value.is_some()
+                && !binding.is_const()
                 && !body_check_filter_includes_global(module_id, defs, &binding.node_key, filter)
-            {
-                binding.value = None;
-            }
         }
+        nia_item_tree::ItemTreeNodeKind::Trait(item_trait) => item_trait
+            .methods
+            .iter()
+            .any(|method| trim_function(&method.function)),
+        nia_item_tree::ItemTreeNodeKind::Extend(extend) => extend
+            .methods
+            .iter()
+            .any(|method| trim_function(&method.function)),
+        _ => false,
+    };
+    if !trim {
+        return;
+    }
+    match &mut Arc::make_mut(item).kind {
+        nia_item_tree::ItemTreeNodeKind::Function(function) => function.body = None,
+        nia_item_tree::ItemTreeNodeKind::Binding(binding) => binding.value = None,
         nia_item_tree::ItemTreeNodeKind::Trait(item_trait) => {
             for method in &mut item_trait.methods {
-                if !body_check_filter_includes_function(
-                    module_id,
-                    defs,
-                    &method.function.node_key,
-                    filter,
-                ) {
+                if trim_function(&method.function) {
                     method.function.body = None;
                 }
             }
         }
         nia_item_tree::ItemTreeNodeKind::Extend(extend) => {
             for method in &mut extend.methods {
-                if !body_check_filter_includes_function(
-                    module_id,
-                    defs,
-                    &method.function.node_key,
-                    filter,
-                ) {
+                if trim_function(&method.function) {
                     method.function.body = None;
                 }
             }

@@ -8,13 +8,14 @@
 //! `match` arms, block tails, closures) is found the same way the local
 //! resolver allocates it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nia_ast::{BindingItem, BindingStmt, LocalBindingKind, Pattern, PatternKind, Stmt, StmtKind};
 use nia_ast_walk::Visitor;
 use nia_defs::{DefId, DefKind};
-use nia_ids::{GlobalDefId, LocalId};
+use nia_ids::{ConstExprId, GlobalDefId, LocalId};
 use nia_item_tree::ItemTreeNodeKind;
+use nia_local_resolve::LocalKind;
 use nia_node_id::VersionedNodeKey;
 
 use crate::ConstModuleInput;
@@ -29,16 +30,32 @@ pub(crate) struct ConstDeclarations<'a> {
 
 impl<'a> ConstDeclarations<'a> {
     pub(crate) fn collect(input: &ConstModuleInput<'a>) -> Self {
+        let expressions = input
+            .const_exprs
+            .keys()
+            .filter_map(|id| match &id.const_expr_id {
+                ConstExprId::Syntax(node) => Some(node.clone()),
+                ConstExprId::Synthetic(_) => None,
+            })
+            .collect::<HashSet<_>>();
+        let has_local_consts = input
+            .locals
+            .locals
+            .iter()
+            .any(|(_, local)| local.kind == LocalKind::ConstBinding);
         let mut collector = Collector {
             input,
             locals: HashMap::new(),
             owner: None,
             local_owners: HashMap::new(),
             expression_owners: HashMap::new(),
+            expressions,
         };
         let mut globals = HashMap::new();
         for item in input.active_item_tree.items.iter() {
-            collector.visit_item(item);
+            if has_local_consts || !collector.expressions.is_empty() {
+                collector.visit_item(item);
+            }
             match &item.kind {
                 ItemTreeNodeKind::Binding(binding) => {
                     collector.insert_global(&mut globals, binding);
@@ -78,6 +95,7 @@ struct Collector<'i, 'a> {
     owner: Option<GlobalDefId>,
     local_owners: HashMap<LocalId, GlobalDefId>,
     expression_owners: HashMap<VersionedNodeKey, GlobalDefId>,
+    expressions: HashSet<VersionedNodeKey>,
 }
 
 impl<'a> Collector<'_, 'a> {
@@ -133,7 +151,9 @@ impl<'a> Visitor<'a> for Collector<'_, 'a> {
     }
 
     fn visit_expr(&mut self, expr: &'a nia_ast::Expr) {
-        if let Some(owner) = self.owner {
+        if let Some(owner) = self.owner
+            && self.expressions.contains(&expr.node_key)
+        {
             self.expression_owners.insert(expr.node_key.clone(), owner);
         }
         nia_ast_walk::walk_expr(self, expr);
