@@ -158,6 +158,7 @@ pub(crate) struct Parser<'s> {
     tokens: Vec<LosslessToken>,
     significant: Vec<usize>,
     bracket_ranges: Vec<bool>,
+    bracket_pairs: Vec<Option<usize>>,
     pos: usize,
     emitted: usize,
     /// Farthest significant-token index any production has read.
@@ -225,11 +226,13 @@ impl<'s> Parser<'s> {
             })
             .collect();
         let bracket_ranges = bracket_ranges(&tokens, &significant);
+        let bracket_pairs = bracket_pairs(&tokens, &significant);
         Self {
             source,
             tokens,
             significant,
             bracket_ranges,
+            bracket_pairs,
             pos: 0,
             emitted: 0,
             max_read: Cell::new(0),
@@ -609,6 +612,19 @@ impl<'s> Parser<'s> {
         kinds.contains(self.kind())
     }
 
+    /// Whether the current `[` starts a qualified type or trait target.
+    /// Looking for the matching `]::` avoids parsing nested array syntax as a
+    /// speculative projection at every level.
+    pub(crate) fn bracket_followed_by_path_separator(&self) -> bool {
+        if !self.at(TokenKind::LBracket) {
+            return false;
+        }
+        let Some(close) = self.bracket_pairs.get(self.pos).copied().flatten() else {
+            return false;
+        };
+        self.nth_kind(close - self.pos + 1) == Some(&TokenKind::ColonColon)
+    }
+
     pub(crate) fn span(&self) -> Span {
         self.token(self.pos).span
     }
@@ -886,4 +902,25 @@ fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> 
         }
     }
     ranges
+}
+
+fn bracket_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<usize>> {
+    let mut pairs = vec![None; significant.len()];
+    let mut delimiters = Vec::new();
+    for (position, &index) in significant.iter().enumerate() {
+        let LosslessTokenKind::Token(kind) = &tokens[index].kind else {
+            continue;
+        };
+        match kind {
+            TokenKind::LBracket => delimiters.push(position),
+            TokenKind::RBracket => {
+                if let Some(opening) = delimiters.pop() {
+                    pairs[opening] = Some(position);
+                    pairs[position] = Some(opening);
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs
 }

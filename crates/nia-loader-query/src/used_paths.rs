@@ -327,19 +327,10 @@ impl<'ast> Visitor<'ast> for QualifiedPathModuleCollector<'_> {
     fn visit_type(&mut self, ty: &'ast TypeRef) {
         if let TypeKind::Path { segments } = &ty.kind {
             self.collect_type_path(segments);
-            for segment in segments {
-                for arg in &segment.args {
-                    match arg {
-                        nia_ast::TypeArg::Type(ty)
-                        | nia_ast::TypeArg::AssocBinding { ty, .. }
-                        | nia_ast::TypeArg::TypeOrConst { ty, .. } => {
-                            self.visit_type(ty);
-                        }
-                        nia_ast::TypeArg::Const(_) => {}
-                    }
-                }
-            }
         }
+        // `walk_type` visits generic arguments recursively. Visiting them
+        // above as well made each nested generic type get traversed twice,
+        // doubling the work at every nesting level.
         walk_type(self, ty);
     }
 }

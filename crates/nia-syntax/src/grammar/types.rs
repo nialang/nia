@@ -270,8 +270,10 @@ fn type_atom(p: &mut Parser<'_>, mode: TypeMode) -> Option<Parsed> {
             type_with_mode(p, mode)?;
             return done(p, SyntaxKind::VolatilePointerType);
         }
-        if p.eat(TokenKind::LBracket).is_some() {
-            if projection_after_open(p) {
+        if p.at(TokenKind::LBracket) {
+            let is_projection = p.bracket_followed_by_path_separator();
+            p.bump();
+            if is_projection && projection_after_open(p) {
                 return done(p, SyntaxKind::ProjectionType);
             }
             type_with_mode(p, mode)?;

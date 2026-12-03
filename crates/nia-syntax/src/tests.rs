@@ -72,6 +72,31 @@ fn excessively_deep_syntax_tree_returns_a_parse_error() {
 }
 
 #[test]
+fn nested_brackets_do_not_repeat_projection_speculation() {
+    let nested_array = format!("{}1{}", "[".repeat(32), "]".repeat(32));
+    let expression = format!("fun sample() () {{ {nested_array}; }}");
+    let parsed = parse(&expression, None).expect("nested array literal parses");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let nested_slice = format!("{}i32{}", "[".repeat(32), "]".repeat(32));
+    let ty = format!("&{nested_slice}");
+    let source = format!("type Nested = {ty};");
+    let parsed = parse(&source, None).expect("nested slice type parses");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}
+
+#[test]
+fn qualified_projection_targets_remain_recognized_after_bracket_lookahead() {
+    for source in [
+        "type Projected = [Self as Iterator]::Item;",
+        "fun sample[T]() () { [T]::make(); }",
+    ] {
+        let parsed = parse(source, None).expect("qualified projection parses");
+        assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+    }
+}
+
+#[test]
 fn runtime_integer_value_edits_exclude_const_and_type_changes() {
     for (template, old, new, expected) in [
         ("fun f() i32 { VALUE }", "2", "3", true),

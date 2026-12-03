@@ -969,6 +969,9 @@ fn if_branches(p: &mut Parser<'_>, start: usize) -> Option<Done> {
 }
 
 fn bracket_primary(p: &mut Parser<'_>) -> Option<Parsed> {
+    if !p.bracket_followed_by_path_separator() {
+        return array_literal(p);
+    }
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
     let trait_target = p.node(|p| {
