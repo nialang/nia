@@ -78,6 +78,8 @@ pub(crate) fn uri(path: &Path) -> Option<Uri> {
 }
 
 pub(crate) fn normalized(path: &Path) -> String {
+    #[cfg(windows)]
+    let path = canonicalize_parent(path);
     let normalized = nia_source::normalize_path(&path.to_string_lossy());
     #[cfg(windows)]
     {
@@ -92,6 +94,53 @@ pub(crate) fn normalized(path: &Path) -> String {
     }
     #[cfg(not(windows))]
     normalized
+}
+
+#[cfg(windows)]
+fn canonicalize_parent(path: &Path) -> PathBuf {
+    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return path.to_owned();
+    };
+    if !parent.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(is_windows_short_name)
+    }) {
+        return path.to_owned();
+    }
+    let Ok(canonical_parent) = parent.canonicalize() else {
+        return path.to_owned();
+    };
+    let mut original = parent.components();
+    let mut canonical = canonical_parent.components();
+    let mut expanded = PathBuf::new();
+    while let (Some(component), Some(canonical_component)) = (original.next(), canonical.next()) {
+        let text = component.as_os_str().to_str();
+        if text.is_some_and(is_windows_short_name) {
+            expanded.push(canonical_component.as_os_str());
+        } else {
+            expanded.push(component.as_os_str());
+        }
+    }
+    expanded.join(file_name)
+}
+
+#[cfg(windows)]
+fn is_windows_short_name(component: &str) -> bool {
+    if !component.is_ascii() {
+        return false;
+    }
+    let Some((_, suffix)) = component.rsplit_once('~') else {
+        return false;
+    };
+    let prefix_length = component.len() - suffix.len() - 1;
+    let (digits, extension) = suffix.split_once('.').unwrap_or((suffix, ""));
+    (1..=6).contains(&prefix_length)
+        && (1..=6).contains(&digits.len())
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && extension.len() <= 3
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 pub(crate) struct Session {
@@ -4196,6 +4245,14 @@ mod tests {
             normalized(Path::new(r"\\?\C:\Users\nia\source.nia")),
             "C:/Users/nia/source.nia"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalized_windows_paths_share_identity_across_short_and_long_names() {
+        let source = test_dir("lsp-normalized-short-path");
+        let canonical = source.canonicalize().unwrap();
+        assert_eq!(normalized(&source), normalized(&canonical));
     }
 
     #[cfg(windows)]
