@@ -9,6 +9,7 @@
 mod support;
 
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -737,13 +738,65 @@ fn collections_latency(samples: &mut Vec<Value>) {
     }
 }
 
+fn large_library_latency(samples: &mut Vec<Value>) {
+    let workspace = Workspace::new("nia-lsp-large-library-latency");
+    let source_path = workspace.root.join("root.nia");
+    write_text(
+        &workspace.root.join("nia.toml"),
+        "[package]\nname = \"large\"\nversion = \"0.1.0\"\n[library]\npath = \"root.nia\"\n",
+    );
+    let mut text = String::new();
+    for function in 0_usize..12_500 {
+        let previous = function.saturating_sub(1);
+        writeln!(
+            text,
+            "pub fun f{function}(a: i32) i32 {{\n    let b = a + {function};\n    if b > 3 {{ b }} else {{ f{previous}(b) }}\n}}",
+        )
+        .unwrap();
+    }
+    write_text(&source_path, &text);
+    let source = uri(&source_path);
+    let mut client = latency_session(&workspace.root, &[(source_path, text)]);
+    // Change the width of a literal in the middle of the library, moving
+    // later spans while leaving their syntax and bindings intact.
+    let line = 4 * 6000 + 1;
+    let column = "    let b = a + ".len();
+    for version in 2..=11 {
+        let insert = version % 2 == 0;
+        let change = json!({
+            "textDocument": { "uri": source, "version": version },
+            "contentChanges": [{
+                "range": {
+                    "start": { "line": line, "character": column },
+                    "end": { "line": line, "character": column + usize::from(!insert) },
+                },
+                "text": if insert { "1" } else { "" },
+            }],
+        });
+        let started = Instant::now();
+        client.notify("textDocument/didChange", change);
+        let (received, diagnostics) =
+            client.wait_diagnostics(&source, Some(version), Some(started), |_| true);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        samples.push(json!({
+            "workload": "large-library",
+            "lines": 50_000,
+            "open_documents": 1,
+            "version": version,
+            "diagnostics_ms": (received - started).as_secs_f64() * 1000.0,
+        }));
+    }
+    client.shutdown(Duration::from_secs(30));
+}
+
 #[test]
 #[ignore = "release-profile latency measurement for the performance workflow"]
-fn edit_latency_by_open_documents() {
+fn edit_latency() {
     let _resources = acquire_test_resources(TestWorkload::Compiler);
     let mut samples = Vec::new();
     related_file_latency(&mut samples);
     collections_latency(&mut samples);
+    large_library_latency(&mut samples);
     let report = serde_json::to_string_pretty(&samples).unwrap();
     println!("{report}");
     if let Some(path) = std::env::var_os("NIA_LSP_LATENCY_OUTPUT") {

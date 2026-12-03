@@ -137,10 +137,10 @@ jobs:
             --output target/nia-perf/candidate.json \
             2>&1 | tee target/nia-perf/candidate.log
 
-      - name: Measure edit latency with one and three open documents
+      - name: Measure editor diagnostic and navigation latency
         env:
           NIA_LSP_LATENCY_OUTPUT: ${{ github.workspace }}/target/nia-perf/lsp-edit-latency.json
-        run: cargo test --locked --release -p nia-lsp --test incremental edit_latency_by_open_documents -- --ignored --exact --nocapture
+        run: cargo test --locked --release -p nia-lsp --test incremental edit_latency -- --ignored --exact --nocapture
 
       - name: Compare with main baseline
         id: comparison

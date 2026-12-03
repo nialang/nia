@@ -200,7 +200,7 @@ fn performance_workflow_uses_rust_baselines_and_preserves_evidence() {
         "cargo maintain baseline compiler",
         "cargo maintain baseline compare",
         "--repeat 3",
-        "edit_latency_by_open_documents -- --ignored --exact",
+        "edit_latency -- --ignored --exact",
         "lsp-edit-latency.json",
         "--runner-class github-hosted-ubuntu-24.04-x64",
     ] {

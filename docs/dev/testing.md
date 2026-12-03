@@ -151,7 +151,7 @@ with the checkout's `lib`; build `nia-cli` first when running them alone
 beside it instead; the release workflow does so for every platform archive,
 and `platform.yml` on Darwin.
 
-The performance workflow runs `edit_latency_by_open_documents` in release
+The performance workflow runs `edit_latency` in release
 mode. The `related` workload edits the same caller five times with one or
 three related files open and records diagnostic, definition and semantic token
 latencies. The `collections` workload opens one or three independent copies of
@@ -159,9 +159,11 @@ latencies. The `collections` workload opens one or three independent copies of
 the same entry through three rounds of integer, identifier and operator
 changes, introduces an unresolved name, then restores it. Each sample times
 the versioned diagnostics and checks that the expected error appears at the
-edited name and clears on recovery. Both workloads write their samples to
+edited name and clears on recovery. The `large-library` workload alternates
+between inserting and removing a digit across ten edits in the middle of a
+generated 50,000-line library. The workloads write their samples to
 `lsp-edit-latency.json` in the performance artifact. To print them locally, run
-`cargo test --release -p nia-lsp --test incremental edit_latency_by_open_documents -- --ignored --exact --nocapture`.
+`cargo test --release -p nia-lsp --test incremental edit_latency -- --ignored --exact --nocapture`.
 
 `tools/lsp-latency.py` is a local benchmark, not part of any gate; it needs
 Python 3.9 or later. It measures request round trips, including the first
