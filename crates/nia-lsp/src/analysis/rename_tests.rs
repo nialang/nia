@@ -69,7 +69,11 @@ fn unreadable_plan_keeps_manifest_navigation_available() {
     );
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::WARNING));
-    assert!(diagnostics[0].message.contains("build-plan.bin"));
+    assert!(
+        diagnostics[0]
+            .message
+            .contains(&normalized(&output.join("build-plan.bin")))
+    );
     let cancel = Cancellation::default();
     let index = session
         .workspace_index(&entry, &documents, &[], &cancel)
@@ -232,6 +236,20 @@ fn build_hook_still_contributes_its_independent_context() {
     )
     .unwrap();
     let mut session = test_session();
+    let symbols = session
+        .workspace_symbols(
+            &Documents::new(),
+            &[root.to_path_buf()],
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert!(symbols.files.is_empty());
+    assert!(
+        symbols
+            .entries
+            .iter()
+            .any(|entry| entry.request.check.entry_path.as_str() == normalized(&build))
+    );
     let index = session
         .workspace_index(&entry, &Documents::new(), &[], &Cancellation::default())
         .unwrap();
@@ -351,6 +369,15 @@ fn unopened_callers_remain_indexed_beside_a_broken_package() {
         let index = session
             .workspace_index(&api, &documents, &folders, &cancel)
             .unwrap();
+        let broken_root = broken.parent().unwrap();
+        let manifest_error =
+            &index.configuration.package_errors[Path::new(&normalized(broken_root))];
+        assert!(
+            manifest_error
+                .replace('\\', "/")
+                .starts_with(&normalized(&broken_root.join("nia.toml"))),
+            "{manifest_error}"
+        );
         assert_eq!(index.symbols("amount", &cancel).unwrap().len(), 1);
         let position = Position::new(0, 8);
         let refs = index

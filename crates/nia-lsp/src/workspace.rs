@@ -11,6 +11,7 @@ use std::{
 use crate::structure::FlatSymbol;
 use lsp_types::{CallHierarchyItem, Location, Position, Range, SymbolKind, Uri};
 use nia_compiler_query::ProgramDiagnostic;
+use nia_compiler_query::{SourceContentFingerprint, source_content_fingerprint};
 use nia_span::Span;
 
 use crate::{
@@ -20,7 +21,7 @@ use crate::{
     },
     document::Lines,
     editing::CallableDeclaration,
-    project::{EditorRequest, Projects, WorkspaceRequests, declares_build_hook},
+    project::{EditorRequest, Projects, WorkspaceRequests, declares_build_hook_in},
 };
 
 const MAX_SYMBOL_INDEX_PARALLELISM: usize = 24;
@@ -87,11 +88,18 @@ pub(crate) struct Entry {
     inactive: BTreeMap<String, Arc<[Span]>>,
     unchecked_bodies: BTreeMap<String, Arc<[Span]>>,
     consulted_sources: Option<Arc<BTreeSet<String>>>,
-    files: BTreeMap<String, (Uri, Arc<str>)>,
+    sources: BTreeMap<String, IndexedSource>,
     symbols: Vec<(Site, WorkspaceDeclaration)>,
     implementations: Vec<(Site, Site)>,
     module_declarations: Vec<(String, Site)>,
     calls: Vec<CallEdge>,
+}
+
+struct IndexedSource {
+    uri: Uri,
+    fingerprint: SourceContentFingerprint,
+    build_hook: bool,
+    text: Option<Arc<str>>,
 }
 
 pub(crate) enum Coverage {
@@ -172,7 +180,7 @@ struct WorkspaceDeclaration {
     name: String,
     kind: SymbolKind,
     container: String,
-    location: Location,
+    range: Range,
 }
 
 impl WorkspaceDeclaration {
@@ -373,8 +381,10 @@ impl Session {
                         .state
                         .entries()
                         .iter()
-                        .find_map(|entry| entry.files.get(path))
-                        .is_some_and(|(_, indexed)| indexed == text)
+                        .find_map(|entry| entry.sources.get(path))
+                        .is_some_and(|indexed| {
+                            indexed.fingerprint == source_content_fingerprint(text)
+                        })
                 {
                     changed.insert(path.clone());
                 }
@@ -521,8 +531,8 @@ impl Session {
                     break;
                 };
                 let path = request.check.entry_path.as_str();
-                if let Some((_, text)) = entries.iter().find_map(|entry| entry.files.get(path))
-                    && (matches!(kind, EntryKind::Standalone) || !declares_build_hook(text))
+                if let Some(source) = entries.iter().find_map(|entry| entry.sources.get(path))
+                    && (matches!(kind, EntryKind::Standalone) || !source.build_hook)
                 {
                     continue;
                 }
@@ -594,8 +604,9 @@ impl Session {
                 module_declarations: BTreeMap::new(),
                 calls: OnceLock::new(),
             };
+            let mut sources = HashMap::new();
             for entry in &entries {
-                index.merge(entry, cancel)?;
+                index.merge(entry, &mut sources, cancel)?;
             }
             cancel.check()?;
             index.entries = std::mem::take(&mut entries);
@@ -767,7 +778,7 @@ impl Entry {
                     bindings: Bindings::new(),
                     references: OnceLock::new(),
                     consulted_sources: None,
-                    files: BTreeMap::new(),
+                    sources: BTreeMap::new(),
                     symbols: Vec::new(),
                     implementations: Vec::new(),
                     module_declarations: Vec::new(),
@@ -792,16 +803,12 @@ impl Entry {
             bindings(&analysis, cancel)?
         };
         let mut symbols = Vec::new();
-        let mut line_indexes = HashMap::new();
         for (source, span, name, kind, container) in analysis.workspace_declarations() {
             cancel.check()?;
             let file = analysis
                 .files
                 .get(source)
                 .ok_or_else(|| format!("missing source for workspace symbol `{name}`"))?;
-            let lines = line_indexes
-                .entry(source)
-                .or_insert_with(|| Lines::new(&file.text));
             symbols.push((
                 Site {
                     source: Arc::from(source),
@@ -811,7 +818,7 @@ impl Entry {
                     name,
                     kind,
                     container,
-                    location: Location::new(file.uri.clone(), lines.range(&file.text, span)),
+                    range: file.lines.range(&file.text, span),
                 },
             ));
         }
@@ -875,27 +882,23 @@ impl Entry {
                 .filter_map(|(source, file)| Some((source.clone(), file.unchecked_bodies.clone()?)))
                 .collect()
         };
-        let files = if symbols_only {
-            let symbol_sources = symbols
-                .iter()
-                .map(|(site, _)| site.source.as_ref())
-                .collect::<HashSet<_>>();
-            analysis
-                .files
-                .into_iter()
-                .filter_map(|(source, file)| {
-                    symbol_sources
-                        .contains(source.as_str())
-                        .then_some((source, (file.uri, Arc::from(""))))
-                })
-                .collect()
-        } else {
-            analysis
-                .files
-                .into_iter()
-                .map(|(source, file)| (source, (file.uri, file.text)))
-                .collect()
-        };
+        let mut sources = BTreeMap::new();
+        for (source, file) in analysis.files {
+            cancel.check()?;
+            let build_hook = Path::new(&source)
+                .file_name()
+                .is_some_and(|name| name == "build.nia")
+                && declares_build_hook_in(file.syntax());
+            sources.insert(
+                source,
+                IndexedSource {
+                    uri: file.uri,
+                    fingerprint: source_content_fingerprint(&file.text),
+                    build_hook,
+                    text: (!symbols_only).then_some(file.text),
+                },
+            );
+        }
         Ok(Self {
             request,
             symbols_only,
@@ -911,7 +914,7 @@ impl Entry {
             implementations,
             module_declarations,
             calls,
-            files,
+            sources,
         })
     }
 
@@ -950,7 +953,7 @@ impl Entry {
     }
 
     pub(crate) fn depends_on(&self, source: &str) -> bool {
-        self.files.contains_key(source)
+        self.sources.contains_key(source)
             || self
                 .consulted_sources
                 .as_ref()
@@ -976,7 +979,7 @@ impl Entry {
     }
 
     pub(crate) fn observes_move(&self, from: &Path, to: &Path) -> bool {
-        self.files
+        self.sources
             .keys()
             .chain(self.consulted_sources.iter().flat_map(|paths| paths.iter()))
             .any(|source| {
@@ -1134,19 +1137,32 @@ impl WorkspaceIndex {
         Ok(results)
     }
 
-    fn merge(&mut self, entry: &Entry, cancel: &Cancellation) -> Result<(), String> {
-        for (source, file) in &entry.files {
+    fn merge<'a>(
+        &mut self,
+        entry: &'a Entry,
+        fingerprints: &mut HashMap<&'a str, SourceContentFingerprint>,
+        cancel: &Cancellation,
+    ) -> Result<(), String> {
+        for (source, indexed) in &entry.sources {
             cancel.check()?;
+            if *fingerprints.entry(source).or_insert(indexed.fingerprint) != indexed.fingerprint {
+                return Err(format!(
+                    "Source changed during workspace analysis ({source})"
+                ));
+            }
+            let Some(text) = &indexed.text else {
+                continue;
+            };
             match self.files.entry(source.clone()) {
                 std::collections::btree_map::Entry::Occupied(current) => {
-                    if current.get().1 != file.1 {
+                    if current.get().1 != *text {
                         return Err(format!(
                             "Source changed during workspace analysis ({source})"
                         ));
                     }
                 }
                 std::collections::btree_map::Entry::Vacant(current) => {
-                    current.insert(file.clone());
+                    current.insert((indexed.uri.clone(), Arc::clone(text)));
                 }
             }
         }
@@ -1173,10 +1189,10 @@ impl WorkspaceIndex {
             return Ok(packages);
         }
         let mut packages = HashMap::new();
-        for source in self.files.keys() {
+        for source in self.entries.iter().flat_map(|entry| entry.sources.keys()) {
             cancel.check()?;
             let path = Path::new(source);
-            if self.editable_source(path) {
+            if !packages.contains_key(source) && self.editable_source(path) {
                 let package = path
                     .ancestors()
                     .find_map(|directory| self.configuration.package_names.get(directory));
@@ -1234,7 +1250,11 @@ impl WorkspaceIndex {
         let packages = self.symbol_packages(cancel)?;
         let mut matches = Vec::new();
         let mut seen = HashSet::new();
-        for (site, declaration) in self.entries.iter().flat_map(|entry| &entry.symbols) {
+        for (entry, (site, declaration)) in self
+            .entries
+            .iter()
+            .flat_map(|entry| entry.symbols.iter().map(move |symbol| (entry, symbol)))
+        {
             cancel.check()?;
             let Some(package) = packages.get(site.source.as_ref()) else {
                 continue;
@@ -1265,21 +1285,22 @@ impl WorkspaceIndex {
                     site,
                     declaration,
                     package,
+                    &entry.sources[site.source.as_ref()].uri,
                 ));
             }
         }
-        matches.sort_unstable_by_key(|&(mismatch, offset, name, site, _, _)| {
+        matches.sort_unstable_by_key(|&(mismatch, offset, name, site, ..)| {
             (mismatch, offset, name, site)
         });
         matches
             .into_iter()
-            .map(|(_, _, _, _site, declaration, package)| {
+            .map(|(_, _, _, _, declaration, package, uri)| {
                 cancel.check()?;
                 let container = declaration.container_name(package.as_deref());
                 Ok(FlatSymbol {
                     name: declaration.name.clone(),
                     kind: declaration.kind,
-                    location: declaration.location.clone(),
+                    location: Location::new(uri.clone(), declaration.range),
                     container_name: (!container.is_empty()).then(|| container.into_owned()),
                 })
             })

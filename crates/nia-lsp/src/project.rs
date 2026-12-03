@@ -594,7 +594,8 @@ impl Package {
         entries
     }
     fn load(root: &Path) -> Result<Self, String> {
-        let error = |error: std::io::Error| format!("{}: {error}", root.join("nia.toml").display());
+        let error =
+            |error: std::io::Error| format!("{}: {error}", normalized(&root.join("nia.toml")));
         let layout = BuildLayout::for_package(root).map_err(error)?;
         let manifest = PackageManifest::read_or_implicit(layout.package_root()).map_err(error)?;
         let plan_path = layout.out_dir().join("build-plan.bin");
@@ -604,7 +605,7 @@ impl Package {
                     None,
                     ConfigurationStatus::Corrupt(format!(
                         "Invalid observations in `{}`: {error:?}",
-                        plan_path.display()
+                        normalized(&plan_path)
                     )),
                 ),
                 Ok(observations) => match observations.validate_filesystem(layout.package_root()) {
@@ -616,14 +617,14 @@ impl Package {
                         None,
                         ConfigurationStatus::Stale(format!(
                             "The {kind} observation for `{}` has changed.",
-                            path.display()
+                            normalized(&path)
                         )),
                     ),
                     ObservationValidation::Missing { path, kind } => (
                         None,
                         ConfigurationStatus::Stale(format!(
                             "The {kind} observation for `{}` could not be read.",
-                            path.display()
+                            normalized(&path)
                         )),
                     ),
                 },
@@ -641,7 +642,18 @@ impl Package {
                 };
                 (None, status)
             }
-            Err(error) => (None, ConfigurationStatus::Corrupt(error.to_string())),
+            Err(error) => {
+                let detail = match error {
+                    PlanHandoffError::Open { error, .. } | PlanHandoffError::Read { error, .. } => {
+                        format!("Could not read `{}`: {error}", normalized(&plan_path))
+                    }
+                    PlanHandoffError::Decode { error, .. } => {
+                        format!("Could not decode `{}`: {error}", normalized(&plan_path))
+                    }
+                    error => error.to_string(),
+                };
+                (None, ConfigurationStatus::Corrupt(detail))
+            }
         };
         Ok(Self {
             layout,
@@ -750,7 +762,7 @@ impl Package {
         } else {
             PackageManifest::read(root)
         };
-        manifest.map_err(|error| format!("{}: {error}", root.join("nia.toml").display()))
+        manifest.map_err(|error| format!("{}: {error}", normalized(&root.join("nia.toml"))))
     }
 
     fn module_map_with_manifests(
@@ -762,7 +774,7 @@ impl Package {
         let installed = InstalledDependencies::read(&self.layout).map_err(|error| {
             format!(
                 "{}: {error}",
-                self.layout.state_root().join("nia.lock").display()
+                normalized(&self.layout.state_root().join("nia.lock"))
             )
         })?;
         let mut modules = ModuleMap::new();
@@ -797,7 +809,7 @@ impl Package {
                 let Some(target) = installed.source_root(&owner, dependency).map_err(|error| {
                     format!(
                         "{}: dependency `{}`: {error}",
-                        owner.display(),
+                        normalized(&owner),
                         dependency.name
                     )
                 })?
@@ -808,7 +820,7 @@ impl Package {
                     self.manifest_with_edits(&target, edits).map_err(|error| {
                         format!(
                             "{}: dependency `{}`: {error}",
-                            owner.display(),
+                            normalized(&owner),
                             dependency.name
                         )
                     })?;
@@ -837,9 +849,10 @@ impl Package {
 }
 
 pub(crate) fn declares_build_hook(text: &str) -> bool {
-    let Ok(parsed) = nia_syntax::parse(text, None) else {
-        return false;
-    };
+    nia_syntax::parse(text, None).is_ok_and(|parsed| declares_build_hook_in(&parsed))
+}
+
+pub(crate) fn declares_build_hook_in(parsed: &nia_syntax::Parse) -> bool {
     parsed.tree.green_root().child_nodes().any(|item| {
         item.child(&SyntaxKind::FunctionDecl)
             .and_then(|function| function.token(&TokenKind::Ident))
