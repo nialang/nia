@@ -7,16 +7,22 @@ use super::*;
 /// Incremental queries may later resolve only a filtered subset of that tree.
 /// Allocating from the complete tree first keeps every surviving binding's
 /// `LocalId` independent of which sibling bodies were selected for resolution.
-#[derive(Default)]
 pub(super) struct LocalDefinitionAllocator {
     pub(super) locals: LocalMap,
-    pub(super) node_local_defs: HashMap<VersionedNodeKey, LocalId>,
+    pub(super) node_local_defs: NodeMapBuilder<LocalId>,
     failure: Option<nia_ice::Ice>,
 }
 
 impl LocalDefinitionAllocator {
-    pub(super) fn allocate_items(items: &ItemTreeItems) -> nia_ice::IceResult<Self> {
-        let mut allocator = Self::default();
+    pub(super) fn allocate_items(
+        items: &ItemTreeItems,
+        node_store: &NodeStore,
+    ) -> nia_ice::IceResult<Self> {
+        let mut allocator = Self {
+            locals: LocalMap::default(),
+            node_local_defs: NodeMap::builder(node_store),
+            failure: None,
+        };
         for item in items.iter() {
             allocator.allocate_item_tree_node(item);
         }

@@ -10,15 +10,13 @@ pub(super) fn resolve_module_locals_from_filtered_items(
     symbols: Option<&dyn SymbolText>,
     node_store: &NodeStore,
 ) -> nia_ice::IceResult<LocalResolution> {
-    let allocated = LocalDefinitionAllocator::allocate_items(full_items)?;
-    let mut resolver = LocalResolver::new(defs, values, symbols);
+    let allocated = LocalDefinitionAllocator::allocate_items(full_items, node_store)?;
+    let mut resolver = LocalResolver::new(defs, values, symbols, node_store);
     resolver.locals = allocated.locals;
-    resolver
-        .node_local_defs
-        .clone_from(&allocated.node_local_defs);
-    resolver.definition_ids = Some(allocated.node_local_defs);
+    resolver.node_local_defs = allocated.node_local_defs;
+    resolver.definitions_preallocated = true;
     resolver.resolve_items(filtered_items);
-    finish_local_resolution(resolver, node_store)
+    finish_local_resolution(resolver)
 }
 
 pub(super) fn resolve_module_locals_from_items(
@@ -37,9 +35,9 @@ pub(super) fn resolve_module_locals_from_items_with_symbols(
     symbols: Option<&dyn SymbolText>,
     node_store: &NodeStore,
 ) -> nia_ice::IceResult<LocalResolution> {
-    let mut resolver = LocalResolver::new(defs, values, symbols);
+    let mut resolver = LocalResolver::new(defs, values, symbols, node_store);
     resolver.resolve_items(items);
-    finish_local_resolution(resolver, node_store)
+    finish_local_resolution(resolver)
 }
 
 /// Enumerates the names in the resolver's lexical scopes at a source position.
@@ -56,7 +54,7 @@ pub fn visible_local_names(
     else {
         return Ok(Vec::new());
     };
-    let mut resolver = LocalResolver::new(defs, values, None);
+    let mut resolver = LocalResolver::new(defs, values, None, &NodeStore::new());
     resolver.cursor = Some((offset, Vec::new()));
     resolver.resolve_item_tree_node(item);
     if let Some(error) = resolver.internal_error {
@@ -70,15 +68,16 @@ impl<'a> LocalResolver<'a> {
         defs: &'a DefCollection,
         values: &'a ValueResolution,
         symbols: Option<&'a dyn SymbolText>,
+        node_store: &NodeStore,
     ) -> Self {
         Self {
             cursor: None,
             defs,
             values,
             locals: LocalMap::default(),
-            node_local_defs: HashMap::new(),
-            node_uses: HashMap::new(),
-            node_type_prefixes: HashMap::new(),
+            node_local_defs: NodeMap::builder(node_store),
+            node_uses: NodeMap::builder(node_store),
+            node_type_prefixes: NodeMap::builder(node_store),
             diagnostics: Vec::new(),
             internal_error: None,
             symbols,
@@ -86,29 +85,20 @@ impl<'a> LocalResolver<'a> {
             closure_scope_starts: Vec::new(),
             self_locals: Vec::new(),
             pattern_names: Vec::new(),
-            definition_ids: None,
+            definitions_preallocated: false,
         }
     }
 }
 
-fn finish_local_resolution(
-    resolver: LocalResolver<'_>,
-    node_store: &NodeStore,
-) -> nia_ice::IceResult<LocalResolution> {
+fn finish_local_resolution(resolver: LocalResolver<'_>) -> nia_ice::IceResult<LocalResolution> {
     if let Some(error) = resolver.internal_error {
         return Err(error);
     }
-    let mut node_local_defs = NodeMap::builder(node_store);
-    node_local_defs.extend(resolver.node_local_defs);
-    let mut node_uses = NodeMap::builder(node_store);
-    node_uses.extend(resolver.node_uses);
-    let mut node_type_prefixes = NodeMap::builder(node_store);
-    node_type_prefixes.extend(resolver.node_type_prefixes);
     Ok(LocalResolution {
         locals: resolver.locals,
-        node_local_defs: node_local_defs.finish(),
-        node_uses: node_uses.finish(),
-        node_type_prefixes: node_type_prefixes.finish(),
+        node_local_defs: resolver.node_local_defs.finish(),
+        node_uses: resolver.node_uses.finish(),
+        node_type_prefixes: resolver.node_type_prefixes.finish(),
         diagnostics: resolver.diagnostics,
     })
 }
@@ -118,9 +108,9 @@ struct LocalResolver<'a> {
     defs: &'a DefCollection,
     values: &'a ValueResolution,
     locals: LocalMap,
-    node_local_defs: HashMap<VersionedNodeKey, LocalId>,
-    node_uses: HashMap<VersionedNodeKey, LocalUse>,
-    node_type_prefixes: HashMap<VersionedNodeKey, nia_ids::GlobalDefId>,
+    node_local_defs: NodeMapBuilder<LocalId>,
+    node_uses: NodeMapBuilder<LocalUse>,
+    node_type_prefixes: NodeMapBuilder<nia_ids::GlobalDefId>,
     diagnostics: Vec<Diagnostic>,
     internal_error: Option<nia_ice::Ice>,
     symbols: Option<&'a dyn SymbolText>,
@@ -136,7 +126,7 @@ struct LocalResolver<'a> {
     /// Names already introduced by the pattern currently being resolved.
     /// Sequential bindings may shadow, but one pattern cannot bind a name twice.
     pattern_names: Vec<HashMap<SymbolId, Span>>,
-    definition_ids: Option<HashMap<VersionedNodeKey, LocalId>>,
+    definitions_preallocated: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,7 +273,7 @@ impl<'a> LocalResolver<'a> {
         self.observe_scope(stmt.span);
         match &stmt.kind {
             StmtKind::Binding(binding) => {
-                self.resolve_binding(stmt.span, binding, stmt.node_key.clone());
+                self.resolve_binding(stmt.span, binding);
             }
             StmtKind::Static(binding) => {
                 self.resolve_static(stmt.span, binding);
@@ -317,12 +307,7 @@ impl<'a> LocalResolver<'a> {
         }
     }
 
-    fn resolve_binding(
-        &mut self,
-        span: Span,
-        binding: &BindingStmt,
-        fallback_key: VersionedNodeKey,
-    ) {
+    fn resolve_binding(&mut self, span: Span, binding: &BindingStmt) {
         // Resolve the initializer before publishing the pattern's locals. This
         // makes sequential shadowing refer to the previous binding while still
         // preventing a binding from resolving its own name recursively.
@@ -332,7 +317,6 @@ impl<'a> LocalResolver<'a> {
         if let Some(value) = &binding.value {
             self.resolve_expr(value);
         }
-        let _ = fallback_key;
         let default_kind = if binding.is_const() {
             LocalKind::ConstBinding
         } else if binding.is_mutable() {
@@ -984,10 +968,13 @@ impl<'a> LocalResolver<'a> {
         duplicate_message: &'static str,
     ) -> Option<ScopedLocal> {
         let binding_name = LocalBindingName::named(*name);
-        let id = self.local_definition_id(binding_name, kind, span, &node_key)?;
         let debug_node_key = node_key.clone();
-        self.node_local_defs.insert(node_key, id);
-        let display_name = self.symbol_name(*name);
+        let id = self.record_definition(binding_name, kind, span, node_key)?;
+        let symbols = self.symbols;
+        let duplicate_summary = || {
+            let display_name = symbol_text_from_optional_resolver(symbols, *name);
+            format!("{duplicate_message}: `{display_name}`")
+        };
         let Some(scope) = self.scopes.last_mut() else {
             self.record_internal(nia_ice::Ice::new(format!(
                 "local definition reached resolver without an active scope at {span:?}: name {name:?}, kind {kind:?}, node {debug_node_key:?}"
@@ -999,7 +986,7 @@ impl<'a> LocalResolver<'a> {
             .last_mut()
             .and_then(|names| names.insert(*name, span));
         if let Some(previous) = pattern_previous {
-            let summary = format!("{duplicate_message}: `{display_name}`");
+            let summary = duplicate_summary();
             self.diagnostics.push(
                 Diagnostic::user_error(codes::LOCAL_RESOLUTION, summary.clone())
                     .primary(span, summary)
@@ -1011,7 +998,7 @@ impl<'a> LocalResolver<'a> {
         }
         if matches!(kind, LocalKind::Param) && scope.locals.contains_key(name) {
             let previous = scope.locals.get(name).map(|local| local.span);
-            let summary = format!("{duplicate_message}: `{display_name}`");
+            let summary = duplicate_summary();
             let mut diagnostic = Diagnostic::user_error(codes::LOCAL_RESOLUTION, summary.clone())
                 .primary(span, summary);
             if let Some(previous) = previous {
@@ -1022,7 +1009,7 @@ impl<'a> LocalResolver<'a> {
             return None;
         }
         if let Some(existing) = scope.statics.get(name) {
-            let summary = format!("{duplicate_message}: `{display_name}`");
+            let summary = duplicate_summary();
             self.diagnostics.push(
                 Diagnostic::user_error(codes::LOCAL_RESOLUTION, summary.clone())
                     .primary(span, summary)
@@ -1054,32 +1041,31 @@ impl<'a> LocalResolver<'a> {
                 param.node_key.clone(),
                 duplicate_message,
             );
-        } else if let Some(id) = self.local_definition_id(
-            LocalBindingName::Unnamed,
-            LocalKind::Param,
-            param.span,
-            &param.node_key,
-        ) {
-            self.node_local_defs.insert(param.node_key.clone(), id);
+        } else {
+            self.record_definition(
+                LocalBindingName::Unnamed,
+                LocalKind::Param,
+                param.span,
+                param.node_key.clone(),
+            );
         }
     }
 
     fn define_receiver(&mut self, span: Span, node_key: VersionedNodeKey) -> Option<ScopedLocal> {
         let name = LocalBindingName::SelfValue;
-        let id = self.local_definition_id(name, LocalKind::Param, span, &node_key)?;
-        self.node_local_defs.insert(node_key, id);
+        let id = self.record_definition(name, LocalKind::Param, span, node_key)?;
         Some(ScopedLocal { id, span })
     }
 
-    fn local_definition_id(
+    fn record_definition(
         &mut self,
         name: LocalBindingName,
         kind: LocalKind,
         span: Span,
-        node_key: &VersionedNodeKey,
+        node_key: VersionedNodeKey,
     ) -> Option<LocalId> {
-        if let Some(definition_ids) = &self.definition_ids {
-            let Some(id) = definition_ids.get(node_key).copied() else {
+        if self.definitions_preallocated {
+            let Some(id) = self.node_local_defs.get(&node_key).copied() else {
                 self.record_internal(nia_ice::Ice::new(format!(
                     "filtered local definition has no preallocated ID at {span:?}: name {name:?}, kind {kind:?}, node {node_key:?}"
                 )));
@@ -1088,7 +1074,10 @@ impl<'a> LocalResolver<'a> {
             Some(id)
         } else {
             match self.locals.push(Local { name, kind, span }) {
-                Ok(id) => Some(id),
+                Ok(id) => {
+                    self.node_local_defs.insert(node_key, id);
+                    Some(id)
+                }
                 Err(error) => {
                     self.record_internal(error);
                     None

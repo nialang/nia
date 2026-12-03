@@ -520,10 +520,18 @@ impl NodeRevisionSet {
         }
     }
 
-    fn extend(&mut self, revisions: Self) {
+    /// Adopts missing revisions and reports whether every incoming handle
+    /// belongs to the generation selected by this map.
+    fn merge(&mut self, revisions: Self) -> bool {
+        let mut compatible = true;
         for revision in revisions.revisions {
-            self.insert(revision);
+            if let Some(existing) = self.revision(revision.version) {
+                compatible &= Arc::ptr_eq(existing, &revision);
+            } else {
+                self.revisions.push(revision);
+            }
         }
+        compatible
     }
 
     fn id_for_locator(&self, locator: &VersionedNodeKey) -> Option<NodeIndex> {
@@ -616,9 +624,11 @@ impl<V> NodeMap<V> {
 
     /// Looks up a value by stable locator.
     pub fn get(&self, locator: &VersionedNodeKey) -> Option<&V> {
-        self.node_id(locator)
-            .and_then(|node_id| self.nodes.get(&node_id))
-            .map(|entry| &entry.value)
+        let index = self.revisions.id_for_locator(locator)?;
+        self.get_by_id(NodeId {
+            store_id: self.store.id,
+            index,
+        })
     }
 
     /// Reports whether a locator has a value in this map.
@@ -721,6 +731,12 @@ impl<V> NodeMap<V> {
 }
 
 impl<V> NodeMapBuilder<V> {
+    /// Looks up a value by stable locator.
+    pub fn get(&self, locator: &VersionedNodeKey) -> Option<&V> {
+        let node_id = self.append.id_for_locator(locator)?;
+        self.nodes.get(&node_id).map(|entry| &entry.value)
+    }
+
     /// Inserts or replaces a value, returning the previous value.
     pub fn insert(&mut self, locator: VersionedNodeKey, value: V) -> Option<V> {
         let node_id = self.append.intern(locator.clone());
@@ -761,7 +777,10 @@ impl<V> NodeMapBuilder<V> {
             // Retained and reacquired generations can coexist in the store.
             // Select the target's generation before interning source entries,
             // so a logical locator occurs once and source values still win.
-            self.append.revisions.extend(revisions.clone());
+            if self.append.revisions.merge(revisions) {
+                self.nodes.extend(nodes);
+                return;
+            }
             for entry in nodes.into_values() {
                 let node_id = self.append.intern(entry.locator.clone());
                 self.nodes.insert(node_id, entry);
@@ -1323,6 +1342,34 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged.get(&locator), Some(&2));
         assert_eq!(merged.keys().collect::<Vec<_>>(), vec![locator]);
+    }
+
+    #[test]
+    fn same_generation_merge_preserves_handles_and_overwrites_values() {
+        let version = SourceVersion {
+            id: SourceId::isolated(),
+            revision: SourceRevision::INITIAL,
+        };
+        let first = VersionedNodeKey::span(version, SyntaxKind::Expr, Span::new(0, 1));
+        let second = VersionedNodeKey::span(version, SyntaxKind::Expr, Span::new(2, 3));
+        let store = NodeStore::new();
+        let mut target = NodeMap::builder(&store);
+        target.insert(first.clone(), 1);
+        let mut incoming = NodeMap::builder(&store);
+        incoming.insert(first.clone(), 2);
+        incoming.insert(second.clone(), 3);
+        let incoming = incoming.finish();
+        let first_id = incoming.node_id(&first).unwrap();
+        let second_id = incoming.node_id(&second).unwrap();
+
+        target.extend_map(incoming);
+        let merged = target.finish();
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.get_by_id(first_id), Some(&2));
+        assert_eq!(merged.get_by_id(second_id), Some(&3));
+        assert_eq!(merged.get(&first), Some(&2));
+        assert_eq!(merged.get(&second), Some(&3));
     }
 
     #[test]

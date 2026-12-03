@@ -7,7 +7,7 @@
 //! Paths resolve to top-level values, functions, enum variants, and imported
 //! names. Local variables are left to `nia-local-resolve`, and call-site
 //! candidate checking belongs to body checking.
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use nia_ast::{Expr, ExprKind, Module, PathSegmentKind, TypeArg, TypeKind, TypeRef, Visibility};
 use nia_ast_walk::{Visitor, walk_expr, walk_generic_params, walk_where_clause};
@@ -581,11 +581,11 @@ fn resolve_module_values_from_exprs_inner(
     inputs: ValueResolveInputs<'_>,
     node_store: &NodeStore,
 ) -> ValueResolution {
-    let mut resolver = ValueResolver::new(inputs);
+    let mut resolver = ValueResolver::new(inputs, node_store);
     for expr in exprs {
         resolver.visit_expr(&expr);
     }
-    resolver.finish(node_store)
+    resolver.resolution.finish()
 }
 
 fn resolve_module_values_from_items(
@@ -593,11 +593,11 @@ fn resolve_module_values_from_items(
     inputs: ValueResolveInputs<'_>,
     node_store: &NodeStore,
 ) -> ValueResolution {
-    let mut resolver = ValueResolver::new(inputs);
+    let mut resolver = ValueResolver::new(inputs, node_store);
     for item in items.iter() {
         resolver.visit_item_tree_node(item);
     }
-    resolver.finish(node_store)
+    resolver.resolution.finish()
 }
 
 struct ValueResolveInputs<'a> {
@@ -618,14 +618,7 @@ struct ValueResolver<'a> {
     using_scope: Option<&'a dyn UsingScopeLookup>,
     associated_values: Option<&'a dyn AssociatedValueResolver>,
     symbols: Option<&'a dyn SymbolText>,
-    node_names: HashMap<VersionedNodeKey, ValueNameResolution>,
-    node_unresolved_usings: HashMap<VersionedNodeKey, UnresolvedUsing>,
-    node_qualified_values: HashMap<VersionedNodeKey, GlobalDefId>,
-    node_builtin_associated_values: HashMap<VersionedNodeKey, BuiltinAssociatedValue>,
-    node_variant_enums: HashMap<VersionedNodeKey, GlobalDefId>,
-    node_qualified_type_prefixes: HashMap<VersionedNodeKey, GlobalDefId>,
-    node_imported_type_prefixes: HashMap<VersionedNodeKey, ImportedTypePrefix>,
-    diagnostics: Vec<Diagnostic>,
+    resolution: ValueResolutionBuilder,
 }
 
 impl ValueResolver<'_> {
@@ -671,7 +664,7 @@ impl ValueResolver<'_> {
         diagnostic.finish()
     }
 
-    fn new<'a>(inputs: ValueResolveInputs<'a>) -> ValueResolver<'a> {
+    fn new<'a>(inputs: ValueResolveInputs<'a>, node_store: &NodeStore) -> ValueResolver<'a> {
         ValueResolver {
             defs: inputs.defs,
             graph: inputs.graph,
@@ -680,40 +673,8 @@ impl ValueResolver<'_> {
             using_scope: inputs.using_scope,
             associated_values: inputs.associated_values,
             symbols: inputs.symbols,
-            node_names: HashMap::new(),
-            node_unresolved_usings: HashMap::new(),
-            node_qualified_values: HashMap::new(),
-            node_builtin_associated_values: HashMap::new(),
-            node_variant_enums: HashMap::new(),
-            node_qualified_type_prefixes: HashMap::new(),
-            node_imported_type_prefixes: HashMap::new(),
-            diagnostics: Vec::new(),
+            resolution: ValueResolution::builder(node_store),
         }
-    }
-
-    fn finish(self, node_store: &NodeStore) -> ValueResolution {
-        let mut resolution = ValueResolution::builder(node_store);
-        resolution.node_names.extend(self.node_names);
-        resolution
-            .node_unresolved_usings
-            .extend(self.node_unresolved_usings);
-        resolution
-            .node_qualified_values
-            .extend(self.node_qualified_values);
-        resolution
-            .node_builtin_associated_values
-            .extend(self.node_builtin_associated_values);
-        resolution
-            .node_variant_enums
-            .extend(self.node_variant_enums);
-        resolution
-            .node_qualified_type_prefixes
-            .extend(self.node_qualified_type_prefixes);
-        resolution
-            .node_imported_type_prefixes
-            .extend(self.node_imported_type_prefixes);
-        resolution.diagnostics = self.diagnostics;
-        resolution.finish()
     }
 
     fn graph(&self) -> Option<&dyn ModuleGraphLookup> {
@@ -1122,7 +1083,7 @@ impl<'a> ValueResolver<'a> {
             };
             self.insert_name(segment.node_key, ValueNameResolution::External(type_id));
             self.insert_qualified_type_prefix(segment.node_key, type_id);
-            self.node_imported_type_prefixes.insert(
+            self.resolution.node_imported_type_prefixes.insert(
                 segment.node_key.clone(),
                 ImportedTypePrefix {
                     name_span: entry.name_span,
@@ -1135,7 +1096,8 @@ impl<'a> ValueResolver<'a> {
             .using_scope_at(segment.span)
             .and_then(|scope| scope.unresolved_using(&name))
         {
-            self.diagnostics
+            self.resolution
+                .diagnostics
                 .push(self.unresolved_using_path_diagnostic(segment, failure));
             return None;
         }
@@ -1144,7 +1106,7 @@ impl<'a> ValueResolver<'a> {
         }
         if self.symbols.is_some() {
             let name = self.symbol_name(name);
-            self.diagnostics.push(
+            self.resolution.diagnostics.push(
                 Diagnostic::user_error(
                     codes::NAME_RESOLUTION,
                     format!("unknown namespace `{name}`"),
@@ -1179,7 +1141,7 @@ impl<'a> ValueResolver<'a> {
         match namespace {
             ResolvedNamespace::Module(module_id) => {
                 let Some(name) = segment.name() else {
-                    self.diagnostics.push(Diagnostic::user_error_at(
+                    self.resolution.diagnostics.push(Diagnostic::user_error_at(
                         codes::NAME_RESOLUTION,
                         segment.span,
                         format!(
@@ -1251,7 +1213,9 @@ impl<'a> ValueResolver<'a> {
                             "the module declaration is here",
                         );
                     }
-                    self.diagnostics.push(diagnostic.help(help).finish());
+                    self.resolution
+                        .diagnostics
+                        .push(diagnostic.help(help).finish());
                     return None;
                 }
                 if let Some((visibility, declaration_span)) =
@@ -1271,7 +1235,9 @@ impl<'a> ValueResolver<'a> {
                         declaration_span,
                         "the module declaration is here",
                     );
-                    self.diagnostics.push(diagnostic.help(help).finish());
+                    self.resolution
+                        .diagnostics
+                        .push(diagnostic.help(help).finish());
                     return None;
                 }
                 match self.direct_type_member(module_id, &name) {
@@ -1298,12 +1264,14 @@ impl<'a> ValueResolver<'a> {
                             diagnostic =
                                 self.related_definition(diagnostic, module_id, def.span, related);
                         }
-                        self.diagnostics.push(diagnostic.help(help).finish());
+                        self.resolution
+                            .diagnostics
+                            .push(diagnostic.help(help).finish());
                         None
                     }
                     DirectMember::Missing => {
                         if let Some(denial) = export_denial {
-                            self.diagnostics.push(denial.diagnostic(
+                            self.resolution.diagnostics.push(denial.diagnostic(
                                 "namespace",
                                 &self.symbol_name(name),
                                 segment.span,
@@ -1312,7 +1280,7 @@ impl<'a> ValueResolver<'a> {
                         }
 
                         let name = self.symbol_name(name);
-                        self.diagnostics.push(
+                        self.resolution.diagnostics.push(
                             Diagnostic::user_error(codes::NAME_RESOLUTION, format!("unknown namespace `{name}`"))
                                 .primary(segment.span, format!("unknown namespace `{name}`"))
                                 .help("check the path spelling and make sure the module or type is in scope")
@@ -1321,7 +1289,7 @@ impl<'a> ValueResolver<'a> {
                         None
                     }
                     DirectMember::Unloaded => {
-                        self.diagnostics.push(
+                        self.resolution.diagnostics.push(
                             Diagnostic::user_error(
                                 codes::NAME_RESOLUTION,
                                 "module namespace refers to an unloaded module",
@@ -1347,7 +1315,7 @@ impl<'a> ValueResolver<'a> {
         path_text: &str,
     ) {
         let Some(symbol) = name.name() else {
-            self.diagnostics.push(Diagnostic::user_error_at(
+            self.resolution.diagnostics.push(Diagnostic::user_error_at(
                 codes::NAME_RESOLUTION,
                 span,
                 format!(
@@ -1429,7 +1397,9 @@ impl<'a> ValueResolver<'a> {
                     "the module declaration is here",
                 );
             }
-            self.diagnostics.push(diagnostic.help(help).finish());
+            self.resolution
+                .diagnostics
+                .push(diagnostic.help(help).finish());
             return;
         }
         if let Some((visibility, declaration_span)) =
@@ -1446,7 +1416,9 @@ impl<'a> ValueResolver<'a> {
                 declaration_span,
                 "the module declaration is here",
             );
-            self.diagnostics.push(diagnostic.help(help).finish());
+            self.resolution
+                .diagnostics
+                .push(diagnostic.help(help).finish());
             return;
         }
         match self.direct_type_member(module_id, &symbol) {
@@ -1469,12 +1441,14 @@ impl<'a> ValueResolver<'a> {
                 {
                     diagnostic = self.related_definition(diagnostic, module_id, def.span, related);
                 }
-                self.diagnostics.push(diagnostic.help(help).finish());
+                self.resolution
+                    .diagnostics
+                    .push(diagnostic.help(help).finish());
                 return;
             }
             DirectMember::Missing => {}
             DirectMember::Unloaded => {
-                self.diagnostics.push(
+                self.resolution.diagnostics.push(
                     Diagnostic::user_error(
                         codes::NAME_RESOLUTION,
                         "module namespace refers to an unloaded module",
@@ -1503,12 +1477,15 @@ impl<'a> ValueResolver<'a> {
                 {
                     diagnostic = self.related_definition(diagnostic, module_id, def.span, related);
                 }
-                self.diagnostics.push(diagnostic.help(help).finish());
+                self.resolution
+                    .diagnostics
+                    .push(diagnostic.help(help).finish());
                 return;
             }
             DirectMember::Missing => {
                 if let Some(denial) = export_denial {
-                    self.diagnostics
+                    self.resolution
+                        .diagnostics
                         .push(denial.diagnostic("value", path_text, span));
                     return;
                 }
@@ -1546,11 +1523,11 @@ impl<'a> ValueResolver<'a> {
                             );
                     }
                 }
-                self.diagnostics.push(diagnostic.finish());
+                self.resolution.diagnostics.push(diagnostic.finish());
                 return;
             }
             DirectMember::Unloaded => {
-                self.diagnostics.push(
+                self.resolution.diagnostics.push(
                     Diagnostic::user_error(
                         codes::NAME_RESOLUTION,
                         "module namespace refers to an unloaded module",
@@ -1660,7 +1637,9 @@ impl<'a> ValueResolver<'a> {
                     diagnostic =
                         self.related_definition(diagnostic, def_id.module_id, def.span, related);
                 }
-                self.diagnostics.push(diagnostic.help(help).finish());
+                self.resolution
+                    .diagnostics
+                    .push(diagnostic.help(help).finish());
             }
         }
     }
@@ -1720,7 +1699,7 @@ impl<'a> ValueResolver<'a> {
                     def_id: entry.target_def_id,
                 },
             );
-            self.node_imported_type_prefixes.insert(
+            self.resolution.node_imported_type_prefixes.insert(
                 node_key.clone(),
                 ImportedTypePrefix {
                     name_span: entry.name_span,
@@ -1732,7 +1711,8 @@ impl<'a> ValueResolver<'a> {
             .using_scope_at(span)
             .and_then(|scope| scope.unresolved_using(name))
         {
-            self.node_unresolved_usings
+            self.resolution
+                .node_unresolved_usings
                 .insert(node_key.clone(), failure);
             return ValueNameResolution::Error;
         }
@@ -1766,11 +1746,14 @@ impl<'a> ValueResolver<'a> {
     }
 
     fn insert_name(&mut self, node_key: &VersionedNodeKey, resolution: ValueNameResolution) {
-        self.node_names.insert(node_key.clone(), resolution);
+        self.resolution
+            .node_names
+            .insert(node_key.clone(), resolution);
     }
 
     fn insert_qualified_value(&mut self, node_key: &VersionedNodeKey, global_id: GlobalDefId) {
-        self.node_qualified_values
+        self.resolution
+            .node_qualified_values
             .insert(node_key.clone(), global_id);
     }
 
@@ -1779,16 +1762,20 @@ impl<'a> ValueResolver<'a> {
         node_key: &VersionedNodeKey,
         value: BuiltinAssociatedValue,
     ) {
-        self.node_builtin_associated_values
+        self.resolution
+            .node_builtin_associated_values
             .insert(node_key.clone(), value);
     }
 
     fn insert_variant_enum(&mut self, node_key: &VersionedNodeKey, enum_id: GlobalDefId) {
-        self.node_variant_enums.insert(node_key.clone(), enum_id);
+        self.resolution
+            .node_variant_enums
+            .insert(node_key.clone(), enum_id);
     }
 
     fn insert_qualified_type_prefix(&mut self, node_key: &VersionedNodeKey, type_id: GlobalDefId) {
-        self.node_qualified_type_prefixes
+        self.resolution
+            .node_qualified_type_prefixes
             .insert(node_key.clone(), type_id);
     }
 }
