@@ -675,7 +675,7 @@ impl AnalysisWorker {
             });
         let current_analysis = cached_for_path
             .and_then(|current| current.analysis.as_deref().ok())
-            .filter(|analysis| analysis.has_document_index());
+            .filter(|analysis| analysis.indexes_source(&work.path));
         if installed.is_ok()
             && work.unavailable.is_none()
             && current_analysis.is_none()
@@ -757,7 +757,8 @@ impl AnalysisWorker {
         }
         let reusable = cached_for_path.filter(|current| match &current.analysis {
             Ok(analysis) if work.request.is_some() => {
-                analysis.has_document_index() && (local_analysis || analysis.supports_navigation())
+                analysis.indexes_source(&work.path)
+                    && (local_analysis || analysis.supports_navigation())
             }
             _ => true,
         });
@@ -810,7 +811,7 @@ impl AnalysisWorker {
             });
             let highlights = analysis.as_ref().ok().and_then(|analysis| {
                 (lane == Lane::Editor
-                    && analysis.has_document_index()
+                    && analysis.indexes_source(&work.path)
                     && work.cancel.check().is_ok())
                 .then(|| Arc::new(analysis.semantic_highlights(&work.path)))
             });
@@ -2548,7 +2549,7 @@ mod tests {
                         .analysis
                         .as_ref()
                         .unwrap()
-                        .has_document_index()
+                        .indexes_source(&path)
                 );
                 continue;
             }

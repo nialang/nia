@@ -177,6 +177,54 @@ fn identical_dependency_replacement_keeps_navigation_available() {
 }
 
 #[test]
+fn navigation_survives_a_dependency_edit_indexed_for_another_file() {
+    let _resources = acquire_test_resources(TestWorkload::Compiler);
+    let workspace = Workspace::new("nia-lsp-dependency-edit-navigation");
+    let root = workspace.root.as_path();
+    let main = root.join("main.nia");
+    let util = root.join("util.nia");
+    let main_source = "pub module util;\nfun main() i32 { util::pick(3) }\n";
+    let util_source = "pub fun pick(value: i32) i32 { value + 1 }\n";
+    let edited_util = "pub fun pick(value: i32) i32 { value + 2 }\n";
+    write_text(&main, main_source);
+    write_text(&util, util_source);
+    let mut client = Client::start(root, TIMEOUT);
+    client.call(
+        "initialize",
+        json!({ "rootUri": uri(root), "capabilities": {} }),
+    );
+    client.notify("initialized", json!({}));
+    open(&mut client, &main, 1, main_source);
+    open(&mut client, &util, 1, util_source);
+    diagnostics_of(&mut client, &uri(&main), Some(1), <[Value]>::is_empty);
+    diagnostics_of(&mut client, &uri(&util), Some(1), <[Value]>::is_empty);
+
+    // Index `util` last so a later request that only needs diagnostics can
+    // hand the cache an analysis whose file index covers `util`, not `main`.
+    let pick = position(util_source, "pick(value");
+    let params = json!({ "textDocument": { "uri": uri(&util) }, "position": pick });
+    let hover = client.call("textDocument/hover", params.clone());
+    assert!(hover.is_object(), "{hover}");
+    let definition = client.call("textDocument/definition", params);
+    assert_eq!(definition["uri"], uri(&util));
+
+    replace_text(&mut client, &json!({ "uri": uri(&util) }), 2, edited_util);
+    diagnostics_of(&mut client, &uri(&util), Some(2), <[Value]>::is_empty);
+    diagnostics_of(&mut client, &uri(&main), Some(1), <[Value]>::is_empty);
+
+    let call = position(main_source, "pick(3)");
+    let params = json!({ "textDocument": { "uri": uri(&main) }, "position": call });
+    let hover = client.call("textDocument/hover", params.clone());
+    assert!(
+        hover.is_object(),
+        "hover after editing the other file: {hover}"
+    );
+    let definition = client.call("textDocument/definition", params);
+    assert_eq!(definition["uri"], uri(&util));
+    client.shutdown(Duration::from_secs(30));
+}
+
+#[test]
 fn invalid_text_edits_only_block_documents_that_use_the_buffer() {
     let _resources = acquire_test_resources(TestWorkload::Compiler);
     let workspace = Workspace::new("nia-lsp-unavailable-buffer");

@@ -1667,8 +1667,14 @@ impl Analysis {
         self.publication.is_none() && self.declaration_focus.is_none() && !self.declaration_only
     }
 
-    pub(crate) fn has_document_index(&self) -> bool {
-        !self.diagnostics_only
+    /// Whether this analysis carries the per-source index that navigation,
+    /// highlighting, and completion requests on `path` read.
+    ///
+    /// A diagnostics-only analysis and a projection focused on another file
+    /// both lack the checked files and definition tables for `path`, even
+    /// though their program-wide diagnostics and snapshots stay usable.
+    pub(crate) fn indexes_source(&self, path: &Path) -> bool {
+        !self.diagnostics_only && self.files.contains_key(&normalized(path))
     }
 
     fn project_snapshot(
