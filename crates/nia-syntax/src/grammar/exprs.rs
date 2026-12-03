@@ -550,10 +550,10 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
         let start = p.span().start;
         let type_checkpoint = p.checkpoint();
         let type_errors = p.errors_len();
-        // A range at this bracket's own level cannot be a type argument, and
-        // speculating one there parsed the nested expression again at every
-        // level of a slice-range chain.
-        let ty = if p.bracket_contains_top_level(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
+        // A range anywhere in this argument, or an unclosed nested bracket,
+        // makes the expression reading decisive here. Trying a type reading
+        // first revisits the same nested suffix at every enclosing bracket.
+        let ty = if p.current_bracket_arg_requires_expression_parse() {
             None
         } else {
             p.ambiguous_parse(AmbiguousParse::TypeArgument, types::type_)

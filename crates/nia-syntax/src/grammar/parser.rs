@@ -18,6 +18,11 @@ use crate::{
     Alternate, AlternateKind, GreenBuildError, GreenEvent, GreenNode, ParseErrorKind, SyntaxKind,
 };
 
+#[cfg(test)]
+thread_local! {
+    static NODE_PRODUCTION_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// One grammar event before forward parents are resolved.
 #[derive(Debug, Clone)]
 pub(crate) enum Event {
@@ -159,6 +164,7 @@ pub(crate) struct Parser<'s> {
     tokens: Vec<LosslessToken>,
     significant: Vec<usize>,
     bracket_info: Vec<BracketInfo>,
+    bracket_arg_requires_expression_parse: Vec<bool>,
     delimiter_pairs: Vec<Option<usize>>,
     type_literal_brace_after: Vec<bool>,
     pos: usize,
@@ -246,6 +252,8 @@ impl<'s> Parser<'s> {
             })
             .collect();
         let bracket_info = bracket_info(&tokens, &significant);
+        let bracket_arg_requires_expression_parse =
+            bracket_arg_requires_expression_facts(&tokens, &significant);
         let delimiter_pairs = delimiter_pairs(&tokens, &significant);
         let type_literal_brace_after =
             type_literal_brace_after(&tokens, &significant, &delimiter_pairs);
@@ -254,6 +262,7 @@ impl<'s> Parser<'s> {
             tokens,
             significant,
             bracket_info,
+            bracket_arg_requires_expression_parse,
             delimiter_pairs,
             type_literal_brace_after,
             pos: 0,
@@ -373,6 +382,8 @@ impl<'s> Parser<'s> {
 
     /// Runs a production inside a new node.
     pub(crate) fn node(&mut self, body: impl FnOnce(&mut Self) -> Option<Done>) -> Option<Parsed> {
+        #[cfg(test)]
+        NODE_PRODUCTION_CALLS.with(|calls| calls.set(calls.get() + 1));
         self.flush_trivia();
         let start_pos = self.pos;
         let start_event = self.events.len();
@@ -701,6 +712,13 @@ impl<'s> Parser<'s> {
             .is_some_and(|info| info.has_range)
     }
 
+    pub(crate) fn current_bracket_arg_requires_expression_parse(&self) -> bool {
+        self.bracket_arg_requires_expression_parse
+            .get(self.pos)
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// Consumes the current token, stopping at EOF. Returns its span.
     pub(crate) fn bump(&mut self) -> Span {
         let span = self.span();
@@ -964,6 +982,98 @@ fn bracket_info(tokens: &[LosslessToken], significant: &[usize]) -> Vec<BracketI
     info
 }
 
+struct DelimiterRangeFacts {
+    kind: TokenKind,
+    current_argument_has_range: bool,
+    contains_any_range: bool,
+    argument_start: Option<usize>,
+}
+
+fn bracket_arg_requires_expression_facts(
+    tokens: &[LosslessToken],
+    significant: &[usize],
+) -> Vec<bool> {
+    let mut facts = vec![false; significant.len()];
+    let mut delimiters = Vec::<DelimiterRangeFacts>::new();
+    for (position, &index) in significant.iter().enumerate() {
+        let LosslessTokenKind::Token(kind) = &tokens[index].kind else {
+            continue;
+        };
+        match kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                delimiters.push(DelimiterRangeFacts {
+                    kind: kind.clone(),
+                    current_argument_has_range: false,
+                    contains_any_range: false,
+                    argument_start: (*kind == TokenKind::LBracket).then_some(position + 1),
+                });
+            }
+            TokenKind::DotDot | TokenKind::DotDotEq => {
+                if let Some(delimiter) = delimiters.last_mut() {
+                    delimiter.current_argument_has_range = true;
+                    delimiter.contains_any_range = true;
+                }
+            }
+            TokenKind::Comma => {
+                if let Some(delimiter) = delimiters
+                    .last_mut()
+                    .filter(|delimiter| delimiter.kind == TokenKind::LBracket)
+                {
+                    if let Some(start) = delimiter.argument_start {
+                        facts[start] = delimiter.current_argument_has_range;
+                    }
+                    delimiter.current_argument_has_range = false;
+                    delimiter.argument_start = Some(position + 1);
+                }
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                let expected = match kind {
+                    TokenKind::RParen => TokenKind::LParen,
+                    TokenKind::RBracket => TokenKind::LBracket,
+                    TokenKind::RBrace => TokenKind::LBrace,
+                    _ => unreachable!(),
+                };
+                if let Some(delimiter) = delimiters.pop_if(|delimiter| delimiter.kind == expected) {
+                    if delimiter.kind == TokenKind::LBracket
+                        && let Some(start) = delimiter.argument_start
+                    {
+                        facts[start] = delimiter.current_argument_has_range
+                            && !matches!(
+                                significant
+                                    .get(position + 1)
+                                    .and_then(|&index| tokens.get(index))
+                                    .and_then(|token| match &token.kind {
+                                        LosslessTokenKind::Token(kind) => Some(kind),
+                                        LosslessTokenKind::Whitespace
+                                        | LosslessTokenKind::LineComment => None,
+                                    }),
+                                Some(TokenKind::LParen | TokenKind::LBrace | TokenKind::ColonColon)
+                            );
+                    }
+                    if delimiter.contains_any_range
+                        && let Some(parent) = delimiters.last_mut()
+                    {
+                        parent.current_argument_has_range = true;
+                        parent.contains_any_range = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut has_unclosed_nested_bracket = false;
+    for delimiter in delimiters.iter().rev() {
+        if delimiter.kind == TokenKind::LBracket
+            && has_unclosed_nested_bracket
+            && let Some(start) = delimiter.argument_start
+        {
+            facts[start] = true;
+        }
+        has_unclosed_nested_bracket |= delimiter.kind == TokenKind::LBracket;
+    }
+    facts
+}
+
 fn delimiter_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<usize>> {
     let mut pairs = vec![None; significant.len()];
     let mut delimiters = Vec::new();
@@ -1034,4 +1144,68 @@ fn type_literal_brace_after(
         };
     }
     follows
+}
+
+#[cfg(test)]
+mod complexity_tests {
+    use super::NODE_PRODUCTION_CALLS;
+
+    fn count_production_calls(source: &str) -> usize {
+        NODE_PRODUCTION_CALLS.with(|calls| calls.set(0));
+        crate::parse(source, None).expect("grammar parse");
+        NODE_PRODUCTION_CALLS.with(|calls| calls.get())
+    }
+
+    fn assert_linear_growth(label: &str, source: impl Fn(usize) -> String) {
+        let counts = [8, 16, 24].map(|depth| count_production_calls(&source(depth)));
+        assert!(
+            counts[2] <= counts[0] * 4,
+            "{label} production calls grew superlinearly from 8 to 24 levels: {counts:?}"
+        );
+    }
+
+    #[test]
+    fn nested_ambiguous_grammar_work_grows_linearly() {
+        assert_linear_growth("array literals", |depth| {
+            format!(
+                "fun f() () {{ {}1{}; }}",
+                "[".repeat(depth),
+                "]".repeat(depth)
+            )
+        });
+        assert_linear_growth("array types", |depth| {
+            format!(
+                "type Nested = {}i32; 1{};",
+                "[".repeat(depth),
+                "]".repeat(depth)
+            )
+        });
+        assert_linear_growth("nested slice references", |depth| {
+            format!(
+                "type Nested = {}i32{};",
+                "&[".repeat(depth),
+                "]".repeat(depth)
+            )
+        });
+        assert_linear_growth("nested calls", |depth| {
+            format!(
+                "fun f() i32 {{ {}0{} }}",
+                "g(".repeat(depth),
+                ")".repeat(depth)
+            )
+        });
+        assert_linear_growth("nested slice ranges", |depth| {
+            format!(
+                "fun f(a: &[i32]) () {{ let _ = {}0..2{}; }}",
+                "a[".repeat(depth),
+                "]".repeat(depth)
+            )
+        });
+        assert_linear_growth("incomplete nested indexes", |depth| {
+            format!(
+                "fun f() i32 {{ let _ = {}value; 0 }}",
+                "array[".repeat(depth)
+            )
+        });
+    }
 }

@@ -433,6 +433,19 @@ fn speculative_type_snapshots_keep_nested_const_alternates() {
 }
 
 #[test]
+fn nested_ranges_keep_type_readings_when_followed_by_a_call() {
+    let source = "fun sample() () { consume[Buffer[START..END]](); }";
+    let parsed = parse(source, None).expect("nested generic range parses");
+    assert!(
+        parsed
+            .alternates
+            .iter()
+            .any(|alternate| alternate.kind == AlternateKind::BracketType),
+        "the call context must retain its type-argument reading"
+    );
+}
+
+#[test]
 fn complete_grammar_retains_nested_productions_and_semantic_alternates() {
     let source = "type Stored = Box[N];\nfun f[T](x: T) T { let y = call[T](x); match y { ?v => v, null => x, } }";
     let parsed = parse(source, None).expect("valid grammar tree");
