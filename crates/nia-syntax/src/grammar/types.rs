@@ -379,16 +379,10 @@ fn type_after_amp(p: &mut Parser<'_>, mode: TypeMode) -> Option<SyntaxKind> {
         && p.kind_after_matching_bracket()
             .is_some_and(|kind| kind != TokenKind::ColonColon && !type_can_start(&kind))
     {
-        let checkpoint = p.checkpoint();
-        let errors = p.errors_len();
-        if p.eat(TokenKind::LBracket).is_some()
-            && type_with_mode(p, mode).is_some()
-            && p.eat(TokenKind::RBracket).is_some()
-        {
-            return Some(SyntaxKind::SliceType);
-        }
-        p.rewind(checkpoint);
-        p.truncate_errors(errors);
+        p.bump();
+        type_with_mode(p, mode)?;
+        p.expect(TokenKind::RBracket, "expected `]` after slice element type")?;
+        return Some(SyntaxKind::SliceType);
     }
     type_with_mode(p, mode)?;
     Some(SyntaxKind::PointerType)

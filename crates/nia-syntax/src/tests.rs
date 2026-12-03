@@ -109,6 +109,11 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
     let parsed = parse(&incomplete_slices, None).expect("incomplete nested slices recover");
     assert!(!parsed.errors.is_empty());
 
+    let invalid_nested_slices = format!("type Nested = {}i32;{};", "&[".repeat(32), "]".repeat(32));
+    let parsed = parse(&invalid_nested_slices, None)
+        .expect("invalid element types in nested slices recover");
+    assert!(!parsed.errors.is_empty());
+
     let nested_calls = format!(
         "fun sample() () {{ {}0{}; }}",
         "f(".repeat(24),
