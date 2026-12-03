@@ -813,7 +813,7 @@ fn typed_aggregate_literal(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Pa
     }
     // A token-level scan for `{` after the type (skipping balanced brackets)
     // avoids a full speculative type parse when there is no opening brace.
-    if !p.has_kind_at_depth_zero(&[TokenKind::LBrace]) {
+    if !p.type_literal_brace_follows() {
         return None;
     }
     let checkpoint = p.checkpoint();

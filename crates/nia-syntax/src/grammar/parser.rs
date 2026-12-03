@@ -158,8 +158,9 @@ pub(crate) struct Parser<'s> {
     pub(crate) source: &'s str,
     tokens: Vec<LosslessToken>,
     significant: Vec<usize>,
-    bracket_ranges: Vec<bool>,
-    bracket_pairs: Vec<Option<usize>>,
+    bracket_info: Vec<BracketInfo>,
+    delimiter_pairs: Vec<Option<usize>>,
+    type_literal_brace_after: Vec<bool>,
     pos: usize,
     emitted: usize,
     /// Farthest significant-token index any production has read.
@@ -209,6 +210,24 @@ struct CachedParsed {
     first_event_offset: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct BracketInfo {
+    has_range: bool,
+    has_semicolon: bool,
+    has_as: bool,
+}
+
+impl BracketInfo {
+    fn contains(self, kind: &TokenKind) -> bool {
+        match kind {
+            TokenKind::DotDot | TokenKind::DotDotEq => self.has_range,
+            TokenKind::Semicolon => self.has_semicolon,
+            TokenKind::As => self.has_as,
+            _ => false,
+        }
+    }
+}
+
 pub(crate) struct GrammarOutput {
     pub(crate) events: Vec<GreenEvent>,
     pub(crate) errors: Vec<RawError>,
@@ -226,14 +245,17 @@ impl<'s> Parser<'s> {
                 LosslessTokenKind::Whitespace | LosslessTokenKind::LineComment => None,
             })
             .collect();
-        let bracket_ranges = bracket_ranges(&tokens, &significant);
-        let bracket_pairs = bracket_pairs(&tokens, &significant);
+        let bracket_info = bracket_info(&tokens, &significant);
+        let delimiter_pairs = delimiter_pairs(&tokens, &significant);
+        let type_literal_brace_after =
+            type_literal_brace_after(&tokens, &significant, &delimiter_pairs);
         Self {
             source,
             tokens,
             significant,
-            bracket_ranges,
-            bracket_pairs,
+            bracket_info,
+            delimiter_pairs,
+            type_literal_brace_after,
             pos: 0,
             emitted: 0,
             max_read: Cell::new(0),
@@ -620,7 +642,7 @@ impl<'s> Parser<'s> {
         if !self.at(TokenKind::LBracket) {
             return false;
         }
-        let Some(close) = self.bracket_pairs.get(self.pos).copied().flatten() else {
+        let Some(close) = self.delimiter_pairs.get(self.pos).copied().flatten() else {
             return false;
         };
         self.nth_kind(close - self.pos + 1) == Some(&TokenKind::ColonColon)
@@ -629,7 +651,7 @@ impl<'s> Parser<'s> {
     /// The kind after the `]` matching the bracket at the current position, if
     /// a matching `]` exists.
     pub(crate) fn kind_after_matching_bracket(&self) -> Option<TokenKind> {
-        let close = self.bracket_pairs.get(self.pos).copied().flatten()?;
+        let close = self.delimiter_pairs.get(self.pos).copied().flatten()?;
         let &index = self.significant.get(close + 1)?;
         match &self.tokens[index].kind {
             LosslessTokenKind::Token(kind) => Some(kind.clone()),
@@ -637,87 +659,22 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Whether the bracket at the current position contains one of `kinds`
-    /// outside any nested delimiter. A token-level lookahead tells `&[T]`
-    /// slices (`&[T]`) from pointer-to-bracket types (`&[T; N]`,
-    /// `&[T as Trait]::Assoc`) before either reading parses the element.
-    /// Scans a possible type spelling, skipping nested delimiters, and stops
-    /// when it reaches a token that cannot continue a type. The stop keeps
-    /// ordinary expression chains from rescanning their entire suffix.
-    pub(crate) fn has_kind_at_depth_zero(&self, kinds: &[TokenKind]) -> bool {
-        let mut depth = 0usize;
-        let mut pos = self.pos;
-        while let Some(&index) = self.significant.get(pos) {
-            let LosslessTokenKind::Token(kind) = &self.tokens[index].kind else {
-                pos += 1;
-                continue;
-            };
-            if depth == 0 && kinds.contains(kind) {
-                return true;
-            }
-            match kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                TokenKind::Eof => break,
-                kind if depth == 0
-                    && matches!(
-                        kind,
-                        TokenKind::Plus
-                            | TokenKind::Minus
-                            | TokenKind::Star
-                            | TokenKind::Slash
-                            | TokenKind::Percent
-                            | TokenKind::Eq
-                            | TokenKind::PlusEq
-                            | TokenKind::MinusEq
-                            | TokenKind::AmpEq
-                            | TokenKind::PipeEq
-                            | TokenKind::CaretEq
-                            | TokenKind::Comma
-                            | TokenKind::Semicolon
-                            | TokenKind::Dot
-                            | TokenKind::Colon
-                    ) =>
-                {
-                    break;
-                }
-                _ => {}
-            }
-            pos += 1;
-        }
-        false
+    /// Whether a possible type spelling at the current position is followed
+    /// by a struct-literal brace. The lexer-side table skips matched groups,
+    /// so nested expression chains do not rescan their shared suffixes.
+    pub(crate) fn type_literal_brace_follows(&self) -> bool {
+        self.type_literal_brace_after
+            .get(self.pos)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub(crate) fn bracket_contains_top_level(&self, kinds: &[TokenKind]) -> bool {
-        if !self.at(TokenKind::LBracket) {
-            return false;
-        }
-        let Some(close) = self.bracket_pairs.get(self.pos).copied().flatten() else {
-            return false;
-        };
-        let mut depth = 0usize;
-        for position in (self.pos + 1)..close {
-            let Some(&index) = self.significant.get(position) else {
-                break;
-            };
-            let LosslessTokenKind::Token(kind) = &self.tokens[index].kind else {
-                continue;
-            };
-            match kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                kind if depth == 0 && kinds.contains(kind) => return true,
-                _ => {}
-            }
-        }
-        false
+        self.at(TokenKind::LBracket)
+            && self
+                .bracket_info
+                .get(self.pos)
+                .is_some_and(|info| kinds.iter().any(|kind| info.contains(kind)))
     }
 
     pub(crate) fn span(&self) -> Span {
@@ -740,9 +697,8 @@ impl<'s> Parser<'s> {
     pub(crate) fn previous_bracket_has_top_level_range(&self) -> bool {
         self.pos
             .checked_sub(1)
-            .and_then(|position| self.bracket_ranges.get(position))
-            .copied()
-            .unwrap_or(false)
+            .and_then(|position| self.bracket_info.get(position))
+            .is_some_and(|info| info.has_range)
     }
 
     /// Consumes the current token, stopping at EOF. Returns its span.
@@ -956,12 +912,11 @@ fn detach_events(events: Vec<Event>) -> Vec<Event> {
         .collect()
 }
 
-/// Marks bracket pairs whose immediate contents contain a range operator.
-/// The expression parser needs a separate range production only in those
-/// brackets. This lets ordinary index/generic arguments enter their grammar
-/// directly instead of recursively probing them as a range first.
-fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> {
-    let mut ranges = vec![false; significant.len()];
+/// Records the relevant top-level syntax inside each bracket pair in one pass.
+/// Range parsing and slice/pointer disambiguation then use constant-time
+/// lookups rather than rescanning nested bracket contents at every level.
+fn bracket_info(tokens: &[LosslessToken], significant: &[usize]) -> Vec<BracketInfo> {
+    let mut info = vec![BracketInfo::default(); significant.len()];
     let mut delimiters = Vec::new();
     for (position, &index) in significant.iter().enumerate() {
         let LosslessTokenKind::Token(kind) = &tokens[index].kind else {
@@ -969,11 +924,21 @@ fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> 
         };
         match kind {
             TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-                delimiters.push((position, kind, false));
+                delimiters.push((position, kind, BracketInfo::default()));
             }
             TokenKind::DotDot | TokenKind::DotDotEq => {
-                if let Some((_, TokenKind::LBracket, has_range)) = delimiters.last_mut() {
-                    *has_range = true;
+                if let Some((_, TokenKind::LBracket, facts)) = delimiters.last_mut() {
+                    facts.has_range = true;
+                }
+            }
+            TokenKind::Semicolon => {
+                if let Some((_, TokenKind::LBracket, facts)) = delimiters.last_mut() {
+                    facts.has_semicolon = true;
+                }
+            }
+            TokenKind::As => {
+                if let Some((_, TokenKind::LBracket, facts)) = delimiters.last_mut() {
+                    facts.has_as = true;
                 }
             }
             TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
@@ -983,12 +948,12 @@ fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> 
                     TokenKind::RBrace => TokenKind::LBrace,
                     _ => unreachable!(),
                 };
-                if let Some((opening, opening_kind, has_range)) = delimiters
+                if let Some((opening, opening_kind, facts)) = delimiters
                     .last()
                     .filter(|(_, opening, _)| **opening == expected)
                 {
                     if **opening_kind == TokenKind::LBracket {
-                        ranges[*opening] = *has_range;
+                        info[*opening] = *facts;
                     }
                     delimiters.pop();
                 }
@@ -996,10 +961,10 @@ fn bracket_ranges(tokens: &[LosslessToken], significant: &[usize]) -> Vec<bool> 
             _ => {}
         }
     }
-    ranges
+    info
 }
 
-fn bracket_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<usize>> {
+fn delimiter_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<usize>> {
     let mut pairs = vec![None; significant.len()];
     let mut delimiters = Vec::new();
     for (position, &index) in significant.iter().enumerate() {
@@ -1007,9 +972,21 @@ fn bracket_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<
             continue;
         };
         match kind {
-            TokenKind::LBracket => delimiters.push(position),
-            TokenKind::RBracket => {
-                if let Some(opening) = delimiters.pop() {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                delimiters.push((position, kind.clone()));
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                let expected = match kind {
+                    TokenKind::RParen => TokenKind::LParen,
+                    TokenKind::RBracket => TokenKind::LBracket,
+                    TokenKind::RBrace => TokenKind::LBrace,
+                    _ => unreachable!(),
+                };
+                if delimiters
+                    .last()
+                    .is_some_and(|(_, opening)| *opening == expected)
+                    && let Some((opening, _)) = delimiters.pop()
+                {
                     pairs[opening] = Some(position);
                     pairs[position] = Some(opening);
                 }
@@ -1018,4 +995,43 @@ fn bracket_pairs(tokens: &[LosslessToken], significant: &[usize]) -> Vec<Option<
         }
     }
     pairs
+}
+
+fn type_literal_brace_after(
+    tokens: &[LosslessToken],
+    significant: &[usize],
+    delimiter_pairs: &[Option<usize>],
+) -> Vec<bool> {
+    let mut follows = vec![false; significant.len() + 1];
+    for position in (0..significant.len()).rev() {
+        let index = significant[position];
+        let LosslessTokenKind::Token(kind) = &tokens[index].kind else {
+            follows[position] = follows[position + 1];
+            continue;
+        };
+        follows[position] = match kind {
+            TokenKind::LBrace => true,
+            TokenKind::LParen | TokenKind::LBracket => delimiter_pairs[position]
+                .map(|close| follows.get(close + 1).copied().unwrap_or(false))
+                .unwrap_or(false),
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Eof => false,
+            TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Eq
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::Comma
+            | TokenKind::Semicolon
+            | TokenKind::Dot
+            | TokenKind::Colon => false,
+            _ => follows[position + 1],
+        };
+    }
+    follows
 }

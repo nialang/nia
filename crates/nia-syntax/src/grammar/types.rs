@@ -377,7 +377,7 @@ fn type_after_amp(p: &mut Parser<'_>, mode: TypeMode) -> Option<SyntaxKind> {
     if p.at(TokenKind::LBracket)
         && !p.bracket_contains_top_level(&[TokenKind::Semicolon, TokenKind::As])
         && p.kind_after_matching_bracket()
-            .is_none_or(|kind| kind != TokenKind::ColonColon && !type_can_start(&kind))
+            .is_some_and(|kind| kind != TokenKind::ColonColon && !type_can_start(&kind))
     {
         let checkpoint = p.checkpoint();
         let errors = p.errors_len();

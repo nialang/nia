@@ -105,6 +105,10 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
     let parsed = parse(&source, None).expect("nested slice references parse");
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 
+    let incomplete_slices = format!("type Nested = {}i32", "&[".repeat(24));
+    let parsed = parse(&incomplete_slices, None).expect("incomplete nested slices recover");
+    assert!(!parsed.errors.is_empty());
+
     let nested_calls = format!(
         "fun sample() () {{ {}0{}; }}",
         "f(".repeat(24),
@@ -118,12 +122,19 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
         .expect("incomplete calls before a statement stop recover");
     assert!(!parsed.errors.is_empty());
 
-    let nested_slice_ranges = format!(
-        "fun sample(a: &[i32]) () {{ let _ = {}; }}",
-        "a[".repeat(24) + "0..1" + &"]".repeat(24)
-    );
+    let nested_slice_ranges = (0..24).fold("0".to_owned(), |inner, _| format!("a[{inner}..2]"));
+    let nested_slice_ranges =
+        format!("fun sample(a: &[i32]) () {{ let _ = {nested_slice_ranges}; }}");
     let parsed = parse(&nested_slice_ranges, None).expect("nested slice ranges parse");
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let nested_assignment_calls = format!(
+        "fun sample(value: i32) i32 {{ value = {} ; 0 }}",
+        "f(".repeat(24)
+    );
+    let parsed = parse(&nested_assignment_calls, None)
+        .expect("nested calls in an incomplete assignment recover");
+    assert!(!parsed.errors.is_empty());
 }
 
 #[test]
