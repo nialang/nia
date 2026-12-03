@@ -516,17 +516,26 @@ fn format_paths(path: &Path, mode: FormatMode) -> io::Result<Vec<PathBuf>> {
         ));
     }
     let mut files = Vec::new();
-    let mut directories = vec![path.to_owned()];
-    while let Some(directory) = directories.pop() {
+    let mut directories = vec![(path.to_owned(), PathBuf::new())];
+    while let Some((directory, relative_directory)) = directories.pop() {
         for entry in fs::read_dir(directory)? {
             let path = entry?.path();
+            let relative = relative_directory.join(
+                path.file_name()
+                    .ok_or_else(|| io::Error::other("directory entry has no file name"))?,
+            );
             let metadata = fs::symlink_metadata(&path)?;
             if nia_compat::is_link_or_reparse_point(&metadata) {
                 continue;
             }
             if metadata.is_dir() {
-                directories.push(path);
-            } else if metadata.is_file() && path.extension().is_some_and(|ext| ext == "nia") {
+                if !nia_package_metadata::is_excluded_source_entry(&relative) {
+                    directories.push((path, relative));
+                }
+            } else if metadata.is_file()
+                && !nia_package_metadata::is_excluded_source_entry(&relative)
+                && path.extension().is_some_and(|ext| ext == "nia")
+            {
                 files.push(path);
             }
         }
@@ -1376,6 +1385,35 @@ mod tests {
         let library = root.join("src/math.nia");
         fs::write(&library, "").expect("write library");
         library
+    }
+
+    #[test]
+    fn fmt_directory_walk_uses_package_source_exclusions() {
+        let workspace = nia_test_support::test_dir("fmt-directory-source-exclusions");
+        for relative in [
+            "src/main.nia",
+            "target/generated.nia",
+            "build/generated.nia",
+            "src/nested/target/module.nia",
+            "src/.git/hook.nia",
+        ] {
+            let path = workspace.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "").unwrap();
+        }
+        let mut files = format_paths(&workspace, FormatMode::Check).unwrap();
+        files.sort();
+        let relative = files
+            .iter()
+            .map(|path| path.strip_prefix(&*workspace).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            relative,
+            [
+                PathBuf::from("src/main.nia"),
+                PathBuf::from("src/nested/target/module.nia")
+            ]
+        );
     }
 
     #[test]

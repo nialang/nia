@@ -10,6 +10,9 @@ inputs:
   vsix:
     description: Absolute path for the VSIX to build and test
     required: true
+  extension-version:
+    description: Optional release version to stamp into the VS Code manifest before packaging
+    required: false
   neovim-version:
     description: Neovim release tag
     default: v0.11.5
@@ -41,9 +44,14 @@ runs:
       working-directory: ${{ inputs.source }}/editors/vscode
       env:
         NIA_SMOKE_VSIX: ${{ inputs.vsix }}
+        NIA_EXTENSION_VERSION: ${{ inputs.extension-version }}
       run: |
         npm.cmd ci
         if ($LASTEXITCODE -ne 0) { throw 'VS Code extension dependency installation failed' }
+        if ($env:NIA_EXTENSION_VERSION) {
+          npm.cmd version $env:NIA_EXTENSION_VERSION --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE -ne 0) { throw 'VS Code extension version synchronization failed' }
+        }
         npm.cmd exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --out $env:NIA_SMOKE_VSIX
         if ($LASTEXITCODE -ne 0) { throw 'VSIX packaging failed' }
     - name: Test the installed VSIX

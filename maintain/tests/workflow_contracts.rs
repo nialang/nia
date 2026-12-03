@@ -358,10 +358,50 @@ fn workflows_have_no_parallel_python_or_node_toolchain() {
             "cache: npm",
             "cache-dependency-path: ${{ inputs.source }}/editors/vscode/package-lock.json",
             "npm.cmd ci",
+            "npm.cmd version $env:NIA_EXTENSION_VERSION --no-git-tag-version --allow-same-version",
             "npm.cmd exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --out $env:NIA_SMOKE_VSIX",
         ],
         "Node is used only to package the VS Code extension"
     );
+}
+
+#[test]
+fn marketplace_publication_is_gated_and_uses_the_verified_version() {
+    let workflow = workflow("release.yml");
+    let start = workflow
+        .find("  publish-marketplaces:")
+        .expect("marketplace job exists");
+    let market = &workflow[start..];
+    for contract in [
+        "if: vars.NIA_PUBLISH_MARKETPLACES == 'true'",
+        "needs: [validate, package, publish]",
+        "contents: read",
+        "VSCE_PAT: ${{ secrets.VSCE_PAT }}",
+        "OVSX_PAT: ${{ secrets.OVSX_PAT }}",
+        "--skip-duplicate",
+    ] {
+        assert!(
+            market.contains(contract),
+            "marketplace release misses {contract}"
+        );
+    }
+    let action = fs::read_to_string(
+        repository_root().join(".github/actions/windows-editor-smoke/action.yml"),
+    )
+    .unwrap();
+    assert!(action.contains("extension-version:"));
+    assert!(action.contains("npm.cmd version $env:NIA_EXTENSION_VERSION"));
+    assert!(workflow.contains("extension-version: ${{ needs.validate.outputs.version }}"));
+}
+
+#[test]
+fn vscode_comment_continuation_uses_the_language_configuration_schema() {
+    let configuration =
+        fs::read_to_string(repository_root().join("editors/vscode/language-configuration.json"))
+            .unwrap();
+    assert!(configuration.contains("\"indent\": \"none\""));
+    assert!(configuration.contains("\"indent\": \"indentOutdent\""));
+    assert!(!configuration.contains("indentAction"));
 }
 
 #[test]

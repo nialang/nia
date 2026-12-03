@@ -12,7 +12,8 @@ use nia_build::compiler_inputs::CompilerContext;
 use nia_build::compiler_inputs::build_script_path;
 use nia_build::{ConfigureManifest, ObservationValidation};
 use nia_build_plan::{
-    BuildPlan, ModuleKey, PlanConfiguration, PlanHandoffError, read_configured_plan,
+    BuildDraftError, BuildPlan, ModuleKey, PlanCodecError, PlanConfiguration, PlanHandoffError,
+    read_configured_plan,
 };
 use nia_driver::CheckRequest;
 use nia_imports::ModuleMap;
@@ -643,16 +644,33 @@ impl Package {
                 (None, status)
             }
             Err(error) => {
-                let detail = match error {
-                    PlanHandoffError::Open { error, .. } | PlanHandoffError::Read { error, .. } => {
-                        format!("Could not read `{}`: {error}", normalized(&plan_path))
+                if matches!(
+                    &error,
+                    PlanHandoffError::Decode {
+                        error: BuildDraftError::UnsupportedCompatibility { .. }
+                            | BuildDraftError::Plan(PlanCodecError::UnsupportedCompatibility(_)),
+                        ..
                     }
-                    PlanHandoffError::Decode { error, .. } => {
-                        format!("Could not decode `{}`: {error}", normalized(&plan_path))
-                    }
-                    error => error.to_string(),
-                };
-                (None, ConfigurationStatus::Corrupt(detail))
+                ) {
+                    (
+                        None,
+                        ConfigurationStatus::Stale(
+                            "The build-plan format has expired. Run `nia build` to publish a current plan.".into(),
+                        ),
+                    )
+                } else {
+                    let detail = match error {
+                        PlanHandoffError::Open { error, .. }
+                        | PlanHandoffError::Read { error, .. } => {
+                            format!("Could not read `{}`: {error}", normalized(&plan_path))
+                        }
+                        PlanHandoffError::Decode { error, .. } => {
+                            format!("Could not decode `{}`: {error}", normalized(&plan_path))
+                        }
+                        error => error.to_string(),
+                    };
+                    (None, ConfigurationStatus::Corrupt(detail))
+                }
             }
         };
         Ok(Self {

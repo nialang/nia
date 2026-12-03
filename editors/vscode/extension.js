@@ -5,14 +5,25 @@ const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 
 let client;
+let starting;
+let restarting;
+let deactivating = false;
 let output;
 const execFileAsync = promisify(execFile);
 
-async function startClient() {
+function startClient() {
+    if (deactivating) return Promise.resolve();
+    if (client) return Promise.resolve();
+    if (starting) return starting;
+    starting = startClientInstance().finally(() => { starting = undefined; });
+    return starting;
+}
+
+async function startClientInstance() {
     const config = vscode.workspace.getConfiguration("nia.server");
     const root = config.get("resourceRoot");
     const args = root ? ["--resource-root", root] : [];
-    client = new LanguageClient(
+    const next = new LanguageClient(
         "nia",
         "Nia Language Server",
         { command: config.get("path", "nia-lsp"), args, options: { windowsHide: true } },
@@ -22,10 +33,11 @@ async function startClient() {
             traceOutputChannel: output,
         },
     );
+    client = next;
     try {
-        await client.start();
+        await next.start();
     } catch (error) {
-        client = undefined;
+        if (client === next) client = undefined;
         output.appendLine(`Failed to start nia-lsp: ${error.message}`);
         const action = await vscode.window.showErrorMessage(
             `Nia language server could not start. Check nia.server.path and the server output.`,
@@ -40,15 +52,25 @@ async function startClient() {
     }
 }
 
+function restartClient() {
+    if (deactivating) return Promise.resolve();
+    if (restarting) return restarting;
+    restarting = (async () => {
+        if (starting) await starting;
+        const previous = client;
+        client = undefined;
+        if (previous) await previous.stop();
+        await startClient();
+    })().finally(() => { restarting = undefined; });
+    return restarting;
+}
+
 async function activate(context) {
+    deactivating = false;
     output = vscode.window.createOutputChannel("Nia Language Server");
     context.subscriptions.push(output);
     context.subscriptions.push(vscode.commands.registerCommand("nia.restartServer", async () => {
-        if (client) {
-            await client.stop();
-            client = undefined;
-        }
-        await startClient();
+        await restartClient();
     }));
     context.subscriptions.push(vscode.commands.registerCommand("nia.showServerOutput", () => output.show(true)));
     context.subscriptions.push(vscode.commands.registerCommand("nia.serverVersion", async () => {
@@ -68,8 +90,13 @@ async function activate(context) {
     await startClient();
 }
 
-function deactivate() {
-    return client?.stop();
+async function deactivate() {
+    deactivating = true;
+    if (restarting) await restarting;
+    if (starting) await starting;
+    const current = client;
+    client = undefined;
+    if (current) await current.stop();
 }
 
 module.exports = { activate, deactivate };

@@ -4718,7 +4718,7 @@ fn collect_source_files(
                 format!("{prefix}/{entry_name_text}")
             };
             let relative = Path::new(&name);
-            if excluded_source_entry(relative)
+            if is_excluded_source_entry(relative)
                 || excludes
                     .iter()
                     .any(|exclude| name == *exclude || name.starts_with(&format!("{exclude}/")))
@@ -4828,7 +4828,8 @@ fn fingerprint_source_file(mut file: File) -> io::Result<(u64, [u8; 32])> {
 /// package root: a nested `build/` or `target/` can hold child modules, which
 /// the identity must cover because they are compiled. A selected source root
 /// is never itself checked, so `roots = ["build"]` still selects that tree.
-fn excluded_source_entry(relative: &Path) -> bool {
+/// Whether a package-relative directory entry is excluded from source scans.
+pub fn is_excluded_source_entry(relative: &Path) -> bool {
     static EXCLUDED_ANYWHERE: &[&str] = &[".git", "nia.lock"];
     static EXCLUDED_AT_ROOT: &[&str] = &["target", "build", "dist"];
     let Some(name) = relative.file_name().map(|name| name.to_string_lossy()) else {

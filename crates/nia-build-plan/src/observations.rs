@@ -71,6 +71,13 @@ pub enum BuildDraftError {
     TooLarge,
     /// Header, lengths, checksum, or trailing bytes are invalid.
     InvalidEnvelope,
+    /// The configured-plan envelope uses a different protocol epoch.
+    UnsupportedCompatibility {
+        /// Compatibility epoch recorded in the file.
+        actual: u32,
+        /// Compatibility epoch supported by this build.
+        expected: u32,
+    },
     /// The nested plan is malformed or semantically invalid.
     Plan(PlanCodecError),
 }
@@ -80,6 +87,10 @@ impl fmt::Display for BuildDraftError {
         match self {
             Self::TooLarge => f.write_str("build draft exceeds the size limit"),
             Self::InvalidEnvelope => f.write_str("build draft envelope is invalid"),
+            Self::UnsupportedCompatibility { actual, expected } => write!(
+                f,
+                "build-plan compatibility epoch {actual} is unsupported (expected {expected})"
+            ),
             Self::Plan(error) => write!(f, "build draft plan is invalid: {error}"),
         }
     }

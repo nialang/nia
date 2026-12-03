@@ -249,6 +249,7 @@ jobs:
           source: nia-source
           server: ${{ steps.windows-archive.outputs.server }}
           vsix: ${{ github.workspace }}/nia-source/target/release-package/nia-${{ needs.validate.outputs.version }}.vsix
+          extension-version: ${{ needs.validate.outputs.version }}
           neovim-version: ${{ env.NEOVIM_VERSION }}
       - name: Upload platform release assets
         uses: actions/upload-artifact@v7

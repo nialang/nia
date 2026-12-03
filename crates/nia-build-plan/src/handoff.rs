@@ -260,11 +260,15 @@ fn decode_configured_plan(
     bytes: &[u8],
 ) -> Result<(BuildDraft, PlanConfiguration), BuildDraftError> {
     let invalid = BuildDraftError::InvalidEnvelope;
-    if bytes.len() < CONFIGURED_HEADER_BYTES
-        || bytes[..8] != *CONFIGURED_PLAN.magic
-        || bytes[8..12] != CONFIGURED_PLAN.protocol_epoch.to_le_bytes()
-    {
+    if bytes.len() < CONFIGURED_HEADER_BYTES || bytes[..8] != *CONFIGURED_PLAN.magic {
         return Err(invalid);
+    }
+    let actual_epoch = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    if actual_epoch != CONFIGURED_PLAN.protocol_epoch {
+        return Err(BuildDraftError::UnsupportedCompatibility {
+            actual: actual_epoch,
+            expected: CONFIGURED_PLAN.protocol_epoch,
+        });
     }
     let checksum_offset = bytes.len() - 8;
     if bytes[checksum_offset..] != runner_plan_checksum(&bytes[..checksum_offset]).to_le_bytes() {
@@ -428,6 +432,28 @@ mod tests {
         assert!(matches!(
             read_build_plan(&path),
             Err(PlanHandoffError::Decode { .. })
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn configured_plan_reports_an_expired_compatibility_epoch() {
+        let dir = test_dir("expired-epoch");
+        let path = dir.join("build.plan");
+        let draft = BuildDraft {
+            plan: BuildPlan::freeze(draft(false)).unwrap(),
+            observations: Vec::new(),
+        };
+        publish_build_plan(&path, &draft, PlanConfiguration::default()).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[8..12].copy_from_slice(&(CONFIGURED_PLAN.protocol_epoch - 1).to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            read_configured_plan(&path),
+            Err(PlanHandoffError::Decode {
+                error: BuildDraftError::UnsupportedCompatibility { .. },
+                ..
+            })
         ));
         fs::remove_dir_all(dir).unwrap();
     }

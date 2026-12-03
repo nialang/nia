@@ -10,16 +10,16 @@
   "onEnterRules": [
     {
       "beforeText": "^\\s*//.*$",
-      "action": { "indentAction": 0, "appendText": "// " }
+      "action": { "indent": "none", "appendText": "// " }
     },
     {
       "beforeText": "^\\s*/\\*.*\\*/\\s*$",
-      "action": { "indentAction": 0 }
+      "action": { "indent": "none" }
     },
     {
       "beforeText": "^\\s*\\{[^}]*$",
       "afterText": "^\\s*\\}",
-      "action": { "indentAction": 0 }
+      "action": { "indent": "indentOutdent" }
     }
   ]
 }
