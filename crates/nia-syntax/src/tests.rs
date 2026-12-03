@@ -123,6 +123,11 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
         .expect("non-projection bracket types recover without repeated parsing");
     assert!(!parsed.errors.is_empty());
 
+    let nested_type_targets = (0..24).fold("T".to_owned(), |inner, _| format!("[{inner}]::make()"));
+    let nested_type_targets = format!("fun sample() () {{ {nested_type_targets}; }}");
+    let parsed = parse(&nested_type_targets, None).expect("nested type targets parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
     let nested_calls = format!(
         "fun sample() () {{ {}0{}; }}",
         "f(".repeat(24),

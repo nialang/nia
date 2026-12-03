@@ -1000,23 +1000,27 @@ fn bracket_primary(p: &mut Parser<'_>) -> Option<Parsed> {
     }
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
-    let trait_target = p.node(|p| {
-        let start = p.bump().start;
-        if !types::type_can_start(p.kind()) {
-            return None;
-        }
-        types::type_(p)?;
-        p.expect(TokenKind::As, "expected `as` in trait target")?;
-        types::type_(p)?;
-        p.expect(TokenKind::RBracket, "expected `]` after trait target")?;
-        if !p.at(TokenKind::ColonColon) {
-            return None;
-        }
-        Done::new(
-            SyntaxKind::TraitTargetExpr,
-            Span::new(start, p.previous_end()),
-        )
-    });
+    let trait_target = if p.bracket_contains_top_level(&[TokenKind::As]) {
+        p.node(|p| {
+            let start = p.bump().start;
+            if !types::type_can_start(p.kind()) {
+                return None;
+            }
+            types::type_(p)?;
+            p.expect(TokenKind::As, "expected `as` in trait target")?;
+            types::type_(p)?;
+            p.expect(TokenKind::RBracket, "expected `]` after trait target")?;
+            if !p.at(TokenKind::ColonColon) {
+                return None;
+            }
+            Done::new(
+                SyntaxKind::TraitTargetExpr,
+                Span::new(start, p.previous_end()),
+            )
+        })
+    } else {
+        None
+    };
     if trait_target.is_some() {
         return trait_target;
     }
