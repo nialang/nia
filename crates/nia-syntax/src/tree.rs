@@ -665,14 +665,18 @@ fn is_literal_token(kind: &SyntaxKind) -> bool {
 
 impl Drop for GreenNode {
     fn drop(&mut self) {
+        // SAFETY: `GreenNode::drop` runs once and `data` is initialized. Taking
+        // it prevents the `ManuallyDrop` field from releasing the Arc here.
         let mut pending = vec![unsafe { ManuallyDrop::take(&mut self.data) }];
         if let Some(children) = self.positioned_children.take() {
             enqueue_child_nodes(children.into_vec(), &mut pending);
         }
         while let Some(data) = pending.pop() {
-            let Ok(mut data) = Arc::try_unwrap(data) else {
+            let Some(mut data) = Arc::into_inner(data) else {
                 continue;
             };
+            // SAFETY: `Arc::into_inner` returned the uniquely owned payload,
+            // and this is the only place that takes its initialized children.
             let children = unsafe { ManuallyDrop::take(&mut data.children) };
             enqueue_child_nodes(children.into_vec(), &mut pending);
         }
@@ -699,6 +703,9 @@ fn enqueue_child_nodes(children: Vec<GreenElement>, pending: &mut Vec<Arc<GreenN
                     }),
             );
         }
+        // SAFETY: `node` is exclusively owned by this traversal. Taking its
+        // Arc lets the traversal release children iteratively without running
+        // `GreenNode::drop` recursively for the wrapper.
         pending.push(unsafe { ManuallyDrop::take(&mut node.data) });
         std::mem::forget(node);
     }
