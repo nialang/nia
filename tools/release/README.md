@@ -72,3 +72,17 @@ for the artifact target.
 release tag, smoke-tests each archive and its language server, builds the VS
 Code extension (`nia-<version>.vsix`), and publishes them together. The tag
 rules are in [Contributing](../../docs/dev/contributing.md#releases).
+
+## VS Code Marketplaces
+
+The release workflow publishes the verified VSIX to Visual Studio Marketplace
+and Open VSX when the repository variable `NIA_PUBLISH_MARKETPLACES` is set to
+`true`. Configure the publisher namespaces and add repository secrets
+`VSCE_PAT` and `OVSX_PAT` before enabling the variable. The extension manifest
+uses the `nialang` publisher, so both stores must have that publisher namespace
+owned and ready to publish. The workflow publishes the VSIX already exercised
+by the Windows editor smoke test, after the GitHub release assets are available.
+
+With the variable unset, releases publish only to GitHub and retain the VSIX as
+a release asset. This lets repository maintainers validate both marketplace
+publisher accounts and tokens before enabling store publication.

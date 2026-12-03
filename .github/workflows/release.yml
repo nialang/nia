@@ -294,3 +294,33 @@ jobs:
             gh release create '${{ needs.validate.outputs.tag }}' release-assets/* \
               --repo "${GITHUB_REPOSITORY}" --verify-tag --generate-notes
           fi
+
+  publish-marketplaces:
+    name: Publish VS Code marketplaces
+    if: vars.NIA_PUBLISH_MARKETPLACES == 'true'
+    needs: [validate, package, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Download verified VSIX
+        uses: actions/download-artifact@v8
+        with:
+          name: nia-release-vscode
+          path: release-assets
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Publish to Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          VSIX_PATH: release-assets/nia-${{ needs.validate.outputs.version }}.vsix
+        shell: bash
+        run: npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce publish --packagePath "$VSIX_PATH" --skip-duplicate
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          VSIX_PATH: release-assets/nia-${{ needs.validate.outputs.version }}.vsix
+        shell: bash
+        run: npm exec --yes --package=ovsx@0.10.0 -- ovsx publish "$VSIX_PATH" --pat "$OVSX_PAT" --skip-duplicate

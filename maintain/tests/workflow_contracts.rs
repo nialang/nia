@@ -304,12 +304,7 @@ fn windows_release_packager_parses_cargo_pkgid_path_form() {
 
 #[test]
 fn workflows_have_no_parallel_python_or_node_toolchain() {
-    for name in [
-        "build-std.yml",
-        "performance.yml",
-        "platform.yml",
-        "release.yml",
-    ] {
+    for name in ["build-std.yml", "performance.yml", "platform.yml"] {
         let workflow = workflow(name);
         for forbidden in [
             "python",
@@ -321,6 +316,26 @@ fn workflows_have_no_parallel_python_or_node_toolchain() {
             assert!(!workflow.contains(forbidden), "{name} contains {forbidden}");
         }
     }
+    let release = workflow("release.yml");
+    let release_node_lines = release
+        .lines()
+        .filter(|line| {
+            ["setup-node", "npm", "node-version"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        release_node_lines,
+        [
+            "uses: actions/setup-node@v6",
+            "node-version: '24'",
+            "run: npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce publish --packagePath \"$VSIX_PATH\" --skip-duplicate",
+            "run: npm exec --yes --package=ovsx@0.10.0 -- ovsx publish \"$VSIX_PATH\" --pat \"$OVSX_PAT\" --skip-duplicate",
+        ],
+        "Node is used only for the gated marketplace publishing job"
+    );
     let action = fs::read_to_string(
         repository_root().join(".github/actions/windows-editor-smoke/action.yml"),
     )
