@@ -778,6 +778,10 @@ impl Session {
         }
         for (path, open) in documents {
             let text = &open.document.text;
+            let identical_replacement = self
+                .overlays
+                .get(path)
+                .is_some_and(|old| old == text && !Arc::ptr_eq(old, text));
             if self
                 .overlays
                 .get(path)
@@ -786,6 +790,13 @@ impl Session {
                 continue;
             }
             self.replace_source(path, text.clone(), false)?;
+            if identical_replacement {
+                // Replaying an identical full-document update changes no
+                // source text, but it still invalidates editor navigation
+                // projections. A later request must rebuild its index.
+                self.source_revision += 1;
+                self.member_probe = None;
+            }
             self.overlays.insert(path.clone(), text.clone());
         }
         Ok(())
