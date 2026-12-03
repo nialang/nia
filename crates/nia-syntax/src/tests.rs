@@ -72,7 +72,9 @@ fn excessively_deep_syntax_tree_returns_a_parse_error() {
 }
 
 #[test]
-fn nested_brackets_do_not_repeat_projection_speculation() {
+fn linear_bracket_nesting_in_all_observed_shapes() {
+    // These forms used to reparse the same suffix at every nesting level.
+    // Keep the nesting substantial so ordinary test runs catch regressions.
     let nested_array = format!("{}1{}", "[".repeat(32), "]".repeat(32));
     let expression = format!("fun sample() () {{ {nested_array}; }}");
     let parsed = parse(&expression, None).expect("nested array literal parses");
@@ -92,6 +94,36 @@ fn nested_brackets_do_not_repeat_projection_speculation() {
     let unclosed_calls = format!("fun sample() () {{ {}", "f(".repeat(32));
     let parsed = parse(&unclosed_calls, None).expect("incomplete call chain recovers");
     assert!(!parsed.errors.is_empty());
+
+    let nested_references = format!("{}i32", "&".repeat(32));
+    let source = format!("type Nested = {nested_references};");
+    let parsed = parse(&source, None).expect("nested pointer types parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let nested_slices = format!("{}i32{}", "&[".repeat(24), "]".repeat(24));
+    let source = format!("type Nested = {nested_slices};");
+    let parsed = parse(&source, None).expect("nested slice references parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let nested_calls = format!(
+        "fun sample() () {{ {}0{}; }}",
+        "f(".repeat(24),
+        ")".repeat(24)
+    );
+    let parsed = parse(&nested_calls, None).expect("nested calls parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let unclosed_calls_with_semicolon = format!("fun sample() () {{ {} ; }}", "f(".repeat(24));
+    let parsed = parse(&unclosed_calls_with_semicolon, None)
+        .expect("incomplete calls before a statement stop recover");
+    assert!(!parsed.errors.is_empty());
+
+    let nested_slice_ranges = format!(
+        "fun sample(a: &[i32]) () {{ let _ = {}; }}",
+        "a[".repeat(24) + "0..1" + &"]".repeat(24)
+    );
+    let parsed = parse(&nested_slice_ranges, None).expect("nested slice ranges parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 }
 
 #[test]
@@ -99,6 +131,9 @@ fn qualified_projection_targets_remain_recognized_after_bracket_lookahead() {
     for source in [
         "type Projected = [Self as Iterator]::Item;",
         "fun sample[T]() () { [T]::make(); }",
+        "type ProjectedPointer[T, U] = &[T as U]::Item;",
+        "type PointerToArray[T] = &[T; 2];",
+        "type SliceOfPointers[T] = &[&T];",
     ] {
         let parsed = parse(source, None).expect("qualified projection parses");
         assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);

@@ -102,12 +102,16 @@ pub(crate) fn expr_until(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Pars
 /// Parses an expression that stops at one of `stops`.
 ///
 /// An assignment that does not end at a stop is reparsed as a binary
-/// expression so a trailing `=` stays with the enclosing construct.
+/// expression so a trailing `=` stays with the enclosing construct. Only a
+/// reading that ended in a top-level assignment can differ from the binary
+/// reading, so every other ending keeps the first parse: reparsing a nested
+/// expression that merely failed to reach a stop made each nesting level parse
+/// its suffix twice.
 pub(crate) fn expr_until_tokens(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
     let expr = assignment_until(p, stops)?;
-    if p.at_any(stops) || p.at(TokenKind::Eof) {
+    if p.at_any(stops) || p.at(TokenKind::Eof) || expr.class != SyntaxKind::AssignExpr {
         return Some(expr);
     }
     p.rewind(checkpoint);
@@ -434,38 +438,48 @@ fn bracket_suffix_after_open(p: &mut Parser<'_>) -> Option<()> {
         bracket_args(p);
         return Some(());
     }
-    let checkpoint = p.checkpoint();
-    let errors = p.errors_len();
-    let first = binary_until(
-        p,
-        0,
-        &[
-            TokenKind::Comma,
-            TokenKind::RBracket,
-            TokenKind::DotDot,
-            TokenKind::DotDotEq,
-        ],
-    );
-    if p.at(TokenKind::DotDot) || p.at(TokenKind::DotDotEq) {
-        let Some(first) = first else {
-            p.recover_in_error(|p| {
+    // Parse the range suffix once and cache the result so that every outer
+    // bracket nesting level that re-enters this bracket suffix reuses the
+    // same parse without repeating the work.
+    let result = p.ambiguous_parse(AmbiguousParse::RangeSuffix, |p| {
+        let first = binary_until(
+            p,
+            0,
+            &[
+                TokenKind::Comma,
+                TokenKind::RBracket,
+                TokenKind::DotDot,
+                TokenKind::DotDotEq,
+            ],
+        );
+        if p.at(TokenKind::DotDot) || p.at(TokenKind::DotDotEq) {
+            let Some(first) = first else {
+                p.recover_in_error(|p| {
+                    p.bump();
+                });
+                return None;
+            };
+            let start = first.span.start;
+            p.node_preceding(&first, |p| {
+                let inclusive = p.at(TokenKind::DotDotEq);
                 p.bump();
-            });
-            return None;
-        };
-        let start = first.span.start;
-        p.node_preceding(&first, |p| {
-            let inclusive = p.at(TokenKind::DotDotEq);
-            p.bump();
-            if inclusive || !p.at(TokenKind::RBracket) {
-                binary_until(p, 0, &[TokenKind::RBracket])?;
-            }
-            Done::new(SyntaxKind::SliceRange, Span::new(start, p.previous_end()))
-        })?;
+                if inclusive || !p.at(TokenKind::RBracket) {
+                    binary_until(p, 0, &[TokenKind::RBracket])?;
+                }
+                Done::new(SyntaxKind::SliceRange, Span::new(start, p.previous_end()))
+            })
+        } else {
+            first
+        }
+    });
+    if result
+        .as_ref()
+        .is_some_and(|r| r.class == SyntaxKind::SliceRange)
+    {
         return Some(());
     }
-    p.rewind(checkpoint);
-    p.truncate_errors(errors);
+    // The bracket does not contain a range: fall back to bracket arguments.
+    // The ambiguous_parse above already rewound, so parse fresh.
     bracket_args(p);
     Some(())
 }
@@ -536,7 +550,14 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
         let start = p.span().start;
         let type_checkpoint = p.checkpoint();
         let type_errors = p.errors_len();
-        let ty = p.ambiguous_parse(AmbiguousParse::TypeArgument, types::type_);
+        // A range at this bracket's own level cannot be a type argument, and
+        // speculating one there parsed the nested expression again at every
+        // level of a slice-range chain.
+        let ty = if p.bracket_contains_top_level(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
+            None
+        } else {
+            p.ambiguous_parse(AmbiguousParse::TypeArgument, types::type_)
+        };
         let type_events = ty.as_ref().map(|ty| p.snapshot(ty, type_checkpoint));
         // Compare readings by the tokens they consumed, not by node spans: a
         // parenthesized expression's span is its inner expression, while a
@@ -788,6 +809,11 @@ pub(crate) fn qualified_value_path(p: &mut Parser<'_>) -> Option<Parsed> {
 
 fn typed_aggregate_literal(p: &mut Parser<'_>, stops: &[TokenKind]) -> Option<Parsed> {
     if !types::type_can_start(p.kind()) {
+        return None;
+    }
+    // A token-level scan for `{` after the type (skipping balanced brackets)
+    // avoids a full speculative type parse when there is no opening brace.
+    if !p.has_kind_at_depth_zero(&[TokenKind::LBrace]) {
         return None;
     }
     let checkpoint = p.checkpoint();

@@ -33,6 +33,7 @@ pub(crate) enum Event {
 pub(crate) enum AmbiguousParse {
     TypeArgument,
     ExpressionArgument,
+    RangeSuffix,
 }
 
 /// A grammar error before its token identity is resolved against the tree.
@@ -623,6 +624,100 @@ impl<'s> Parser<'s> {
             return false;
         };
         self.nth_kind(close - self.pos + 1) == Some(&TokenKind::ColonColon)
+    }
+
+    /// The kind after the `]` matching the bracket at the current position, if
+    /// a matching `]` exists.
+    pub(crate) fn kind_after_matching_bracket(&self) -> Option<TokenKind> {
+        let close = self.bracket_pairs.get(self.pos).copied().flatten()?;
+        let &index = self.significant.get(close + 1)?;
+        match &self.tokens[index].kind {
+            LosslessTokenKind::Token(kind) => Some(kind.clone()),
+            LosslessTokenKind::Whitespace | LosslessTokenKind::LineComment => None,
+        }
+    }
+
+    /// Whether the bracket at the current position contains one of `kinds`
+    /// outside any nested delimiter. A token-level lookahead tells `&[T]`
+    /// slices (`&[T]`) from pointer-to-bracket types (`&[T; N]`,
+    /// `&[T as Trait]::Assoc`) before either reading parses the element.
+    /// Scans a possible type spelling, skipping nested delimiters, and stops
+    /// when it reaches a token that cannot continue a type. The stop keeps
+    /// ordinary expression chains from rescanning their entire suffix.
+    pub(crate) fn has_kind_at_depth_zero(&self, kinds: &[TokenKind]) -> bool {
+        let mut depth = 0usize;
+        let mut pos = self.pos;
+        while let Some(&index) = self.significant.get(pos) {
+            let LosslessTokenKind::Token(kind) = &self.tokens[index].kind else {
+                pos += 1;
+                continue;
+            };
+            if depth == 0 && kinds.contains(kind) {
+                return true;
+            }
+            match kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Eof => break,
+                kind if depth == 0
+                    && matches!(
+                        kind,
+                        TokenKind::Plus
+                            | TokenKind::Minus
+                            | TokenKind::Star
+                            | TokenKind::Slash
+                            | TokenKind::Percent
+                            | TokenKind::Eq
+                            | TokenKind::PlusEq
+                            | TokenKind::MinusEq
+                            | TokenKind::AmpEq
+                            | TokenKind::PipeEq
+                            | TokenKind::CaretEq
+                            | TokenKind::Comma
+                            | TokenKind::Semicolon
+                            | TokenKind::Dot
+                            | TokenKind::Colon
+                    ) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            pos += 1;
+        }
+        false
+    }
+
+    pub(crate) fn bracket_contains_top_level(&self, kinds: &[TokenKind]) -> bool {
+        if !self.at(TokenKind::LBracket) {
+            return false;
+        }
+        let Some(close) = self.bracket_pairs.get(self.pos).copied().flatten() else {
+            return false;
+        };
+        let mut depth = 0usize;
+        for position in (self.pos + 1)..close {
+            let Some(&index) = self.significant.get(position) else {
+                break;
+            };
+            let LosslessTokenKind::Token(kind) = &self.tokens[index].kind else {
+                continue;
+            };
+            match kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                kind if depth == 0 && kinds.contains(kind) => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     pub(crate) fn span(&self) -> Span {

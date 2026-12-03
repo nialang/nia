@@ -371,17 +371,25 @@ fn type_after_amp(p: &mut Parser<'_>, mode: TypeMode) -> Option<SyntaxKind> {
         p.error_here("`extern` is only valid in `&extern fun(...)` types");
         return None;
     }
-    let checkpoint = p.checkpoint();
-    let errors = p.errors_len();
-    if p.eat(TokenKind::LBracket).is_some()
-        && type_with_mode(p, mode).is_some()
-        && p.eat(TokenKind::RBracket).is_some()
-        && !type_can_start(p.kind())
+    // `&[T]` is a slice, while `&[T; N]` and `&[T as Trait]::Assoc` are
+    // pointers to a bracket type. A token-level lookahead decides between the
+    // two so the element type is parsed once at every `&[` nesting level.
+    if p.at(TokenKind::LBracket)
+        && !p.bracket_contains_top_level(&[TokenKind::Semicolon, TokenKind::As])
+        && p.kind_after_matching_bracket()
+            .is_none_or(|kind| kind != TokenKind::ColonColon && !type_can_start(&kind))
     {
-        return Some(SyntaxKind::SliceType);
+        let checkpoint = p.checkpoint();
+        let errors = p.errors_len();
+        if p.eat(TokenKind::LBracket).is_some()
+            && type_with_mode(p, mode).is_some()
+            && p.eat(TokenKind::RBracket).is_some()
+        {
+            return Some(SyntaxKind::SliceType);
+        }
+        p.rewind(checkpoint);
+        p.truncate_errors(errors);
     }
-    p.rewind(checkpoint);
-    p.truncate_errors(errors);
     type_with_mode(p, mode)?;
     Some(SyntaxKind::PointerType)
 }

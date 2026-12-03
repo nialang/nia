@@ -378,7 +378,8 @@ mod tests {
                     directories.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "nia") {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    let formatted = format_source(&source, Indentation::default()).unwrap();
+                    let formatted = format_source(&source, Indentation::default())
+                        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
                     assert!(
                         formatted.edits.is_empty(),
                         "{}: {:?}",
