@@ -271,7 +271,8 @@ fn type_atom(p: &mut Parser<'_>, mode: TypeMode) -> Option<Parsed> {
             return done(p, SyntaxKind::VolatilePointerType);
         }
         if p.at(TokenKind::LBracket) {
-            let is_projection = p.bracket_followed_by_path_separator();
+            let is_projection = p.bracket_followed_by_path_separator()
+                && p.bracket_contains_top_level(&[TokenKind::As]);
             p.bump();
             if is_projection && projection_after_open(p) {
                 return done(p, SyntaxKind::ProjectionType);

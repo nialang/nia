@@ -114,6 +114,15 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
         .expect("invalid element types in nested slices recover");
     assert!(!parsed.errors.is_empty());
 
+    let invalid_nested_projections = format!(
+        "type Nested = {}T{};",
+        "[".repeat(32),
+        "]::Assoc".repeat(32)
+    );
+    let parsed = parse(&invalid_nested_projections, None)
+        .expect("non-projection bracket types recover without repeated parsing");
+    assert!(!parsed.errors.is_empty());
+
     let nested_calls = format!(
         "fun sample() () {{ {}0{}; }}",
         "f(".repeat(24),
