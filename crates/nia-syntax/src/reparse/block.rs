@@ -78,6 +78,9 @@ impl Parse {
                 alternates,
                 blocks,
             } = parser.into_parts()?;
+            if crate::check_event_depth(&events).is_some() {
+                continue;
+            }
             let replacement = GreenNode::from_events(source, span.start, events)?;
             let Some(tree) = self.tree.splice_parsed_block(
                 source,
@@ -89,6 +92,9 @@ impl Parse {
             ) else {
                 continue;
             };
+            if crate::check_tree_depth(&tree).is_some() {
+                continue;
+            }
             let first = self
                 .alternates
                 .partition_point(|alternate| alternate.span.end <= span.start);

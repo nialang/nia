@@ -1880,6 +1880,7 @@ dependencies = [
  "nia-ice",
  "nia-timing",
  "parking_lot",
+ "stacker",
  "windows-sys 0.61.2",
 ]
 

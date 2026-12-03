@@ -107,7 +107,7 @@ pub(crate) fn expr_until_tokens(p: &mut Parser<'_>, stops: &[TokenKind]) -> Opti
     let checkpoint = p.checkpoint();
     let errors = p.errors_len();
     let expr = assignment_until(p, stops)?;
-    if p.at_any(stops) {
+    if p.at_any(stops) || p.at(TokenKind::Eof) {
         return Some(expr);
     }
     p.rewind(checkpoint);

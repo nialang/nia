@@ -150,6 +150,9 @@ impl Parse {
             alternates,
             blocks,
         } = parser.into_parts()?;
+        if crate::check_event_depth(&events).is_some() {
+            return parse(&source, version);
+        }
         let fragment = GreenNode::from_events(&source, start, events)?;
         let old_children = self.tree.green_root().children();
         let mut children = old_children

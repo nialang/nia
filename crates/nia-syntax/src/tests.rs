@@ -83,6 +83,15 @@ fn nested_brackets_do_not_repeat_projection_speculation() {
     let source = format!("type Nested = {ty};");
     let parsed = parse(&source, None).expect("nested slice type parses");
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let nested_array_type = format!("{}i32; 1{}", "[".repeat(24), "]".repeat(24));
+    let source = format!("type Nested = {nested_array_type};");
+    let parsed = parse(&source, None).expect("nested array type parses");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let unclosed_calls = format!("fun sample() () {{ {}", "f(".repeat(32));
+    let parsed = parse(&unclosed_calls, None).expect("incomplete call chain recovers");
+    assert!(!parsed.errors.is_empty());
 }
 
 #[test]
@@ -246,6 +255,30 @@ fn delimiter_limit_matches_across_edits_and_recovers() {
             .unwrap(),
         valid,
     );
+}
+
+#[test]
+fn incremental_expression_growth_enforces_tree_depth_and_recovers() {
+    let source = "fun sample() i32 { 1 }";
+    let parsed = parse(source, None).unwrap();
+    let deep_expression = vec!["1"; 2_000].join(" + ");
+    let deep_source = format!("fun sample() i32 {{ {deep_expression} }}");
+    let deep = parsed
+        .reparse(&crate::TextEdit::between(source, &deep_source), None)
+        .unwrap();
+
+    assert!(
+        deep.errors
+            .iter()
+            .any(|error| { error.message.contains("syntax-tree depth limit") })
+    );
+    assert_eq!(deep.tree.full_text(), deep_source);
+
+    let recovered = deep
+        .reparse(&crate::TextEdit::between(&deep_source, source), None)
+        .unwrap();
+    assert!(recovered.errors.is_empty(), "{:?}", recovered.errors);
+    assert_eq!(recovered, parsed);
 }
 
 #[test]

@@ -422,6 +422,20 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
         alternates,
         blocks,
     } = parser.into_parts()?;
+    if let Some(error) = check_event_depth(&events) {
+        let tokens = tokenize_lossless(source);
+        let tree = error_tree(source, version, &tokens)?;
+        let mut errors = grammar_errors;
+        errors.push(error);
+        return Ok(finish_parse(
+            tree,
+            has_lexical_errors(&tokens),
+            errors,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
     let tree = SyntaxTree::from_green_events(source, version, events)?;
     if let Some(error) = check_tree_depth(&tree) {
         let mut errors = grammar_errors;
@@ -451,6 +465,31 @@ pub fn parse(source: &str, version: Option<SourceVersion>) -> Result<Parse, Gree
 // before lowering so adversarial expression chains become diagnostics instead
 // of process-wide stack overflows.
 const MAX_SYNTAX_TREE_DEPTH: usize = 1_024;
+
+fn check_event_depth(events: &[GreenEvent]) -> Option<RawError> {
+    let mut depth = 0usize;
+    let mut offset = 0;
+    for event in events {
+        match event {
+            GreenEvent::Start(_) => {
+                depth += 1;
+                if depth > MAX_SYNTAX_TREE_DEPTH {
+                    return Some(RawError {
+                        span: Span::new(offset, offset),
+                        token: None,
+                        kind: ParseErrorKind::Grammar,
+                        message: format!(
+                            "source exceeds the syntax-tree depth limit of {MAX_SYNTAX_TREE_DEPTH}"
+                        ),
+                    });
+                }
+            }
+            GreenEvent::Token(token) => offset = token.span.end,
+            GreenEvent::Finish => depth = depth.saturating_sub(1),
+        }
+    }
+    None
+}
 
 fn check_tree_depth(tree: &SyntaxTree) -> Option<RawError> {
     let mut pending = vec![(tree.green_root(), 1usize)];

@@ -8,6 +8,9 @@
 
 use super::*;
 
+const QUERY_STACK_RED_ZONE: usize = 256 * 1024;
+const QUERY_STACK_SEGMENT: usize = 16 * 1024 * 1024;
+
 impl QueryExecutionBudget {
     pub(super) fn new(capacity: NonZeroUsize) -> Self {
         Self {
@@ -377,7 +380,9 @@ impl QueryExecutorShared {
         };
         let _execution_budget_stack = QueryExecutionBudgetStackGuard::enter(execution_budget);
         let _stack = QueryExecutorStackGuard::enter(Arc::as_ptr(self) as usize);
-        settle(failure);
+        stacker::maybe_grow(QUERY_STACK_RED_ZONE, QUERY_STACK_SEGMENT, || {
+            settle(failure);
+        });
     }
 
     fn record_active(&self, active: usize) {

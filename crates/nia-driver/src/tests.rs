@@ -45,6 +45,31 @@ fn checking_long_left_associative_expression_does_not_overflow_the_process_stack
 }
 
 #[test]
+fn llvm_emission_grows_the_compiler_stack_for_long_expressions() {
+    let root = common::temp_dir("deep_llvm_emission");
+    let main = root.join("main.nia");
+    let expression = std::iter::repeat_n("a", 600)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    common::write(
+        &main,
+        &format!("pub fun sum(a: i32) i32 {{ {expression} }}\n"),
+    );
+
+    let driver = common::test_driver();
+    let request = crate::CheckRequest::new(main.to_string_lossy().into_owned());
+    let output = driver.emit_llvm_ir(crate::EmitLlvmRequest::new(request.clone()));
+
+    assert!(output.result.is_ok(), "{output:?}");
+
+    let program = driver.codegen(request).result.expect("codegen program");
+    let output = driver.emit_llvm_ir_from_codegen(&program);
+    assert!(output.result.is_ok(), "{output:?}");
+    let output = driver.emit_native_objects_from_codegen(&program);
+    assert!(output.result.is_ok(), "{output:?}");
+}
+
+#[test]
 fn checking_deep_unary_expression_within_the_syntax_limit_succeeds() {
     let root = common::temp_dir("deep_unary_expression");
     let main = root.join("main.nia");

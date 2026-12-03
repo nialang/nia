@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LLVM IR and native object emission workflows for the driver.
 
+use super::compilation::with_compiler_stack;
 use super::*;
 
 impl Driver {
     /// Emits LLVM IR modules for a checked request.
     pub fn emit_llvm_ir(&self, request: EmitLlvmRequest) -> DriverOutput<LlvmIrArtifact> {
+        with_compiler_stack(|| self.emit_llvm_ir_with_stack(request))
+    }
+
+    fn emit_llvm_ir_with_stack(&self, request: EmitLlvmRequest) -> DriverOutput<LlvmIrArtifact> {
         {
             let timings = request.check.timings;
             let database = match self.compiler_database(&request.check, RootScope::Entry) {
@@ -166,6 +171,14 @@ impl Driver {
         program: &CodegenProgram,
         timings: TimingMode,
     ) -> DriverOutput<LlvmIrArtifact> {
+        with_compiler_stack(|| self.emit_llvm_ir_from_codegen_with_stack(program, timings))
+    }
+
+    fn emit_llvm_ir_from_codegen_with_stack(
+        &self,
+        program: &CodegenProgram,
+        timings: TimingMode,
+    ) -> DriverOutput<LlvmIrArtifact> {
         {
             let session = match self.codegen_query_session() {
                 Ok(session) => session,
@@ -210,6 +223,14 @@ impl Driver {
     }
 
     pub(super) fn emit_objects_with_source_manifest(
+        &self,
+        request: EmitObjectRequest,
+        mode: ObjectEmissionMode<'_>,
+    ) -> DriverOutput<ObjectArtifactWithSourceManifest> {
+        with_compiler_stack(|| self.emit_objects_with_source_manifest_with_stack(request, mode))
+    }
+
+    fn emit_objects_with_source_manifest_with_stack(
         &self,
         request: EmitObjectRequest,
         mode: ObjectEmissionMode<'_>,
@@ -452,6 +473,14 @@ impl Driver {
 
     /// Emits native objects while overriding timing mode.
     pub fn emit_native_objects_from_codegen_with_timings(
+        &self,
+        program: &CodegenProgram,
+        timings: TimingMode,
+    ) -> DriverOutput<ObjectArtifact> {
+        with_compiler_stack(|| self.emit_native_objects_from_codegen_with_stack(program, timings))
+    }
+
+    fn emit_native_objects_from_codegen_with_stack(
         &self,
         program: &CodegenProgram,
         timings: TimingMode,
