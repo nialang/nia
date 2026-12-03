@@ -9,6 +9,8 @@ use std::{
 use crossbeam_channel::{Sender, bounded};
 use lsp_server::{Connection, ErrorCode, Message};
 
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+
 pub(crate) struct IoThreads {
     reader: JoinHandle<io::Result<()>>,
     writer: JoinHandle<io::Result<()>>,
@@ -86,28 +88,103 @@ fn read_messages(input: &mut impl BufRead, incoming: Sender<Message>) -> io::Res
 }
 
 fn content_length(input: &mut impl BufRead) -> io::Result<Option<u64>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid LSP message header");
+    // An invalid header does not establish the next message boundary. The
+    // caller must end the session instead of scanning payload bytes for a
+    // string that merely looks like another header.
+    let invalid = |reason| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid LSP message header: {reason}"),
+        )
+    };
     let mut length = None;
     let mut line = String::new();
+    let mut consumed = 0;
     loop {
         line.clear();
-        if input.take(8192).read_line(&mut line)? == 0 {
+        let remaining = MAX_HEADER_BYTES.saturating_sub(consumed);
+        let read = input.take((remaining + 1) as u64).read_line(&mut line)?;
+        if read == 0 {
             return if length.is_none() {
                 Ok(None)
             } else {
                 Err(io::ErrorKind::UnexpectedEof.into())
             };
         }
-        let header = line.strip_suffix("\r\n").ok_or_else(invalid)?;
-        if header.is_empty() {
-            return length.map(Some).ok_or_else(invalid);
+        consumed += read;
+        if consumed > MAX_HEADER_BYTES {
+            return Err(invalid("header exceeds 8192 bytes"));
         }
-        let (name, value) = header.split_once(':').ok_or_else(invalid)?;
+        let header = line
+            .strip_suffix("\r\n")
+            .ok_or_else(|| invalid("header lines must end with CRLF"))?;
+        if header.is_empty() {
+            return length
+                .map(Some)
+                .ok_or_else(|| invalid("Content-Length is missing"));
+        }
+        let (name, value) = header
+            .split_once(':')
+            .ok_or_else(|| invalid("header line has no colon"))?;
         if name.eq_ignore_ascii_case("Content-Length") {
             if length.is_some() {
-                return Err(invalid());
+                return Err(invalid("Content-Length is repeated"));
             }
-            length = Some(value.trim().parse().map_err(|_| invalid())?);
+            length = Some(
+                value
+                    .trim()
+                    .parse()
+                    .map_err(|_| invalid("Content-Length is not an unsigned integer"))?,
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn parses_content_length_among_other_headers() {
+        let mut input = Cursor::new(b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 17\r\n\r\nbody");
+        assert_eq!(content_length(&mut input).unwrap(), Some(17));
+    }
+
+    #[test]
+    fn reports_invalid_framing_headers_without_scanning_for_a_new_message() {
+        for (header, reason) in [
+            ("X-Test: value\r\n\r\n", "Content-Length is missing"),
+            (
+                "Content-Length: 1\r\nContent-Length: 2\r\n\r\n",
+                "Content-Length is repeated",
+            ),
+            (
+                "Content-Length: nope\r\n\r\n",
+                "Content-Length is not an unsigned integer",
+            ),
+            ("Content-Length: 1\n\n", "header lines must end with CRLF"),
+        ] {
+            let mut input = Cursor::new(header.as_bytes());
+            let error = content_length(&mut input).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn limits_the_complete_header_block() {
+        let mut header = vec![b'X'; MAX_HEADER_BYTES];
+        header.extend_from_slice(b"\r\n\r\n");
+        let mut input = Cursor::new(header);
+        let error = content_length(&mut input).unwrap_err();
+        assert!(error.to_string().contains("header exceeds 8192 bytes"));
+    }
+
+    #[test]
+    fn accepts_clean_eof_between_messages() {
+        let mut input = Cursor::new(b"");
+        assert_eq!(content_length(&mut input).unwrap(), None);
     }
 }

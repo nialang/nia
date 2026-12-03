@@ -235,7 +235,7 @@ impl Session {
                 |(package, error)| {
                     format!(
                         "Cannot verify rename in package `{}` ({error})",
-                        package.display()
+                        normalized(package)
                     )
                 },
             ),
@@ -1310,9 +1310,9 @@ impl WorkspaceIndex {
     pub(crate) fn reference_coverage_warning(&self, source: &str) -> Option<String> {
         let problem =
             if let Some((package, error)) = self.configuration.package_errors.first_key_value() {
-                format!("{}: {error}", package.display())
+                format!("{}: {error}", normalized(package))
             } else if let Some((package, error)) = self.configuration_problem_for(source) {
-                format!("`{}`. {error}", package.display())
+                format!("`{}`. {error}", normalized(package))
             } else {
                 let (entry, error) = self
                     .entries

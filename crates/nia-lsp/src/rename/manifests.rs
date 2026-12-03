@@ -113,7 +113,7 @@ impl ManifestEdits {
                 {
                     return Err(format!(
                         "The dependency alias `{alias}` is already occupied in {}",
-                        path.display()
+                        normalized(&path)
                     ));
                 }
                 let path = relative_dependency(&owner, &target)?;
@@ -130,7 +130,7 @@ impl ManifestEdits {
                 |error| {
                     format!(
                         "Cannot change dependencies in {} ({error})",
-                        owner.display()
+                        normalized(owner)
                     )
                 },
             )?;
@@ -192,7 +192,10 @@ impl PreparedManifestEdits {
             }
         }
         if updated.len() != moves.len() {
-            return Err(format!("Entry declarations changed in {}", path.display()));
+            return Err(format!(
+                "Entry declarations changed in {}",
+                normalized(&path)
+            ));
         }
         let proposed = manifest.to_string();
         PackageManifest::read_with_text(owner, &proposed).map_err(|error| error.to_string())?;
@@ -224,7 +227,7 @@ impl PreparedManifestEdits {
     pub(super) fn verify_current(&self) -> Result<(), String> {
         for (path, (before, _)) in &self.original {
             if read_manifest(path)? != *before {
-                return Err(format!("Manifest changed on disk ({})", path.display()));
+                return Err(format!("Manifest changed on disk ({})", normalized(path)));
             }
         }
         Ok(())
@@ -234,14 +237,14 @@ impl PreparedManifestEdits {
 fn read_manifest(path: &Path) -> Result<String, String> {
     let physical = path
         .canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|error| format!("{}: {error}", normalized(path)))?;
     if normalized(&physical) != normalized(path) {
         return Err(format!(
             "Cannot edit a linked manifest ({})",
-            path.display()
+            normalized(path)
         ));
     }
-    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", normalized(path)))
 }
 
 fn manifest_snapshot(path: &Path, documents: &Documents) -> Result<(String, Option<i32>), String> {
@@ -250,7 +253,7 @@ fn manifest_snapshot(path: &Path, documents: &Documents) -> Result<(String, Opti
     if open.is_some_and(|open| open.document.text.as_ref() != original) {
         return Err(format!(
             "Save the modified manifest before moving modules ({})",
-            path.display()
+            normalized(path)
         ));
     }
     Ok((original, open.map(|open| open.document.version)))

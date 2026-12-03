@@ -243,6 +243,6 @@ fn current_text(
     match workspace.files.get(&normalized(path)) {
         Some((_, text)) => Ok(text.clone()),
         None => load_input(documents, path)
-            .map_err(|error| format!("Cannot read generated file {} ({error})", path.display())),
+            .map_err(|error| format!("Cannot read generated file {} ({error})", normalized(path))),
     }
 }

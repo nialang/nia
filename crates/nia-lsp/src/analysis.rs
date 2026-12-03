@@ -4173,6 +4173,14 @@ mod tests {
     use nia_test_support::{TestWorkload, acquire_test_resources, test_dir, workspace_root};
     use nia_toolchain::ToolchainLayoutRequest;
 
+    #[test]
+    fn normalized_windows_error_paths_hide_the_verbatim_prefix() {
+        assert_eq!(
+            normalized(Path::new(r"\\?\C:\Users\nia\source.nia")),
+            "C:/Users/nia/source.nia"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn unc_document_uris_keep_their_authority() {

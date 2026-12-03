@@ -182,7 +182,7 @@ impl Session {
             if declarations.len() != 1 {
                 return Err(format!(
                     "Multiple declarations resolve to {}",
-                    old.display()
+                    normalized(old)
                 ));
             }
             let new_name = new
@@ -422,7 +422,7 @@ impl Session {
                     && !moves_inside(other_old, other_new, old, new)
             });
             if conflicts {
-                return Err(format!("Overlapping module moves at {}", old.display()));
+                return Err(format!("Overlapping module moves at {}", normalized(old)));
             }
         }
         if let Some((package, error)) = edits
@@ -431,7 +431,7 @@ impl Session {
         {
             return Err(format!(
                 "Cannot verify rename in package `{}` ({error})",
-                package.display()
+                normalized(package)
             ));
         }
         let generated = self.project_generated_rename(workspace, documents, &mut edits, cancel)?;
@@ -450,7 +450,7 @@ impl Session {
                 if normalized(&actual) != normalized(&expected) {
                     return Err(format!(
                         "Moving {} would change the embedded file `{}`",
-                        source.display(),
+                        normalized(source),
                         resource.path
                     ));
                 }
@@ -467,7 +467,7 @@ impl Session {
                 {
                     return Err(format!(
                         "Cannot verify the entry in {} ({error})",
-                        root.display()
+                        normalized(root)
                     ));
                 }
                 moved_entries
@@ -1061,7 +1061,7 @@ fn module_move_to(
         if !subtree.is_dir() {
             return Err(format!(
                 "Module subtree is not a directory ({})",
-                subtree.display()
+                normalized(&subtree)
             ));
         }
         moves.push((subtree, target_subtree));
@@ -1086,7 +1086,7 @@ fn validate_move(old: &Path, new: &Path, workspace: &WorkspaceIndex) -> Result<(
     {
         return Err(format!(
             "Cannot move a module outside the workspace ({})",
-            old.display()
+            normalized(old)
         ));
     }
     if old.parent() != new.parent()
@@ -1100,7 +1100,7 @@ fn validate_move(old: &Path, new: &Path, workspace: &WorkspaceIndex) -> Result<(
     {
         return Err(format!(
             "Cannot move a module through a linked destination ({})",
-            parent.display()
+            normalized(parent)
         ));
     }
     check_destination(old, new)
@@ -1128,11 +1128,11 @@ fn check_destination(source: &Path, destination: &Path) -> Result<(), String> {
         }
         Ok(_) => Err(format!(
             "Module destination already exists ({})",
-            destination.display()
+            normalized(destination)
         )),
         Err(error) => Err(format!(
             "Cannot inspect module destination ({}) ({error})",
-            destination.display()
+            normalized(destination)
         )),
     }
 }

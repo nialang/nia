@@ -1876,7 +1876,7 @@ impl Server {
             }
             connection.sender.send(Notification::new("window/showMessage".into(), json!({
                 "type": 2,
-                "message": format!("An edit to {} could not be applied. Save or reopen the file to resume analysis.", path.display()),
+                "message": format!("An edit to {} could not be applied. Save or reopen the file to resume analysis.", analysis::normalized(&path)),
             })).into())?;
         }
         Ok(())
@@ -2326,7 +2326,10 @@ fn missing_input_response(id: RequestId, path: &std::path::Path) -> Response {
     Response::new_err(
         id,
         ErrorCode::ContentModified as i32,
-        format!("Waiting for the current text of {}", path.display()),
+        format!(
+            "Waiting for the current text of {}",
+            analysis::normalized(path)
+        ),
     )
 }
 
