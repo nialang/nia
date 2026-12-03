@@ -74,6 +74,8 @@ pub(crate) fn path(uri: &Uri) -> Option<PathBuf> {
 }
 
 pub(crate) fn uri(path: &Path) -> Option<Uri> {
+    #[cfg(windows)]
+    let path = canonicalize_parent(path);
     Url::from_file_path(path).ok()?.as_str().parse().ok()
 }
 
@@ -101,7 +103,19 @@ fn canonicalize_parent(path: &Path) -> PathBuf {
     let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
         return path.to_owned();
     };
-    if !parent.components().any(|component| {
+    let mut existing = parent;
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            return path.to_owned();
+        };
+        suffix.push(name.to_owned());
+        let Some(next) = existing.parent() else {
+            return path.to_owned();
+        };
+        existing = next;
+    }
+    if !existing.components().any(|component| {
         component
             .as_os_str()
             .to_str()
@@ -109,11 +123,11 @@ fn canonicalize_parent(path: &Path) -> PathBuf {
     }) {
         return path.to_owned();
     }
-    let Ok(canonical_parent) = parent.canonicalize() else {
+    let Ok(canonical_existing) = existing.canonicalize() else {
         return path.to_owned();
     };
-    let mut original = parent.components();
-    let mut canonical = canonical_parent.components();
+    let mut original = existing.components();
+    let mut canonical = canonical_existing.components();
     let mut expanded = PathBuf::new();
     while let (Some(component), Some(canonical_component)) = (original.next(), canonical.next()) {
         let text = component.as_os_str().to_str();
@@ -122,6 +136,9 @@ fn canonicalize_parent(path: &Path) -> PathBuf {
         } else {
             expanded.push(component.as_os_str());
         }
+    }
+    for component in suffix.into_iter().rev() {
+        expanded.push(component);
     }
     expanded.join(file_name)
 }
@@ -4253,6 +4270,7 @@ mod tests {
         let source = test_dir("lsp-normalized-short-path");
         let canonical = source.canonicalize().unwrap();
         assert_eq!(normalized(&source), normalized(&canonical));
+        assert_eq!(uri(&source), uri(&canonical));
     }
 
     #[cfg(windows)]
