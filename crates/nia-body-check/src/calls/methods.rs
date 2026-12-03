@@ -803,7 +803,6 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(self.error());
         };
-        self.record_method_provider_demand(receiver_ty, Some(*call.name));
         let method_id = candidate.method.def_id;
         self.record_semantic_provider_module(method_id.module_id);
         let Some(signature) = self.profile_stage("body_check.profile.method.signature", |this| {

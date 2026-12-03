@@ -2020,6 +2020,28 @@ fun main() i32 {
         })
         .count();
     assert_eq!(items, 5);
+    for name in ["new", "get", "set", "intoValue"] {
+        let name = SymbolId::from_stable_hash(nia_symbol::stable_hash(name));
+        let demand = checked
+            .provider_demands
+            .iter()
+            .find(|demand| {
+                matches!(
+                    demand.request,
+                    ProviderRequest::Method {
+                        method_name: Some(method_name),
+                        ..
+                    } if method_name == name
+                )
+            })
+            .unwrap_or_else(|| panic!("successful associated lookup for {name:?} has a demand"));
+        assert!(
+            checked
+                .provider_demands_by_function
+                .values()
+                .any(|demands| demands.contains(demand))
+        );
+    }
 }
 
 #[test]
