@@ -81,6 +81,7 @@ impl<'a> BodyChecker<'a> {
         let candidates = self.method_candidates_for_target(target_ty, name);
         let candidate = self.single_method_candidate(callee.span, name, &candidates)?;
         let method_id = candidate.method.def_id;
+        self.record_semantic_provider_module(method_id.module_id);
         let resolved = self.resolved_function_signature(method_id)?;
         let receiver_ty = resolved
             .signature
@@ -313,6 +314,7 @@ impl<'a> BodyChecker<'a> {
         }
         let candidate = self.single_method_candidate(span, name, &candidates)?;
         let method_id = candidate.method.def_id;
+        self.record_semantic_provider_module(method_id.module_id);
         let resolved = self.resolved_function_signature(method_id)?;
         let receiver_ty = resolved
             .signature

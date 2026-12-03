@@ -906,39 +906,6 @@ fun main(value: Value) i32 {
 }
 
 #[test]
-fn successful_method_lookup_retains_its_provider_dependency() {
-    let checked = pipeline(
-        r#"
-struct Value {}
-extend Value {
-    fun present(self) i32 { 1 }
-}
-fun main(value: Value) i32 { value.present() }
-"#,
-    );
-    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-    let demand = checked
-        .provider_demands
-        .iter()
-        .find(|demand| {
-            matches!(
-                demand.request,
-                ProviderRequest::Method {
-                    method_name: Some(name),
-                    ..
-                } if name == SymbolId::from_stable_hash(nia_symbol::stable_hash("present"))
-            )
-        })
-        .expect("successful method lookup retains its provider dependency");
-    assert!(
-        checked
-            .provider_demands_by_function
-            .values()
-            .any(|demands| { demands.contains(demand) })
-    );
-}
-
-#[test]
 fn initializer_and_function_can_request_the_same_method_provider() {
     let checked = pipeline_without_visible_extensions(
         r#"
@@ -2020,28 +1987,13 @@ fun main() i32 {
         })
         .count();
     assert_eq!(items, 5);
-    for name in ["new", "get", "set", "intoValue"] {
-        let name = SymbolId::from_stable_hash(nia_symbol::stable_hash(name));
-        let demand = checked
+    assert!(
+        checked
             .provider_demands
             .iter()
-            .find(|demand| {
-                matches!(
-                    demand.request,
-                    ProviderRequest::Method {
-                        method_name: Some(method_name),
-                        ..
-                    } if method_name == name
-                )
-            })
-            .unwrap_or_else(|| panic!("successful associated lookup for {name:?} has a demand"));
-        assert!(
-            checked
-                .provider_demands_by_function
-                .values()
-                .any(|demands| demands.contains(demand))
-        );
-    }
+            .all(|demand| { !matches!(demand.request, ProviderRequest::Method { .. }) }),
+        "resolved local function items do not need broad provider searches"
+    );
 }
 
 #[test]

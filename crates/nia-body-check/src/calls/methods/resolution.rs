@@ -1629,9 +1629,6 @@ impl<'a> BodyChecker<'a> {
             );
             return None;
         }
-        if let Some(candidate) = &selected {
-            self.record_method_provider_demand(candidate.self_ty, Some(*name));
-        }
         selected
     }
 
