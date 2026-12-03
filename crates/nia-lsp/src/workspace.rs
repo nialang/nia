@@ -172,6 +172,7 @@ struct WorkspaceDeclaration {
     name: String,
     kind: SymbolKind,
     container: String,
+    location: Location,
 }
 
 impl WorkspaceDeclaration {
@@ -600,6 +601,8 @@ impl Session {
             index.entries = std::mem::take(&mut entries);
             Ok(Arc::new(index))
         });
+        let release_symbol_compilation =
+            kind == WorkspaceIndexKind::Symbols && documents.is_empty();
         let state = match &merged {
             Ok(index) => WorkspaceIndexState::Complete(index.clone()),
             Err(_) if cancel.check().is_err() => {
@@ -625,11 +628,13 @@ impl Session {
             anchor,
             overlays,
         });
-        if merged.is_ok() {
+        if merged.is_ok() && !release_symbol_compilation {
             let capacity = self.workspace_entry_capacity;
             if let Some(snapshot) = shared_frontend_snapshot {
                 self.retain_workspace_frontend_facts(capacity, [snapshot]);
             }
+        } else if merged.is_ok() && release_symbol_compilation {
+            self.release_workspace_compilation_state();
         }
         self.changed_disk_sources.clear();
         merged
@@ -787,8 +792,16 @@ impl Entry {
             bindings(&analysis, cancel)?
         };
         let mut symbols = Vec::new();
+        let mut line_indexes = HashMap::new();
         for (source, span, name, kind, container) in analysis.workspace_declarations() {
             cancel.check()?;
+            let file = analysis
+                .files
+                .get(source)
+                .ok_or_else(|| format!("missing source for workspace symbol `{name}`"))?;
+            let lines = line_indexes
+                .entry(source)
+                .or_insert_with(|| Lines::new(&file.text));
             symbols.push((
                 Site {
                     source: Arc::from(source),
@@ -798,6 +811,7 @@ impl Entry {
                     name,
                     kind,
                     container,
+                    location: Location::new(file.uri.clone(), lines.range(&file.text, span)),
                 },
             ));
         }
@@ -872,7 +886,7 @@ impl Entry {
                 .filter_map(|(source, file)| {
                     symbol_sources
                         .contains(source.as_str())
-                        .then_some((source, (file.uri, file.text)))
+                        .then_some((source, (file.uri, Arc::from(""))))
                 })
                 .collect()
         } else {
@@ -1257,19 +1271,15 @@ impl WorkspaceIndex {
         matches.sort_unstable_by_key(|&(mismatch, offset, name, site, _, _)| {
             (mismatch, offset, name, site)
         });
-        let mut lines = HashMap::new();
         matches
             .into_iter()
-            .map(|(_, _, _, site, declaration, package)| {
+            .map(|(_, _, _, _site, declaration, package)| {
                 cancel.check()?;
-                let source = site.source.as_ref();
-                let (uri, text) = &self.files[source];
-                let lines = lines.entry(source).or_insert_with(|| Lines::new(text));
                 let container = declaration.container_name(package.as_deref());
                 Ok(FlatSymbol {
                     name: declaration.name.clone(),
                     kind: declaration.kind,
-                    location: Location::new(uri.clone(), lines.range(text, site.span)),
+                    location: declaration.location.clone(),
                     container_name: (!container.is_empty()).then(|| container.into_owned()),
                 })
             })

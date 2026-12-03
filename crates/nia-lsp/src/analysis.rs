@@ -232,6 +232,11 @@ impl Session {
             .truncate(self.workspace_entry_capacity);
     }
 
+    pub(crate) fn release_workspace_compilation_state(&mut self) {
+        self.drivers.get_mut().clear();
+        self.frontend_snapshot = None;
+    }
+
     pub(crate) fn restore_editor_documents(&mut self, documents: &Documents) -> Result<(), String> {
         self.install_documents(documents)?;
         self.workspace_entry_capacity = documents.len().max(MIN_RETAINED_COMPILATION_ENTRIES);
@@ -5312,6 +5317,7 @@ mod tests {
         let symbol_index = session
             .workspace_symbols(&Documents::new(), &folders, &cancel)
             .unwrap();
+        assert_eq!(session.retained_compilation_entries(), 0);
         assert!(
             symbol_index
                 .entries
