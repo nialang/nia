@@ -91,6 +91,9 @@ impl Shape {
     pub(crate) const RANGE_END: Self = Self(1 << 4);
     /// A trailing dot without a member name.
     pub(crate) const MISSING_MEMBER_NAME: Self = Self(1 << 5);
+    /// An expression enclosed in parentheses. Its class is the inner
+    /// expression's, but it is never a block-like statement.
+    pub(crate) const PARENTHESIZED: Self = Self(1 << 6);
 
     pub(crate) fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -146,6 +149,14 @@ impl Done {
             span,
             shape: inner.shape,
         })
+    }
+
+    /// Adds `shape` to the production's shape facts.
+    pub(crate) fn with_shape(self, shape: Shape) -> Self {
+        Self {
+            shape: self.shape.with(shape),
+            ..self
+        }
     }
 }
 

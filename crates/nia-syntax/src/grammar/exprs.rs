@@ -44,11 +44,14 @@ pub(crate) fn expr_can_start(kind: &TokenKind) -> bool {
 }
 
 /// Expressions that end a statement without `;` at a line break.
+/// Whether `expr` is a block-like expression that ends a statement at a line
+/// break. Parentheses make an `if`, `match`, or block an ordinary operand, so
+/// `(if a { 1 } else { 0 })` followed by `+ 1` on the next line continues.
 pub(crate) fn can_terminate_statement(expr: &Parsed) -> bool {
     matches!(
         expr.class,
         SyntaxKind::Block | SyntaxKind::IfExpr | SyntaxKind::MatchExpr
-    )
+    ) && !expr.shape.contains(Shape::PARENTHESIZED)
 }
 
 pub(crate) fn binary_precedence(kind: &TokenKind) -> Option<u8> {
@@ -709,7 +712,8 @@ fn tuple_or_paren(p: &mut Parser<'_>) -> Option<Parsed> {
                 );
             } else {
                 p.expect(TokenKind::RParen, "expected `)`")?;
-                return Done::wrapping(SyntaxKind::ParenExpr, &first, first.span);
+                return Done::wrapping(SyntaxKind::ParenExpr, &first, first.span)
+                    .map(|done| done.with_shape(Shape::PARENTHESIZED));
             }
         }
         while !p.at(TokenKind::RParen) && !p.at(TokenKind::Eof) {

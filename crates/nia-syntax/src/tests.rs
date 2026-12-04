@@ -518,3 +518,16 @@ fn recovery_regions_are_lossless_and_preserve_later_declarations() {
         assert!(last.child(&SyntaxKind::ModuleDecl).is_some(), "{source}");
     }
 }
+
+#[test]
+fn parenthesized_block_like_expressions_continue_across_line_breaks() {
+    // A bare `if` ends its statement at a line break, but in parentheses it is
+    // an operand, so the binary expression continues on the next line.
+    let source = "fun sample(a: bool) i32 {\n    let x = (if a { 1 } else { 0 })\n        + (match a { true => 1, false => 0 })\n        + 2;\n    x\n}\n";
+    let parsed = parse(source, None).expect("parenthesized operands parse");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let statement = "fun sample(a: bool) i32 {\n    if a { 1 } else { 0 }\n    - 1\n}\n";
+    let parsed = parse(statement, None).expect("statement-level if parses");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+}
