@@ -19,24 +19,26 @@ pub struct CleanupAccumulator[Failure] {
 }
 
 extend[Failure] CleanupAccumulator[Failure] {
-    // Start an empty, allocation-free cleanup report.
+    /// Creates an empty accumulator with no recorded failures.
     pub fun init() CleanupAccumulator[Failure] {
         .{ firstFailure: null }
     }
 
-    // Record a failure while always allowing the caller to attempt later work.
+    /// Records the first failure from `result`; always lets the caller
+    /// continue with later cleanup attempts.
     pub fun attempt(&mut self, result: Failure!()) () {
         if result is err! and self.firstFailure is null {
             self.firstFailure = ?err;
         }
     }
 
-    // Query whether every attempted cleanup has succeeded so far.
+    /// Whether every attempted cleanup has succeeded so far.
     pub fun isClean(&self) bool {
         self.firstFailure.isNull()
     }
 
-    // Return the first recorded failure after all cleanup attempts are complete.
+    /// Returns the first recorded failure after all cleanup attempts are
+    /// complete, or success when nothing failed.
     pub fun finish(self) Failure!() {
         if self.firstFailure is ?err { err! } else { !() }
     }

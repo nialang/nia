@@ -208,6 +208,7 @@ where T: Sized
 extend[T] [T]
 where T: Sized + Ord[T]
 {
+    /// Lexicographic ordering: compares element by element, then by length.
     pub fun compare(&self, other: &[T]) cmp::Ordering {
         let mut len = self.len();
         if other.len() < len {
@@ -238,14 +239,20 @@ where T: Sized + Ord[T]
 extend[T] [T]
 where T: Sized
 {
+    /// Sorts the slice in place with a stable sort, using `compare` to order
+    /// elements. Equal elements keep their original relative order.
     pub fun sortBy(&mut self, compare: &Fun(&T, &T) cmp::Ordering) () {
         stableSortRange(self, 0, self.len(), compare);
     }
 
+    /// Sorts the slice in place with an unstable sort, using `compare`. Equal
+    /// elements may be reordered; the sort uses O(1) auxiliary memory.
     pub fun sortUnstableBy(&mut self, compare: &Fun(&T, &T) cmp::Ordering) () {
         heapSort(self, compare);
     }
 
+    /// The index of an element for which `compare` returns `Equal`, or `null`
+    /// when none is found. The slice must be sorted by the same comparator.
     pub fun binarySearchBy(&self, compare: &Fun(&T) cmp::Ordering) ?usize {
         let mut low: usize = 0;
         let mut high = self.len();
@@ -260,6 +267,8 @@ where T: Sized
         null
     }
 
+    /// The first index at which `compare` does not return `Less`, or the
+    /// slice length when all elements are less. The slice must be sorted.
     pub fun lowerBoundBy(&self, compare: &Fun(&T) cmp::Ordering) usize {
         let mut low: usize = 0;
         let mut high = self.len();
@@ -274,6 +283,8 @@ where T: Sized
         low
     }
 
+    /// The first index at which `compare` returns `Greater`, or the slice
+    /// length when no element is greater. The slice must be sorted.
     pub fun upperBoundBy(&self, compare: &Fun(&T) cmp::Ordering) usize {
         let mut low: usize = 0;
         let mut high = self.len();
@@ -288,10 +299,14 @@ where T: Sized
         low
     }
 
+    /// The range `lowerBoundBy..upperBoundBy` for the given comparator.
     pub fun equalRangeBy(&self, compare: &Fun(&T) cmp::Ordering) iter::Range[usize] {
         .init(self.lowerBoundBy(compare), self.upperBoundBy(compare))
     }
 
+    /// The first index at which `predicate` returns false, or the slice length
+    /// when all elements satisfy it. The slice must be partitioned so that all
+    /// elements satisfying the predicate come first.
     pub fun partitionPoint(&self, predicate: &Fun(&T) bool) usize {
         let mut low: usize = 0;
         let mut high = self.len();
@@ -306,6 +321,8 @@ where T: Sized
         low
     }
 
+    /// Whether the slice is ordered by `compare`: no element is less than its
+    /// predecessor.
     pub fun isSortedBy(&self, compare: &Fun(&T, &T) cmp::Ordering) bool {
         if self.len() < 2 {
             return true;
@@ -322,38 +339,47 @@ where T: Sized
 extend[T] [T]
 where T: Sized + Ord[T]
 {
-    // Stable sort preserves the order of elements that compare equal.
+    /// Sorts the slice in place, stable. Equal elements keep their original
+    /// relative order.
     pub fun sort(&mut self) () {
         let compare = \left: &T, right: &T -> ordCompare(left, right);
         self.sortBy(&compare);
     }
 
-    // In-place heapsort has O(n log n) worst-case time and constant auxiliary
-    // memory. It is intentionally unstable.
+    /// Sorts the slice in place, unstable. Uses O(1) auxiliary memory.
     pub fun sortUnstable(&mut self) () {
         let compare = \left: &T, right: &T -> ordCompare(left, right);
         self.sortUnstableBy(&compare);
     }
 
+    /// The index of an element equal to `value`, or `null` when absent. The
+    /// slice must be sorted.
     pub fun binarySearch(&self, value: &T) ?usize {
         let compare = \[value] item: &T -> ordCompare(item, value);
         self.binarySearchBy(&compare)
     }
 
+    /// The first index at which the element is not less than `value`, or the
+    /// slice length when all are less. The slice must be sorted.
     pub fun lowerBound(&self, value: &T) usize {
         let compare = \[value] item: &T -> ordCompare(item, value);
         self.lowerBoundBy(&compare)
     }
 
+    /// The first index at which the element is greater than `value`, or the
+    /// slice length when none is. The slice must be sorted.
     pub fun upperBound(&self, value: &T) usize {
         let compare = \[value] item: &T -> ordCompare(item, value);
         self.upperBoundBy(&compare)
     }
 
+    /// The range of indices of elements equal to `value`. The slice must be
+    /// sorted.
     pub fun equalRange(&self, value: &T) iter::Range[usize] {
         .init(self.lowerBound(value), self.upperBound(value))
     }
 
+    /// Whether the slice is sorted in ascending order.
     pub fun isSorted(&self) bool {
         let compare = \left: &T, right: &T -> ordCompare(left, right);
         self.isSortedBy(&compare)

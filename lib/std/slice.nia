@@ -37,10 +37,12 @@ where T: Sized
         .{ remaining: items }
     }
 
+    /// The number of elements remaining.
     pub fun len(&self) usize {
         self.remaining.len()
     }
 
+    /// Whether there are no elements remaining.
     pub fun isEmpty(&self) bool {
         self.remaining.isEmpty()
     }
@@ -53,10 +55,12 @@ where T: Sized
         .{ remaining: items }
     }
 
+    /// The number of elements remaining.
     pub fun len(&self) usize {
         self.remaining.len()
     }
 
+    /// Whether there are no elements remaining.
     pub fun isEmpty(&self) bool {
         self.remaining.isEmpty()
     }
@@ -156,10 +160,12 @@ where T: Sized + Eq[T]
 extend[T] [T]
 where T: Sized
 {
+    /// Whether the slice holds no elements.
     pub fun isEmpty(&self) bool {
         self.len() == 0
     }
 
+    /// A pointer to the element at `index`, or `null` when out of range.
     pub fun get(&self, index: usize) ?&T {
         if index >= self.len() {
             null
@@ -168,6 +174,7 @@ where T: Sized
         }
     }
 
+    /// A writable pointer to the element at `index`, or `null` when out of range.
     pub fun getMut(&mut self, index: usize) ?&mut T {
         if index >= self.len() {
             null
@@ -176,14 +183,17 @@ where T: Sized
         }
     }
 
+    /// A pointer to the first element, or `null` when empty.
     pub fun first(&self) ?&T {
         self.get(0)
     }
 
+    /// A writable pointer to the first element, or `null` when empty.
     pub fun firstMut(&mut self) ?&mut T {
         self.getMut(0)
     }
 
+    /// A pointer to the last element, or `null` when empty.
     pub fun last(&self) ?&T {
         if self.len() == 0 {
             null
@@ -192,6 +202,7 @@ where T: Sized
         }
     }
 
+    /// A writable pointer to the last element, or `null` when empty.
     pub fun lastMut(&mut self) ?&mut T {
         if self.len() == 0 {
             null
@@ -200,6 +211,8 @@ where T: Sized
         }
     }
 
+    /// The sub-slice `start..end`, or `null` when the range is out of bounds
+    /// or `start > end`.
     pub fun getRange(&self, start: usize, end: usize) ?&[T] {
         if start > end or end > self.len() {
             null
@@ -208,6 +221,8 @@ where T: Sized
         }
     }
 
+    /// The writable sub-slice `start..end`, or `null` when the range is out
+    /// of bounds or `start > end`.
     pub fun getRangeMut(&mut self, start: usize, end: usize) ?&mut [T] {
         if start > end or end > self.len() {
             null
@@ -216,6 +231,9 @@ where T: Sized
         }
     }
 
+    /// Copies from the front of `source` into the front of this slice, at
+    /// most the shorter of the two lengths, and returns how many elements
+    /// were copied.
     pub fun copyFrom(&mut self, source: &[T]) usize {
         let mut count = self.len();
         if source.len() < count {
@@ -225,10 +243,12 @@ where T: Sized
         count
     }
 
+    /// An iterator over pointers to the elements, from the front.
     pub fun iter(&self) SliceIter[T] {
         .init(self)
     }
 
+    /// An iterator over writable pointers to the elements, from the front.
     pub fun iterMut(&mut self) SliceIterMut[T] {
         .init(self)
     }
@@ -237,6 +257,7 @@ where T: Sized
 extend[T] [T]
 where T: Sized + Eq[T]
 {
+    /// Whether the two slices have the same length and equal elements.
     pub fun equals(&self, other: &[T]) bool {
         if self.len() != other.len() {
             return false;
@@ -250,6 +271,7 @@ where T: Sized + Eq[T]
         true
     }
 
+    /// Whether this slice begins with `prefix`.
     pub fun startsWith(&self, prefix: &[T]) bool {
         if prefix.len() > self.len() {
             return false;
@@ -257,6 +279,7 @@ where T: Sized + Eq[T]
         (&self[0..prefix.len()]).equals(prefix)
     }
 
+    /// Whether this slice ends with `suffix`.
     pub fun endsWith(&self, suffix: &[T]) bool {
         if suffix.len() > self.len() {
             return false;
@@ -264,6 +287,8 @@ where T: Sized + Eq[T]
         (&self[(self.len() - suffix.len())..]).equals(suffix)
     }
 
+    /// The index of the first occurrence of `needle` in this slice, or `null`
+    /// when not found. An empty needle matches at index 0.
     pub fun find(&self, needle: &[T]) ?usize {
         if needle.isEmpty() {
             return ?0;
@@ -281,6 +306,7 @@ where T: Sized + Eq[T]
         null
     }
 
+    /// Whether this slice contains `needle` as a contiguous sub-sequence.
     pub fun contains(&self, needle: &[T]) bool {
         if self.find(needle) is ?_ {
             true
@@ -289,6 +315,7 @@ where T: Sized + Eq[T]
         }
     }
 
+    /// An iterator over the sub-slices between occurrences of `separator`.
     pub fun split(&self, separator: &[T]) SliceSplit[T] {
         .init(self, separator)
     }

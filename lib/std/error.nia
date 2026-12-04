@@ -10,17 +10,11 @@ using root::error::cleanup;
 pub using cleanup::CleanupAccumulator;
 
 extend[Value, Failure] Failure!Value {
-    // Combine a primary operation with cleanup that runs in either case.
-    //
-    //     operation     cleanup       result
-    //     success       success       operation value
-    //     success       failure       cleanup failure
-    //     failure       success       operation failure
-    //     failure       failure       operation failure
-    //
-    // Arguments are evaluated before a call, so `cleanup` has already run even
-    // when `self` is a failure. This method combines results; resource retry
-    // remains with the owner whose cleanup failed.
+    /// Combines a primary operation result with cleanup that runs in either
+    /// case. Returns the operation value on double success, the cleanup error
+    /// on success + cleanup failure, and the operation error on any failure of
+    /// the operation itself. Because arguments are evaluated before the call,
+    /// `cleanup` has already run when this method is entered.
     pub fun cleanupAfter(self, cleanup: Failure!()) Failure!Value {
         match self {
             !value => {

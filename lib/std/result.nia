@@ -4,16 +4,19 @@
 // representation; no wrapper type is introduced.
 
 extend[Value, Source] Source!Value {
+    /// Whether the result is a success.
     pub fun isSuccess(&self) bool {
         let result = self.*;
         if result is !_ { true } else { false }
     }
 
+    /// Whether the result is a failure.
     pub fun isError(&self) bool {
         let result = self.*;
         if result is _! { true } else { false }
     }
 
+    /// The result of `mapper` applied to the success value; the error passes through unchanged.
     pub fun map[Mapped, Mapper](self, mapper: Mapper) Source!Mapped
     where Mapper: Fun(Value) Mapped
     {
@@ -23,6 +26,8 @@ extend[Value, Source] Source!Value {
         }
     }
 
+    /// The result of `next` applied to the success value; the error passes through unchanged.
+    /// Use it when `next` itself returns an error union.
     pub fun andThen[Mapped, Next](self, next: Next) Source!Mapped
     where Next: Fun(Value) Source!Mapped
     {
@@ -32,8 +37,8 @@ extend[Value, Source] Source!Value {
         }
     }
 
-    // Observe a failure without changing the result or its error type.
-    // The callback is borrowed, synchronous, and runs only on the error arm.
+    /// Calls `inspector` with the error when the result is a failure, then returns
+    /// the result unchanged. The callback is borrowed and runs only on the error arm.
     pub fun inspectError(self, inspector: &Fun(Source) ()) Source!Value {
         match self {
             !value => !value,
@@ -46,6 +51,7 @@ extend[Value, Source] Source!Value {
 }
 
 extend[Value, Source, Target] Source!Value {
+    /// The result with the error converted by `mapper`; the success value passes through.
     pub fun mapError(self, mapper: &Fun(Source) Target) Target!Value {
         match self {
             !value => !value,
@@ -53,6 +59,8 @@ extend[Value, Source, Target] Source!Value {
         }
     }
 
+    /// The result of `fallback` applied to the error; the success value passes through.
+    /// Use it when `fallback` itself returns an error union.
     pub fun orElse(self, fallback: &Fun(Source) Target!Value) Target!Value {
         match self {
             !value => !value,

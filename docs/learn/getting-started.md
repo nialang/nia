@@ -151,8 +151,8 @@ name=nia short=ni
 | `{*}`, `{.*}` | width or precision taken from the next value, a `usize` |
 | `{{`, `}}` | a literal `{` or `}` |
 
-The parts combine in a fixed order, flags, width, precision, then the
-presentation letter, as in `{_>6.3}` or `{#06x}`. The
+The parts combine in a fixed order — flags, width, precision, then the
+presentation letter — as in `{_>6.3}` or `{#06x}`. The
 [standard library overview](../../lib/README.md#formatting) lists every part
 and which types accept it.
 

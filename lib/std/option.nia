@@ -1,16 +1,19 @@
 // Transformations and queries for Nia optional values (`?Value`).
 
 extend[Value] ?Value {
+    /// Whether the optional holds a value.
     pub fun isPresent(&self) bool {
         let value = self.*;
         if value is ?_ { true } else { false }
     }
 
+    /// Whether the optional is empty.
     pub fun isNull(&self) bool {
         let value = self.*;
         if value is null { true } else { false }
     }
 
+    /// The result of `mapper` applied to a present value; `null` when empty.
     pub fun map[Mapped, Mapper](self, mapper: Mapper) ?Mapped
     where Mapper: Fun(Value) Mapped
     {
@@ -21,6 +24,8 @@ extend[Value] ?Value {
         }
     }
 
+    /// The result of `next` applied to a present value; `null` when empty.
+    /// Use it when `next` itself returns an optional.
     pub fun andThen[Mapped, Next](self, next: Next) ?Mapped
     where Next: Fun(Value) ?Mapped
     {
@@ -31,6 +36,7 @@ extend[Value] ?Value {
         }
     }
 
+    /// A success holding the value, or the given error when empty.
     pub fun okOr[Error](self, error: Error) Error!Value {
         if self is ?value {
             !value
@@ -39,6 +45,8 @@ extend[Value] ?Value {
         }
     }
 
+    /// A success holding the value, or the error `supplier` computes when
+    /// empty; the supplier runs only then.
     pub fun okOrElse[Error, Supplier](self, supplier: Supplier) Error!Value
     where Supplier: Fun() Error
     {
