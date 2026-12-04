@@ -1,5 +1,4 @@
 pub(root) module core;
-pub(root) module ascii;
 module float;
 
 using root::parse::core;

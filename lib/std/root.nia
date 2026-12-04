@@ -11,6 +11,7 @@
 // duration of a call unless an API explicitly returns an owner such as
 // `mem::CallableAllocation`.
 
+pub module ascii;
 pub module atomic;
 pub module builtin;
 pub module build;

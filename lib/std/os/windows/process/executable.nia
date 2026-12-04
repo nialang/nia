@@ -15,6 +15,7 @@
 //   directory. A name without an extension also tries each `PATHEXT`
 //   extension, as the build host's probe resolver does.
 
+using root::ascii;
 using root::os::windows::bindings::{
     fileAttributeDirectory, invalidFileAttributes, GetFileAttributesW,
     GetCurrentDirectoryW, maxPathUnits,
@@ -239,30 +240,15 @@ fun environmentValue(envp: &&u8, name: &[u8]) ?&[u8] {
         let text = entry.*;
         let length = cStringLen(text);
         // Windows environment names are case-insensitive (`Path`, `PATH`).
-        if length > name.len() and text[name.len()] == b'=' and asciiEqualIgnoringCase(&text[0..name.len()], name) {
+        if length > name.len()
+            and text[name.len()] == b'='
+            and (&text[0..name.len()]).equalsIgnoreAsciiCase(name)
+        {
             return ?&text[name.len() + 1..length];
         }
         entry = ((entry as usize) + pointerSize) as &&u8;
     }
     null
-}
-
-fun asciiEqualIgnoringCase(left: &[u8], right: &[u8]) bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index: usize = 0;
-    while index < left.len() {
-        if asciiUpper(left[index]) != asciiUpper(right[index]) {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
-fun asciiUpper(byte: u8) u8 {
-    if byte >= b'a' and byte <= b'z' { byte - 32 } else { byte }
 }
 
 fun unquote(entry: &[u8]) &[u8] {

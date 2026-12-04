@@ -1,0 +1,197 @@
+// ASCII character classes, case mapping, and digit values for `u8` bytes and
+// `char` scalars.
+//
+// Every query is about the 128 ASCII code points. A byte at or above 0x80 and
+// any non-ASCII scalar belong to no class, map to itself, and have no digit
+// value, so these methods are exact on any input and never decode UTF-8.
+// Unicode properties are a separate concern.
+//
+using root::option;
+
+// A text unit that may hold an ASCII code point: a `u8` byte or a `char`
+// scalar. Generic code bounded by `CodeUnit` works on both byte and character
+// text, and the methods below apply to any implementation.
+pub trait CodeUnit : Sized {
+    // The unit's code point; a value above 0x7f when the unit is not ASCII.
+    fun asciiCode(self) u32;
+
+    // The unit for an ASCII code point `code`, which is at most 0x7f.
+    fun fromAsciiCode(code: u32) Self;
+}
+
+extend u8 : CodeUnit {
+    fun asciiCode(self) u32 {
+        self as u32
+    }
+
+    fun fromAsciiCode(code: u32) u8 {
+        code as u8
+    }
+}
+
+extend char : CodeUnit {
+    fun asciiCode(self) u32 {
+        self as u32
+    }
+
+    fun fromAsciiCode(code: u32) char {
+        // Every ASCII code point is a Unicode scalar value.
+        match root::builtin::charFromU32(code) {
+            ?ch => ch,
+            null => '\0',
+        }
+    }
+}
+
+extend[U] U
+where U: CodeUnit
+{
+    // Whether the unit is an ASCII code point, U+0000 through U+007F.
+    pub fun isAscii(self) bool {
+        self.asciiCode() <= 0x7f
+    }
+
+    // `0` through `9`.
+    pub fun isAsciiDigit(self) bool {
+        let code = self.asciiCode();
+        code >= 0x30 and code <= 0x39
+    }
+
+    // `0` through `9`, `a` through `f`, and `A` through `F`.
+    pub fun isAsciiHexDigit(self) bool {
+        self.asciiDigitValue(16).isPresent()
+    }
+
+    // `A` through `Z`.
+    pub fun isAsciiUppercase(self) bool {
+        let code = self.asciiCode();
+        code >= 0x41 and code <= 0x5a
+    }
+
+    // `a` through `z`.
+    pub fun isAsciiLowercase(self) bool {
+        let code = self.asciiCode();
+        code >= 0x61 and code <= 0x7a
+    }
+
+    // An ASCII letter, either case.
+    pub fun isAsciiAlphabetic(self) bool {
+        self.isAsciiUppercase() or self.isAsciiLowercase()
+    }
+
+    // An ASCII letter or digit.
+    pub fun isAsciiAlphanumeric(self) bool {
+        self.isAsciiAlphabetic() or self.isAsciiDigit()
+    }
+
+    // Space, tab, line feed, form feed, or carriage return: the set C's
+    // `isspace` and most text formats treat as separators. Vertical tab
+    // (U+000B) is not included.
+    pub fun isAsciiWhitespace(self) bool {
+        let code = self.asciiCode();
+        code == 0x20 or code == 0x09 or code == 0x0a or code == 0x0c or code == 0x0d
+    }
+
+    // The printable characters other than letters, digits, and space:
+    // ``!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~``.
+    pub fun isAsciiPunctuation(self) bool {
+        let code = self.asciiCode();
+        (code >= 0x21 and code <= 0x2f)
+            or (code >= 0x3a and code <= 0x40)
+            or (code >= 0x5b and code <= 0x60)
+            or (code >= 0x7b and code <= 0x7e)
+    }
+
+    // A visible character: letters, digits, and punctuation, but not space.
+    pub fun isAsciiGraphic(self) bool {
+        let code = self.asciiCode();
+        code >= 0x21 and code <= 0x7e
+    }
+
+    // U+0000 through U+001F, and DEL (U+007F).
+    pub fun isAsciiControl(self) bool {
+        let code = self.asciiCode();
+        code <= 0x1f or code == 0x7f
+    }
+
+    // The uppercase letter for an ASCII lowercase letter; any other unit
+    // unchanged.
+    pub fun toAsciiUppercase(self) U {
+        if self.isAsciiLowercase() { [U]::fromAsciiCode(self.asciiCode() - 0x20) } else { self }
+    }
+
+    // The lowercase letter for an ASCII uppercase letter; any other unit
+    // unchanged.
+    pub fun toAsciiLowercase(self) U {
+        if self.isAsciiUppercase() { [U]::fromAsciiCode(self.asciiCode() + 0x20) } else { self }
+    }
+
+    // Whether two units are equal once ASCII letters are lowercased.
+    pub fun equalsIgnoreAsciiCase(self, other: U) bool {
+        self.toAsciiLowercase().asciiCode() == other.toAsciiLowercase().asciiCode()
+    }
+
+    // The value of the unit as a digit in `radix`, which must lie in
+    // `2..=36`: `0`-`9` are 0-9 and the letters `a`-`z`, in either case, are
+    // 10-35. `null` when the unit is not a digit of `radix`, or when `radix`
+    // is out of range.
+    pub fun asciiDigitValue(self, radix: u32) ?u32 {
+        if radix < 2 or radix > 36 {
+            return null;
+        }
+        let code = self.asciiCode();
+        let value = if code >= 0x30 and code <= 0x39 {
+            code - 0x30
+        } else if code >= 0x61 and code <= 0x7a {
+            code - 0x61 + 10
+        } else if code >= 0x41 and code <= 0x5a {
+            code - 0x41 + 10
+        } else {
+            return null;
+        };
+        if value < radix { ?value } else { null }
+    }
+}
+
+extend[U] [U]
+where U: CodeUnit
+{
+    // Whether every unit is ASCII.
+    pub fun isAscii(&self) bool {
+        for &unit in self {
+            if not unit.isAscii() {
+                return false;
+            }
+        }
+        true
+    }
+
+    // Whether the two slices have the same length and equal units once ASCII
+    // letters are lowercased.
+    pub fun equalsIgnoreAsciiCase(&self, other: &[U]) bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        let mut index: usize = 0;
+        while index < self.len() {
+            if not self[index].equalsIgnoreAsciiCase(other[index]) {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+
+    // The slice without leading and trailing ASCII whitespace.
+    pub fun trimAscii(&self) &[U] {
+        let mut start: usize = 0;
+        let mut end = self.len();
+        while start < end and self[start].isAsciiWhitespace() {
+            start += 1;
+        }
+        while end > start and self[end - 1].isAsciiWhitespace() {
+            end -= 1;
+        }
+        &self[start..end]
+    }
+}

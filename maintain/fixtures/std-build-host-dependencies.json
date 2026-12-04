@@ -6,6 +6,7 @@
     "std/build.nia"
   ],
   "modules": [
+    "std/ascii.nia",
     "std/atomic.nia",
     "std/build.nia",
     "std/build/artifacts.nia",
@@ -163,7 +164,6 @@
     "std/os/windows/stat.nia",
     "std/os/windows/types.nia",
     "std/parse.nia",
-    "std/parse/ascii.nia",
     "std/parse/core.nia",
     "std/parse/float.nia",
     "std/parse/float/syntax.nia",

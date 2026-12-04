@@ -8,7 +8,7 @@ using root::cmp;
 using root::iter;
 using root::math::float::BinaryFormat;
 using root::math::float::decimal;
-using root::parse::ascii::AsciiUnit;
+using root::ascii::CodeUnit;
 using root::parse::float::syntax;
 using super::core::{Error, From};
 
@@ -16,7 +16,7 @@ using super::core::{Error, From};
 // not lie below the input. The approximation starts the walk one or a few
 // steps from it, so only that many intervals are written out exactly.
 fun roundedBits[F, U](input: &[U], parsed: syntax::Parsed) u64
-where F: BinaryFormat, U: AsciiUnit
+where F: BinaryFormat, U: CodeUnit
 {
     let maxFinite = [F]::maxFiniteBits();
     let mut bits = cmp::min([F]::fromApproximation(approximateMagnitude(input, parsed)).rawBits(), maxFinite);
@@ -63,7 +63,7 @@ fun scaleByPowerOfTen(value: f64, exponent: i32) f64 {
 // Only its closeness matters: it may underflow to zero or overflow to
 // infinity, and the exact walk corrects any error.
 fun approximateMagnitude[U](input: &[U], parsed: syntax::Parsed) f64
-where U: AsciiUnit
+where U: CodeUnit
 {
     let digitCount = cmp::min(parsed.significantDigits, 19usize);
     let significand = parsed.digits(input).take(digitCount).fold(
@@ -75,7 +75,7 @@ where U: AsciiUnit
 }
 
 fun parseFloat[F, U](input: &[U]) Error!F
-where F: BinaryFormat, U: AsciiUnit
+where F: BinaryFormat, U: CodeUnit
 {
     let parsed = syntax::parse(input).?;
     let order = parsed.order();

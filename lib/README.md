@@ -20,6 +20,7 @@ are also re-exported at the root, such as `std::String`, `std::ArrayList`,
 
 | Module | Purpose |
 | --- | --- |
+| `std::ascii` | ASCII classes (`isAsciiDigit`, `isAsciiAlphabetic`, `isAsciiWhitespace`, ...), case mapping, digit values, case-insensitive comparison, and trimming on `u8` and `char` units and their slices |
 | `std::atomic` | `Atomic[T]`, memory orderings, and fences |
 | `std::build` | Declarative build-script API: packages, modules, artifacts, steps, and test suites |
 | `std::builtin` | Compiler-backed intrinsics (layout, bits, memory, SIMD, atomics, `asm`); see [Built-in Operations](../docs/reference/builtins.md) |

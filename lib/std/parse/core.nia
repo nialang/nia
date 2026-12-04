@@ -1,4 +1,5 @@
-using super::ascii::AsciiUnit;
+using root::ascii;
+using root::ascii::CodeUnit;
 using root::option;
 
 pub enum Error: i32 {
@@ -49,48 +50,23 @@ where Unit: Sized
     }
 }
 
-fun digitValue[U](unit: U) ?u32
-where U: AsciiUnit
+// Whether `unit` is the ASCII character `expected`.
+pub(root) fun isChar[U](unit: U, expected: char) bool
+where U: CodeUnit
 {
-    let code = unit.asciiCode();
-    if unit.digit() is ?digit {
-        ?(digit as u32)
-    } else if code >= ('a' as u32) and code <= ('z' as u32) {
-        ?((code - ('a' as u32)) + 10)
-    } else if code >= ('A' as u32) and code <= ('Z' as u32) {
-        ?((code - ('A' as u32)) + 10)
-    } else {
-        null
-    }
+    unit.asciiCode() == expected as u32
 }
 
-fun isHexPrefix[U](unit: U) bool
-where U: AsciiUnit
-{
-    unit.isAscii('x') or unit.isAscii('X')
-}
-
-fun isBinaryPrefix[U](unit: U) bool
-where U: AsciiUnit
-{
-    unit.isAscii('b') or unit.isAscii('B')
-}
-
-fun isOctalPrefix[U](unit: U) bool
-where U: AsciiUnit
-{
-    unit.isAscii('o') or unit.isAscii('O')
-}
-
-fun asciiEquals[U](input: &[U], text: &[char]) bool
-where U: AsciiUnit
+// Whether `input` spells `text`, unit for unit.
+fun spells[U](input: &[U], text: &[char]) bool
+where U: CodeUnit
 {
     if input.len() != text.len() {
         return false;
     }
     let mut index = 0;
     for &unit in input {
-        if not unit.isAscii(text[index]) {
+        if not isChar(unit, text[index]) {
             return false;
         }
         index += 1;
@@ -99,25 +75,25 @@ where U: AsciiUnit
 }
 
 fun parseSign[U](input: &[U], allowSign: bool) Error!ParsedSign
-where U: AsciiUnit
+where U: CodeUnit
 {
     if input.len() == 0 {
         return .Empty!;
     }
 
     let first = input[0];
-    if first.isAscii('-') or first.isAscii('+') {
+    if isChar(first, '-') or isChar(first, '+') {
         if not allowSign {
             return .InvalidSign!;
         }
-        !.{ negative: first.isAscii('-'), digitsStart: 1 }
+        !.{ negative: isChar(first, '-'), digitsStart: 1 }
     } else {
         !.{ negative: false, digitsStart: 0 }
     }
 }
 
 fun parseDigits[U](input: &[U], start: usize, radix: u32, negative: bool) Error!ParsedInteger
-where U: AsciiUnit
+where U: CodeUnit
 {
     if start == input.len() {
         return .InvalidDigit!;
@@ -125,10 +101,7 @@ where U: AsciiUnit
     let mut value: u128 = 0;
     let wideRadix = radix as u128;
     for &unit in &input[start..] {
-        let digit = digitValue[U](unit).okOr(Error::InvalidDigit).?;
-        if digit >= radix {
-            return .InvalidDigit!;
-        }
+        let digit = unit.asciiDigitValue(radix).okOr(Error::InvalidDigit).?;
         let wideDigit = digit as u128;
         if value > (u128::MAX - wideDigit) / wideRadix {
             return .Overflow!;
@@ -140,7 +113,7 @@ where U: AsciiUnit
 }
 
 fun parseIntegerRadix[U](input: &[U], radix: u32, allowSign: bool) Error!ParsedInteger
-where U: AsciiUnit
+where U: CodeUnit
 {
     if radix < 2 or radix > 36 {
         return .InvalidRadix!;
@@ -150,20 +123,20 @@ where U: AsciiUnit
 }
 
 fun parseInteger[U](input: &[U], allowSign: bool) Error!ParsedInteger
-where U: AsciiUnit
+where U: CodeUnit
 {
     let sign = parseSign[U](input, allowSign).?;
     let mut digitsStart = sign.digitsStart;
     let mut radix: u32 = 10;
-    if digitsStart + 1 < input.len() and input[digitsStart].isAscii('0') {
-        let marker = input[digitsStart + 1];
-        if isHexPrefix[U](marker) {
+    if digitsStart + 1 < input.len() and isChar(input[digitsStart], '0') {
+        let marker = input[digitsStart + 1].toAsciiLowercase();
+        if isChar(marker, 'x') {
             radix = 16;
             digitsStart += 2;
-        } else if isBinaryPrefix[U](marker) {
+        } else if isChar(marker, 'b') {
             radix = 2;
             digitsStart += 2;
-        } else if isOctalPrefix[U](marker) {
+        } else if isChar(marker, 'o') {
             radix = 8;
             digitsStart += 2;
         }
@@ -172,11 +145,11 @@ where U: AsciiUnit
 }
 
 fun parseBool[U](input: &[U]) Error!bool
-where U: AsciiUnit
+where U: CodeUnit
 {
-    if asciiEquals[U](input, "true") {
+    if spells(input, "true") {
         !true
-    } else if asciiEquals[U](input, "false") {
+    } else if spells(input, "false") {
         !false
     } else if input.len() == 0 {
         .Empty!
