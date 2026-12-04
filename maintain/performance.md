@@ -346,11 +346,12 @@ and measures both revisions in the same job, running each workload three times
 with the `github-hosted-ubuntu-24.04-x64` runner class. Pull requests compare
 against their base revision; pushes compare against the branch tip before the
 push; scheduled and manually dispatched runs compare against the current
-revision's parent. The reference uses its own source tree, standard library,
-workload harness, and release compiler in a detached worktree. Both builds use
-the same Rust and LLVM installations. Failure to build or measure an available
-reference fails the job. The candidate must pass the existing comparator guards
-before the workflow succeeds.
+revision's parent. The reference uses its own release compiler and standard
+library from a detached worktree. The candidate's harness runs the same
+workloads against both compilers, and each compiler validates its resources.
+Both builds use the same Rust and LLVM installations. Failure to build or
+measure an available reference fails the job. The candidate must pass the
+existing comparator guards before the workflow succeeds.
 
 Every fully collected main-branch or scheduled candidate becomes the rolling
 `nia-perf-baseline`, with its comparison report and run/revision identity

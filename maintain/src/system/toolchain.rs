@@ -164,21 +164,17 @@ fn source_identity(root: &Path) -> MaintainResult<SourceIdentity> {
 }
 
 /// Captures source, Rust, LLVM, and linker identities for a performance report.
-pub fn toolchain_identity(
-    root: &Path,
-    compiler: &Path,
-    resource_root: &Path,
-) -> MaintainResult<ToolchainIdentity> {
-    let layout = nia_toolchain::ToolchainLayout::resolve(
-        nia_toolchain::ToolchainLayoutRequest::explicit(compiler, resource_root),
-    )
-    .map_err(|error| format!("failed to resolve measured toolchain: {error}"))?;
+pub fn toolchain_identity(root: &Path, resource_root: &Path) -> MaintainResult<ToolchainIdentity> {
+    let host = nia_target::TargetConfig::host()
+        .ok_or_else(|| "cannot measure the Nia toolchain on this host".to_owned())?;
     let mut linker = nia_linker::ExecutableLinker::default();
-    if let Some(bundled) = layout.bundled_lld() {
+    if let Some(bundled) = nia_toolchain::bundled_lld_for_resources(resource_root)
+        .map_err(|error| format!("failed to resolve measured linker: {error}"))?
+    {
         linker = linker.with_bundled_program(bundled.to_string_lossy());
     }
     let invocation = linker
-        .version_invocation(*layout.host_target())
+        .version_invocation(host)
         .map_err(|error| format!("failed to resolve measured linker: {error}"))?;
     let arguments = invocation
         .args

@@ -1724,6 +1724,7 @@ dependencies = [
  "blake3",
  "nia-linker",
  "nia-mangle",
+ "nia-target",
  "nia-toolchain",
  "regex",
  "serde",

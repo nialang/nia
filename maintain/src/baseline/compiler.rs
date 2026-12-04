@@ -656,7 +656,7 @@ pub fn run(root: &Path, options: &Options) -> MaintainResult<()> {
                 options.compiler_source_root.display()
             )
         })?;
-    let toolchain = toolchain_identity(&source_root, &compiler, &resource_root)?;
+    let toolchain = toolchain_identity(&source_root, &resource_root)?;
     let mut results = Vec::new();
     for iteration in 0..options.repeat {
         for name in &selected {

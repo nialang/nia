@@ -435,14 +435,7 @@ impl ToolchainLayout {
         let std = read_toolchain_package(&resource_root, "std", ResourceRole::StandardLibrary)?;
         let runtime =
             read_toolchain_package(&resource_root, "runtime", ResourceRole::FreestandingRuntime)?;
-        let bundled_lld = match resource_root
-            .parent()
-            .map(|prefix| prefix.join(bundled_lld_path()))
-            .filter(|path| path.exists())
-        {
-            Some(path) => Some(validate_optional_file(&path, ResourceRole::BundledLinker)?),
-            None => None,
-        };
+        let bundled_lld = bundled_lld_for_resources(&resource_root)?;
 
         Ok(Self {
             compiler_executable: request.compiler_executable,
@@ -575,6 +568,19 @@ fn read_bounded_resource(path: &std::path::Path) -> io::Result<Vec<u8>> {
 // The bundled LLD runs on the host, so it carries the host executable suffix.
 fn bundled_lld_path() -> String {
     format!("libexec/ld.lld{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Finds the optional bundled linker next to a canonical resource directory.
+/// The compiler using that directory validates its own resource manifest.
+pub fn bundled_lld_for_resources(
+    resource_root: &Path,
+) -> Result<Option<PathBuf>, ToolchainLayoutError> {
+    resource_root
+        .parent()
+        .map(|prefix| prefix.join(bundled_lld_path()))
+        .filter(|path| path.exists())
+        .map(|path| validate_optional_file(&path, ResourceRole::BundledLinker))
+        .transpose()
 }
 
 fn read_resource_manifest(path: &std::path::Path) -> io::Result<String> {
@@ -1186,6 +1192,29 @@ mod tests {
             relocated.std_package().root_file(),
             relocated.resource_root().join("std/root.nia")
         );
+    }
+
+    #[test]
+    fn finds_the_linker_for_another_compilers_resources() {
+        let root = temp_dir("external_toolchain_linker");
+        let executable = write_layout(&root);
+        let resources = root.join("lib");
+        let linker = root.join(bundled_lld_path());
+        fs::create_dir_all(linker.parent().unwrap()).unwrap();
+        fs::write(&linker, b"linker").unwrap();
+        fs::write(
+            resources.join(RESOURCE_MANIFEST_NAME),
+            nia_compat::toolchain_manifest().replace(COMPILER_VERSION, "0.0.1"),
+        )
+        .unwrap();
+        assert_eq!(bundled_lld_for_resources(&resources).unwrap(), Some(linker));
+        assert!(matches!(
+            ToolchainLayout::resolve(ToolchainLayoutRequest::explicit(executable, resources)),
+            Err(ToolchainLayoutError::IncompatibleManifestField {
+                field: "compiler-version",
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -131,7 +131,7 @@ pub fn run(root: &Path, options: &Options) -> MaintainResult<()> {
         return Err("--repetitions must be positive".to_owned());
     }
 
-    let toolchain = toolchain_identity(root, &nia, &resource_root)?;
+    let toolchain = toolchain_identity(root, &resource_root)?;
     let mut runs = Vec::new();
     let mut temporaries = Vec::new();
     for _ in 0..options.repetitions {
