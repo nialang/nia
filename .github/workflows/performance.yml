@@ -88,15 +88,19 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           mkdir -p target/nia-perf
-          if test -z "${BASE_SHA}" \
-            || test "${BASE_SHA}" = 0000000000000000000000000000000000000000; then
-            BASE_SHA="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
+          resolved_base=""
+          if test -n "${BASE_SHA}" \
+            && test "${BASE_SHA}" != 0000000000000000000000000000000000000000; then
+            resolved_base="$(git rev-parse --verify "${BASE_SHA}^{commit}" 2>/dev/null || true)"
           fi
-          if test -z "${BASE_SHA}"; then
+          if test -z "${resolved_base}"; then
+            resolved_base="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
+          fi
+          if test -z "${resolved_base}"; then
             echo "available=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          BASE_SHA="$(git rev-parse --verify "${BASE_SHA}^{commit}")"
+          BASE_SHA="${resolved_base}"
           echo "revision=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
           if ! git cat-file -e "${BASE_SHA}:.github/workflows/performance.yml"; then
             echo "available=false" >> "${GITHUB_OUTPUT}"

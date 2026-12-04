@@ -210,6 +210,9 @@ fn performance_workflow_uses_rust_baselines_and_preserves_evidence() {
     assert!(workflow.contains("llvm-toolchain-noble-23"));
     for command in [
         "github.event.pull_request.base.sha || github.event.before",
+        "git rev-parse --verify \"${BASE_SHA}^{commit}\" 2>/dev/null || true",
+        "if test -z \"${resolved_base}\"; then",
+        "resolved_base=\"$(git rev-parse --verify HEAD^ 2>/dev/null || true)\"",
         "git worktree add --detach",
         "Build reference compiler",
         "Collect reference baseline on this runner",
