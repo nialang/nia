@@ -35,17 +35,14 @@ exports.run = async () => {
         const tokens = await vscode.commands.executeCommand("vscode.provideDocumentSemanticTokens", main);
         assert.ok(tokens.data.length > 0);
         const { languages, iconThemes } = extension.packageJSON.contributes;
-        const icons = languages.find(language => language.id === "nia").icon;
-        const themePath = path.resolve(extension.extensionPath, iconThemes.find(theme => theme.id === "nia").path);
-        const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
+        assert.equal(iconThemes, undefined, "Nia contributes file icons through its language registration");
+        const language = languages.find(language => language.id === "nia");
+        assert.ok(language?.icon, "the installed VSIX declares Nia file icons");
         for (const [mode, file] of [["light", "nia-mark.svg"], ["dark", "nia-mark-dark.svg"]]) {
             const expected = fs.readFileSync(path.join(process.env.NIA_SMOKE_BRAND, file));
-            const association = (mode === "light" ? theme.light : theme).fileExtensions.nia;
-            const themeIcon = path.resolve(path.dirname(themePath), theme.iconDefinitions[association].iconPath);
-            assert.deepEqual(fs.readFileSync(path.resolve(extension.extensionPath, icons[mode])), expected);
-            assert.deepEqual(fs.readFileSync(themeIcon), expected);
+            const icon = path.resolve(extension.extensionPath, language.icon[mode]);
+            assert.deepEqual(fs.readFileSync(icon), expected);
         }
-        assert.equal(vscode.workspace.getConfiguration("workbench").get("iconTheme"), "nia");
 
         const files = new vscode.WorkspaceEdit();
         files.renameFile(old, moved);

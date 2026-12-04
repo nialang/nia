@@ -47,7 +47,6 @@ try {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null
     $configuration = @{
         'nia.server.path' = $serverPath
-        'workbench.iconTheme' = 'nia'
         'telemetry.telemetryLevel' = 'off'
         'extensions.autoUpdate' = $false
         'extensions.autoCheckUpdates' = $false
