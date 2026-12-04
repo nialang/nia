@@ -75,8 +75,12 @@ pub(crate) fn path(uri: &Uri) -> Option<PathBuf> {
 
 pub(crate) fn uri(path: &Path) -> Option<Uri> {
     #[cfg(windows)]
-    let path = canonicalize_parent(path);
-    uri_lexical(&path)
+    {
+        let path = canonicalize_parent(path);
+        uri_lexical(&path)
+    }
+    #[cfg(not(windows))]
+    uri_lexical(path)
 }
 
 fn uri_lexical(path: &Path) -> Option<Uri> {
