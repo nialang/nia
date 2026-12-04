@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+zero_oid=0000000000000000000000000000000000000000
+carriage_return=$(printf '\r')
+failed=0
+
+while IFS=' ' read -r local_ref local_oid remote_ref remote_oid; do
+    remote_oid=${remote_oid%"${carriage_return}"}
+    [ -n "${local_ref}" ] || continue
+
+    if [ "${local_oid}" = "${zero_oid}" ]; then
+        continue
+    fi
+
+    if [ "${remote_oid}" = "${zero_oid}" ]; then
+        revision_range="${local_oid}"
+    else
+        if ! git cat-file -e "${remote_oid}^{commit}" 2>/dev/null; then
+            printf '%s\n' \
+                "Cannot verify ${local_ref}: fetch ${remote_ref} before pushing so its current tip is available locally." \
+                >&2
+            exit 1
+        fi
+        revision_range="${remote_oid}..${local_oid}"
+    fi
+
+    if ! commits=$(git rev-list "${revision_range}"); then
+        printf 'Cannot inspect commits being pushed to %s.\n' "${remote_ref}" >&2
+        exit 1
+    fi
+
+    messages=$(git log --format='%H%n%B%n' "${revision_range}")
+    if printf '%s\n' "${messages}" \
+        | grep -Eiq '^[[:space:]]*co-authored-by[[:space:]]*:'; then
+        printf 'Rejected push to %s: a new commit contains a Co-authored-by trailer.\n' \
+            "${remote_ref}" >&2
+        failed=1
+    fi
+done
+
+if [ "${failed}" -ne 0 ]; then
+    printf '%s\n' 'Remove the co-author trailer, then retry the push.' >&2
+    exit 1
+fi

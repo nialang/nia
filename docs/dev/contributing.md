@@ -210,6 +210,18 @@ code, people do.
 
 The same rules apply to the maintainer's own use of AI tools.
 
+Official commits do not use `Co-authored-by` trailers. Keep commit authorship
+with the person responsible for the change and describe substantial AI
+assistance in the pull request instead. Install the repository's pre-push
+check in each clone with:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+The hook checks every new commit in each pushed ref and rejects co-author
+trailers before Git sends the update.
+
 ## Licensing
 
 Compiler implementation contributions are made under `GPL-3.0-or-later`, as
