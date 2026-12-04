@@ -36,6 +36,17 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
           path: release-tools
+      - name: Verify release workflow matches the tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          workflow=.github/workflows/release.yml
+          if ! cmp -s "nia-source/${workflow}" "release-tools/${workflow}"; then
+            printf 'Run the workflow from the release tag: gh workflow run release.yml --ref %s -f release_tag=%s\n' \
+              "${RELEASE_TAG}" "${RELEASE_TAG}" >&2
+            exit 1
+          fi
       - name: Install Rust
         shell: bash
         run: |

@@ -33,6 +33,13 @@ reserved for important fixes to a released minor line and are maintained on a
 dedicated release branch. The build and cache protocol epoch follows the
 release line; see [Protocol identity](../../crates/nia-build/README.md#protocol-identity).
 
+To rebuild a release, run its workflow from the release tag so GitHub uses the
+packaging and verification steps shipped with that version.
+
+```sh
+gh workflow run release.yml --ref v0.3.0 -f release_tag=v0.3.0
+```
+
 ## Before Contributing
 
 Open a discussion before starting work on:
