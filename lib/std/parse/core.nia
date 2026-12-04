@@ -2,6 +2,7 @@ using root::ascii;
 using root::ascii::CodeUnit;
 using root::option;
 
+/// Parsing failures for numeric types.
 pub enum Error: i32 {
     Empty = 1,
     InvalidDigit = 2,
@@ -12,12 +13,14 @@ pub enum Error: i32 {
     _,
 }
 
+/// Parses a value of type `Self` from an `Input`.
 pub trait From[Input] {
     type Error;
 
     fun from(input: Input) [Self as From[Input]]::Error!Self;
 }
 
+/// Parses a value of type `Self` from an `Input` with an explicit radix.
 pub trait FromRadix[Input] {
     type Error;
 
@@ -37,12 +40,14 @@ struct ParsedSign {
 extend[Unit] [Unit]
 where Unit: Sized
 {
+    /// Parses a value from this slice using its `From` implementation.
     pub fun parse[T](&self) [T as From[&[Unit]]]::Error!T
     where T: From[&[Unit]]
     {
         [T]::from(self)
     }
 
+    /// Parses a value from this slice with an explicit radix.
     pub fun parseRadix[T](&self, radix: u32) [T as FromRadix[&[Unit]]]::Error!T
     where T: FromRadix[&[Unit]]
     {
