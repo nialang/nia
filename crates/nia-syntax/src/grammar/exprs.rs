@@ -396,11 +396,13 @@ fn arg_list(p: &mut Parser<'_>) -> Option<Parsed> {
         ];
         while !p.at_any(&end) {
             let checkpoint = p.checkpoint();
-            // Parse through assignment_until so that range expressions like
-            // `take_range(0..4)` work in argument position. The expr_until_tokens
-            // fallback that reparsed top-level assignments as binary expressions
-            // is omitted: a bare assignment `x = y` in a call argument is a
-            // parse error, so the two readings can never differ.
+            // An argument is an assignment-level expression, so ranges such as
+            // `take(0..4)` and assignments such as `g(x = 1)` both parse here;
+            // the checker rejects an assignment's `()` value. Unlike
+            // `expr_until_tokens`, an argument that stops before `,` or `)` is
+            // not reparsed as a binary expression: it is malformed under
+            // either reading, and the reparse doubled the work at every level
+            // of nested calls.
             if assignment_until(p, &[TokenKind::Comma, TokenKind::RParen]).is_some() {
                 if p.eat(TokenKind::Comma).is_none() {
                     if expr_can_start(p.kind()) {
