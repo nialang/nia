@@ -76,7 +76,52 @@ pub(crate) fn path(uri: &Uri) -> Option<PathBuf> {
 pub(crate) fn uri(path: &Path) -> Option<Uri> {
     #[cfg(windows)]
     let path = canonicalize_parent(path);
+    uri_lexical(&path)
+}
+
+fn uri_lexical(path: &Path) -> Option<Uri> {
     Url::from_file_path(path).ok()?.as_str().parse().ok()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct UriPathMapper {
+    roots: Vec<(PathBuf, PathBuf)>,
+}
+
+impl UriPathMapper {
+    pub(crate) fn from_documents(documents: &Documents) -> Self {
+        let mut roots = Vec::new();
+        for (identity, document) in documents {
+            let Some(display) = Url::parse(document.uri.as_str())
+                .ok()
+                .and_then(|uri| uri.to_file_path().ok())
+            else {
+                continue;
+            };
+            let identity = PathBuf::from(normalized(identity));
+            let identity_ancestors = identity.ancestors().collect::<Vec<_>>();
+            let display_ancestors = display.ancestors().collect::<Vec<_>>();
+            for (identity, display) in identity_ancestors.into_iter().zip(display_ancestors) {
+                roots.push((identity.to_owned(), display.to_owned()));
+            }
+        }
+        roots.sort_by_key(|(identity, _)| std::cmp::Reverse(identity.components().count()));
+        roots.dedup_by(|left, right| left.0 == right.0);
+        Self { roots }
+    }
+
+    pub(crate) fn uri(&self, path: &Path) -> Option<Uri> {
+        let identity = PathBuf::from(normalized(path));
+        self.roots
+            .iter()
+            .find_map(|(root, display)| {
+                identity
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(|relative| uri_lexical(&display.join(relative)))
+            })
+            .or_else(|| uri(path))
+    }
 }
 
 pub(crate) fn normalized(path: &Path) -> String {
@@ -172,6 +217,7 @@ pub(crate) struct Session {
     pub(crate) projects: Projects,
     pub(crate) workspace_index: Option<crate::workspace::WorkspaceSnapshot>,
     pub(crate) changed_disk_sources: BTreeSet<String>,
+    uri_paths: UriPathMapper,
 }
 
 pub(crate) fn changed_embedded_paths<'a>(
@@ -330,6 +376,7 @@ impl Session {
             projects: Projects::default(),
             workspace_index: None,
             changed_disk_sources: BTreeSet::new(),
+            uri_paths: UriPathMapper::default(),
         }
     }
 
@@ -395,6 +442,18 @@ impl Session {
 
     pub(crate) fn source_revision(&self) -> u64 {
         self.source_revision
+    }
+
+    pub(crate) fn uri_for_path(&self, path: &Path) -> Option<Uri> {
+        self.uri_paths.uri(path)
+    }
+
+    pub(crate) fn set_uri_paths(&mut self, documents: &Documents) {
+        self.uri_paths = UriPathMapper::from_documents(documents);
+    }
+
+    pub(crate) fn uri_path_mapper(&self) -> UriPathMapper {
+        self.uri_paths.clone()
     }
 
     pub(crate) fn project_editor(
@@ -538,6 +597,7 @@ impl Session {
                     overlays: &self.overlays,
                     frontend_snapshot: self.frontend_snapshot.as_ref(),
                     retained_entry_capacity: self.workspace_entry_capacity,
+                    uri_paths: &self.uri_paths,
                 },
                 source_revision: self.source_revision,
             }
@@ -630,7 +690,7 @@ impl Session {
         let span = declaration_name_in_tree(source.syntax.tree.green_root(), def.span, def.name)?;
         let range = Lines::new(&source.text).range(&source.text, span);
         Some((
-            Location::new(uri(Path::new(node.path.as_str()))?, range),
+            Location::new(self.uri_paths.uri(Path::new(node.path.as_str()))?, range),
             source.text,
         ))
     }
@@ -722,6 +782,7 @@ impl Session {
                 overlays: &self.overlays,
                 frontend_snapshot: self.frontend_snapshot.as_ref(),
                 retained_entry_capacity: self.workspace_entry_capacity,
+                uri_paths: &self.uri_paths,
             },
             source_revision: self.source_revision,
         };
@@ -816,6 +877,7 @@ impl Session {
     }
 
     pub(crate) fn install_documents(&mut self, documents: &Documents) -> Result<(), String> {
+        self.uri_paths = UriPathMapper::from_documents(documents);
         self.refresh_embedded_inputs();
         self.drivers.get_mut().truncate(
             documents
@@ -902,6 +964,7 @@ impl Session {
                 overlays: &self.overlays,
                 frontend_snapshot: self.frontend_snapshot.as_ref(),
                 retained_entry_capacity: self.workspace_entry_capacity,
+                uri_paths: &self.uri_paths,
             },
             request,
             Some(cancel),
@@ -928,6 +991,7 @@ impl Session {
                             overlays: &self.overlays,
                             frontend_snapshot: self.frontend_snapshot.as_ref(),
                             retained_entry_capacity: self.workspace_entry_capacity,
+                            uri_paths: &self.uri_paths,
                         },
                         request.clone(),
                         Some(cancel),
@@ -976,6 +1040,7 @@ impl Session {
                     overlays: &self.overlays,
                     frontend_snapshot: self.frontend_snapshot.as_ref(),
                     retained_entry_capacity: capacity,
+                    uri_paths: &self.uri_paths,
                 },
                 request.clone(),
                 Some(cancel),
@@ -992,6 +1057,7 @@ impl Session {
         }
         let mut drivers = self.drivers.borrow_mut();
         let snapshot = snapshot.as_ref();
+        let uri_paths = &self.uri_paths;
         let completed = std::thread::scope(|scope| {
             let mut tasks = Vec::new();
             for request in requests {
@@ -1011,6 +1077,7 @@ impl Session {
                         overlays,
                         frontend_snapshot: snapshot,
                         retained_entry_capacity: capacity,
+                        uri_paths,
                     };
                     let result =
                         analyze_editor_request(inputs, request.clone(), Some(cancel), mode);
@@ -1053,6 +1120,7 @@ impl Session {
                 overlays: &self.overlays,
                 frontend_snapshot: self.frontend_snapshot.as_ref(),
                 retained_entry_capacity: self.workspace_entry_capacity,
+                uri_paths: &self.uri_paths,
             },
             request.clone(),
             Some(cancel),
@@ -1178,7 +1246,7 @@ impl Session {
                 })?;
                 if !Path::new(&normalized(&origin.path)).starts_with(package.output_root()) {
                     let range = Lines::new(&origin.text).range(&origin.text, origin.span);
-                    return Some(Location::new(uri(&origin.path)?, range));
+                    return Some(Location::new(self.uri_paths.uri(&origin.path)?, range));
                 }
                 generated = PathBuf::from(normalized(&origin.path));
                 stage_text = Some(origin.text);
@@ -1314,6 +1382,7 @@ struct EditorCompilationInputs<'a> {
     overlays: &'a BTreeMap<PathBuf, Arc<str>>,
     frontend_snapshot: Option<&'a SourceFrontendSnapshot>,
     retained_entry_capacity: usize,
+    uri_paths: &'a UriPathMapper,
 }
 
 struct EditorCompilation<'a> {
@@ -1381,6 +1450,7 @@ fn analyze_editor_request(
         overlays,
         frontend_snapshot,
         retained_entry_capacity,
+        uri_paths,
     } = inputs;
     if let Some(cancel) = cancel {
         cancel.check()?;
@@ -1434,7 +1504,7 @@ fn analyze_editor_request(
             nia_build_plan::CompilationMode::Normal => nia_target_config::CompilationMode::Normal,
             nia_build_plan::CompilationMode::Test => nia_target_config::CompilationMode::Test,
         });
-    let result = analyze_request(&entry.driver, request, check, cancel, mode);
+    let result = analyze_request(&entry.driver, request, check, cancel, mode, uri_paths);
     entry.consulted_sources = result
         .as_ref()
         .ok()
@@ -1488,6 +1558,7 @@ fn analyze_request(
     check: CheckRequest,
     cancel: Option<&Cancellation>,
     mode: AnalysisMode<'_>,
+    uri_paths: &UriPathMapper,
 ) -> Result<Analysis, String> {
     let cancel = cancel.map(Cancellation::token);
     let check = check.with_timings(crate::timing_mode());
@@ -1509,6 +1580,7 @@ fn analyze_request(
                         diagnostics: program.diagnostics.into(),
                         consulted_sources: loader.consulted_sources()?,
                         mode,
+                        uri_paths: uri_paths.clone(),
                     },
                     cancel,
                 )
@@ -1537,6 +1609,7 @@ fn analyze_request(
                                         }
                                         _ => mode,
                                     },
+                                    uri_paths: uri_paths.clone(),
                                 },
                                 cancel,
                             )
@@ -1556,6 +1629,7 @@ struct ProgramSources<'a> {
     diagnostics: Arc<[ProgramDiagnostic]>,
     consulted_sources: Arc<BTreeSet<String>>,
     mode: AnalysisMode<'a>,
+    uri_paths: UriPathMapper,
 }
 
 struct PublicationSnapshot {
@@ -1623,6 +1697,7 @@ impl File {
 
 pub(crate) struct Analysis {
     request: EditorRequest,
+    uri_paths: UriPathMapper,
     publication: Option<PublicationSnapshot>,
     declaration_focus: Option<String>,
     declaration_only: bool,
@@ -1766,6 +1841,7 @@ impl Analysis {
                             diagnostics: self.diagnostics.clone(),
                             consulted_sources: self.consulted_sources.clone(),
                             mode,
+                            uri_paths: self.uri_paths.clone(),
                         },
                         cancel,
                     )
@@ -1801,6 +1877,7 @@ impl Analysis {
         };
         let mut result = Self {
             request: program.request,
+            uri_paths: program.uri_paths,
             publication,
             declaration_focus: match program.mode {
                 AnalysisMode::Declarations(Some(path)) => Some(path.to_owned()),
@@ -1865,7 +1942,7 @@ impl Analysis {
             let Some(file) = loader.sources().source_for_id(node.source_id) else {
                 continue;
             };
-            let Some(file_uri) = uri(Path::new(path)) else {
+            let Some(file_uri) = result.uri_paths.uri(Path::new(path)) else {
                 continue;
             };
             let module = modules.get(&node.id).copied();
@@ -3747,7 +3824,10 @@ impl Analysis {
             } else {
                 let path = Path::new(source);
                 let text = self.source_text(path)?;
-                (uri(path)?, Lines::new(&text).range(&text, *span))
+                (
+                    self.uri_paths.uri(path)?,
+                    Lines::new(&text).range(&text, *span),
+                )
             };
             return Some(Location::new(uri, range));
         }
@@ -3757,7 +3837,7 @@ impl Analysis {
         let (source, span) = self.foreign_declaration(id)?;
         let node = self.graph.get(id.module_id)?;
         Some(Location::new(
-            uri(Path::new(node.path.as_str()))?,
+            self.uri_paths.uri(Path::new(node.path.as_str()))?,
             Lines::new(&source.text).range(&source.text, span),
         ))
     }
@@ -4271,6 +4351,31 @@ mod tests {
         let canonical = source.canonicalize().unwrap();
         assert_eq!(normalized(&source), normalized(&canonical));
         assert_eq!(uri(&source), uri(&canonical));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uri_paths_keep_the_clients_workspace_alias_for_sibling_files() {
+        let root = test_dir("lsp-uri-path-alias");
+        let document_path = root.join("root.nia");
+        let dependency_path = root.join("dependency.nia");
+        std::fs::write(&document_path, "").unwrap();
+        std::fs::write(&dependency_path, "").unwrap();
+        let client_root = root.parent().unwrap().join("CLIENT~1");
+        let client_document = client_root.join("root.nia");
+        let document_uri = uri_lexical(&client_document).unwrap();
+        let documents = Documents::from([(
+            document_path.clone(),
+            OpenDocument {
+                uri: document_uri,
+                document: Document::new(1, String::new()),
+            },
+        )]);
+        let paths = UriPathMapper::from_documents(&documents);
+        assert_eq!(
+            paths.uri(&dependency_path),
+            Some(uri_lexical(&client_root.join("dependency.nia")).unwrap())
+        );
     }
 
     #[cfg(windows)]

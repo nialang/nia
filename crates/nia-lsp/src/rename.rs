@@ -17,8 +17,8 @@ use nia_span::Span;
 
 use crate::{
     analysis::{
-        Analysis, Documents, OpenDocument, Session, Symbol, WorkspaceAnalysis, normalized, path,
-        uri, workspace_entry_parallelism,
+        Analysis, Documents, OpenDocument, Session, Symbol, UriPathMapper, WorkspaceAnalysis,
+        normalized, path, workspace_entry_parallelism,
     },
     document::{Document, Lines, text_workspace_edit},
     rewrite::{EditOffsets, Edits, relocated},
@@ -104,6 +104,7 @@ impl Session {
         versioned: bool,
         cancel: &Cancellation,
     ) -> Result<Option<WorkspaceEdit>, String> {
+        self.set_uri_paths(documents);
         let moves = file_moves(files);
         let is_nia = |path: &Path| path.extension().is_some_and(|ext| ext == "nia");
         let mut anchor = moves.iter().find_map(|(old, _)| {
@@ -479,7 +480,8 @@ impl Session {
         for (owner, entries) in moved_entries {
             manifest_edits.relocate_entries(&owner, &entries, documents)?;
         }
-        let mut changes = manifest_edits.text_edits()?;
+        let uri_paths = self.uri_path_mapper();
+        let mut changes = manifest_edits.text_edits(&uri_paths)?;
         for (source, spans) in &edits {
             cancel.check()?;
             let path = PathBuf::from(source);
@@ -553,7 +555,9 @@ impl Session {
                         uri: file_uri.clone(),
                         document: Document::new(0, text.to_string()),
                     });
-                document.uri = uri(&destination).ok_or("Cannot form a destination URI")?;
+                document.uri = self
+                    .uri_for_path(&destination)
+                    .ok_or("Cannot form a destination URI")?;
                 updated.insert(destination, document);
             }
         }
@@ -756,8 +760,10 @@ impl Session {
             for (old, new) in moves {
                 operations.push(DocumentChangeOperation::Op(ResourceOp::Rename(
                     RenameFile {
-                        old_uri: uri(&old).ok_or("Cannot form a source URI")?,
-                        new_uri: uri(&new).ok_or("Cannot form a destination URI")?,
+                        old_uri: self.uri_for_path(&old).ok_or("Cannot form a source URI")?,
+                        new_uri: self
+                            .uri_for_path(&new)
+                            .ok_or("Cannot form a destination URI")?,
                         options: None,
                         annotation_id: None,
                     },

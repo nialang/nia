@@ -47,6 +47,7 @@ impl Session {
         edits: &mut Edits,
         cancel: &Cancellation,
     ) -> Result<GeneratedEdits, String> {
+        let uri_paths = self.uri_path_mapper();
         let mut generated = GeneratedEdits::default();
         let mut pending: Edits = edits
             .iter()
@@ -74,7 +75,9 @@ impl Session {
                 .ok_or_else(|| format!("Missing generated source map for {source}"))?;
             GeneratedEdits::observe(&mut generated.snapshots, &source, map.snapshot())?;
             generated.outputs.insert(source.clone());
-            let output_uri = uri(path).ok_or("Cannot form a generated source URI")?;
+            let output_uri = uri_paths
+                .uri(path)
+                .ok_or("Cannot form a generated source URI")?;
             if generated
                 .sources
                 .insert(source.clone(), (output_uri, text.clone()))
@@ -124,7 +127,9 @@ impl Session {
                         "A generator input has a separate source binding ({input})"
                     ));
                 }
-                let input_uri = uri(input_path).ok_or("Cannot form a generator input URI")?;
+                let input_uri = uri_paths
+                    .uri(input_path)
+                    .ok_or("Cannot form a generator input URI")?;
                 if workspace
                     .files
                     .get(&input)
