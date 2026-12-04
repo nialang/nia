@@ -203,7 +203,10 @@ impl PreparedManifestEdits {
         Ok(())
     }
 
-    pub(super) fn text_edits(&self) -> Result<Vec<TextDocumentEdit>, String> {
+    pub(super) fn text_edits(
+        &self,
+        uri_paths: &UriPathMapper,
+    ) -> Result<Vec<TextDocumentEdit>, String> {
         self.original
             .iter()
             .map(|(path, (text, version))| {
@@ -212,7 +215,7 @@ impl PreparedManifestEdits {
                 let owner = path.parent().expect("manifest has a package directory");
                 Ok(TextDocumentEdit {
                     text_document: OptionalVersionedTextDocumentIdentifier {
-                        uri: uri(path).ok_or("Cannot form a manifest URI")?,
+                        uri: uri_paths.uri(path).ok_or("Cannot form a manifest URI")?,
                         version: *version,
                     },
                     edits: vec![OneOf::Left(TextEdit::new(
