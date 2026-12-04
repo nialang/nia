@@ -30,6 +30,7 @@ where T: Sized
 extend[T] ArrayList[T]
 where T: Sized
 {
+    /// Creates an empty list without allocating storage.
     pub fun init() ArrayList[T] {
         .{
             items: raw::danglingSlice[T](0),
@@ -40,12 +41,16 @@ where T: Sized
         }
     }
 
+    /// Creates an empty list with room for at least `capacity` elements.
+    /// Returns an error if the requested storage cannot be reserved.
     pub fun initCapacity(allocator: &mut mem::Allocator, capacity: usize) mem::Error!ArrayList[T] {
         let mut list: ArrayList[T] = .init();
         list.ensureTotalCapacityPrecise(allocator, capacity).?;
         !list
     }
 
+    /// Takes ownership of an allocation and treats all of its elements as initialized.
+    /// The allocation's length becomes the list's length and capacity.
     pub fun fromOwnedAllocation(allocation: mem::SliceAllocation[T]) ArrayList[T] {
         let len = allocation.len();
         let block = allocation.intoBlock();
@@ -76,14 +81,17 @@ where T: Sized
         !()
     }
 
+    /// Returns the number of initialized elements.
     pub fun len(&self) usize {
         self.items.len()
     }
 
+    /// Returns the number of elements the list can hold without growing.
     pub fun capacity(&self) usize {
         self.capacity
     }
 
+    /// Returns whether the list contains no initialized elements.
     pub fun isEmpty(&self) bool {
         self.len() == 0
     }
@@ -94,47 +102,60 @@ where T: Sized
         &self.items[0..self.len()]
     }
 
+    /// Mutably borrows the initialized elements.
+    /// Reacquire the slice after operations that may relocate or release storage.
     pub fun asMutSlice(&mut self) &mut [T] {
         &mut self.items[0..self.len()]
     }
 
+    /// Iterates over the initialized elements in order.
     pub fun iter(&self) slice::SliceIter[T] {
         self.asSlice().iter()
     }
 
+    /// Mutably iterates over the initialized elements in order.
     pub fun iterMut(&mut self) slice::SliceIterMut[T] {
         self.asMutSlice().iterMut()
     }
 
+    /// Returns the element at `index`, or `null` when it is out of bounds.
     pub fun get(&self, index: usize) ?&T {
         self.asSlice().get(index)
     }
 
+    /// Mutably borrows the element at `index`, or returns `null` when out of bounds.
     pub fun getMut(&mut self, index: usize) ?&mut T {
         self.asMutSlice().getMut(index)
     }
 
+    /// Returns the first element, or `null` when the list is empty.
     pub fun first(&self) ?&T {
         self.get(0)
     }
 
+    /// Mutably borrows the first element, or returns `null` when the list is empty.
     pub fun firstMut(&mut self) ?&mut T {
         self.getMut(0)
     }
 
+    /// Returns the last element, or `null` when the list is empty.
     pub fun last(&self) ?&T {
         self.asSlice().last()
     }
 
+    /// Mutably borrows the last element, or returns `null` when the list is empty.
     pub fun lastMut(&mut self) ?&mut T {
         self.asMutSlice().lastMut()
     }
 
+    /// Removes all elements while retaining allocated capacity.
     pub fun clear(&mut self) () {
         let mut ptr = self.items.ptrMut();
         self.items = &mut ptr[0..0];
     }
 
+    /// Transfers the initialized elements into an owned slice and empties the list.
+    /// The returned allocation must be released with `allocator`.
     pub fun intoOwnedSlice(&mut self, allocator: &mut mem::Allocator) mem::Error!mem::SliceAllocation[T] {
         self.freePendingItems(allocator).?;
         let len = self.len();
@@ -175,6 +196,8 @@ where T: Sized
         !.fromBlock(newBlock, len)
     }
 
+    /// Copies the initialized elements into a new owned slice.
+    /// The returned allocation must be released with `allocator`.
     pub fun toOwnedSlice(&self, allocator: &mut mem::Allocator) mem::Error!mem::SliceAllocation[T] {
         let len = self.len();
         if len == 0 or root::builtin::size[T]() == 0 {
@@ -188,6 +211,7 @@ where T: Sized
         !.fromBlock(block, len)
     }
 
+    /// Copies the elements and capacity into a new list owned by `allocator`.
     pub fun clone(&self, allocator: &mut mem::Allocator) mem::Error!ArrayList[T] {
         let mut cloned = ArrayList[T]::initCapacity(allocator, self.capacity()).?;
         cloned.appendSliceAssumeCapacity(self.asSlice());
@@ -202,6 +226,7 @@ where T: Sized
         !()
     }
 
+    /// Removes and returns the last element, or returns `null` when empty.
     pub fun pop(&mut self) ?T {
         let len = self.len();
         if len == 0 {
@@ -215,6 +240,8 @@ where T: Sized
         }
     }
 
+    /// Removes and returns the element at `index` by replacing it with the last element.
+    /// This does not preserve order and returns `null` when `index` is out of bounds.
     pub fun swapRemove(&mut self, index: usize) ?T {
         let len = self.len();
         if index >= len {
@@ -231,6 +258,8 @@ where T: Sized
         }
     }
 
+    /// Removes and returns the element at `index`, shifting later elements to preserve order.
+    /// Returns `null` when `index` is out of bounds.
     pub fun orderedRemove(&mut self, index: usize) ?T {
         let len = self.len();
         if index >= len {
@@ -247,6 +276,8 @@ where T: Sized
         }
     }
 
+    /// Shortens the list to `newLen` when it is smaller than the current length.
+    /// Does nothing when `newLen` is greater than or equal to the current length.
     pub fun truncate(&mut self, newLen: usize) () {
         if newLen < self.len() {
             let mut ptr = self.items.ptrMut();
@@ -254,6 +285,8 @@ where T: Sized
         }
     }
 
+    /// Removes `count` elements starting at `start`, preserving the order of later elements.
+    /// Returns `mem::Error::Invalid` when the range is outside the list.
     pub fun removeRange(&mut self, start: usize, count: usize) mem::Error!() {
         let len = self.len();
         if start > len {
@@ -276,12 +309,17 @@ where T: Sized
         !()
     }
 
+    /// Inserts `value` before `index`, shifting later elements to preserve order.
+    /// `index` may equal `len`; invalid indices and allocation failures return an error.
     pub fun insert(&mut self, allocator: &mut mem::Allocator, index: usize, value: T) mem::Error!() {
         let mut slots = self.addManyAtUninitialized(allocator, index, 1).?;
         slots[0] = value;
         !()
     }
 
+    /// Inserts a copy of `values` before `index`, preserving order.
+    /// `index` may equal `len`; invalid indices and allocation failures return an error.
+    /// `values` may borrow from this list.
     pub fun insertSlice(&mut self, allocator: &mut mem::Allocator, index: usize, values: &[T]) mem::Error!() {
         self.freePendingItems(allocator).?;
         if index > self.len() {
@@ -299,6 +337,9 @@ where T: Sized
         self.insertStableSlice(allocator, index, values)
     }
 
+    /// Replaces `count` elements starting at `start` with a copy of `values`.
+    /// Later elements retain their order. Invalid ranges and allocation failures return an error.
+    /// `values` may borrow from this list.
     pub fun replaceRange(
         &mut self,
         allocator: &mut mem::Allocator,
@@ -380,10 +421,14 @@ where T: Sized
         !()
     }
 
+    /// Ensures room for at least `additional` elements beyond the current length.
+    /// May grow capacity geometrically; existing borrows may be invalidated.
     pub fun reserve(&mut self, allocator: &mut mem::Allocator, additional: usize) mem::Error!() {
         self.ensureUnusedCapacity(allocator, additional)
     }
 
+    /// Ensures room for `additional` elements beyond the current length without geometric over-allocation.
+    /// Existing borrows may be invalidated if storage grows.
     pub fun reserveExact(&mut self, allocator: &mut mem::Allocator, additional: usize) mem::Error!() {
         let len = self.len();
         let needed = len.checkedAdd(additional)
@@ -398,6 +443,8 @@ where T: Sized
         self.ensureTotalCapacity(allocator, needed)
     }
 
+    /// Ensures capacity for at least `newCapacity` elements, growing geometrically when needed.
+    /// Existing borrows may be invalidated if storage grows.
     pub fun ensureTotalCapacity(&mut self, allocator: &mut mem::Allocator, newCapacity: usize) mem::Error!() {
         self.freePendingItems(allocator).?;
         if newCapacity <= self.capacity() {
@@ -416,6 +463,8 @@ where T: Sized
         !()
     }
 
+    /// Appends a copy of `items`, growing storage when needed.
+    /// `items` may borrow from this list. Growth may invalidate existing borrows.
     pub fun appendSlice(&mut self, allocator: &mut mem::Allocator, items: &[T]) mem::Error!() {
         self.freePendingItems(allocator).?;
         if self.slicePointsIntoAllocation(items) {
@@ -436,28 +485,28 @@ where T: Sized
         !()
     }
 
+    /// Appends a copy of `items` without growing; traps if the spare capacity is insufficient.
     pub fun appendSliceAssumeCapacity(&mut self, items: &[T]) () {
         let mut out = self.addManyUninitializedAssumeCapacity(items.len());
         _ = out.copyFrom(items);
     }
 
+    /// Appends `value` without growing; traps when the list has no spare capacity.
     pub fun appendAssumeCapacity(&mut self, value: T) () {
         let slot = self.addOneUninitializedAssumeCapacity();
         slot.* = value;
     }
 
-    // The allocated slots past the last item, which are not part of the
-    // list. A producer that writes items in place, such as a reader filling
-    // a buffer, writes a prefix of them and then adds it with `commitSpare`.
+    /// Borrows the allocated but uninitialized slots after the list's elements.
+    /// Write a prefix of this slice, then pass its initialized length to `commitSpare`.
     pub fun spareCapacity(&mut self) &mut [T] {
         let len = self.len();
         let mut items = self.allocatedItems();
         &mut items[len..]
     }
 
-    // Adds the first `count` slots of `spareCapacity()`, which the caller has
-    // written, to the end of the list. Traps when `count` exceeds the spare
-    // capacity.
+    /// Adds the first `count` initialized spare slots to the list.
+    /// The caller must initialize those slots; this traps if `count` exceeds spare capacity.
     pub fun commitSpare(&mut self, count: usize) () {
         _ = self.addManyUninitializedAssumeCapacity(count);
     }
@@ -543,10 +592,14 @@ where T: Sized
         !()
     }
 
+    /// Releases unused capacity so capacity equals length.
+    /// Existing borrows may be invalidated; release failures are returned.
     pub fun shrinkToFit(&mut self, allocator: &mut mem::Allocator) mem::Error!() {
         self.shrinkToCapacity(allocator, self.len())
     }
 
+    /// Shrinks capacity to `max(len, minCapacity)` when that is below current capacity.
+    /// Existing borrows may be invalidated; release failures are returned.
     pub fun shrinkToCapacity(&mut self, allocator: &mut mem::Allocator, minCapacity: usize) mem::Error!() {
         self.freePendingItems(allocator).?;
         let targetCapacity = if minCapacity > self.len() {
@@ -763,6 +816,7 @@ where T: Sized
     type Item = &T;
     type Iter = slice::SliceIter[T];
 
+    /// Iterates over this list's initialized elements in order.
     pub fun iter(&self) slice::SliceIter[T] {
         self.asSlice().iter()
     }
@@ -774,6 +828,7 @@ where T: Sized
     type Item = &T;
     type Iter = slice::SliceIter[T];
 
+    /// Iterates over the referenced list's initialized elements in order.
     pub fun iter(&self) slice::SliceIter[T] {
         self.*.iter()
     }
@@ -785,6 +840,7 @@ where T: Sized
     type Item = &T;
     type Iter = slice::SliceIter[T];
 
+    /// Iterates over the mutably referenced list's initialized elements in order.
     pub fun iter(&self) slice::SliceIter[T] {
         self.*.iter()
     }

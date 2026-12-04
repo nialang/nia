@@ -6047,6 +6047,45 @@ mod tests {
     }
 
     #[test]
+    fn hover_and_signature_help_show_standard_library_documentation() {
+        let _resources = acquire_test_resources(TestWorkload::Compiler);
+        let root = test_dir("lsp-standard-library-documentation");
+        let entry = root.join("root.nia");
+        let source = concat!(
+            "fun inspect(values: &std::ArrayList[i32], index: usize) ?&i32 {\n",
+            "    values.get(index)\n",
+            "}\n",
+        );
+        std::fs::write(&entry, source).unwrap();
+        let analysis = test_session().analyze(&Documents::new(), &entry).unwrap();
+
+        let hover_offset = source.find("get(index)").unwrap();
+        let hover = serde_json::to_value(
+            analysis
+                .hover(&entry, Lines::new(source).position(source, hover_offset))
+                .unwrap()
+                .contents,
+        )
+        .unwrap();
+        assert_eq!(
+            hover[1],
+            "Returns the element at `index`, or `null` when it is out of bounds."
+        );
+
+        let call_position =
+            Lines::new(source).position(source, source.find("get(index").unwrap() + 4);
+        let help = analysis
+            .signature_help(&entry, call_position)
+            .expect("standard library method should provide signature help");
+        assert_eq!(
+            help.signatures[0].documentation,
+            Some(lsp_types::Documentation::String(
+                "Returns the element at `index`, or `null` when it is out of bounds.".into(),
+            )),
+        );
+    }
+
+    #[test]
     fn hover_shows_the_current_value_of_imported_constants() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
         let root = test_dir("lsp-hover-const-values");
