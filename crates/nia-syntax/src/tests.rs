@@ -136,6 +136,14 @@ fn linear_bracket_nesting_in_all_observed_shapes() {
     let parsed = parse(&nested_calls, None).expect("nested calls parse");
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 
+    let nested_assign_calls = format!(
+        "fun sample(x: i32) i32 {{ {}1; 0 }}",
+        "f(x = ".repeat(24)
+    );
+    let parsed = parse(&nested_assign_calls, None)
+        .expect("nested assignment-in-calls parse");
+    assert!(!parsed.errors.is_empty()); // x = inside a call arg is a parse error
+
     let unclosed_calls_with_semicolon = format!("fun sample() () {{ {} ; }}", "f(".repeat(24));
     let parsed = parse(&unclosed_calls_with_semicolon, None)
         .expect("incomplete calls before a statement stop recover");
