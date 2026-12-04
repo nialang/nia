@@ -23,8 +23,7 @@ Every package identity uses a strict SemVer 2.0.0 version, whether its source
 is a workspace member, path, Git checkout, or registry archive. Versions are
 parsed into a SemVer value at package metadata boundaries; an unchecked string
 is never retained as the identity. Prerelease and build metadata follow
-SemVer. The compiler's own `0.3.0-dev` version and the standard-library suffix
-are valid SemVer values.
+SemVer. Development versions such as `0.3.0-dev` are valid SemVer values.
 
 Package release versions and source selectors are separate concepts. A package
 version identifies the declared release of the package contents. Git `rev`,

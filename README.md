@@ -137,10 +137,8 @@ entry points are:
 
 ## Status
 
-Nia is pre-1.0. The `main` branch is the 0.3.0 development line, and
-`nia --version` prints `0.3.0-dev` for a build of it. The language and the
-toolchain evolve together, and breaking changes land without compatibility
-shims.
+Nia is pre-1.0. The language and the toolchain evolve together, and breaking
+changes land without compatibility shims.
 
 Nia is maintainer-tested and has no formal support tiers.
 [Platform Support](docs/reference/platform-support.md) lists the supported
