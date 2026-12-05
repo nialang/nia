@@ -267,8 +267,8 @@ host allocation.
 The registered protocol identities in `nia-compat` are the only schema and
 namespace authorities. One protocol epoch is shared by compiler, toolchain,
 ABI, metadata, runner, and cache products, and it is derived from the compiler
-version's release line: `0.x` versions use epoch `x`, so `0.3.0-dev` and every
-`0.3.x` release use epoch `3`. Internal format changes within a line do not
+version's release line: `0.x` versions use epoch `x`, so `0.4.0-dev` and every
+`0.4.x` release use epoch `4`. Internal format changes within a line do not
 change the epoch. Decoders require an exact match; earlier protocols have no
 readers, migrations, or aliases. Payload magic identifies the payload kind; it
 is not an independently bumped version. Owner-local fingerprint domains are
