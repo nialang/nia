@@ -176,7 +176,10 @@ fn plan_rule_violations_blame_the_build_script() {
     std::fs::create_dir_all(root.join("src")).expect("source directory");
     std::fs::write(
         root.join("nia.toml"),
-        "[package]\nname = \"plan_rules\"\nversion = \"0.1.0\"\nprotocol-epoch = 3\n",
+        format!(
+            "[package]\nname = \"plan_rules\"\nversion = \"0.1.0\"\nprotocol-epoch = {}\n",
+            nia_compat::PROTOCOL_EPOCH
+        ),
     )
     .expect("package manifest");
     std::fs::write(
@@ -234,7 +237,10 @@ fn artifacts_follow_their_own_level_then_cpu_option_then_profile() {
     std::fs::create_dir_all(root.join("src")).expect("source directory");
     std::fs::write(
         root.join("nia.toml"),
-        "[package]\nname = \"cpu_levels\"\nversion = \"0.1.0\"\nprotocol-epoch = 3\n\n[[executable]]\nname = \"plain\"\npath = \"src/main.nia\"\n\n[profile.release]\ncpu = \"x86_64-v2\"\n",
+        format!(
+            "[package]\nname = \"cpu_levels\"\nversion = \"0.1.0\"\nprotocol-epoch = {}\n\n[[executable]]\nname = \"plain\"\npath = \"src/main.nia\"\n\n[profile.release]\ncpu = \"x86_64-v2\"\n",
+            nia_compat::PROTOCOL_EPOCH
+        ),
     )
     .expect("package manifest");
     std::fs::write(
@@ -398,7 +404,10 @@ fn build_checks_conditional_source_at_the_resolved_cpu_level() {
     std::fs::create_dir_all(root.join("src")).expect("source directory");
     std::fs::write(
         root.join("nia.toml"),
-        "[package]\nname = \"cpu_source\"\nversion = \"0.1.0\"\nprotocol-epoch = 3\n\n[[executable]]\nname = \"app\"\npath = \"src/main.nia\"\n\n[profile.release]\ncpu = \"x86_64-v2\"\n",
+        format!(
+            "[package]\nname = \"cpu_source\"\nversion = \"0.1.0\"\nprotocol-epoch = {}\n\n[[executable]]\nname = \"app\"\npath = \"src/main.nia\"\n\n[profile.release]\ncpu = \"x86_64-v2\"\n",
+            nia_compat::PROTOCOL_EPOCH
+        ),
     )
     .expect("package manifest");
     std::fs::write(
@@ -465,7 +474,10 @@ fn run_steps_receive_arguments_after_the_separator() {
     std::fs::create_dir_all(root.join("src")).expect("source directory");
     std::fs::write(
         root.join("nia.toml"),
-        "[package]\nname = \"forward_args\"\nversion = \"0.1.0\"\nprotocol-epoch = 3\n\n[[executable]]\nname = \"jsoncli\"\npath = \"src/main.nia\"\n",
+        format!(
+            "[package]\nname = \"forward_args\"\nversion = \"0.1.0\"\nprotocol-epoch = {}\n\n[[executable]]\nname = \"jsoncli\"\npath = \"src/main.nia\"\n",
+            nia_compat::PROTOCOL_EPOCH
+        ),
     )
     .expect("package manifest");
     std::fs::write(
