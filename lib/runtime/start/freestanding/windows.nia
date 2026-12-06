@@ -3,3 +3,6 @@ pub(root) module startup;
 
 @[if arch == "x86_64"]
 pub(root) module x86_64;
+
+@[if arch == "aarch64"]
+pub(root) module aarch64;

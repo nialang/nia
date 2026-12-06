@@ -27,6 +27,7 @@ built into the LLVM that the compiler links.
 | `x86-unknown-linux` | Linux i686 (experimental) | yes |
 | `aarch64-unknown-linux` | Linux AArch64 | yes |
 | `x86_64-pc-windows-msvc` | Windows x64 | yes |
+| `aarch64-pc-windows-msvc` | Windows ARM64 (experimental) | yes |
 | `x86_64-apple-macos` | macOS Intel | yes |
 | `aarch64-apple-macos` | macOS Apple silicon | yes |
 
@@ -50,6 +51,7 @@ them as constants from `std::builtin::target` (`arch`, `vendor`, `os`, `env`,
 | `x86-unknown-linux` | `"x86"` | `"unknown"` | `"linux"` | `""` | `"little"` | `32` |
 | `aarch64-unknown-linux` | `"aarch64"` | `"unknown"` | `"linux"` | `""` | `"little"` | `64` |
 | `x86_64-pc-windows-msvc` | `"x86_64"` | `"pc"` | `"windows"` | `"msvc"` | `"little"` | `64` |
+| `aarch64-pc-windows-msvc` | `"aarch64"` | `"pc"` | `"windows"` | `"msvc"` | `"little"` | `64` |
 | `x86_64-apple-macos` | `"x86_64"` | `"apple"` | `"macos"` | `""` | `"little"` | `64` |
 | `aarch64-apple-macos` | `"aarch64"` | `"apple"` | `"macos"` | `""` | `"little"` | `64` |
 
@@ -193,6 +195,13 @@ toolchain rather than by holding an older one. Build environment details are
 in [Development setup](../dev/setup.md).
 
 ## Current Limits
+
+Windows ARM64 is experimental. Its initial scope is ARM64 COFF objects, static
+archives, fixed-prototype C interop, and freestanding console executables.
+Variadic `extern fun` declarations are rejected on this target until their
+Windows-specific argument classification is implemented; use a fixed-parameter
+C wrapper. This does not imply a native Windows ARM64 compiler release or full
+standard-library validation.
 
 Nia does not support:
 

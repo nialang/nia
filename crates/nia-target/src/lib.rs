@@ -130,13 +130,15 @@ pub struct TargetConfig {
 }
 
 /// Every maintained target, in display order.
-pub const SUPPORTED_TARGETS: [TargetConfig; 6] = [
+pub const SUPPORTED_TARGETS: [TargetConfig; 7] = [
     TargetConfig::new_unchecked(Arch::X86_64, Os::Linux),
     TargetConfig::new_unchecked(Arch::X86, Os::Linux),
     TargetConfig::new_unchecked(Arch::Aarch64, Os::Linux),
     TargetConfig::new_unchecked(Arch::X86_64, Os::Windows),
     TargetConfig::new_unchecked(Arch::X86_64, Os::Macos),
     TargetConfig::new_unchecked(Arch::Aarch64, Os::Macos),
+	// Append targets so existing protocol matrix indices remain unchanged.
+	TargetConfig::new_unchecked(Arch::Aarch64, Os::Windows),
 ];
 
 /// A target name outside the maintained matrix.
@@ -178,6 +180,8 @@ impl TargetConfig {
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::Aarch64, Os::Linux));
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::X86_64, Os::Windows));
+	#[cfg(all(target_arch = "aarch64", target_os = "windows"))]
+	const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::Aarch64, Os::Windows));
     #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::X86_64, Os::Macos));
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -187,6 +191,7 @@ impl TargetConfig {
         all(target_arch = "x86_64", target_os = "linux"),
         all(target_arch = "aarch64", target_os = "linux"),
         all(target_arch = "x86_64", target_os = "windows"),
+		all(target_arch = "aarch64", target_os = "windows"),
         all(target_arch = "x86_64", target_os = "macos"),
         all(target_arch = "aarch64", target_os = "macos")
     )))]

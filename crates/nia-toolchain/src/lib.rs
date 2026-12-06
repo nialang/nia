@@ -214,21 +214,24 @@ impl RuntimeSpec {
     ) -> Result<Self, RuntimeSpecError> {
         // Native entry points call their startup helper by symbol name, so the
         // helper is rooted explicitly rather than through a code operand.
-        let startup = match target.os() {
-            Os::Linux => ("start/freestanding/linux/startup.nia", "niaStartStack"),
-            Os::Windows => ("start/freestanding/windows/startup.nia", "niaWindowsStart"),
-            Os::Macos => ("start/freestanding/macos/startup.nia", "niaDarwinStart"),
-        };
-        let mut required_exports = vec![
-            RuntimeExport::new(package.identity(startup.0), startup.1),
-            RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
-        ];
-        if (target.os(), target.arch()) == (Os::Windows, Arch::X86_64) {
-            required_exports.push(RuntimeExport::new(
-                package.identity("builtins/windows/x86_64.nia"),
-                "__chkstk",
-            ));
-        }
+		let startup: (&str, &str) = match target.os() {
+			Os::Linux => ("start/freestanding/linux/startup.nia", "niaStartStack"),
+			Os::Windows => ("start/freestanding/windows/startup.nia", "niaWindowsStart"),
+			Os::Macos => ("start/freestanding/macos/startup.nia", "niaDarwinStart"),
+		};
+		let mut required_exports: Vec<RuntimeExport> = vec![
+			RuntimeExport::new(package.identity(startup.0), startup.1),
+			RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
+		];
+		if matches!(
+			(target.os(), target.arch()),
+			(Os::Windows, Arch::X86_64 | Arch::Aarch64)
+		) {
+			required_exports.push(RuntimeExport::new(
+				package.identity(&format!("builtins/windows/{}.nia", target.arch().name())),
+				"__chkstk",
+			));
+		}
         Self::source_from_package(package, target, required_exports)
     }
 
@@ -241,18 +244,18 @@ impl RuntimeSpec {
         required_exports: impl IntoIterator<Item = RuntimeExport>,
     ) -> Result<Self, RuntimeSpecError> {
         // The startup module is named by architecture below its OS directory.
-        match (target.os(), target.arch()) {
-            (Os::Linux, Arch::X86_64 | Arch::X86 | Arch::Aarch64)
-            | (Os::Windows, Arch::X86_64)
-            | (Os::Macos, Arch::X86_64 | Arch::Aarch64) => {}
-            _ => return Err(RuntimeSpecError::UnsupportedTarget(*target)),
-        }
-        let implementation = target.arch().name();
-        let (definition_name, linker_symbol) = if target.os() == Os::Macos {
-            ("main", "_main")
-        } else {
-            ("_start", "_start")
-        };
+		match (target.os(), target.arch()) {
+			(Os::Linux, Arch::X86_64 | Arch::X86 | Arch::Aarch64)
+			| (Os::Windows, Arch::X86_64 | Arch::Aarch64)
+			| (Os::Macos, Arch::X86_64 | Arch::Aarch64) => {}
+			_ => return Err(RuntimeSpecError::UnsupportedTarget(*target)),
+		}
+		let implementation: &str = target.arch().name();
+		let (definition_name, linker_symbol): (&str, &str) = if target.os() == Os::Macos {
+			("main", "_main")
+		} else {
+			("_start", "_start")
+		};
         Ok(Self::Source(Box::new(SourceRuntimeSpec {
             package: package.clone(),
             entry_point: RuntimeEntryPoint {
