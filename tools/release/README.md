@@ -30,22 +30,41 @@ of the named platform, and it runs `build.sh` first:
 NIA_RELEASE_PLATFORM=darwin-aarch64 tools/release/package.sh
 ```
 
-`package.ps1` assembles the `windows-x86_64` ZIP archive on a Windows MSVC
-host. It does not build: first build the compiler and language server against
-the static prefix from an x64 Developer PowerShell (see [Development
-Setup](../../docs/dev/setup.md#windows-msvc)). It takes `ld.lld.exe` from
-`LLVM_SYS_231_PREFIX`, or from `target/llvm-static/install` when that is unset.
+`package.ps1` assembles `windows-x86_64` and `windows-aarch64` ZIP archives
+on a Windows MSVC host. It does not build: first build the compiler and language
+server against a static LLVM prefix of the same architecture, from a native
+Developer PowerShell (see [Development Setup](../../docs/dev/setup.md#windows-msvc)).
+It takes `ld.lld.exe` from `LLVM_SYS_231_PREFIX`, or from
+`target/llvm-static/install` when that is unset. Before writing or removing any
+output, it checks the PE machine type of `nia.exe`, `nia-lsp.exe`, and
+`ld.lld.exe`: x64 (`0x8664`) for `windows-x86_64`, ARM64 (`0xAA64`) for
+`windows-aarch64`. Mixed-architecture inputs fail rather than producing a
+mislabeled archive. Output paths are normalized to an absolute directory;
+filesystem roots, escaping child paths, and symlink/junction ancestors are rejected.
 
 ```powershell
 cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target x86_64-pc-windows-msvc
-tools\release\package.ps1
+tools\release\package.ps1 -Platform windows-x86_64
 ```
+
+For native Windows ARM64 (including the `windows-11-arm` GitHub runner), build
+LLVM with native ARM64 MSVC first, then use an ARM64 Developer PowerShell:
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target aarch64-pc-windows-msvc
+tools\release\package.ps1 -Platform windows-aarch64
+```
+
+The explicit Rust target chooses `target/<triple>/release` inputs and the
+repository's static CRT / `rust-lld` configuration. Do not reuse the x64 LLVM
+install or CMake build directory for ARM64; use separate prefixes/build trees.
 
 Both scripts read these variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `NIA_RELEASE_PLATFORM` | `linux-x86_64`, or `windows-x86_64` for `package.ps1` | the platform name in the archive name |
+| `NIA_RELEASE_PLATFORM` | `linux-x86_64`; `package.ps1` detects Windows x64/ARM64 | the platform name in the archive name; PowerShell also accepts `-Platform` |
 | `NIA_RELEASE_OUTPUT` | `target/release-package` | the output directory |
 | `NIA_REPO_ROOT` | the repository containing the script | the checkout to package |
 
@@ -70,8 +89,14 @@ for the artifact target.
 
 `.github/workflows/release.yml` runs these scripts for every platform from a
 release tag, smoke-tests each archive and its language server, builds the VS
-Code extension (`nia-<version>.vsix`), and publishes them together. The tag
-rules are in [Contributing](../../docs/dev/contributing.md#releases).
+Code extension (`nia-<version>.vsix`), and publishes them together. Windows
+uses `windows-2022` / `x86_64-pc-windows-msvc` and `windows-11-arm` /
+`aarch64-pc-windows-msvc`, with architecture-separated LLVM caches. The shared
+Windows editor action currently downloads x64 desktops: editor smoke checks and
+the single universal VSIX upload therefore remain on the x64 leg. ARM64 still
+checks archive layout, compiler startup, and the relocated language-server
+protocol; it does not claim native ARM64 editor coverage. The tag rules are in
+[Contributing](../../docs/dev/contributing.md#releases).
 
 ## VS Code Marketplaces
 

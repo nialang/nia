@@ -50,7 +50,19 @@ raise the WSL memory and swap allocation before using a higher value.
 
 On Windows, use the PowerShell entry point. It locates Visual Studio and the
 Windows SDK itself, configures the static MSVC runtime
-(`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`), and builds with Ninja:
+(`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`), and builds with Ninja. Both x64
+and ARM64 Windows hosts are supported; run native PowerShell (not x64 PowerShell
+under emulation on ARM64). On ARM64, install the Visual Studio ARM64 C++ tools:
+the script selects `bin/Hostarm64/arm64`, MSVC `lib/arm64`, and Windows SDK
+`um/arm64` and `ucrt/arm64`. On x64 it retains `Hostx64/x64` and x64 libraries.
+The selected SDK supplies matching `rc.exe`/`mt.exe`; ARM64 tools are preferred,
+with x64 SDK tool emulation allowed for older SDKs (never x64 libraries).
+
+CMake and Ninja applications on `PATH` take precedence over their Visual Studio
+C++ workload copies. Prefer native ARM64 releases on ARM64; an x64 CMake/Ninja
+can run under Windows emulation while the selected MSVC compiler and produced
+LLVM/LLD remain native ARM64. Ninja is passed explicitly to CMake so another
+installation is not selected accidentally. Python 3 and Git must also be available:
 
 ```powershell
 $env:LLVM_SOURCE_ROOT = 'D:\Downloads\llvm-project'
