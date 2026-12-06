@@ -525,6 +525,7 @@ fn codegen_options(
     toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
     target: nia_target::TargetConfig,
     cpu: nia_target::CpuLevel,
+	builtin_runtime : nia_codegen_llvm::BuiltinRuntime,
 ) -> nia_codegen_llvm::LlvmCodegenOptions {
     nia_codegen_llvm::LlvmCodegenOptions {
         optimization,
@@ -532,5 +533,6 @@ fn codegen_options(
         toolchain_identity,
         target,
         cpu,
+		builtin_runtime,
     }
 }

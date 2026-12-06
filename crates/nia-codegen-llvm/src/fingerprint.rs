@@ -17,6 +17,7 @@ use nia_ty::{
 };
 
 use crate::{
+	BuiltinRuntime,
     CodegenUnitFingerprintComponents, CodegenUnitFingerprintSet, LlvmCodegenOptions,
     backend_validate::validate_backend_partition_declarations,
     compiler_builtins::CompilerBuiltinSymbols,
@@ -75,6 +76,7 @@ pub(super) fn source_unit_fingerprint(
     policy.compiler_contract(options.toolchain_identity);
     policy.codegen_unit_key(&partition.key);
     policy.optimization(options.optimization);
+	write_builtin_runtime(&mut policy.builder, options.builtin_runtime);
     policy.artifact_kind(target);
     // Objects and pre-link bitcode are the output of an LLVM pipeline, so a
     // change to how that pipeline is assembled invalidates them.
@@ -136,6 +138,7 @@ fn compiler_builtins_fingerprint_inner(
     write_toolchain_identity(&mut policy, options.toolchain_identity);
     policy.write_u64(llvm_sys_version());
     write_optimization(&mut policy, options.optimization);
+	write_builtin_runtime(&mut policy, options.builtin_runtime);
     policy
         .write_str(crate::compiler_builtins::pipeline_level(options.optimization.level).identity());
     if let Some(pre_link) = lto {
@@ -146,6 +149,7 @@ fn compiler_builtins_fingerprint_inner(
     }
 
     let mut definition = QueryFingerprintBuilder::new(BUILTINS_DEFINITION_DOMAIN);
+	write_builtin_runtime(&mut definition, symbols.builtin_runtime);
     definition.write_str(symbols.zero_fill.unwrap_or_default());
     definition.write_u8(u8::from(symbols.windows_fltused));
     definition.write_u8(u8::from(symbols.u64_div_rem));
@@ -2246,6 +2250,16 @@ pub(super) fn write_toolchain_identity(
     for part in identity.parts() {
         builder.write_u64(part);
     }
+}
+
+pub(super) fn write_builtin_runtime(
+	builder: &mut QueryFingerprintBuilder,
+	builtin_runtime: BuiltinRuntime,
+) {
+	builder.write_str(match builtin_runtime {
+		BuiltinRuntime::SelfContained => "builtin-runtime:self-contained",
+		BuiltinRuntime::Host => "builtin-runtime:host",
+	});
 }
 
 pub(super) fn write_optimization(

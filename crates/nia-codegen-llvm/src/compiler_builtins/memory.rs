@@ -3,10 +3,11 @@
 //!
 //! LLVM expands a memory intrinsic inline only up to a target-chosen size and
 //! lowers the rest to calls to `memcpy`, `memmove`, and `memset`, even in
-//! freestanding code. Nia links no C library, so the compiler defines these
-//! three in every native image, like its other compiler builtins. Darwin
-//! targets add the routine LLVM calls there to zero memory instead of
-//! `memset`; see [`zero_fill_symbol`]. They are ordinary definitions: a
+//! freestanding code. In self-contained mode Nia links no C library, so the
+//! compiler defines these three in every native image. Host mode leaves them
+//! to the target runtime while retaining the other compiler builtins. Darwin
+//! self-contained targets add the routine LLVM calls there to zero memory
+//! instead of `memset`; see [`zero_fill_symbol`]. They are ordinary definitions: a
 //! library linked into the same image that defines them as well collides at
 //! link time, as any other duplicate symbol does.
 //!

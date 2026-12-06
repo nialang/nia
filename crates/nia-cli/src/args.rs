@@ -165,6 +165,7 @@ pub(crate) enum OptionId {
     List,
     KeepGoing,
     Runtime,
+	BuiltinRuntime,
     OptReport,
     CacheDir,
     Output,
@@ -557,6 +558,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         usage: "--runtime <bare|freestanding>",
         about: "select the program runtime (default: bare; executables require freestanding)",
     },
+	OptionSpec {
+		id: OptionId::BuiltinRuntime,
+		names: &["--builtin-runtime"],
+		arity: Arity::Value,
+		scope: Scope::EMIT_OBJ,
+		usage: "--builtin-runtime <self-contained|host>",
+		about: "provide memory routines locally (default) or use the embedding host CRT",
+	},
     OptionSpec {
         id: OptionId::CacheDir,
         names: &["--cache-dir"],

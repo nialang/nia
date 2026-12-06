@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole-program LLVM IR orchestration.
 
-use super::*;
+use super::{*, compiler_builtins::CompilerBuiltinSymbols};
 
 pub(super) fn emit_llvm_ir_with_options(
     lowering: Arc<BackendLowering>,
@@ -130,7 +130,8 @@ pub(super) fn emit_native_objects(
                 };
             }
         };
-    let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
+	let builtin_symbols: CompilerBuiltinSymbols =
+		compiler_builtins::required_symbols(&index, options.target, options.builtin_runtime);
     let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
     if !program_diagnostics.is_empty() {
         return LlvmObjectOutput {
@@ -257,7 +258,8 @@ pub(super) fn emit_lto_modules(
                 };
             }
         };
-    let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
+	let builtin_symbols: CompilerBuiltinSymbols =
+		compiler_builtins::required_symbols(&index, options.target, options.builtin_runtime);
     let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
     if !program_diagnostics.is_empty() {
         return LlvmLtoModuleOutput {
