@@ -9,8 +9,8 @@ use nia_ast::{ArrayElements, Expr, ExprKind, IndexArg};
 use nia_diagnostic::{Diagnostic, codes};
 use nia_ids::{GlobalDefId, InternedTyId};
 use nia_local_resolve::LocalUse;
-use nia_sema_ir::BuiltinValue;
-use nia_static_ir::{StaticAddressElem, StaticFieldInit, StaticInit};
+use nia_sema_ir::{BuiltinValue, ExprAdjustment};
+use nia_static_ir::{StaticAddressElem, StaticDataAddress, StaticFieldInit, StaticInit};
 use nia_ty::{ArrayLenTy, IntConst, TyKind};
 use nia_value_resolve::ValueNameResolution;
 
@@ -56,6 +56,10 @@ impl<'a> BodyChecker<'a> {
             StaticInit::Struct(fields) => fields
                 .iter()
                 .any(|field| Self::contains_static_recovery(&field.value)),
+            StaticInit::AddrOfData(data) | StaticInit::Slice { data, .. } => match data {
+                StaticDataAddress::Temporary { value, .. } => Self::contains_static_recovery(value),
+                StaticDataAddress::Global { .. } => false,
+            },
             StaticInit::Int(_)
             | StaticInit::Float(_)
             | StaticInit::Bool(_)
@@ -64,7 +68,6 @@ impl<'a> BodyChecker<'a> {
             | StaticInit::Chars(_)
             | StaticInit::Bytes(_)
             | StaticInit::NullPtr
-            | StaticInit::AddrOfGlobal { .. }
             | StaticInit::AddrOfFunction { .. } => false,
         }
     }
@@ -73,28 +76,66 @@ impl<'a> BodyChecker<'a> {
         self.lower_static_init_with_target(expr, ty)
     }
 
-    /// Whether checking adjusted `expr` to the address `ty`: a static named
-    /// where a pointer is expected, or a function item where a function
-    /// pointer is. Every element of an aggregate initializer has its own
-    /// expected type, so this applies at every level, not only to the whole
+    /// Applies the adjustments checking recorded for `expr`, in order, as
+    /// executable lowering does: an implicit address of a static or of a
+    /// temporary, a function item's address, an array pointer widened to a
+    /// slice. Every element of an aggregate initializer has its own expected
+    /// type and plan, so this applies at every level, not only to the whole
     /// initializer.
-    fn static_init_is_implicit_address(&self, expr: &Expr, ty: InternedTyId) -> bool {
-        self.node_expr_adjustments
-            .get(&expr.node_key)
-            .is_some_and(|plan| {
-                plan.target_ty == ty
-                    && plan.steps.iter().any(|step| {
-                        matches!(
-                            step,
-                            nia_sema_ir::ExprAdjustment::AddressOf(adjustment)
-                                if adjustment.target_ty == ty
-                        ) || matches!(
-                            step,
-                            nia_sema_ir::ExprAdjustment::FunctionItemToPointer(adjustment)
-                                if adjustment.pointer_ty == ty
-                        )
-                    })
-            })
+    fn lower_static_adjusted_init(&mut self, expr: &Expr, steps: &[ExprAdjustment]) -> StaticInit {
+        let Some((first, rest)) = steps.split_first() else {
+            return self.lower_static_init(expr);
+        };
+        let init = match *first {
+            ExprAdjustment::AddressOf(adjustment) => self.lower_static_address_init(
+                expr,
+                adjustment.source_ty,
+                !adjustment.is_readonly,
+                false,
+            ),
+            ExprAdjustment::FunctionItemToPointer(_) => self.lower_static_function_address(expr),
+            step => {
+                let init = self.lower_static_unadjusted_init(expr, step.source_ty());
+                self.apply_static_adjustment(expr, init, step)
+            }
+        };
+        rest.iter().fold(init, |init, step| {
+            self.apply_static_adjustment(expr, init, *step)
+        })
+    }
+
+    fn apply_static_adjustment(
+        &mut self,
+        expr: &Expr,
+        init: StaticInit,
+        step: ExprAdjustment,
+    ) -> StaticInit {
+        match (step, init) {
+            // Already reported where the recovery value was produced.
+            (_, StaticInit::Zero) => StaticInit::Zero,
+            (ExprAdjustment::MutableToReadonly(_), init) => init,
+            (ExprAdjustment::PointerArrayToSlice(adjustment), StaticInit::AddrOfData(data)) => {
+                match self.static_array_len(adjustment.array_ty) {
+                    Some(len) => StaticInit::Slice { data, len },
+                    None => {
+                        self.diagnostics.push(Diagnostic::user_error_at(
+                            codes::TYPE_CHECK,
+                            expr.span,
+                            "static slice initializer has no constant array length",
+                        ));
+                        StaticInit::Zero
+                    }
+                }
+            }
+            _ => {
+                self.diagnostics.push(Diagnostic::user_error_at(
+                    codes::TYPE_CHECK,
+                    expr.span,
+                    "global initializer is not representable as static data yet",
+                ));
+                StaticInit::Zero
+            }
+        }
     }
 
     pub(crate) fn lower_static_init(&mut self, expr: &Expr) -> StaticInit {
@@ -276,9 +317,21 @@ impl<'a> BodyChecker<'a> {
                 StaticInit::Zero
             }
             ExprKind::Unary {
-                op: nia_ast::UnaryOp::Ref | nia_ast::UnaryOp::RefReadOnly,
-                expr,
-            } => self.lower_static_address_init(expr),
+                op: op @ (nia_ast::UnaryOp::Ref | nia_ast::UnaryOp::RefReadOnly),
+                expr: inner,
+            } => {
+                let pointee_ty = self
+                    .expr_ty(expr)
+                    .and_then(|ty| self.static_pointee_ty(ty))
+                    .or_else(|| self.expr_ty(inner))
+                    .unwrap_or_else(|| self.error());
+                self.lower_static_address_init(
+                    inner,
+                    pointee_ty,
+                    matches!(op, nia_ast::UnaryOp::Ref),
+                    true,
+                )
+            }
             ExprKind::Cast { expr: inner, .. } => self.lower_static_cast_init(expr, inner),
             _ => {
                 self.diagnostics.push(Diagnostic::user_error_at(
@@ -292,19 +345,15 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn lower_static_init_with_target(&mut self, expr: &Expr, ty: InternedTyId) -> StaticInit {
-        if self.static_init_is_implicit_address(expr, ty) {
-            return self.lower_static_address_init(expr);
+        if let Some(plan) = self.node_expr_adjustments.get(&expr.node_key).cloned() {
+            return self.lower_static_adjusted_init(expr, &plan.steps);
         }
+        self.lower_static_unadjusted_init(expr, ty)
+    }
+
+    /// Lowers `expr` itself, of type `ty`, before any recorded adjustment.
+    fn lower_static_unadjusted_init(&mut self, expr: &Expr, ty: InternedTyId) -> StaticInit {
         match &expr.kind {
-            ExprKind::String(literal) if self.static_init_target_is_array(ty) => {
-                self.lower_static_string_array_init(expr, literal)
-            }
-            ExprKind::ByteString(literal) if self.static_init_target_is_array(ty) => {
-                self.lower_static_byte_string_array_init(expr, literal)
-            }
-            ExprKind::String(_) | ExprKind::ByteString(_) => {
-                self.lower_static_string_target_mismatch(expr)
-            }
             ExprKind::Cast { expr: inner, .. } => {
                 let cast_ty = self.expr_ty(expr).unwrap_or(ty);
                 self.lower_static_cast_init_with_target(expr, inner, cast_ty)
@@ -375,20 +424,6 @@ impl<'a> BodyChecker<'a> {
             })
     }
 
-    fn lower_static_string_target_mismatch(&mut self, expr: &Expr) -> StaticInit {
-        self.diagnostics.push(Diagnostic::user_error_at(
-            codes::TYPE_CHECK,
-            expr.span,
-            "string literal static initializer requires an array target",
-        ));
-        StaticInit::Zero
-    }
-
-    fn static_init_target_is_array(&mut self, ty: InternedTyId) -> bool {
-        let ty = self.normalization.normalize(ty);
-        matches!(self.interner.get(ty), Some(TyKind::Array { .. }))
-    }
-
     fn static_array_elem_ty(&mut self, ty: InternedTyId) -> Option<InternedTyId> {
         let ty = self.normalization.normalize(ty);
         match self.interner.get(ty).cloned() {
@@ -456,7 +491,21 @@ impl<'a> BodyChecker<'a> {
             .unwrap_or(StaticInit::Int(value))
     }
 
-    fn lower_static_address_init(&mut self, expr: &Expr) -> StaticInit {
+    /// The address of `expr`, of type `pointee_ty`: a static's storage, or
+    /// any other value as a temporary. A temporary in a static initializer
+    /// lives as long as the static that refers to it, so it becomes static
+    /// data of its own, writable when the address is `&mut`.
+    ///
+    /// `adjusted` says whether `expr`'s own recorded adjustments produce the
+    /// temporary's value. They do for an explicit `&expr`; for an implicit
+    /// address, `expr` is the operand of its own plan's first step.
+    fn lower_static_address_init(
+        &mut self,
+        expr: &Expr,
+        pointee_ty: InternedTyId,
+        mutable: bool,
+        adjusted: bool,
+    ) -> StaticInit {
         if let Some((function, args, const_args)) = self.static_function_address(expr) {
             return StaticInit::AddrOfFunction {
                 function,
@@ -466,18 +515,70 @@ impl<'a> BodyChecker<'a> {
         }
         let place = self.lower_static_place(expr);
         match place.base {
-            StaticAddressBase::Global(global) => StaticInit::AddrOfGlobal {
-                global,
-                path: place.path,
-            },
-            StaticAddressBase::Invalid => {
+            StaticAddressBase::Global(global) => {
+                StaticInit::AddrOfData(StaticDataAddress::Global {
+                    global,
+                    path: place.path,
+                })
+            }
+            StaticAddressBase::Temporary => {
+                let value = if adjusted {
+                    self.lower_static_init_with_target(expr, pointee_ty)
+                } else {
+                    self.lower_static_unadjusted_init(expr, pointee_ty)
+                };
+                if matches!(value, StaticInit::Zero) {
+                    // Already reported where the recovery value was produced.
+                    return StaticInit::Zero;
+                }
+                StaticInit::AddrOfData(StaticDataAddress::Temporary {
+                    ty: pointee_ty,
+                    value: Box::new(value),
+                    mutable,
+                })
+            }
+            StaticAddressBase::Deref(span) => {
                 self.diagnostics.push(Diagnostic::user_error_at(
                     codes::TYPE_CHECK,
-                    expr.span,
-                    "global address initializer must refer to global storage",
+                    span,
+                    "global address initializer cannot dereference runtime pointers",
                 ));
                 StaticInit::Zero
             }
+        }
+    }
+
+    fn lower_static_function_address(&mut self, expr: &Expr) -> StaticInit {
+        match self.static_function_address(expr) {
+            Some((function, args, const_args)) => StaticInit::AddrOfFunction {
+                function,
+                args,
+                const_args,
+            },
+            None => {
+                self.diagnostics.push(Diagnostic::user_error_at(
+                    codes::TYPE_CHECK,
+                    expr.span,
+                    "function address initializer must name a function",
+                ));
+                StaticInit::Zero
+            }
+        }
+    }
+
+    fn static_pointee_ty(&mut self, ty: InternedTyId) -> Option<InternedTyId> {
+        let ty = self.normalization.normalize(ty);
+        match self.interner.get(ty).cloned() {
+            Some(TyKind::Pointer { elem, .. }) => Some(elem),
+            _ => None,
+        }
+    }
+
+    fn static_array_len(&mut self, ty: InternedTyId) -> Option<u64> {
+        let ty = self.normalization.normalize(ty);
+        match self.interner.get(ty).cloned() {
+            Some(TyKind::Array { len, .. }) => self.array_len_value(&len).ok(),
+            _ => None,
         }
     }
 
@@ -500,51 +601,58 @@ impl<'a> BodyChecker<'a> {
         StaticAddressPlace { base, path: elems }
     }
 
+    /// A value definition named in an address: a static's storage, or a
+    /// `const`, which has no storage, so its address is a temporary copy's.
+    fn static_storage_base(&self, global: GlobalDefId) -> StaticAddressBase {
+        if self.global_def_kind(global) == Some(nia_defs::DefKind::Global) {
+            StaticAddressBase::Global(global)
+        } else {
+            StaticAddressBase::Temporary
+        }
+    }
+
     fn lower_static_place_inner(
         &mut self,
         expr: &Expr,
         elems: &mut Vec<StaticAddressElem>,
     ) -> StaticAddressBase {
         if self.variant_enum(expr).is_some() {
-            return StaticAddressBase::Invalid;
+            return StaticAddressBase::Temporary;
         }
         if let Some(def_id) = self.qualified_value(expr) {
-            return StaticAddressBase::Global(def_id);
+            return self.static_storage_base(def_id);
         }
         match &expr.kind {
             ExprKind::Ident(_) => match self.local_use(expr) {
                 Some(LocalUse::ModuleValue) => match self.value_name(expr) {
                     Some(ValueNameResolution::Def(def_id)) => {
-                        StaticAddressBase::Global(self.global_def_id(def_id))
+                        self.static_storage_base(self.global_def_id(def_id))
                     }
-                    _ => StaticAddressBase::Invalid,
+                    _ => StaticAddressBase::Temporary,
                 },
-                _ => StaticAddressBase::Invalid,
+                _ => StaticAddressBase::Temporary,
             },
             ExprKind::Unary {
                 op: nia_ast::UnaryOp::Deref,
                 expr,
-            } => {
-                self.diagnostics.push(Diagnostic::user_error_at(
-                    codes::TYPE_CHECK,
-                    expr.span,
-                    "global address initializer cannot dereference runtime pointers",
-                ));
-                StaticAddressBase::Invalid
-            }
+            } => StaticAddressBase::Deref(expr.span),
             ExprKind::Field { lhs, name } | ExprKind::Qualified { lhs, name, .. } => {
                 let base = self.lower_static_place_inner(lhs, elems);
-                let lhs_ty = self.expr_ty(lhs).unwrap_or_else(|| self.error());
-                let field = self
-                    .field_def_for_base_ty(lhs_ty, name)
-                    .map(StaticAddressElem::Field)
-                    .unwrap_or(StaticAddressElem::Error);
-                elems.push(field);
+                if matches!(base, StaticAddressBase::Global(_)) {
+                    let lhs_ty = self.expr_ty(lhs).unwrap_or_else(|| self.error());
+                    let field = self
+                        .field_def_for_base_ty(lhs_ty, name)
+                        .map(StaticAddressElem::Field)
+                        .unwrap_or(StaticAddressElem::Error);
+                    elems.push(field);
+                }
                 base
             }
             ExprKind::Index { lhs, index } => {
                 let base = self.lower_static_place_inner(lhs, elems);
-                if let IndexArg::Expr(index) = index {
+                if matches!(base, StaticAddressBase::Global(_))
+                    && let IndexArg::Expr(index) = index
+                {
                     elems.push(StaticAddressElem::Index(
                         self.lower_static_place_index(index),
                     ));
@@ -557,17 +665,19 @@ impl<'a> BodyChecker<'a> {
                     Some(nia_sema_ir::BracketSuffixResolution::Index)
                 ) {
                     let base = self.lower_static_place_inner(callee, elems);
-                    if let Some(index) = args.first().and_then(|arg| arg.expr.as_ref()) {
+                    if matches!(base, StaticAddressBase::Global(_))
+                        && let Some(index) = args.first().and_then(|arg| arg.expr.as_ref())
+                    {
                         elems.push(StaticAddressElem::Index(
                             self.lower_static_place_index(index),
                         ));
                     }
                     base
                 } else {
-                    StaticAddressBase::Invalid
+                    StaticAddressBase::Temporary
                 }
             }
-            _ => StaticAddressBase::Invalid,
+            _ => StaticAddressBase::Temporary,
         }
     }
 
@@ -740,6 +850,11 @@ struct StaticAddressPlace {
 }
 
 enum StaticAddressBase {
+    /// A static's storage.
     Global(GlobalDefId),
-    Invalid,
+    /// A place behind a pointer dereference, at this span; static data cannot
+    /// read run-time pointers.
+    Deref(nia_span::Span),
+    /// Not a place: the value is a temporary.
+    Temporary,
 }

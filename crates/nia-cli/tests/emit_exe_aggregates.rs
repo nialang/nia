@@ -206,6 +206,74 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn emit_exe_static_temporaries_live_as_long_as_the_program() {
+    run_at_each_level(
+        "emit_exe_static_temporaries_live_as_long_as_the_program",
+        r#"
+using std::process;
+
+const limit: i32 = 7;
+
+fun twice(value: i32) i32 {
+    value * 2
+}
+
+struct Entry {
+    name: &[char],
+    bytes: &[u8],
+    value: &i32,
+}
+
+static names: [&[char]; 3] = ["alpha", "\u{3b2}eta", ""];
+static table: [(&[char], u64); 2] = [("a/b", 3), ("c", 0)];
+static entries: [Entry; 2] = [
+    Entry { name: "one", bytes: b"\x01\x02", value: &limit },
+    Entry { name: "two", bytes: b"", value: &41 },
+];
+static nested: &[&[char]] = &["x", "yz"];
+static first: &mut [i32] = &mut [1, 2];
+static second: &mut [i32] = &mut [1, 2];
+static calls: &[&fun(i32) i32] = &[twice];
+static backing: [u8; 3] = [9, 8, 7];
+static whole: &[u8] = backing;
+
+fun inner() &[char] {
+    static words: [&[char]; 2] = ["in", "fn"];
+    words[1]
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if names[0].len() != 5 or names[1][0] != '\u{3b2}' or names[2].len() != 0 {
+        return process::ExitCode(1)!;
+    }
+    if table[0].0[1] != '/' or table[0].1 != 3 or table[1].0.len() != 1 {
+        return process::ExitCode(2)!;
+    }
+    if entries[0].name[2] != 'e' or entries[0].bytes[1] != 2 or entries[0].value.* != 7 {
+        return process::ExitCode(3)!;
+    }
+    if entries[1].bytes.len() != 0 or entries[1].value.* != 41 {
+        return process::ExitCode(4)!;
+    }
+    if nested.len() != 2 or nested[1][1] != 'z' {
+        return process::ExitCode(5)!;
+    }
+    // Each `&mut` temporary is storage of its own.
+    first[0] = 10;
+    if first[0] != 10 or second[0] != 1 {
+        return process::ExitCode(6)!;
+    }
+    if calls[0](5) != 10 or whole.len() != 3 or whole[2] != 7 or inner()[0] != 'f' {
+        return process::ExitCode(7)!;
+    }
+    !()
+}
+"#,
+    );
+}
+
+#[test]
 fn emit_exe_literal_arrays_are_fresh_copies() {
     run_at_each_level(
         "emit_exe_literal_arrays_are_fresh_copies",

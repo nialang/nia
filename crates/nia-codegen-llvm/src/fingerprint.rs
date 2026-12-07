@@ -10,7 +10,7 @@ use nia_opt::{
     SpecializationPolicy,
 };
 use nia_query::{FingerprintDomain, QueryFingerprintBuilder};
-use nia_static_ir::{StaticAddressElem, StaticInit};
+use nia_static_ir::{StaticAddressElem, StaticDataAddress, StaticInit};
 use nia_ty::{
     ArrayLenTy, AssociatedTypeBindingTy, ConstGenericArg, ConstGenericValue, IntConst, TraitId,
     TyKind,
@@ -2032,8 +2032,32 @@ impl<'a> Encoder<'a> {
                 }
             }
             StaticInit::NullPtr => self.tag(11),
-            StaticInit::AddrOfGlobal { global, path } => {
+            StaticInit::AddrOfData(data) => {
                 self.tag(12);
+                self.static_data_address(data);
+            }
+            StaticInit::Slice { data, len } => {
+                self.tag(14);
+                self.static_data_address(data);
+                self.builder.write_u64(*len);
+            }
+            StaticInit::AddrOfFunction {
+                function,
+                args,
+                const_args,
+            } => {
+                self.tag(13);
+                self.global_def(*function);
+                self.types(args);
+                self.const_args(const_args);
+            }
+        }
+    }
+
+    fn static_data_address(&mut self, data: &StaticDataAddress) {
+        match data {
+            StaticDataAddress::Global { global, path } => {
+                self.tag(0);
                 self.global_def(*global);
                 self.len(path.len());
                 for elem in path {
@@ -2050,15 +2074,11 @@ impl<'a> Encoder<'a> {
                     }
                 }
             }
-            StaticInit::AddrOfFunction {
-                function,
-                args,
-                const_args,
-            } => {
-                self.tag(13);
-                self.global_def(*function);
-                self.types(args);
-                self.const_args(const_args);
+            StaticDataAddress::Temporary { ty, value, mutable } => {
+                self.tag(1);
+                self.ty(*ty);
+                self.static_init(value);
+                self.bool(*mutable);
             }
         }
     }

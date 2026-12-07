@@ -727,7 +727,8 @@ static pointers: [&i32; 1] = [target];
     fn has_address(init: &nia_static_ir::StaticInit) -> bool {
         match init {
             nia_static_ir::StaticInit::AddrOfFunction { .. }
-            | nia_static_ir::StaticInit::AddrOfGlobal { .. } => true,
+            | nia_static_ir::StaticInit::AddrOfData(_)
+            | nia_static_ir::StaticInit::Slice { .. } => true,
             nia_static_ir::StaticInit::Array(values) | nia_static_ir::StaticInit::Tuple(values) => {
                 !values.is_empty()
                     && values.iter().all(|value| {
@@ -743,6 +744,108 @@ static pointers: [&i32; 1] = [target];
             assert!(has_address(init), "{init:?}");
         }
     }
+}
+
+/// A temporary whose address a static initializer takes is static data of its
+/// own: a string literal where a slice is expected, an explicit `&` or
+/// `&mut` of a value, or a `const`, which has no storage. A static named where
+/// a slice is expected is sliced in place.
+#[test]
+fn static_temporaries_and_slices_publish_data_addresses() {
+    use nia_static_ir::{StaticDataAddress, StaticInit};
+
+    let checked = pipeline(
+        r#"
+const limit: i32 = 7;
+static backing: [u8; 3] = [9, 8, 7];
+static names: [&[char]; 2] = ["ab", "c"];
+static whole: &[u8] = backing;
+static count: &i32 = &limit;
+static scratch: &mut [i32] = &mut [1, 2];
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let inits = checked
+        .ir
+        .global_inits
+        .values()
+        .map(|init| init.as_ref().clone())
+        .collect::<Vec<_>>();
+    let temporary_slice = |init: &StaticInit, expected: &[u32], mutable_expected: bool| {
+        matches!(
+            init,
+            StaticInit::Slice {
+                data: StaticDataAddress::Temporary { value, mutable, .. },
+                len,
+            } if *mutable == mutable_expected
+                && *len == expected.len() as u64
+                && matches!(value.as_ref(), StaticInit::Chars(chars) if chars == expected)
+        )
+    };
+    assert!(
+        inits.iter().any(|init| matches!(
+            init,
+            StaticInit::Array(elems)
+                if elems.len() == 2
+                    && temporary_slice(&elems[0], &['a' as u32, 'b' as u32], false)
+                    && temporary_slice(&elems[1], &['c' as u32], false)
+        )),
+        "{inits:?}"
+    );
+    assert!(
+        inits.iter().any(|init| matches!(
+            init,
+            StaticInit::Slice { data: StaticDataAddress::Global { path, .. }, len: 3 }
+                if path.is_empty()
+        )),
+        "{inits:?}"
+    );
+    assert!(
+        inits.iter().any(|init| matches!(
+            init,
+            StaticInit::AddrOfData(StaticDataAddress::Temporary { value, mutable: false, .. })
+                if matches!(value.as_ref(), StaticInit::Int(value) if value.bits() == 7)
+        )),
+        "{inits:?}"
+    );
+    assert!(
+        inits.iter().any(|init| matches!(
+            init,
+            StaticInit::Slice {
+                data: StaticDataAddress::Temporary { mutable: true, .. },
+                len: 2,
+            }
+        )),
+        "{inits:?}"
+    );
+}
+
+/// Static data cannot run code or read run-time pointers, whether or not its
+/// address is taken; each refusal is reported once.
+#[test]
+fn static_addresses_of_code_or_pointer_reads_are_reported() {
+    let checked = pipeline(
+        r#"
+static target: u8 = 1;
+static pointer: &u8 = &target;
+static read: &u8 = &pointer.*;
+static block: &i32 = &{ 1 + 2 };
+"#,
+    );
+    let summaries = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.summary.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summaries,
+        [
+            "global address initializer cannot dereference runtime pointers",
+            "global initializer is not representable as static data yet",
+        ],
+        "{:?}",
+        checked.diagnostics
+    );
 }
 
 /// A static's value is run-time storage, which static data cannot copy. It

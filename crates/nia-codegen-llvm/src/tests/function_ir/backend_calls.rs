@@ -583,10 +583,12 @@ fn validates_backend_ir_static_initializer_refs_before_llvm() {
                 linkage: BackendLinkage::Nia,
                 ty: ptr_ty,
                 is_let: true,
-                init: Some(StaticInit::AddrOfGlobal {
-                    global: missing_global,
-                    path: Vec::new(),
-                }),
+                init: Some(StaticInit::AddrOfData(
+                    nia_static_ir::StaticDataAddress::Global {
+                        global: missing_global,
+                        path: Vec::new(),
+                    },
+                )),
                 span,
             }],
             global_instances: Vec::new(),

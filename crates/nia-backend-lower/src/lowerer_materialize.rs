@@ -467,6 +467,13 @@ impl ModuleLowerer<'_> {
                     .map(|arg| self.instantiate_const_generic_arg(arg, substitutions))
                     .collect(),
             },
+            nia_static_ir::StaticInit::AddrOfData(data) => nia_static_ir::StaticInit::AddrOfData(
+                self.instantiate_static_data_address(data, substitutions),
+            ),
+            nia_static_ir::StaticInit::Slice { data, len } => nia_static_ir::StaticInit::Slice {
+                data: self.instantiate_static_data_address(data, substitutions),
+                len,
+            },
             nia_static_ir::StaticInit::Zero
             | nia_static_ir::StaticInit::Int(_)
             | nia_static_ir::StaticInit::Float(_)
@@ -475,8 +482,24 @@ impl ModuleLowerer<'_> {
             | nia_static_ir::StaticInit::Byte(_)
             | nia_static_ir::StaticInit::Chars(_)
             | nia_static_ir::StaticInit::Bytes(_)
-            | nia_static_ir::StaticInit::NullPtr
-            | nia_static_ir::StaticInit::AddrOfGlobal { .. } => init,
+            | nia_static_ir::StaticInit::NullPtr => init,
+        }
+    }
+
+    fn instantiate_static_data_address(
+        &mut self,
+        data: nia_static_ir::StaticDataAddress,
+        substitutions: TypeSubstitutionId,
+    ) -> nia_static_ir::StaticDataAddress {
+        match data {
+            nia_static_ir::StaticDataAddress::Temporary { ty, value, mutable } => {
+                nia_static_ir::StaticDataAddress::Temporary {
+                    ty: self.instantiate_ty_with_id(ty, substitutions),
+                    value: Box::new(self.instantiate_static_init(*value, substitutions)),
+                    mutable,
+                }
+            }
+            global @ nia_static_ir::StaticDataAddress::Global { .. } => global,
         }
     }
 

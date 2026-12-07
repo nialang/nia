@@ -1032,14 +1032,24 @@ fun bump() i32 {
 The type may be inferred from the initializer. A static without an initializer
 needs a type and is zero-initialized (`extern static` instead refers to foreign
 storage). Initializers must be static data: literals, arithmetic on constants,
-aggregates of static data, addresses of other statics and of functions, and
-named `const` values. They cannot run code, so `static bad = { 1 + 2 };` is an
-error, and they cannot read another static's value: `static copy = target;`
-is an error, while a `const` can hold a value both statics use. Where a
-pointer is expected, the address of another static is taken implicitly:
-`static q: &i32 = target;` stores `&target`. The same holds for every element
-of an aggregate, and a function named where a function pointer is expected
-stores its address: `static table: [&fun(i32) i32; 1] = [next];`.
+aggregates of static data, addresses of statics, of functions, and of
+temporaries, and named `const` values. They cannot run code, so
+`static bad = { 1 + 2 };` is an error, and they cannot read another static's
+value: `static copy = target;` is an error, while a `const` can hold a value
+both statics use. Where a pointer is expected, the address of another static is
+taken implicitly: `static q: &i32 = target;` stores `&target`. The same holds
+for every element of an aggregate, and a function named where a function
+pointer is expected stores its address: `static table: [&fun(i32) i32; 1] =
+[next];`.
+
+A temporary in a static initializer, such as a string literal, a `const`, or
+the operand of `&` or `&mut` that is not a static, lives as long as the
+program: its address points to static data of its own. So
+`static names: [&[char]; 2] = ["ab", "c"];` stores two slices of static text,
+and `static scratch: &mut [i32] = &mut [0, 0];` stores a slice of writable
+static storage, distinct from every other temporary. Read-only temporaries have
+no address identity, and equal ones may share storage. An address in an
+initializer cannot read through a pointer: `&pointer.*` is an error.
 
 Use `static`, not `const`, when data needs an address, for example when it is
 passed to foreign code.

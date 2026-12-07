@@ -3,9 +3,13 @@ use super::ModuleCodegen;
 use crate::literals::parse_float_literal;
 use nia_diagnostic::Diagnostic;
 use nia_ids::{GlobalDefId, InternedTyId};
-use nia_llvm::{types::BasicTypeEnum, values::BasicValueEnum};
+use nia_llvm::{
+    module::Linkage,
+    types::BasicTypeEnum,
+    values::{BasicValueEnum, PointerValue},
+};
 use nia_span::Span;
-use nia_static_ir::{StaticAddressElem, StaticFieldInit, StaticInit};
+use nia_static_ir::{StaticAddressElem, StaticDataAddress, StaticFieldInit, StaticInit};
 use nia_ty::{PrimitiveTy, TyKind};
 
 impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
@@ -68,8 +72,22 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                     "null pointer static initializer target is not pointer",
                 )),
             },
-            StaticInit::AddrOfGlobal { global, path } => {
-                self.static_addr_of_global_value(ty, *global, path, span)
+            StaticInit::AddrOfData(data) => {
+                let target_ptr_ty = self.llvm_basic_type_in(ty, span)?.into_pointer_type()?;
+                self.static_data_address_value(data, span)?
+                    .const_bitcast(target_ptr_ty)
+                    .map(Into::into)
+                    .map_err(Self::diagnostic_from_llvm_error)
+            }
+            StaticInit::Slice { data, len } => {
+                let ptr = self.static_data_address_value(data, span)?;
+                let len = self
+                    .integer_llvm_type(PrimitiveTy::Usize, span)?
+                    .const_int(*len, false)?;
+                self.slice_type(span)?
+                    .const_named_struct(&[ptr.into(), len.into()])
+                    .map(Into::into)
+                    .map_err(Self::diagnostic_from_llvm_error)
             }
             StaticInit::AddrOfFunction {
                 function,
@@ -88,13 +106,66 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         self.static_init_value_in(ty, init, span)
     }
 
-    fn static_addr_of_global_value(
+    fn static_data_address_value(
+        &self,
+        data: &StaticDataAddress,
+        span: Span,
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
+        match data {
+            StaticDataAddress::Global { global, path } => {
+                self.static_global_address_value(*global, path, span)
+            }
+            StaticDataAddress::Temporary { ty, value, mutable } => {
+                self.static_temporary_address_value(*ty, value, *mutable, span)
+            }
+        }
+    }
+
+    /// Emits a static initializer's temporary as module-private data. A
+    /// read-only temporary is a constant without address identity, which
+    /// LLVM may merge with equal ones; a `&mut` one is distinct storage.
+    fn static_temporary_address_value(
         &self,
         ty: InternedTyId,
+        value: &StaticInit,
+        mutable: bool,
+        span: Span,
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
+        let init = self.static_init_value_in(ty, value, span)?;
+        let align = self
+            .layout_of(ty)
+            .ok_or_else(|| self.error(span, "static temporary has no layout"))?
+            .align;
+        let align = u32::try_from(align)
+            .map_err(|_| self.error(span, "static temporary alignment is too large"))?;
+        let global = self
+            .module
+            .add_global(
+                init.get_type().map_err(Self::diagnostic_from_llvm_error)?,
+                None,
+                "static.temporary",
+            )
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        global.set_linkage(Linkage::Private);
+        if !mutable {
+            global.set_unnamed_addr();
+            global.set_constant(true);
+        }
+        global
+            .set_alignment(align)
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        global
+            .set_initializer(&init)
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        Ok(global.as_pointer_value())
+    }
+
+    fn static_global_address_value(
+        &self,
         global: GlobalDefId,
         path: &[StaticAddressElem],
         span: Span,
-    ) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
         let Some(global_value) = self.globals.get(&global).copied() else {
             return Err(self.error(span, "missing global for static address initializer"));
         };
@@ -127,10 +198,7 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
             ptr = unsafe { ptr.const_in_bounds_gep(pointee_ty, &indices) }
                 .map_err(Self::diagnostic_from_llvm_error)?;
         }
-        let target_ptr_ty = self.llvm_basic_type_in(ty, span)?.into_pointer_type()?;
-        ptr.const_bitcast(target_ptr_ty)
-            .map(Into::into)
-            .map_err(Self::diagnostic_from_llvm_error)
+        Ok(ptr)
     }
 
     fn static_addr_of_function_value(
@@ -505,7 +573,9 @@ fn is_zero_static_init(init: &StaticInit) -> bool {
         }
         StaticInit::Repeat { value, count } => *count == 0 || is_zero_static_init(value),
         StaticInit::Struct(fields) => fields.iter().all(|field| is_zero_static_init(&field.value)),
-        StaticInit::AddrOfGlobal { .. } | StaticInit::AddrOfFunction { .. } => false,
+        StaticInit::AddrOfData(_)
+        | StaticInit::Slice { .. }
+        | StaticInit::AddrOfFunction { .. } => false,
     }
 }
 

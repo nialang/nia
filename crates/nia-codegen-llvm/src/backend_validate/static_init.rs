@@ -2,7 +2,7 @@
 use nia_diagnostic::Diagnostic;
 use nia_ids::InternedTyId;
 use nia_span::Span;
-use nia_static_ir::{StaticAddressElem, StaticFieldInit, StaticInit};
+use nia_static_ir::{StaticAddressElem, StaticDataAddress, StaticFieldInit, StaticInit};
 use nia_ty::{IntConst, PrimitiveTy, TyKind};
 
 use super::{BackendValidator, FunctionInstanceRef};
@@ -186,24 +186,53 @@ impl BackendValidator<'_> {
                 self.validate_static_init(elem_ty, value, span);
             }
             StaticInit::Struct(fields) => self.validate_static_struct_init(ty, fields, span),
-            StaticInit::AddrOfGlobal { global, path } => {
-                let Some(global_item) = self.index.global(*global) else {
-                    self.diagnostics.push(Diagnostic::internal_error_at(
-                        nia_diagnostic::codes::INVALID_BACKEND_IR,
+            StaticInit::AddrOfData(data) => {
+                let Some(TyKind::Pointer { is_readonly, elem }) = self.ty_kind(ty).cloned() else {
+                    self.invalid_static_address(
+                        ty,
                         span,
-                        format!(
-                            "backend IR static initializer references missing global {global:?}"
-                        ),
-                    ));
+                        "data address target is not a data pointer",
+                    );
                     return;
                 };
-                self.validate_static_global_address(
-                    ty,
-                    global_item.is_let,
-                    global_item.ty,
-                    path,
-                    span,
-                );
+                let Some(pointee) = self.validate_static_data_address(data, is_readonly, span)
+                else {
+                    return;
+                };
+                if !self.same_type(elem, pointee) {
+                    self.invalid_static_address(
+                        ty,
+                        span,
+                        "data address pointee type does not match its data",
+                    );
+                }
+            }
+            StaticInit::Slice { data, len } => {
+                let Some(TyKind::Slice { is_readonly, elem }) = self.ty_kind(ty).cloned() else {
+                    self.invalid_static_address(ty, span, "slice target is not a slice");
+                    return;
+                };
+                let Some(pointee) = self.validate_static_data_address(data, is_readonly, span)
+                else {
+                    return;
+                };
+                let covers_array = match self.ty_kind(pointee).cloned() {
+                    Some(TyKind::Array {
+                        elem: array_elem,
+                        len: array_len,
+                    }) => {
+                        self.same_type(elem, array_elem)
+                            && self.array_len_value(&array_len) == Some(*len)
+                    }
+                    _ => false,
+                };
+                if !covers_array {
+                    self.invalid_static_address(
+                        ty,
+                        span,
+                        "slice does not cover a whole array of its element type",
+                    );
+                }
             }
             StaticInit::AddrOfFunction {
                 function,
@@ -312,7 +341,8 @@ impl BackendValidator<'_> {
             | StaticInit::Repeat { .. }
             | StaticInit::Struct(_)
             | StaticInit::NullPtr
-            | StaticInit::AddrOfGlobal { .. }
+            | StaticInit::AddrOfData(_)
+            | StaticInit::Slice { .. }
             | StaticInit::AddrOfFunction { .. } => false,
         };
         if !valid {
@@ -324,42 +354,48 @@ impl BackendValidator<'_> {
         }
     }
 
-    fn validate_static_global_address(
+    /// Validates the data an address points to and returns its type.
+    /// `is_readonly` is the address's own access: a writable address needs
+    /// writable data.
+    fn validate_static_data_address(
         &mut self,
-        target_ty: InternedTyId,
-        source_is_let: bool,
-        source_ty: InternedTyId,
-        path: &[StaticAddressElem],
+        data: &StaticDataAddress,
+        is_readonly: bool,
         span: Span,
-    ) {
-        let Some(TyKind::Pointer {
-            is_readonly,
-            elem: target_elem,
-        }) = self.ty_kind(target_ty).cloned()
-        else {
-            self.invalid_static_address(
-                target_ty,
-                span,
-                "global address target is not a data pointer",
-            );
-            return;
-        };
-        if source_is_let && !is_readonly {
-            self.invalid_static_address(
-                target_ty,
-                span,
-                "global address exposes immutable storage as mutable",
-            );
-        }
-        let Some(source_elem) = self.validate_static_address_path(source_ty, path, span) else {
-            return;
-        };
-        if !self.same_type(target_elem, source_elem) {
-            self.invalid_static_address(
-                target_ty,
-                span,
-                "global address pointee type does not match its path",
-            );
+    ) -> Option<InternedTyId> {
+        match data {
+            StaticDataAddress::Global { global, path } => {
+                let Some(global_item) = self.index.global(*global) else {
+                    self.diagnostics.push(Diagnostic::internal_error_at(
+                        nia_diagnostic::codes::INVALID_BACKEND_IR,
+                        span,
+                        format!(
+                            "backend IR static initializer references missing global {global:?}"
+                        ),
+                    ));
+                    return None;
+                };
+                let (source_is_let, source_ty) = (global_item.is_let, global_item.ty);
+                if source_is_let && !is_readonly {
+                    self.invalid_static_address(
+                        source_ty,
+                        span,
+                        "global address exposes immutable storage as mutable",
+                    );
+                }
+                self.validate_static_address_path(source_ty, path, span)
+            }
+            StaticDataAddress::Temporary { ty, value, mutable } => {
+                if !mutable && !is_readonly {
+                    self.invalid_static_address(
+                        *ty,
+                        span,
+                        "temporary address exposes read-only data as mutable",
+                    );
+                }
+                self.validate_static_init(*ty, value, span);
+                Some(*ty)
+            }
         }
     }
 

@@ -1809,6 +1809,13 @@ impl ReachableAggregateRoots {
                     self.add_const_arg(lowerer, arg);
                 }
             }
+            nia_static_ir::StaticInit::AddrOfData(data)
+            | nia_static_ir::StaticInit::Slice { data, .. } => {
+                if let nia_static_ir::StaticDataAddress::Temporary { ty, value, .. } = data {
+                    self.add_ty(lowerer, *ty);
+                    self.add_static_init(lowerer, value);
+                }
+            }
             nia_static_ir::StaticInit::Zero
             | nia_static_ir::StaticInit::Int(_)
             | nia_static_ir::StaticInit::Float(_)
@@ -1817,8 +1824,7 @@ impl ReachableAggregateRoots {
             | nia_static_ir::StaticInit::Byte(_)
             | nia_static_ir::StaticInit::Chars(_)
             | nia_static_ir::StaticInit::Bytes(_)
-            | nia_static_ir::StaticInit::NullPtr
-            | nia_static_ir::StaticInit::AddrOfGlobal { .. } => {}
+            | nia_static_ir::StaticInit::NullPtr => {}
         }
     }
 

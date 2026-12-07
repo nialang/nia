@@ -210,7 +210,7 @@ this, so you need to know where memory ends:
 | --- | --- |
 | a local variable or parameter | the function returns |
 | a temporary, such as a literal or an expression's result | the end of the enclosing block |
-| a `static` | the program ends |
+| a `static`, and a temporary in its initializer | the program ends |
 | an element of a container | the container is freed, or grows and moves its elements |
 
 The most common mistake is returning the address of something that dies with
@@ -244,6 +244,18 @@ fun goodGreeting() &[char] {
 
 fun greetingValue() [char; 5] {
     "hello"         // a copy of the array, returned by value
+}
+```
+
+A table of strings that outlives every call is a `static` too. Each literal in
+a static's initializer becomes static data of its own, so the table needs no
+separate static per string:
+
+```nia
+static colors: [&[char]; 3] = ["red", "green", "blue"];
+
+fun colorName(index: usize) &[char] {
+    colors[index]   // every name lives as long as the program
 }
 ```
 

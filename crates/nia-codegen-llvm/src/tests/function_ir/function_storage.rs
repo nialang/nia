@@ -478,10 +478,12 @@ fn validates_backend_ir_static_address_path_shape_before_llvm() {
                 linkage: BackendLinkage::Nia,
                 ty: ptr_ty,
                 is_let: true,
-                init: Some(StaticInit::AddrOfGlobal {
-                    global: source_global,
-                    path: vec![nia_static_ir::StaticAddressElem::Index(0)],
-                }),
+                init: Some(StaticInit::AddrOfData(
+                    nia_static_ir::StaticDataAddress::Global {
+                        global: source_global,
+                        path: vec![nia_static_ir::StaticAddressElem::Index(0)],
+                    },
+                )),
                 span,
             },
         ],
@@ -529,10 +531,12 @@ fn validates_static_global_address_pointee_and_mutability_before_llvm() {
         linkage: BackendLinkage::Nia,
         ty,
         is_let: true,
-        init: Some(StaticInit::AddrOfGlobal {
-            global: source_global,
-            path: Vec::new(),
-        }),
+        init: Some(StaticInit::AddrOfData(
+            nia_static_ir::StaticDataAddress::Global {
+                global: source_global,
+                path: Vec::new(),
+            },
+        )),
         span,
     };
     let globals = vec![
@@ -577,7 +581,7 @@ fn validates_static_global_address_pointee_and_mutability_before_llvm() {
     );
     assert!(output.modules.is_empty());
     for message in [
-        "global address pointee type does not match its path",
+        "data address pointee type does not match its data",
         "global address exposes immutable storage as mutable",
     ] {
         assert!(

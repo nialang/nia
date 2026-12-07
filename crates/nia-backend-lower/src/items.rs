@@ -11,7 +11,7 @@ use nia_ids::ReceiverKind;
 use nia_item_signatures::FunctionAttribute;
 use nia_node_id::VersionedNodeKey;
 use nia_span::Span;
-use nia_static_ir::StaticInit;
+use nia_static_ir::{StaticDataAddress, StaticInit};
 use nia_symbol::SymbolMap;
 use nia_ty::TyKind;
 
@@ -707,7 +707,34 @@ fn simplify_static_init(init: StaticInit) -> (StaticInit, bool) {
         | StaticInit::Byte(0)
         | StaticInit::NullPtr => (StaticInit::Zero, true),
         StaticInit::Zero => (StaticInit::Zero, false),
+        StaticInit::AddrOfData(data) => {
+            let (data, changed) = simplify_static_data_address(data);
+            (StaticInit::AddrOfData(data), changed)
+        }
+        StaticInit::Slice { data, len } => {
+            let (data, changed) = simplify_static_data_address(data);
+            (StaticInit::Slice { data, len }, changed)
+        }
         other => (other, false),
+    }
+}
+
+/// A temporary's value is static data like any other and is compacted the
+/// same way; the address itself never becomes zero.
+fn simplify_static_data_address(data: StaticDataAddress) -> (StaticDataAddress, bool) {
+    match data {
+        StaticDataAddress::Temporary { ty, value, mutable } => {
+            let (value, changed) = simplify_static_init(*value);
+            (
+                StaticDataAddress::Temporary {
+                    ty,
+                    value: Box::new(value),
+                    mutable,
+                },
+                changed,
+            )
+        }
+        global @ StaticDataAddress::Global { .. } => (global, false),
     }
 }
 
@@ -731,7 +758,8 @@ fn is_zero_static_init(init: &StaticInit) -> bool {
         | StaticInit::Bool(_)
         | StaticInit::Char(_)
         | StaticInit::Byte(_)
-        | StaticInit::AddrOfGlobal { .. }
+        | StaticInit::AddrOfData(_)
+        | StaticInit::Slice { .. }
         | StaticInit::AddrOfFunction { .. } => false,
     }
 }

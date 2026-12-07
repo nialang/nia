@@ -7,7 +7,13 @@
 //!
 //! The IR represents compile-time data, not executable control flow: zero
 //! values, scalars, strings and bytes, arrays, tuples, vectors, repeats,
-//! structs, null pointers, global addresses, and function addresses.
+//! structs, null pointers, data and function addresses, and slices.
+//!
+//! A data address names either a global's storage or a temporary of the
+//! initializer. A temporary whose address an initializer stores becomes
+//! anonymous static data of its own, emitted next to the global that refers
+//! to it, so `static names: [&[char]; 2] = ["a", "b"];` needs no named static
+//! per string.
 use nia_function_ir::{FunctionBodyRefs, FunctionInstanceRef};
 use nia_ids::{GlobalDefId, InternedTyId, ModuleId};
 use nia_span::Span;
@@ -72,13 +78,8 @@ pub enum StaticInit {
     Struct(Vec<StaticFieldInit>),
     /// Null data pointer constant.
     NullPtr,
-    /// The address of a global or one of its aggregate fields.
-    AddrOfGlobal {
-        /// Global whose address is taken.
-        global: GlobalDefId,
-        /// Aggregate field/index path to the address.
-        path: Vec<StaticAddressElem>,
-    },
+    /// A data pointer to a global's storage or to a temporary.
+    AddrOfData(StaticDataAddress),
     /// The address of a concrete function or function instance.
     AddrOfFunction {
         /// Function definition whose address is taken.
@@ -88,6 +89,49 @@ pub enum StaticInit {
         /// Const arguments for a concrete function instance.
         const_args: Vec<nia_ty::ConstGenericArg>,
     },
+    /// A slice of a whole array: `data` addresses an array of exactly `len`
+    /// elements.
+    Slice {
+        /// The array the slice covers.
+        data: StaticDataAddress,
+        /// Number of elements, the array's length.
+        len: u64,
+    },
+}
+
+/// Static data whose address an initializer stores.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StaticDataAddress {
+    /// A global's storage, or one of its aggregate fields or elements.
+    Global {
+        /// Global whose address is taken.
+        global: GlobalDefId,
+        /// Aggregate field/index path to the address.
+        path: Vec<StaticAddressElem>,
+    },
+    /// A temporary of the initializer, such as a string literal. It becomes
+    /// anonymous static data that lives as long as the program. Read-only
+    /// temporaries have no address identity, so equal ones may share storage.
+    Temporary {
+        /// Type of the temporary, the pointee of the address.
+        ty: InternedTyId,
+        /// The temporary's value.
+        value: Box<StaticInit>,
+        /// Whether the address may write the temporary (`&mut`).
+        mutable: bool,
+    },
+}
+
+impl StaticDataAddress {
+    fn visit_refs(&self, sink: &mut impl StaticInitRefSink) {
+        match self {
+            Self::Global { global, .. } => sink.global(*global),
+            Self::Temporary { ty, value, .. } => {
+                sink.data(*ty);
+                value.visit_refs(sink);
+            }
+        }
+    }
 }
 
 impl StaticInit {
@@ -133,9 +177,7 @@ impl StaticInit {
                     field.value.visit_refs(sink);
                 }
             }
-            Self::AddrOfGlobal { global, .. } => {
-                sink.global(*global);
-            }
+            Self::AddrOfData(data) | Self::Slice { data, .. } => data.visit_refs(sink),
             Self::AddrOfFunction {
                 function,
                 args,
@@ -158,6 +200,8 @@ impl StaticInit {
 
 trait StaticInitRefSink {
     fn global(&mut self, global: GlobalDefId);
+    /// The type of a temporary the initializer stores as static data.
+    fn data(&mut self, ty: InternedTyId);
     fn function(
         &mut self,
         function: GlobalDefId,
@@ -170,6 +214,8 @@ impl StaticInitRefSink for StaticInitRefs {
     fn global(&mut self, global: GlobalDefId) {
         self.globals.insert(global);
     }
+
+    fn data(&mut self, _ty: InternedTyId) {}
 
     fn function(
         &mut self,
@@ -189,6 +235,10 @@ struct FunctionBodyRefSink<'a> {
 impl StaticInitRefSink for FunctionBodyRefSink<'_> {
     fn global(&mut self, global: GlobalDefId) {
         self.refs.globals.insert(global);
+    }
+
+    fn data(&mut self, ty: InternedTyId) {
+        self.refs.types.insert(ty);
     }
 
     fn function(
@@ -267,10 +317,10 @@ mod tests {
                 count: 0,
             },
             StaticInit::Repeat {
-                value: Box::new(StaticInit::AddrOfGlobal {
+                value: Box::new(StaticInit::AddrOfData(StaticDataAddress::Global {
                     global,
                     path: Vec::new(),
-                }),
+                })),
                 count: 0,
             },
         ]);
@@ -303,15 +353,61 @@ mod tests {
                 args: Vec::new(),
                 const_args: Vec::new(),
             },
-            StaticInit::AddrOfGlobal {
+            StaticInit::AddrOfData(StaticDataAddress::Global {
                 global,
                 path: Vec::new(),
+            }),
+        ]);
+
+        let refs = init.refs();
+        assert_eq!(refs.functions, HashSet::from([function]));
+        assert_eq!(refs.globals, HashSet::from([global]));
+    }
+
+    #[test]
+    fn temporaries_and_slices_retain_what_their_data_references() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let function = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let global = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let types = nia_ty::TypeStore::new().expect("create type store");
+        let data_ty = types
+            .append_for_module(module_id)
+            .primitive(nia_ty::PrimitiveTy::Usize)
+            .expect("intern usize type");
+        let init = StaticInit::Tuple(vec![
+            StaticInit::AddrOfData(StaticDataAddress::Temporary {
+                ty: data_ty,
+                value: Box::new(StaticInit::AddrOfFunction {
+                    function,
+                    args: Vec::new(),
+                    const_args: Vec::new(),
+                }),
+                mutable: false,
+            }),
+            StaticInit::Slice {
+                data: StaticDataAddress::Global {
+                    global,
+                    path: Vec::new(),
+                },
+                len: 2,
             },
         ]);
 
         let refs = init.refs();
         assert_eq!(refs.functions, HashSet::from([function]));
         assert_eq!(refs.globals, HashSet::from([global]));
+        let value_refs = init.value_refs(module_id);
+        assert!(value_refs.types.contains(&data_ty));
+        assert!(value_refs.functions.contains(&function));
     }
 
     #[test]
