@@ -19,6 +19,7 @@ EXPORTS
     FlushFileBuffers
     FreeEnvironmentStringsW
     GetCommandLineW
+    GetConsoleMode
     GetCurrentDirectoryW
     GetCurrentProcess
     GetEnvironmentStringsW
@@ -37,6 +38,7 @@ EXPORTS
     QueryPerformanceFrequency
     ReadFile
     RemoveDirectoryW
+    SetConsoleMode
     SetFileAttributesW
     SetFileInformationByHandle
     SetFilePointerEx
@@ -47,4 +49,5 @@ EXPORTS
     VirtualFree
     WaitForSingleObject
     WideCharToMultiByte
+    WriteConsoleW
     WriteFile

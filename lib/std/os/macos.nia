@@ -41,6 +41,7 @@ pub struct FileMetadata {
 pub struct DirectoryEntry { kind: FileKind, name: &[u8], size: u64 }
 pub struct DirectoryReader { base: i64 }
 pub struct FileDescriptor { fd: i32 }
+pub struct StdOutput { file: FileDescriptor }
 pub struct ProcessId { pid: i32 }
 pub struct WaitStatus { raw: i32 }
 pub struct SpawnResult {
@@ -835,4 +836,28 @@ fun ensureContained(base: FileDescriptor, candidate: FileDescriptor) Errno!() {
 
 fun checkZero(result: i32) Errno!() {
     if result == 0 { !() } else { errno()! }
+}
+
+// Standard output or standard error. A terminal interprets the bytes itself,
+// so they are written unchanged.
+extend StdOutput {
+    pub fun stdout() StdOutput {
+        .{ file: FileDescriptor::stdout() }
+    }
+
+    pub fun stderr() StdOutput {
+        .{ file: FileDescriptor::stderr() }
+    }
+
+    pub fun file(&self) FileDescriptor {
+        self.file
+    }
+
+    pub fun enableAnsiEscapes(&mut self) Errno!() {
+        !()
+    }
+
+    pub fun writeSome(&mut self, bytes: &[u8]) Errno!usize {
+        self.file.writeSome(bytes)
+    }
 }

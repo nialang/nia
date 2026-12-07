@@ -6,7 +6,7 @@ using root::os::windows as platform;
 @[if os == "macos"]
 using root::os::macos as platform;
 using super::types;
-using types::{DirectoryEntry, DirectoryReader, Error, FileHandle, FileKind, FileMetadata, OpenMode, SeekWhence, Timestamp};
+using types::{DirectoryEntry, DirectoryReader, Error, FileHandle, FileKind, FileMetadata, OpenMode, SeekWhence, StdOutput, Timestamp};
 
 pub fun pageSize() usize {
     platform::pageSize()
@@ -267,6 +267,39 @@ extend FileMetadata {
     }
 }
 
+
+extend StdOutput {
+    pub fun stdout() StdOutput {
+        .{ platform: platform::StdOutput::stdout() }
+    }
+
+    pub fun stderr() StdOutput {
+        .{ platform: platform::StdOutput::stderr() }
+    }
+
+    // The handle written to.
+    pub fun file(&self) FileHandle {
+        .fromPlatform(self.platform.file())
+    }
+
+    // Asks a Windows console to interpret ANSI escape sequences, such as
+    // colors. Elsewhere they are written unchanged, for the terminal or
+    // whatever reads them to interpret.
+    pub fun enableAnsiEscapes(&mut self) Error!() {
+        !(self.platform.enableAnsiEscapes().?)
+    }
+
+    // Writes a prefix of `bytes` and returns its length. On a Windows
+    // console, the prefix may end inside a UTF-8 sequence, which the next
+    // write completes.
+    pub fun writeSome(&mut self, bytes: &[u8]) Error!usize {
+        let n = self.platform.writeSome(bytes).?;
+        if n > bytes.len() {
+            return .Invalid!;
+        }
+        !n
+    }
+}
 
 extend FileHandle {
     pub(super) fun fromPlatform(platform: platform::FileDescriptor) FileHandle {

@@ -152,6 +152,7 @@
     "std/os/windows/bindings.nia",
     "std/os/windows/clock.nia",
     "std/os/windows/command.nia",
+    "std/os/windows/console.nia",
     "std/os/windows/directory.nia",
     "std/os/windows/encoding.nia",
     "std/os/windows/error.nia",

@@ -188,6 +188,51 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "A¢€😀, λ\n");
 }
 
+/// Redirected standard output is a file or pipe, not a console: it receives
+/// the bytes unchanged, ill-formed UTF-8 and escape sequences included, and
+/// enabling ANSI escapes changes nothing.
+#[test]
+fn emit_exe_redirected_stdout_receives_bytes_unchanged() {
+    let root = temp_dir("emit_exe_redirected_stdout_receives_bytes_unchanged");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::io;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut buffer: [u8; 3] = [0; 3];
+    let mut stdout = io::FileWriter::stdout(&mut buffer[..]);
+    stdout.enableAnsiEscapes().?;
+    stdout.writeAll(b"\xe4\xb8\xad\xff\x1b[1m\xe4\xb8").?;
+    stdout.flush().?;
+    !()
+}
+"#,
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("emit redirected stdout executable");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let run = Command::new(&exe).output_timeout_for_runtime("run redirected stdout executable");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(run.stdout, b"\xe4\xb8\xad\xff\x1b[1m\xe4\xb8");
+}
+
 #[test]
 fn emit_exe_can_use_std_io_fixed_buffers() {
     let root = temp_dir("emit_exe_can_use_std_io_fixed_buffers");

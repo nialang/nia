@@ -123,6 +123,10 @@ pub struct FileDescriptor {
     fd: i32,
 }
 
+pub struct StdOutput {
+    file: FileDescriptor,
+}
+
 pub struct Pipe {
     read: FileDescriptor,
     write: FileDescriptor,

@@ -66,6 +66,15 @@ pub const fileAttributeReparsePoint: u32 = 0x400;
 
 pub extern fun GetLastError() u32;
 pub extern fun GetStdHandle(which: i32) usize;
+pub extern fun GetConsoleMode(handle: usize, mode: &mut u32) i32;
+pub extern fun SetConsoleMode(handle: usize, mode: u32) i32;
+pub extern fun WriteConsoleW(
+    handle: usize,
+    buffer: &u16,
+    length: u32,
+    written: &mut u32,
+    reserved: usize,
+) i32;
 pub extern fun WriteFile(
     handle: usize,
     buffer: &u8,

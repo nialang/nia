@@ -13,27 +13,57 @@ using root::slice;
 using traits::{Reader, Writer};
 
 pub struct FileWriter {
-    file: FileSource,
+    target: WriteTarget,
     buffer: &mut [u8],
     len: usize,
 }
 
 pub struct FileReader {
-    file: FileSource,
+    source: ReadSource,
     buffer: &mut [u8],
     start: usize,
     end: usize,
 }
 
-enum FileSource {
-    Borrowed(&fs::File),
+// Standard output keeps state between writes, such as whether it is a
+// console, so the writer owns it; a file is borrowed.
+enum WriteTarget {
+    File(&fs::File),
+    Standard(os::StdOutput),
+}
+
+enum ReadSource {
+    File(&fs::File),
     Standard(os::FileHandle),
 }
 
-extend FileSource {
+extend WriteTarget {
+    fun writeSome(&mut self, bytes: &[u8]) fs::Error!usize {
+        match self.* {
+            .File(file) => !(file.borrowHandle().?.writeSome(bytes).?),
+            .Standard(mut output) => {
+                // Bindings are copies: store the updated state back.
+                let written = output.writeSome(bytes);
+                self.* = .Standard(output);
+                !(written.?)
+            },
+        }
+    }
+
+    fun enableAnsiEscapes(&mut self) fs::Error!() {
+        if self.* is .Standard(mut output) {
+            let enabled = output.enableAnsiEscapes();
+            self.* = .Standard(output);
+            enabled.?;
+        }
+        !()
+    }
+}
+
+extend ReadSource {
     fun handle(&self) fs::Error!os::FileHandle {
         match self.* {
-            .Borrowed(file) => file.borrowHandle(),
+            .File(file) => file.borrowHandle(),
             .Standard(handle) => !handle,
         }
     }
@@ -42,26 +72,34 @@ extend FileSource {
 extend fs::File {
     pub fun writer(&self, buffer: &mut [u8]) fs::Error!FileWriter {
         _ = self.borrowHandle().?;
-        !.init(.Borrowed(self), buffer)
+        !.init(.File(self), buffer)
     }
 
     pub fun reader(&self, buffer: &mut [u8]) fs::Error!FileReader {
         _ = self.borrowHandle().?;
-        !.init(.Borrowed(self), buffer)
+        !.init(.File(self), buffer)
     }
 }
 
 extend FileWriter {
-    fun init(file: FileSource, buffer: &mut [u8]) FileWriter {
-        .{ file, buffer, len: 0 }
+    fun init(target: WriteTarget, buffer: &mut [u8]) FileWriter {
+        .{ target, buffer, len: 0 }
     }
 
+    // Standard output, written as text: on a Windows console, UTF-8 is shown
+    // as Unicode under every code page.
     pub fun stdout(buffer: &mut [u8]) FileWriter {
-        .init(.Standard(os::FileHandle::stdout()), buffer)
+        .init(.Standard(os::StdOutput::stdout()), buffer)
     }
 
     pub fun stderr(buffer: &mut [u8]) FileWriter {
-        .init(.Standard(os::FileHandle::stderr()), buffer)
+        .init(.Standard(os::StdOutput::stderr()), buffer)
+    }
+
+    // Asks a Windows console to interpret ANSI escape sequences, such as
+    // colors. Elsewhere, and for a file, they are written unchanged.
+    pub fun enableAnsiEscapes(&mut self) fs::Error!() {
+        self.target.enableAnsiEscapes()
     }
 
     pub fun len(&self) usize {
@@ -77,7 +115,7 @@ extend FileWriter {
     }
 
     fun writeDirect(&mut self, bytes: &[u8]) fs::Error!usize {
-        let n = self.file.handle().?.writeSome(bytes).?;
+        let n = self.target.writeSome(bytes).?;
         if n > bytes.len() {
             return .Io!;
         }
@@ -167,8 +205,8 @@ extend FileWriter : Writer {
 }
 
 extend FileReader {
-    fun init(file: FileSource, buffer: &mut [u8]) FileReader {
-        .{ file, buffer, start: 0, end: 0 }
+    fun init(source: ReadSource, buffer: &mut [u8]) FileReader {
+        .{ source, buffer, start: 0, end: 0 }
     }
 
     pub fun stdin(buffer: &mut [u8]) FileReader {
@@ -193,7 +231,7 @@ extend FileReader {
     }
 
     fun readDirect(&mut self, bytes: &mut [u8]) fs::Error!usize {
-        let n = self.file.handle().?.readSome(bytes).?;
+        let n = self.source.handle().?.readSome(bytes).?;
         if n > bytes.len() {
             return .Io!;
         }

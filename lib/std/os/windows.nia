@@ -8,6 +8,7 @@
 
 pub module bindings;
 pub(root) module command;
+pub(root) module console;
 pub(root) module directory;
 pub(root) module encoding;
 pub(root) module error;
@@ -42,6 +43,8 @@ pub using root::os::windows::types::{
     SpawnAttempt,
     SpawnOptions,
 };
+
+pub using root::os::windows::console::StdOutput;
 
 pub using root::os::windows::directory::{
     DirectoryReader,

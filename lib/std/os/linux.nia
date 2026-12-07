@@ -55,6 +55,7 @@ pub using types::{
     SpawnResult,
     SpawnStage,
     StdIo,
+    StdOutput,
     Timestamp,
     WaitStatus,
 };

@@ -1,0 +1,191 @@
+// Standard output and standard error, with Unicode on a console.
+//
+// `WriteFile` hands a console bytes that it decodes with the console's code
+// page, often 437 or 936 rather than UTF-8, so non-ASCII text prints as
+// mojibake. When the handle is a console, text is converted to UTF-16 and
+// written with `WriteConsoleW`, which is right under every code page.
+// Redirected output is a file or pipe and receives the UTF-8 bytes unchanged.
+//
+// A console write may end inside a UTF-8 sequence. The sequence's first bytes
+// are kept and completed by the next write; an ill-formed byte prints as
+// U+FFFD, as a terminal would show it.
+
+using root::option;
+using root::slice;
+using root::unicode;
+using root::os::windows::bindings::{
+    GetConsoleMode,
+    GetStdHandle,
+    SetConsoleMode,
+    WriteConsoleW,
+    stdErrorHandle,
+    stdOutputHandle,
+};
+using root::os::windows::types::{Errno, FileDescriptor};
+using root::os::windows::error::lastError;
+
+// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`: the console interprets ANSI escape
+// sequences.
+const virtualTerminalProcessing: u32 = 0x4;
+// UTF-16 units converted per `WriteConsoleW` call.
+const wideCapacity: usize = 1024;
+const replacement: u32 = 0xfffd;
+
+pub struct StdOutput {
+    file: FileDescriptor,
+    // The console's mode, when the handle is a console.
+    console: ?u32,
+    // The first bytes of a UTF-8 sequence that the last write ended in.
+    pending: [u8; 4],
+    pendingLen: usize,
+}
+
+extend StdOutput {
+    pub fun stdout() StdOutput {
+        .open(stdOutputHandle)
+    }
+
+    pub fun stderr() StdOutput {
+        .open(stdErrorHandle)
+    }
+
+    fun open(which: i32) StdOutput {
+        let handle = GetStdHandle(which);
+        let mut mode: u32 = 0;
+        let console = if GetConsoleMode(handle, &mut mode) != 0 { ?mode } else { null };
+        .{ file: .init(handle), console, pending: [0; 4], pendingLen: 0 }
+    }
+
+    pub fun file(&self) FileDescriptor {
+        self.file
+    }
+
+    // Asks a console to interpret ANSI escape sequences. Other handles pass
+    // them through unchanged, for whatever reads them to interpret.
+    pub fun enableAnsiEscapes(&mut self) Errno!() {
+        if self.console is ?mode and (mode & virtualTerminalProcessing) == 0 {
+            if SetConsoleMode(self.file.raw(), mode | virtualTerminalProcessing) == 0 {
+                return lastError()!;
+            }
+            self.console = ?(mode | virtualTerminalProcessing);
+        }
+        !()
+    }
+
+    // Writes a prefix of `bytes` and returns its length. On a console, that
+    // prefix may end with the start of a UTF-8 sequence, which the next write
+    // completes.
+    pub fun writeSome(&mut self, bytes: &[u8]) Errno!usize {
+        if self.console.isNull() {
+            return self.file.writeSome(bytes);
+        }
+        let mut wide: [u16; wideCapacity] = [0; wideCapacity];
+        let mut units: usize = 0;
+        let mut consumed: usize = 0;
+        if self.pendingLen != 0 {
+            // Decode the kept bytes followed by enough new ones to finish
+            // any sequence that starts among them.
+            let kept = self.pendingLen;
+            self.pendingLen = 0;
+            let extra = if bytes.len() < 3 { bytes.len() } else { 3 };
+            let mut head: [u8; 7] = [0; 7];
+            _ = (&mut head[0..kept]).copyFrom(&self.pending[0..kept]);
+            _ = (&mut head[kept..(kept + extra)]).copyFrom(&bytes[0..extra]);
+            let mut at: usize = 0;
+            while at < kept {
+                let rest = &head[at..(kept + extra)];
+                if rest.len() < sequenceWidth(rest[0]) and isSequencePrefix(rest) {
+                    // Every new byte is in `rest`, and still more are needed.
+                    _ = (&mut self.pending[0..rest.len()]).copyFrom(rest);
+                    self.pendingLen = rest.len();
+                    at = kept + bytes.len();
+                    break;
+                }
+                let (code, used) = decode(rest);
+                units = encode(code, &mut wide[..], units);
+                at += used;
+            }
+            consumed = at - kept;
+        }
+        while consumed < bytes.len() and units + 2 <= wideCapacity {
+            let rest = &bytes[consumed..];
+            if rest.len() < sequenceWidth(rest[0]) and isSequencePrefix(rest) {
+                _ = (&mut self.pending[0..rest.len()]).copyFrom(rest);
+                self.pendingLen = rest.len();
+                consumed = bytes.len();
+                break;
+            }
+            let (code, used) = decode(rest);
+            units = encode(code, &mut wide[..], units);
+            consumed += used;
+        }
+        let mut written: usize = 0;
+        while written < units {
+            let mut count: u32 = 0;
+            if WriteConsoleW(
+                self.file.raw(),
+                &wide[written],
+                (units - written) as u32,
+                &mut count,
+                0,
+            ) == 0 {
+                return lastError()!;
+            }
+            if count == 0 {
+                return .Io!;
+            }
+            written += count as usize;
+        }
+        !consumed
+    }
+}
+
+// The length of the UTF-8 sequence `first` starts, 1 for a byte that starts
+// none.
+fun sequenceWidth(first: u8) usize {
+    if (first & 0xe0) == 0xc0 {
+        2
+    } else if (first & 0xf0) == 0xe0 {
+        3
+    } else if (first & 0xf8) == 0xf0 {
+        4
+    } else {
+        1
+    }
+}
+
+// Whether `bytes` could begin a well-formed sequence that more bytes would
+// complete: a leading byte and continuation bytes only.
+fun isSequencePrefix(bytes: &[u8]) bool {
+    if sequenceWidth(bytes[0]) == 1 {
+        return false;
+    }
+    for &byte in &bytes[1..] {
+        if (byte & 0xc0) != 0x80 {
+            return false;
+        }
+    }
+    true
+}
+
+// The scalar `bytes` starts with and the bytes it takes; U+FFFD and one byte
+// when it is ill-formed.
+fun decode(bytes: &[u8]) (u32, usize) {
+    match unicode::decodeUtf8First(bytes) {
+        !decoded => (decoded.scalar().codepoint(), decoded.byteLen()),
+        _ => (replacement, 1),
+    }
+}
+
+// Appends `code` to `wide` at `at` as UTF-16 and returns the new end.
+fun encode(code: u32, wide: &mut [u16], at: usize) usize {
+    if code < 0x10000 {
+        wide[at] = code as u16;
+        at + 1
+    } else {
+        let offset = code - 0x10000;
+        wide[at] = (0xd800 + (offset >> 10)) as u16;
+        wide[at + 1] = (0xdc00 + (offset & 0x3ff)) as u16;
+        at + 2
+    }
+}

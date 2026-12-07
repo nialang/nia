@@ -129,6 +129,12 @@ pub struct FileHandle {
     platform: platform::FileDescriptor,
 }
 
+// Standard output or standard error, written as text: on a Windows console,
+// UTF-8 is shown as Unicode under every code page.
+pub struct StdOutput {
+    platform: platform::StdOutput,
+}
+
 pub struct ProcessId {
     platform: platform::ProcessId,
 }
