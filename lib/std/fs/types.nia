@@ -254,7 +254,10 @@ extend DirIterator {
     // listing recorded it, as on Windows, no file is opened unless a link is
     // followed; that metadata lacks the file identity and link count.
     pub fun metadata(&self, entry: &DirEntry, options: MetadataOptions) OperationError!Metadata {
-        if entry.listed is ?listed and (not options.followSymlinks() or listed.kind() != .Symlink) {
+        // Only a link has anything to follow, and the entry's own metadata
+        // also serves `.` and `..`, which a confined lookup would reject.
+        let follow = options.followSymlinks() and entry.kind == .Symlink;
+        if entry.listed is ?listed and not follow {
             return !listed;
         }
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
@@ -265,7 +268,7 @@ extend DirIterator {
         let metadata = os::entryMetadata(
             self.dir.borrowHandle().withOperation(.Metadata).?,
             &storage[0],
-            options.followSymlinks(),
+            follow,
         ).withOperation(.Metadata).?;
         !metadata.asFsMetadata()
     }
