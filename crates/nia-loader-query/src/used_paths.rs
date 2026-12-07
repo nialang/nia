@@ -104,7 +104,10 @@ impl QualifiedPathModuleCollector<'_> {
             | ExprKind::ErrorOk { expr }
             | ExprKind::ErrorErr { expr }
             | ExprKind::Try { expr } => pending.push(expr),
-            ExprKind::Cast { expr, .. } => pending.push(expr),
+            ExprKind::Cast { expr, ty } => {
+                self.visit_type(ty);
+                pending.push(expr);
+            }
             _ => walk_expr(self, expr),
         }
     }

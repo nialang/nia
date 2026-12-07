@@ -1640,6 +1640,29 @@ fn unused_import_names(root: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
+fn unused_import_counts_a_path_in_a_cast_target() {
+    // A cast's operand and its target type are both paths of the body. The
+    // target was skipped, so a module named only there was reported unused.
+    let root = temp_dir("unused_import_counts_a_path_in_a_cast_target");
+    write(
+        &root.join("main.nia"),
+        r#"
+using std::fs;
+
+fun code(value: i32) i32 {
+    (value as fs::Error) as i32
+}
+
+fun main() i32 {
+    code(2)
+}
+"#,
+    );
+
+    assert!(unused_import_names(&root).is_empty());
+}
+
+#[test]
 fn unused_import_ignores_providers_selected_for_other_calls() {
     // `len` is a trait method, but the loader also searches every imported
     // module that declares a `len` and selects it; that must not make the
