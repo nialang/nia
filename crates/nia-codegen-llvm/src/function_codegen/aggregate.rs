@@ -936,14 +936,8 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         base_ptr: PointerValue<'ctx>,
         index: u64,
     ) -> Result<PointerValue<'ctx>, Diagnostic> {
-        let array_ty = self.module.llvm_basic_type(array_ty, span)?;
-        let zero = self.module.context.i64_type().const_int(0, false)?;
         let index = self.module.context.i64_type().const_int(index, false)?;
-        unsafe {
-            self.builder
-                .build_gep(array_ty, base_ptr, &[zero, index], "elemptr")
-                .map_err(|_| self.error(span, "failed to build array element address"))
-        }
+        self.emit_array_elem_ptr(span, array_ty, base_ptr, index, "elemptr")
     }
 
     fn emit_array_repeat_index_addr(
@@ -953,13 +947,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         base_ptr: PointerValue<'ctx>,
         index: nia_llvm::values::IntValue<'ctx>,
     ) -> Result<PointerValue<'ctx>, Diagnostic> {
-        let array_ty = self.module.llvm_basic_type(array_ty, span)?;
-        let zero = self.module.context.i64_type().const_int(0, false)?;
-        unsafe {
-            self.builder
-                .build_gep(array_ty, base_ptr, &[zero, index], "array.repeat.elem")
-                .map_err(|_| self.error(span, "failed to build repeated array element address"))
-        }
+        self.emit_array_elem_ptr(span, array_ty, base_ptr, index, "array.repeat.elem")
     }
 }
 

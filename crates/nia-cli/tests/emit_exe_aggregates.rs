@@ -308,6 +308,46 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn emit_exe_arrays_without_storage_index_like_other_arrays() {
+    // A zero-length array and an array of zero-sized elements occupy no
+    // storage, yet index, build, and loop like any array.
+    run_at_each_level(
+        "emit_exe_arrays_without_storage_index_like_other_arrays",
+        r#"
+using std::process;
+
+struct Unit {}
+
+fun pick(units: [Unit; 3], index: usize) Unit {
+    units[index]
+}
+
+fun sum(values: [u8; 0]) usize {
+    let mut total: usize = 0;
+    for index in 0..values.len() {
+        total += values[index] as usize;
+    }
+    total
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let unit = Unit {};
+    let mut units: [Unit; 3] = [unit, unit, unit];
+    let repeated: [Unit; 4] = [unit; 4];
+    units[1] = pick(units, 2);
+    _ = repeated[3];
+    let empty: [u8; 0] = [];
+    if sum(empty) != 0 {
+        return process::ExitCode(1)!;
+    }
+    !()
+}
+"#,
+    );
+}
+
+#[test]
 fn emit_exe_returned_locals_keep_value_semantics() {
     run_at_each_level(
         "emit_exe_returned_locals_keep_value_semantics",

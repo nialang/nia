@@ -150,13 +150,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 let len = self.module.array_len(len, span)?;
                 let base_ptr = self.emit_array_base_addr(lhs)?;
                 self.emit_index_check(span, index_value, len)?;
-                let array_ty = self.module.llvm_basic_type(lhs.ty, span)?;
-                let zero = self.module.context.i64_type().const_int(0, false)?;
-                unsafe {
-                    self.builder
-                        .build_gep(array_ty, base_ptr, &[zero, index_value], "elemptr")
-                        .map_err(|_| self.error(span, "failed to build array element address"))
-                }
+                self.emit_array_elem_ptr(span, lhs.ty, base_ptr, index_value, "elemptr")
             }
             Some(TyKind::Pointer { elem, .. }) => {
                 let base_ptr = self.emit_expr(lhs)?.into_pointer_value()?;
@@ -243,8 +237,25 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         }
     }
 
+    /// The address of element `index` of the array of type `array_ty` at
+    /// `base_ptr`. Elements are addressed by their own type, which also
+    /// covers arrays that occupy no storage: a zero-length array, or one of
+    /// zero-sized elements, lowers to an empty LLVM type that cannot be
+    /// indexed.
+    pub(super) fn emit_array_elem_ptr(
+        &self,
+        span: Span,
+        array_ty: InternedTyId,
+        base_ptr: PointerValue<'ctx>,
+        index: IntValue<'ctx>,
+        name: &str,
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
+        let elem_ty = self.array_elem_ty(array_ty, span)?;
+        self.emit_elem_offset_ptr(span, elem_ty, base_ptr, index, name)
+    }
+
     fn emit_elem_offset_ptr(
-        &mut self,
+        &self,
         span: Span,
         elem_ty: InternedTyId,
         base_ptr: PointerValue<'ctx>,
@@ -691,13 +702,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             Some(TyKind::Array { len, .. }) => {
                 let len = self.module.array_len(len, span)?;
                 self.emit_index_check(span, index_value, len)?;
-                let array_ty = self.module.llvm_basic_type(base_ty, span)?;
-                let zero = self.module.context.i64_type().const_int(0, false)?;
-                unsafe {
-                    self.builder
-                        .build_gep(array_ty, base_ptr, &[zero, index_value], "elemptr")
-                        .map_err(|_| self.error(span, "failed to build array element address"))
-                }
+                self.emit_array_elem_ptr(span, base_ty, base_ptr, index_value, "elemptr")
             }
             Some(TyKind::Pointer { elem, .. } | TyKind::VolatilePointer { elem, .. }) => {
                 let ptr_ty = self.module.llvm_basic_type(base_ty, span)?;
