@@ -56,8 +56,9 @@ pub enum FileKind: i32 {
 pub struct Timestamp { seconds: i64, nanos: u32 }
 pub struct FileMetadata {
     kind: FileKind,
-    inode: u64,
-    nlink: u32,
+    // Absent from metadata that a directory listing supplies.
+    inode: ?u64,
+    nlink: ?u32,
     size: u64,
     mode: u32,
     blockSize: u32,
@@ -65,7 +66,7 @@ pub struct FileMetadata {
     mtime: Timestamp,
     ctime: ?Timestamp,
 }
-pub struct DirectoryEntry { kind: FileKind, name: &[u8], size: u64 }
+pub struct DirectoryEntry { name: &[u8], metadata: FileMetadata }
 
 // A Windows HANDLE is pointer-sized. Keeping it opaque prevents accidental
 // arithmetic in the facade while retaining a stable raw value for the ABI.
@@ -93,8 +94,8 @@ extend Timestamp {
 extend FileMetadata {
     pub fun init(
         kind: FileKind,
-        inode: u64,
-        nlink: u32,
+        inode: ?u64,
+        nlink: ?u32,
         size: u64,
         mode: u32,
         blockSize: u32,
@@ -106,8 +107,8 @@ extend FileMetadata {
     }
 
     pub fun kind(&self) FileKind { self.kind }
-    pub fun inode(&self) u64 { self.inode }
-    pub fun nlink(&self) u32 { self.nlink }
+    pub fun inode(&self) ?u64 { self.inode }
+    pub fun nlink(&self) ?u32 { self.nlink }
     pub fun size(&self) u64 { self.size }
     pub fun mode(&self) u32 { self.mode }
     pub fun blockSize(&self) u32 { self.blockSize }
@@ -117,13 +118,14 @@ extend FileMetadata {
 }
 
 extend DirectoryEntry {
-    pub fun init(kind: FileKind, name: &[u8], size: u64) DirectoryEntry {
-        .{ kind, name, size }
+    pub fun init(name: &[u8], metadata: FileMetadata) DirectoryEntry {
+        .{ name, metadata }
     }
 
-    pub fun kind(&self) FileKind { self.kind }
+    pub fun kind(&self) FileKind { self.metadata.kind() }
     pub fun name(&self) &[u8] { self.name }
-    pub fun size(&self) u64 { self.size }
+    // The listing records the entry's metadata, without following a link.
+    pub fun listedMetadata(&self) ?FileMetadata { ?self.metadata }
 }
 
 extend ProcessId {

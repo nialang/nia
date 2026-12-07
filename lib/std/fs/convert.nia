@@ -103,6 +103,9 @@ extend os::FileMetadata {
 
 extend os::DirectoryEntry {
     pub(root) fun asFsDirEntry(&self) DirEntry {
-        .init(self.kind().asFsFileKind(), self.name(), self.size())
+        let listed = self.listedMetadata().map[Metadata, _](
+            \value: os::FileMetadata -> value.asFsMetadata(),
+        );
+        .init(self.kind().asFsFileKind(), self.name(), listed)
     }
 }

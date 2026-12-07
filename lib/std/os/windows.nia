@@ -71,6 +71,12 @@ pub using root::os::windows::stat::{
     metadataAtBeneath,
 };
 
+// The metadata of the entry `name` listed in `dir`, for what the listing
+// does not record.
+pub fun entryMetadata(dir: FileDescriptor, name: &u8, followSymlinks: bool) Errno!FileMetadata {
+    metadataAtBeneath(dir, name, followSymlinks)
+}
+
 pub using root::os::windows::link::readLinkAtBeneath;
 
 pub using root::os::windows::mem::{

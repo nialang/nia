@@ -1,5 +1,6 @@
 using root::fs::convert;
 using root::os;
+using root::slice;
 using root::string;
 
 pub enum Error: i32 {
@@ -101,11 +102,14 @@ pub struct RelativeNativePathView {
     path: NativePathView,
 }
 
-// DirEntry names point into the iterator buffer and are overwritten by later next calls.
+// A directory entry: its name and kind, which listing a directory reveals.
+// The name points into the iterator's storage and is overwritten by a later
+// `next`. `DirIterator::metadata` reads the rest, without opening the entry
+// where the listing already recorded it.
 pub struct DirEntry {
     kind: FileKind,
     name: &[u8],
-    size: u64,
+    listed: ?Metadata,
 }
 
 // DirIterator borrows the directory owner and caller-provided buffer. It
@@ -208,8 +212,8 @@ extend File {
 }
 
 extend DirEntry {
-    pub fun init(kind: FileKind, name: &[u8], size: u64) DirEntry {
-        .{ kind, name, size }
+    pub(root) fun init(kind: FileKind, name: &[u8], listed: ?Metadata) DirEntry {
+        .{ kind, name, listed }
     }
 
     pub fun kind(&self) FileKind {
@@ -218,10 +222,6 @@ extend DirEntry {
 
     pub fun name(&self) &[u8] {
         self.name
-    }
-
-    pub fun size(&self) u64 {
-        self.size
     }
 
     pub fun isDot(&self) bool {
@@ -240,6 +240,26 @@ extend DirIterator {
 
     pub(root) fun init(dir: &Dir, reader: os::DirectoryReader) DirIterator {
         .{ dir, reader }
+    }
+
+    // The metadata of `entry`, which this iterator returned. Where the
+    // listing recorded it, as on Windows, no file is opened unless a link is
+    // followed; that metadata lacks the file identity and link count.
+    pub fun metadata(&self, entry: &DirEntry, options: MetadataOptions) OperationError!Metadata {
+        if entry.listed is ?listed and (not options.followSymlinks() or listed.kind() != .Symlink) {
+            return !listed;
+        }
+        let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+        if entry.name.len() >= storage.len() {
+            return .Path { operation: .Metadata, cause: .TooLong }!;
+        }
+        _ = (&mut storage[0..entry.name.len()]).copyFrom(entry.name);
+        let metadata = os::entryMetadata(
+            self.dir.borrowHandle().withOperation(.Metadata).?,
+            &storage[0],
+            options.followSymlinks(),
+        ).withOperation(.Metadata).?;
+        !metadata.asFsMetadata()
     }
 }
 

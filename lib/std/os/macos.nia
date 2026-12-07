@@ -38,7 +38,7 @@ pub struct FileMetadata {
     kind: FileKind, inode: u64, nlink: u32, size: u64, mode: u32,
     blockSize: u32, atime: ?Timestamp, mtime: Timestamp, ctime: ?Timestamp,
 }
-pub struct DirectoryEntry { kind: FileKind, name: &[u8], size: u64 }
+pub struct DirectoryEntry { kind: FileKind, name: &[u8] }
 pub struct DirectoryReader { base: i64, started: bool }
 pub struct FileDescriptor { fd: i32 }
 pub struct StdOutput { file: FileDescriptor }
@@ -61,8 +61,8 @@ extend FileMetadata {
         .{ kind, inode, nlink, size, mode, blockSize, atime, mtime, ctime }
     }
     pub fun kind(&self) FileKind { self.kind }
-    pub fun inode(&self) u64 { self.inode }
-    pub fun nlink(&self) u32 { self.nlink }
+    pub fun inode(&self) ?u64 { ?self.inode }
+    pub fun nlink(&self) ?u32 { ?self.nlink }
     pub fun size(&self) u64 { self.size }
     pub fun mode(&self) u32 { self.mode }
     pub fun blockSize(&self) u32 { self.blockSize }
@@ -71,10 +71,11 @@ extend FileMetadata {
     pub fun ctime(&self) ?Timestamp { self.ctime }
 }
 extend DirectoryEntry {
-    pub fun init(kind: FileKind, name: &[u8], size: u64) DirectoryEntry { .{ kind, name, size } }
+    pub fun init(kind: FileKind, name: &[u8]) DirectoryEntry { .{ kind, name } }
     pub fun kind(&self) FileKind { self.kind }
     pub fun name(&self) &[u8] { self.name }
-    pub fun size(&self) u64 { self.size }
+    // A listing records no metadata beyond the kind.
+    pub fun listedMetadata(&self) ?FileMetadata { null }
 }
 extend ProcessId {
     pub const fun init(pid: i32) ProcessId { .{ pid } }
@@ -188,14 +189,35 @@ pub fun firstDirEntryOffset(buffer: &[u8]) usize { _ = buffer; 0 }
 pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
     _ = reader;
     if parseDirent(buffer, offset) is ?parsed {
-        let metadata = metadataAtDirent(handle, &buffer[parsed.nameStart]).?;
-        return !DirectoryEntry::init(
-            metadata.kind(),
-            &buffer[parsed.nameStart..parsed.nameEnd],
-            metadata.size(),
-        );
+        // A file system that records no type in the listing reports it as
+        // unknown, and only then is the entry examined.
+        let kind = match direntKind(buffer[offset + direntTypeOffset]) {
+            ?kind => kind,
+            null => metadataAtDirent(handle, &buffer[parsed.nameStart]).?.kind(),
+        };
+        return !DirectoryEntry::init(kind, &buffer[parsed.nameStart..parsed.nameEnd]);
     }
     .Invalid!
+}
+const direntTypeOffset: usize = 20;
+// The kind a `d_type` value names, null for `DT_UNKNOWN`.
+fun direntKind(value: u8) ?FileKind {
+    match value {
+        1 => ?.NamedPipe,
+        2 => ?.CharacterDevice,
+        4 => ?.Directory,
+        6 => ?.BlockDevice,
+        8 => ?.File,
+        10 => ?.Symlink,
+        12 => ?.UnixSocket,
+        _ => null,
+    }
+}
+// The metadata of the entry `name` listed in `dir`. A single name cannot
+// leave `dir` unless a link is followed, so only following needs the
+// confined lookup.
+pub fun entryMetadata(dir: FileDescriptor, name: &u8, followSymlinks: bool) Errno!FileMetadata {
+    if followSymlinks { metadataAtBeneath(dir, name, true) } else { metadataAtDirent(dir, name) }
 }
 pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize {
     parseDirent(buffer, offset).map[usize, _](\parsed: ParsedDirent -> parsed.recordEnd)

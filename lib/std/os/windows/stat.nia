@@ -15,6 +15,7 @@ using root::os::windows::bindings::{
     GetFileInformationByHandle,
     GetFileInformationByHandleEx,
     FileAttributeTagInfo,
+    FileFullDirectoryInfo,
     CreateFileW,
     FileTime,
     ByHandleFileInformation,
@@ -59,12 +60,12 @@ fun metadataPath(dir: FileDescriptor, path: &u16, followSymlinks: bool) Errno!Fi
     result
 }
 
-fun fileTimeTicks(value: FileTime) u64 {
-    ((value.high as u64) << 32) | value.low as u64
+fun fileTimeTimestamp(value: FileTime) Timestamp {
+    ticksTimestamp(((value.high as u64) << 32) | value.low as u64)
 }
 
-fun fileTimeTimestamp(value: FileTime) Timestamp {
-    let ticks = fileTimeTicks(value);
+// A time in 100-nanosecond ticks since 1601.
+fun ticksTimestamp(ticks: u64) Timestamp {
     if ticks >= windowsEpochTicks {
         let unixTicks = ticks - windowsEpochTicks;
         .init((unixTicks / ticksPerSecond) as i64, ((unixTicks % ticksPerSecond) * 100) as u32)
@@ -103,7 +104,40 @@ pub(root) fun metadataHandle(handle: usize) Errno!FileMetadata {
     let kind = fileKind(info.attributes, reparseTag);
     let inode = ((info.fileIndexHigh as u64) << 32) | info.fileIndexLow as u64;
     let size = ((info.sizeHigh as u64) << 32) | info.sizeLow as u64;
-    let permissions: u32 = if (info.attributes & fileAttributeReadonly) != 0 { 0o444 } else { 0o666 };
-    !.init(kind, inode, info.linkCount, size, permissions, 4096, ?fileTimeTimestamp(info.accessed), fileTimeTimestamp(info.modified), null)
+    !.init(
+        kind,
+        ?inode,
+        ?info.linkCount,
+        size,
+        permissions(info.attributes),
+        preferredBlockSize,
+        ?fileTimeTimestamp(info.accessed),
+        fileTimeTimestamp(info.modified),
+        null,
+    )
+}
+
+// The metadata a directory listing records, which lacks the file identity
+// and link count. When `attributes` marks a reparse point, `eaSize` holds
+// its tag.
+pub(root) fun listedMetadata(info: &FileFullDirectoryInfo) FileMetadata {
+    .init(
+        fileKind(info.attributes, info.eaSize),
+        null,
+        null,
+        info.endOfFile,
+        permissions(info.attributes),
+        preferredBlockSize,
+        ?ticksTimestamp(info.accessed as u64),
+        ticksTimestamp(info.modified as u64),
+        null,
+    )
+}
+
+const preferredBlockSize: u32 = 4096;
+
+// Windows has no permission bits; the read-only attribute removes writing.
+fun permissions(attributes: u32) u32 {
+    if (attributes & fileAttributeReadonly) != 0 { 0o444 } else { 0o666 }
 }
 

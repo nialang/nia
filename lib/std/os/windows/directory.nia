@@ -2,7 +2,7 @@
 // `FileFullDirectoryInfo` class. One call fills the caller's buffer with as
 // many `FILE_FULL_DIR_INFO` records as fit, which entries are then read from
 // in place, so a listing makes one call per batch rather than one per entry.
-// The records carry each entry's attributes and size, so no entry is opened.
+// The records carry each entry's metadata, so no entry is opened.
 //
 // The directory's own handle holds the enumeration position, as a POSIX
 // descriptor does. A reader's first call restarts it, so every listing starts
@@ -19,7 +19,8 @@ using root::os::windows::bindings::{
     fileFullDirectoryRestartInfo,
     maxNameUnits,
 };
-using root::os::windows::types::{Errno, DirectoryEntry, FileDescriptor, fileKind};
+using root::os::windows::types::{Errno, DirectoryEntry, FileDescriptor};
+using root::os::windows::stat::listedMetadata;
 using root::os::windows::error::errno;
 using root::os::windows::encoding::wideToUtf8;
 
@@ -100,9 +101,7 @@ pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer:
     if nameLen == 0 {
         return .Invalid!;
     }
-    // The extended-attribute size field holds a reparse point's tag.
-    let kind = fileKind(info.attributes, info.eaSize);
-    !DirectoryEntry::init(kind, &reader.name[0..nameLen], info.endOfFile)
+    !DirectoryEntry::init(&reader.name[0..nameLen], listedMetadata(info))
 }
 
 pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize {

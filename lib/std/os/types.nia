@@ -114,7 +114,9 @@ pub struct FileMetadata {
 pub struct DirectoryEntry {
     kind: FileKind,
     name: &[u8],
-    size: u64,
+    // The metadata the listing records, without following a link, where the
+    // platform's listing records it.
+    listed: ?FileMetadata,
 }
 
 pub struct DirectoryReader {
@@ -214,8 +216,8 @@ extend platform::FileMetadata {
     pub(super) fun asOsMetadata(&self) FileMetadata {
         .init(
             self.kind().asOsFileKind(),
-            ?self.inode(),
-            ?self.nlink(),
+            self.inode(),
+            self.nlink(),
             self.size(),
             self.mode() & 0o7777,
             self.blockSize(),
@@ -228,7 +230,10 @@ extend platform::FileMetadata {
 
 extend platform::DirectoryEntry {
     pub(super) fun asOsDirectoryEntry(&self) DirectoryEntry {
-        .init(self.kind().asOsFileKind(), self.name(), self.size())
+        let listed = self.listedMetadata().map[FileMetadata, _](
+            \value: platform::FileMetadata -> value.asOsMetadata(),
+        );
+        .init(self.kind().asOsFileKind(), self.name(), listed)
     }
 }
 
@@ -248,8 +253,8 @@ extend Timestamp {
 }
 
 extend DirectoryEntry {
-    pub fun init(kind: FileKind, name: &[u8], size: u64) DirectoryEntry {
-        .{ kind, name, size }
+    pub fun init(kind: FileKind, name: &[u8], listed: ?FileMetadata) DirectoryEntry {
+        .{ kind, name, listed }
     }
 
     pub fun kind(&self) FileKind {
@@ -260,8 +265,8 @@ extend DirectoryEntry {
         self.name
     }
 
-    pub fun size(&self) u64 {
-        self.size
+    pub fun listedMetadata(&self) ?FileMetadata {
+        self.listed
     }
 }
 

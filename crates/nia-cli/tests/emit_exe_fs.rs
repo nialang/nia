@@ -2546,12 +2546,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
                 return process::ExitCode(9)!;
             }
             if bytes_equal(value.name(), &b"alpha.txt") {
-                if value.size() != 3u64 {
+                if iter.metadata(value, fs::MetadataOptions::noFollow()).?.size() != 3u64 {
                     return process::ExitCode(18)!;
                 }
                 saw_alpha = true;
             } else if bytes_equal(value.name(), &b"beta.txt") {
-                if value.size() != 4294967303u64 {
+                if iter.metadata(value, fs::MetadataOptions::noFollow()).?.size() != 4294967303u64 {
                     return process::ExitCode(19)!;
                 }
                 saw_beta = true;
@@ -2781,6 +2781,98 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 "#
         .replace("EXPECTED", &byte_literal(expected)),
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe)
+        .current_dir(&root)
+        .status_timeout("run emitted executable");
+    assert_eq!(status.code(), Some(0), "status: {status:?}");
+}
+
+#[test]
+fn emit_exe_std_fs_entry_metadata_follows_links_on_request() {
+    let root = temp_dir("emit_exe_std_fs_entry_metadata_follows_links_on_request");
+    let listed = root.join("listed");
+    std::fs::create_dir_all(listed.join("target")).expect("create link target");
+    std::fs::write(listed.join("five"), b"12345").expect("create sized file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("target", listed.join("link")).expect("create symbolic link");
+    #[cfg(windows)]
+    {
+        // A junction needs no privilege, unlike a symbolic link.
+        let junction = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J", "link", "target"])
+            .current_dir(&listed)
+            .output_timeout_for_runtime("create directory junction");
+        assert!(
+            junction.status.success(),
+            "{}",
+            String::from_utf8_lossy(&junction.stderr)
+        );
+    }
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut cwd = fs::Dir::cwd().?;
+    defer cwd.close().?;
+    let mut dir = cwd.openDir(fs::RelativePathView::fromText(&"listed").?, fs::OpenDirOptions::init()).?;
+    defer dir.close().?;
+    let mut buffer: [u8; 4096] = [0; 4096];
+    let mut entries = dir.entries(&mut buffer[..]).?;
+    defer entries.close().?;
+    let mut seen: usize = 0;
+    for result in entries {
+        let entry = result.?;
+        let own = entries.metadata(entry, fs::MetadataOptions::noFollow()).?;
+        let followed = entries.metadata(entry, fs::MetadataOptions::init()).?;
+        if entry.name().equals(&b"five") {
+            if entry.kind() != .File or own.kind() != .File or own.size() != 5 {
+                return process::ExitCode(2)!;
+            }
+            seen += 1;
+        } else if entry.name().equals(&b"link") {
+            if entry.kind() != .Symlink or own.kind() != .Symlink {
+                return process::ExitCode(3)!;
+            }
+            if followed.kind() != .Directory {
+                return process::ExitCode(4)!;
+            }
+            seen += 1;
+        } else if entry.name().equals(&b"target") {
+            if entry.kind() != .Directory or followed.kind() != .Directory {
+                return process::ExitCode(5)!;
+            }
+            seen += 1;
+        }
+    }
+    if seen != 3 {
+        return process::ExitCode(6)!;
+    }
+    !()
+}
+"#,
     )
     .expect("write test source");
 

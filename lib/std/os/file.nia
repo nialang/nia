@@ -108,6 +108,12 @@ pub fun renameAtBeneath(
     ).?)
 }
 
+// The metadata of the entry `name` listed in `dir`.
+pub fun entryMetadata(dir: FileHandle, name: &u8, followSymlinks: bool) Error!FileMetadata {
+    let metadata = platform::entryMetadata(dir.platform(), name, followSymlinks).?;
+    !metadata.asOsMetadata()
+}
+
 pub fun readLinkAtBeneath(dir: FileHandle, parent: &u8, name: &u8, buffer: &mut [u8]) Error!usize {
     let length = platform::readLinkAtBeneath(dir.platform(), parent, name, buffer).?;
     if length > buffer.len() {

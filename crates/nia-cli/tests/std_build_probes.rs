@@ -887,7 +887,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
             ?result => result.?,
             null => break,
         };
-        size = size | entry.size();
+        size = size | entries.metadata(entry, fs::MetadataOptions::noFollow()).?.size();
     }
     if size == u64::MAX { return process::ExitCode(1)!; }
     !()

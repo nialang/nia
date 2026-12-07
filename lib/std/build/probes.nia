@@ -160,7 +160,9 @@ extend Build {
             record.appendSlice(self.allocator, name).withBuildContext(Operation::Retain, Subject::BuildPlan).?;
             record.push(self.allocator, entry.kind() as u8)
                 .withBuildContext(Operation::Retain, Subject::BuildPlan).?;
-            appendProbeU64(record, self.allocator, entry.size()).?;
+            let metadata = entries.metadata(entry, fs::MetadataOptions::noFollow())
+                .withBuildContext(Operation::Validate, Subject::BuildPlan).?;
+            appendProbeU64(record, self.allocator, metadata.size()).?;
             if record.len() > maxProbeDirectoryBytes {
                 return .Invalid { operation: .Encode, subject: Subject::BuildPlan }!;
             }

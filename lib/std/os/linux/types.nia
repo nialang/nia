@@ -99,7 +99,6 @@ pub enum FileKind: i32 {
 pub struct DirectoryEntry {
     kind: FileKind,
     name: &[u8],
-    size: u64,
 }
 
 pub struct Timestamp {
@@ -410,8 +409,8 @@ extend SpawnOptions {
 }
 
 extend DirectoryEntry {
-    pub fun init(kind: FileKind, name: &[u8], size: u64) DirectoryEntry {
-        .{ kind, name, size }
+    pub fun init(kind: FileKind, name: &[u8]) DirectoryEntry {
+        .{ kind, name }
     }
 
     pub fun kind(&self) FileKind {
@@ -422,7 +421,10 @@ extend DirectoryEntry {
         self.name
     }
 
-    pub fun size(&self) u64 { self.size }
+    // A listing records no metadata beyond the kind.
+    pub fun listedMetadata(&self) ?FileMetadata {
+        null
+    }
 }
 
 extend Timestamp {
@@ -458,12 +460,12 @@ extend FileMetadata {
         self.kind
     }
 
-    pub fun inode(&self) u64 {
-        self.inode
+    pub fun inode(&self) ?u64 {
+        ?self.inode
     }
 
-    pub fun nlink(&self) u32 {
-        self.nlink
+    pub fun nlink(&self) ?u32 {
+        ?self.nlink
     }
 
     pub fun size(&self) u64 {
