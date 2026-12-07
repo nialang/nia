@@ -46,6 +46,7 @@
     "std/builtin/simd.nia",
     "std/builtin/target.nia",
     "std/cmp.nia",
+    "std/cmp/structural.nia",
     "std/collections.nia",
     "std/collections/array_list.nia",
     "std/collections/array_list/format.nia",

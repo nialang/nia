@@ -2028,6 +2028,50 @@ fun main() i32 {
 }
 
 #[test]
+fn tuple_and_array_literals_take_their_type_from_the_other_branch() {
+    // `std` gives tuples and arrays `Eq`; this pipeline has no `std`, so the
+    // operator case is covered by the CLI tests.
+    let checked = pipeline(
+        r#"
+fun pick(choose: bool, pair: (u8, bool), bytes: [u16; 2]) u16 {
+    let chosen = if choose { (1, false) } else { pair };
+    let row = match choose {
+        true => bytes,
+        false => [3, 60000 + 4],
+    };
+    let nested = if choose { [(1, 2)] } else { [(pair.0, 9u8)] };
+    (chosen.0 + nested[0].1) as u16 + row[1]
+}
+
+fun main() i32 {
+    pick(true, (1, true), [3, 4]) as i32
+}
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+}
+
+#[test]
+fn literal_elements_that_need_context_keep_needing_it() {
+    // A tuple of `null` has no default to fall back on, so with no typed
+    // operand it remains an error instead of guessing.
+    let checked = pipeline(
+        r#"
+fun main() i32 {
+    if (null, 1) == (null, 2) { 0 } else { 1 }
+}
+"#,
+    );
+    assert!(
+        checked.diagnostics.iter().any(|diagnostic| diagnostic
+            .summary
+            .contains("`null` requires an expected optional type")),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
 fn null_branch_takes_its_type_from_a_later_literal_branch() {
     let checked = pipeline(
         r#"

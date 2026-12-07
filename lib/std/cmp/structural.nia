@@ -1,0 +1,155 @@
+// Equality of tuples and arrays, element by element.
+//
+// Tuple and array types have no declaring module, so no other package may
+// implement a trait for them; the implementations live here. Elements compare
+// in order, and the first unequal pair decides. Tuples are covered up to
+// eight elements.
+
+extend[T, N: usize] [T; N] : Eq[[T; N]]
+where T: Eq[T]
+{
+    fun eq(self, rhs: [T; N]) bool {
+        for index in 0..N {
+            if self[index] != rhs[index] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fun ne(self, rhs: [T; N]) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend () : Eq[()] {
+    fun eq(self, rhs: ()) bool {
+        _ = self;
+        _ = rhs;
+        true
+    }
+
+    fun ne(self, rhs: ()) bool {
+        _ = self;
+        _ = rhs;
+        false
+    }
+}
+
+extend[A] (A,) : Eq[(A,)]
+where A: Eq[A]
+{
+    fun eq(self, rhs: (A,)) bool {
+        self.0 == rhs.0
+    }
+
+    fun ne(self, rhs: (A,)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B] (A, B) : Eq[(A, B)]
+where A: Eq[A], B: Eq[B]
+{
+    fun eq(self, rhs: (A, B)) bool {
+        self.0 == rhs.0 and self.1 == rhs.1
+    }
+
+    fun ne(self, rhs: (A, B)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C] (A, B, C) : Eq[(A, B, C)]
+where A: Eq[A], B: Eq[B], C: Eq[C]
+{
+    fun eq(self, rhs: (A, B, C)) bool {
+        self.0 == rhs.0 and self.1 == rhs.1 and self.2 == rhs.2
+    }
+
+    fun ne(self, rhs: (A, B, C)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C, D] (A, B, C, D) : Eq[(A, B, C, D)]
+where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D]
+{
+    fun eq(self, rhs: (A, B, C, D)) bool {
+        self.0 == rhs.0 and self.1 == rhs.1 and self.2 == rhs.2 and self.3 == rhs.3
+    }
+
+    fun ne(self, rhs: (A, B, C, D)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C, D, E] (A, B, C, D, E) : Eq[(A, B, C, D, E)]
+where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D], E: Eq[E]
+{
+    fun eq(self, rhs: (A, B, C, D, E)) bool {
+        self.0 == rhs.0
+            and self.1 == rhs.1
+            and self.2 == rhs.2
+            and self.3 == rhs.3
+            and self.4 == rhs.4
+    }
+
+    fun ne(self, rhs: (A, B, C, D, E)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C, D, E, F] (A, B, C, D, E, F) : Eq[(A, B, C, D, E, F)]
+where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D], E: Eq[E], F: Eq[F]
+{
+    fun eq(self, rhs: (A, B, C, D, E, F)) bool {
+        self.0 == rhs.0
+            and self.1 == rhs.1
+            and self.2 == rhs.2
+            and self.3 == rhs.3
+            and self.4 == rhs.4
+            and self.5 == rhs.5
+    }
+
+    fun ne(self, rhs: (A, B, C, D, E, F)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C, D, E, F, G] (A, B, C, D, E, F, G) : Eq[(A, B, C, D, E, F, G)]
+where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D], E: Eq[E], F: Eq[F], G: Eq[G]
+{
+    fun eq(self, rhs: (A, B, C, D, E, F, G)) bool {
+        self.0 == rhs.0
+            and self.1 == rhs.1
+            and self.2 == rhs.2
+            and self.3 == rhs.3
+            and self.4 == rhs.4
+            and self.5 == rhs.5
+            and self.6 == rhs.6
+    }
+
+    fun ne(self, rhs: (A, B, C, D, E, F, G)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[A, B, C, D, E, F, G, H] (A, B, C, D, E, F, G, H) : Eq[(A, B, C, D, E, F, G, H)]
+where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D], E: Eq[E], F: Eq[F], G: Eq[G], H: Eq[H]
+{
+    fun eq(self, rhs: (A, B, C, D, E, F, G, H)) bool {
+        self.0 == rhs.0
+            and self.1 == rhs.1
+            and self.2 == rhs.2
+            and self.3 == rhs.3
+            and self.4 == rhs.4
+            and self.5 == rhs.5
+            and self.6 == rhs.6
+            and self.7 == rhs.7
+    }
+
+    fun ne(self, rhs: (A, B, C, D, E, F, G, H)) bool {
+        not self.eq(rhs)
+    }
+}

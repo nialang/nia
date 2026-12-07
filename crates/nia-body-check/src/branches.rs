@@ -2,7 +2,7 @@
 //! The shared result type of the branches of `if` and `match` expressions,
 //! and which expressions take their type from their context.
 use super::*;
-use nia_ast::{BinaryOp, UnaryOp};
+use nia_ast::{ArrayElements, BinaryOp, UnaryOp};
 
 /// One branch of an `if` or `match` expression whose value is the value of
 /// the whole expression.
@@ -29,8 +29,9 @@ enum BranchTyping {
 }
 
 /// Whether `expr` has no type without one from its context: `null`, an
-/// omitted member or aggregate, `?value` of such, or a block, `if`, or
-/// `match` whose every result is such.
+/// omitted member or aggregate, an empty array literal, `?value` of such, a
+/// tuple or array literal with such an element, or a block, `if`, or `match`
+/// whose every result is such.
 pub(crate) fn requires_context_type(expr: &Expr) -> bool {
     let block_requires =
         |block: &nia_ast::Block| block.tail.as_deref().is_some_and(requires_context_type);
@@ -39,6 +40,13 @@ pub(crate) fn requires_context_type(expr: &Expr) -> bool {
         | ExprKind::OmittedMember { .. }
         | ExprKind::OmittedAggregateLiteral { .. } => true,
         ExprKind::OptionalSome { expr } => requires_context_type(expr),
+        ExprKind::Tuple(elems) => elems.iter().any(requires_context_type),
+        ExprKind::ArrayLiteral {
+            elems: ArrayElements::List(elems),
+        } => elems.is_empty() || elems.iter().any(requires_context_type),
+        ExprKind::ArrayLiteral {
+            elems: ArrayElements::Repeat { value, .. },
+        } => requires_context_type(value),
         ExprKind::Block(block) => block_requires(block),
         ExprKind::If {
             then_branch,
@@ -148,13 +156,21 @@ impl<'a> BodyChecker<'a> {
 
     /// Whether the type of `expr` can only come from its context: an
     /// unsuffixed numeric literal, arithmetic over such, a present optional
-    /// `?value` of such, or a block, `if`, or `match` whose every result is
-    /// such. It takes the type its context
-    /// gives, as a single unsuffixed literal does: the other operand of an
-    /// arithmetic or comparison operator, or the type of the other branches.
+    /// `?value` of such, a tuple or array literal with such an element, or a
+    /// block, `if`, or `match` whose every result is such. It takes the type
+    /// its context gives, as a single unsuffixed literal does: the other
+    /// operand of an arithmetic or comparison operator, or the type of the
+    /// other branches.
     pub(crate) fn is_context_typed(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Integer(_) | ExprKind::Float(_) => self.is_untyped_numeric_literal_expr(expr),
+            ExprKind::Tuple(elems)
+            | ExprKind::ArrayLiteral {
+                elems: ArrayElements::List(elems),
+            } => self.elements_are_context_typed(elems),
+            ExprKind::ArrayLiteral {
+                elems: ArrayElements::Repeat { value, .. },
+            } => self.is_context_typed(value),
             ExprKind::Unary {
                 op: UnaryOp::Neg | UnaryOp::BitNot,
                 expr: operand,
@@ -192,11 +208,69 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    /// Whether a context-typed expression can take `ty`: a numeric type, or
-    /// an optional of one for `?value`.
-    pub(crate) fn context_typed_expr_can_take(&self, ty: InternedTyId) -> bool {
-        match self.interner.get(ty) {
-            Some(TyKind::Optional { elem }) => self.context_typed_expr_can_take(*elem),
+    /// Whether the elements of a tuple or array literal make it context
+    /// typed: one of them is, and none needs a type from context alone, which
+    /// a default could not give.
+    fn elements_are_context_typed(&self, elems: &[Expr]) -> bool {
+        elems.iter().any(|elem| self.is_context_typed(elem))
+            && !elems.iter().any(requires_context_type)
+    }
+
+    /// Whether the context-typed `expr` can take `ty`: a numeric type for a
+    /// literal or arithmetic, an optional for `?value`, and a tuple or array
+    /// of the literal's shape whose elements the context-typed elements can
+    /// take.
+    pub(crate) fn context_typed_expr_can_take(&self, expr: &Expr, ty: InternedTyId) -> bool {
+        let elem_can_take = |elem: &Expr, ty: InternedTyId| {
+            !self.is_context_typed(elem) || self.context_typed_expr_can_take(elem, ty)
+        };
+        let tail_can_take = |block: &nia_ast::Block| {
+            block
+                .tail
+                .as_deref()
+                .is_some_and(|tail| self.context_typed_expr_can_take(tail, ty))
+        };
+        match (&expr.kind, self.interner.get(ty)) {
+            (ExprKind::OptionalSome { expr: value }, Some(TyKind::Optional { elem })) => {
+                self.context_typed_expr_can_take(value, *elem)
+            }
+            (ExprKind::Tuple(elems), Some(TyKind::Tuple(elem_tys))) => {
+                elems.len() == elem_tys.len()
+                    && elems
+                        .iter()
+                        .zip(elem_tys)
+                        .all(|(elem, ty)| elem_can_take(elem, *ty))
+            }
+            (
+                ExprKind::ArrayLiteral {
+                    elems: ArrayElements::List(elems),
+                },
+                Some(TyKind::Array { elem, .. }),
+            ) => elems.iter().all(|value| elem_can_take(value, *elem)),
+            (
+                ExprKind::ArrayLiteral {
+                    elems: ArrayElements::Repeat { value, .. },
+                },
+                Some(TyKind::Array { elem, .. }),
+            ) => self.context_typed_expr_can_take(value, *elem),
+            (
+                ExprKind::OptionalSome { .. } | ExprKind::Tuple(_) | ExprKind::ArrayLiteral { .. },
+                _,
+            ) => false,
+            (ExprKind::Block(block), _) => tail_can_take(block),
+            (
+                ExprKind::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                },
+                _,
+            ) => tail_can_take(then_branch) && self.context_typed_expr_can_take(else_branch, ty),
+            (ExprKind::Match(matched), _) => matched.arms.iter().all(|arm| match &arm.body {
+                nia_ast::MatchArmBody::Expr(body) => self.context_typed_expr_can_take(body, ty),
+                nia_ast::MatchArmBody::Block(block) => tail_can_take(block),
+                nia_ast::MatchArmBody::Stmt(_) => false,
+            }),
             _ => self.is_numeric(ty),
         }
     }

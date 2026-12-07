@@ -216,6 +216,11 @@ overridden by the other operand. The count of a shift is typed independently
 and does not influence the type of the shifted value. How the branches of an
 `if` or `match` agree on one type is specified under [If](#if).
 
+A tuple or array literal with such an element is typed the same way, element
+by element: with `pair: (u8, bool)`, `pair == (1, true)` makes `1` a `u8`. An
+element that has no type of its own, such as `null`, an omitted member, or
+`[]`, makes the whole literal take its type from context.
+
 An expected optional or error-union type passes its payload type to the
 constructed value: in a function returning `?usize`, `return ?0;` makes `0` a
 `usize`. Wrapping does not force the literal to default to `i32`. A present
@@ -373,6 +378,12 @@ let single = (5,);
 let first = pair.0 + single.0;
 ```
 
+`std` implements `Eq` for tuples of up to eight elements, including `()`,
+when every element type implements it: two tuples are equal when their
+elements are equal in order. A tuple literal takes its element types from the
+other operand, as an unsuffixed literal does, so `pair == (1, true)` compares
+with `pair: (u8, bool)`.
+
 ### Pointers
 
 | Type | Meaning |
@@ -496,6 +507,12 @@ expected array type applies to every element; conflicting element types are an
 error (`[1u8, 2u64]` does not widen). An empty literal needs an expected type.
 The repeat count must be a compile-time `usize`. `[T; _]` is valid only where
 an array or string literal supplies the length.
+
+`std` implements `[T; N] : Eq[[T; N]]` when `T: Eq[T]`: two arrays are equal
+when their elements are equal in order. As with tuples, an array literal takes
+its element type from the other operand, so `bytes == [1, 2, 3]` compares with
+`bytes: [u8; 3]`, and `[]` compares with an empty array. Slices are compared
+with `equals` from `std::slice`.
 
 An array value is not a slice or a pointer. Where a pointer or slice is
 expected, its address is taken implicitly as described under
