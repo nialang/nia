@@ -316,3 +316,19 @@ where T: Sized + Format
         self.format(formatter)
     }
 }
+
+extend Error : Format {
+    fun format(&self, formatter: &mut Formatter) Error!() {
+        match self.* {
+            .Write => formatter.writeText("write"),
+            .InvalidTemplate => formatter.writeText("invalid template"),
+            .MissingArgument => formatter.writeText("missing argument"),
+            .ExtraArgument => formatter.writeText("extra argument"),
+            .NonFinite => formatter.writeText("non-finite value"),
+            _ => {
+                formatter.writeText("unknown format error ").?;
+                formatter.writeSigned(self.* as i32 as i128)
+            },
+        }
+    }
+}

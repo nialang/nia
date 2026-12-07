@@ -7,6 +7,7 @@
 
 pub(root) module convert;
 pub(root) module file;
+pub(root) module format;
 pub(root) module options;
 pub(root) module path;
 pub(root) module types;
@@ -15,6 +16,7 @@ pub(root) using root::fs::convert;
 
 using root::fs::file;
 pub using file;
+using root::fs::format;
 using root::fs::options;
 pub using options;
 using root::fs::path;

@@ -228,6 +228,11 @@ error: a number-parsing error, for example, must be handled or converted
 first. The second `IntoError` implementation above gives `ConfigError` the
 ability, choosing a status for each cause.
 
+The same errors also format as text, so a program can report one before it
+exits. A compound error reads from the operation to its cause:
+`io::debugPrint("{}\n", [error])` on a failed `Dir::openDir` prints, for
+example, `open directory/not found`.
+
 `extend ParseError : std::builtin::IntoError[ConfigError]` implements a
 *trait*, a set of methods the compiler knows to call; here `.?` calls
 `intoError`. [Generics And Traits](generics-and-traits.md) covers traits; for

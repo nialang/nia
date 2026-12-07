@@ -1,4 +1,5 @@
 using root::builtin;
+using root::fmt;
 using root::os;
 
 pub enum SystemError: i32 {
@@ -66,5 +67,24 @@ extend os::Error : builtin::IntoError[SystemError] {
 extend os::Error : builtin::IntoError[Error] {
     const fun intoError(self) Error {
         Error::System(self.intoError())
+    }
+}
+
+// The values of `SystemError` are the system's error numbers, the same as
+// those of `os::Error`, which owns their text.
+extend SystemError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        (self.* as i32 as os::Error).format(formatter)
+    }
+}
+
+extend Error : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .EndOfStream => formatter.writeText("end of stream"),
+            .ShortWrite => formatter.writeText("short write"),
+            .Closed => formatter.writeText("closed"),
+            .System(cause) => cause.format(formatter),
+        }
     }
 }

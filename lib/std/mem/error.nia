@@ -1,5 +1,7 @@
 // Errors shared by memory layouts, blocks, and allocators.
 
+using root::fmt;
+
 pub enum Error: i32 {
     Invalid = 1,
     InvalidAlignment = 2,
@@ -7,4 +9,20 @@ pub enum Error: i32 {
     System = 4,
     Leak = 5,
     _,
+}
+
+extend Error : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .Invalid => formatter.writeText("invalid"),
+            .InvalidAlignment => formatter.writeText("invalid alignment"),
+            .OutOfMemory => formatter.writeText("out of memory"),
+            .System => formatter.writeText("system"),
+            .Leak => formatter.writeText("memory leak"),
+            _ => {
+                formatter.writeText("unknown memory error ").?;
+                formatter.writeSigned(self.* as i32 as i128)
+            },
+        }
+    }
 }

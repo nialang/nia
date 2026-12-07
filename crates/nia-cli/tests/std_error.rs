@@ -770,3 +770,66 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let run = Command::new(&exe).status_timeout("run emitted cleanup accumulator executable");
     assert_eq!(run.code(), Some(0));
 }
+
+/// Each std error type formats itself; a compound error reads its parts from
+/// outer to inner, separated by `/`. The system error vocabulary has one
+/// owner, `os::Error`, and the filesystem, I/O, and process errors that share
+/// its values read the same.
+#[test]
+fn emit_exe_std_errors_format_through_their_owners() {
+    let root = temp_dir("emit_exe_std_errors_format_through_their_owners");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fmt;
+using std::fs;
+using std::io;
+using std::mem;
+using std::os;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let path: fs::OperationError = .Path { operation: .CreateFile, cause: .ContainsNul };
+    let system: fs::OperationError = .System { operation: .OpenDir, cause: .SymlinkLoop };
+    let spawn: process::Error = .Spawn(.Exec(.NotFound));
+    let close: process::Error = .Close { stream: .Stdout, cause: .System(.BadFd) };
+    let environment: process::Error = .Environment { index: 1, cause: .DuplicateName(0) };
+    _ = io::debugPrint("{}\n{}\n", [path, system]).?;
+    _ = io::debugPrint("{}\n{}\n{}\n", [spawn, close, environment]).?;
+    _ = io::debugPrint("{}|{}|{}\n", [os::Error::NoChild, process::SystemError::NoChild, 77 as fs::Error]).?;
+    _ = io::debugPrint("{}|{}|{}\n", [mem::Error::Leak, fmt::Error::NonFinite, io::Error::EndOfStream]).?;
+    !()
+}
+"#,
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("emit std error formatting executable");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let run = Command::new(&exe).output_timeout_for_runtime("run std error formatting executable");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "create file/path/contains NUL\n\
+         open directory/symlink loop\n\
+         spawn/executable/not found\n\
+         close/stdout/bad file descriptor\n\
+         environment[1]/duplicates environment[0]\n\
+         no child process|no child process|unknown system error 77\n\
+         memory leak|non-finite value|end of stream\n"
+    );
+}

@@ -58,9 +58,8 @@ extend Error : fmt::Format {
                 formatter.writeText(": error propagated")
             },
             .Memory(cause) => {
-                formatter.writeText("memory operation failed (mem::Error ").?;
-                formatter.writeSigned(cause as i32 as i128).?;
-                formatter.writeText(")")
+                formatter.writeText("memory operation failed: ").?;
+                cause.format(formatter)
             },
         }
     }

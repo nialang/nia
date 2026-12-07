@@ -1,0 +1,139 @@
+// How process errors and terminations read in text.
+//
+// A compound error reads as its parts from outer to inner, separated by `/`:
+// `spawn/executable/not found`, `close/stdout/bad file descriptor`.
+
+using root::fmt;
+using root::os;
+using root::process::types;
+
+using types::{EnvEntryError, Error, SpawnError, SpawnStage, StdStream, SystemError, Term};
+
+// The values of `SystemError` are the system's error numbers, the same as
+// those of `os::Error`, which owns their text.
+extend SystemError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        (self.* as i32 as os::Error).format(formatter)
+    }
+}
+
+extend StdStream : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        formatter.writeText(match self.* {
+            .Stdin => "stdin",
+            .Stdout => "stdout",
+            .Stderr => "stderr",
+        })
+    }
+}
+
+extend EnvEntryError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .EmptyName => formatter.writeText("empty name"),
+            .NameContainsEquals => formatter.writeText("name contains '='"),
+            .NameContainsNul => formatter.writeText("name contains NUL"),
+            .ValueContainsNul => formatter.writeText("value contains NUL"),
+            .DuplicateName(firstIndex) => {
+                formatter.writeText("duplicates environment[").?;
+                formatter.writeUnsigned(firstIndex as u128).?;
+                formatter.writeText("]")
+            },
+        }
+    }
+}
+
+extend SpawnStage : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .Setup => formatter.writeText("setup"),
+            .Stdio => formatter.writeText("standard I/O"),
+            .Cwd => formatter.writeText("working directory"),
+            .Exec => formatter.writeText("executable"),
+            _ => {
+                formatter.writeText("unknown stage ").?;
+                formatter.writeSigned(self.* as i32 as i128)
+            },
+        }
+    }
+}
+
+extend SpawnError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .Setup(cause) => writeStage(formatter, .Setup, cause),
+            .Stdio(cause) => writeStage(formatter, .Stdio, cause),
+            .Cwd(cause) => writeStage(formatter, .Cwd, cause),
+            .Exec(cause) => writeStage(formatter, .Exec, cause),
+            .Reap { stage, primary, cause, pid } => {
+                formatter.writeText("child reap pid ").?;
+                formatter.writeSigned(pid.raw() as i128).?;
+                formatter.writeText(" after ").?;
+                writeStage(formatter, stage, primary).?;
+                formatter.writeText(": ").?;
+                cause.format(formatter)
+            },
+        }
+    }
+}
+
+fun writeStage(
+    formatter: &mut fmt::Formatter,
+    stage: SpawnStage,
+    cause: SystemError,
+) fmt::Error!() {
+    stage.format(formatter).?;
+    formatter.writeText("/").?;
+    cause.format(formatter)
+}
+
+extend Error : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .Allocation(cause) => writeCause(formatter, "allocation", cause),
+            .Path(cause) => writeCause(formatter, "path", cause),
+            .ArgumentContainsNul(index) => {
+                formatter.writeText("argument[").?;
+                formatter.writeUnsigned(index as u128).?;
+                formatter.writeText("]/contains NUL")
+            },
+            .Environment { index, cause } => {
+                formatter.writeText("environment[").?;
+                formatter.writeUnsigned(index as u128).?;
+                formatter.writeText("]/").?;
+                cause.format(formatter)
+            },
+            .SpawnSetup(cause) => writeCause(formatter, "spawn setup", cause),
+            .Spawn(cause) => writeCause(formatter, "spawn", cause),
+            .Wait(cause) => writeCause(formatter, "wait", cause),
+            .TryWait(cause) => writeCause(formatter, "try wait", cause),
+            .Kill(cause) => writeCause(formatter, "kill", cause),
+            .Close { stream, cause } => {
+                formatter.writeText("close/").?;
+                stream.format(formatter).?;
+                formatter.writeText("/").?;
+                cause.format(formatter)
+            },
+        }
+    }
+}
+
+fun writeCause[C](formatter: &mut fmt::Formatter, step: &[char], cause: C) fmt::Error!()
+where C: fmt::Format
+{
+    formatter.writeText(step).?;
+    formatter.writeText("/").?;
+    cause.format(formatter)
+}
+
+extend Term : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        formatter.writeText(match self.kind() {
+            .Exited => "exit code ",
+            .Signal => "signal ",
+            .Stopped => "stopped by signal ",
+            .Unknown => "unknown status ",
+        }).?;
+        formatter.writeSigned(self.code() as i128)
+    }
+}

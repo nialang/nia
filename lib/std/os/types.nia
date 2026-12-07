@@ -6,6 +6,7 @@ using root::os::windows as platform;
 @[if os == "macos"]
 using root::os::macos as platform;
 using root::builtin;
+using root::fmt;
 using root::option;
 using root::os::file;
 
@@ -255,5 +256,43 @@ extend DirectoryEntry {
 
     pub fun size(&self) u64 {
         self.size
+    }
+}
+
+// The text of each system error. `fs::Error`, `io::SystemError`, and
+// `process::SystemError` share these values and read the same.
+extend Error : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        formatter.writeText(match self.* {
+            .PermissionDenied => "permission denied",
+            .NotFound => "not found",
+            .Interrupted => "interrupted",
+            .Io => "I/O",
+            .BadFd => "bad file descriptor",
+            .NoChild => "no child process",
+            .Again => "try again",
+            .OutOfMemory => "out of memory",
+            .Access => "access denied",
+            .Fault => "bad address",
+            .Busy => "busy",
+            .AlreadyExists => "already exists",
+            .CrossDevice => "cross device",
+            .NotDir => "not a directory",
+            .IsDir => "is a directory",
+            .Invalid => "invalid",
+            .NoSpace => "no space",
+            .ReadOnly => "read only",
+            .BrokenPipe => "broken pipe",
+            .OutOfRange => "out of range",
+            .TooLong => "too long",
+            .Unsupported => "unsupported",
+            .SymlinkLoop => "symlink loop",
+            .NotEmpty => "not empty",
+            .System => "system",
+            _ => {
+                formatter.writeText("unknown system error ").?;
+                return formatter.writeSigned(self.* as i32 as i128);
+            },
+        })
     }
 }

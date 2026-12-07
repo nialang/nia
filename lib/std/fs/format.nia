@@ -1,0 +1,66 @@
+// How filesystem errors read in text.
+//
+// A compound error reads as its parts from outer to inner, separated by `/`:
+// `open file/not found`, `open file/path/contains NUL`.
+
+using root::fmt;
+using root::os;
+using root::fs::types;
+
+using types::{Error, Operation, OperationError, PathError};
+
+// The values of `Error` are the system's error numbers, the same as those of
+// `os::Error`, which owns their text.
+extend Error : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        (self.* as i32 as os::Error).format(formatter)
+    }
+}
+
+extend PathError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .ContainsNul => formatter.writeText("contains NUL"),
+            .Absolute => formatter.writeText("is absolute"),
+            .ParentTraversal => formatter.writeText("contains parent traversal"),
+            .MissingTerminator => formatter.writeText("missing terminator"),
+            .TooLong => formatter.writeText("too long"),
+            _ => {
+                formatter.writeText("unknown path error ").?;
+                formatter.writeSigned(self.* as i32 as i128)
+            },
+        }
+    }
+}
+
+extend Operation : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        formatter.writeText(match self.* {
+            .OpenFile => "open file",
+            .OpenDir => "open directory",
+            .CreateFile => "create file",
+            .CreateDir => "create directory",
+            .DeleteFile => "delete file",
+            .DeleteDir => "delete directory",
+            .Rename => "rename",
+            .Metadata => "metadata",
+        })
+    }
+}
+
+extend OperationError : fmt::Format {
+    fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
+        match self.* {
+            .Path { operation, cause } => {
+                operation.format(formatter).?;
+                formatter.writeText("/path/").?;
+                cause.format(formatter)
+            },
+            .System { operation, cause } => {
+                operation.format(formatter).?;
+                formatter.writeText("/").?;
+                cause.format(formatter)
+            },
+        }
+    }
+}
