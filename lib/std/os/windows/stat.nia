@@ -40,7 +40,7 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     let file = FileDescriptor::init(handle);
     if mayLeave(path, followSymlinks) and not isHandleWithin(dir, handle) {
         _ = file.close();
-        return .SymlinkLoop!;
+        return .CrossDevice!;
     }
     metadataHandle(handle).cleanupAfter(file.close())
 }

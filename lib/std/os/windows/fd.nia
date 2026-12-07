@@ -58,6 +58,7 @@ using root::os::windows::open;
 using root::os::windows::open::{Request, mayLeave, openIn, statusError};
 using root::os::windows::types::{
     Errno,
+    maxPathBytes,
     OpenMode,
     SeekWhence,
     FileMetadata,
@@ -191,13 +192,104 @@ pub fun openAtBeneath(
     followSymlinks: bool,
 ) Errno!FileDescriptor {
     _ = permissions;
-    let request = openRequest(mode, directory, create, truncate, exclusive, followSymlinks).?;
-    let handle = openIn(dir.handle, path, request).?;
-    if mayLeave(path, followSymlinks) and not isHandleWithin(dir, handle) {
-        _ = CloseHandle(handle);
-        return .SymlinkLoop!;
+    let changes = create or truncate;
+    let follows = followSymlinks and not changes;
+    let request = openRequest(mode, directory, create, truncate, exclusive, follows).?;
+    if changes {
+        return openChanging(dir, path, request, directory, truncate);
     }
-    rejectLink(handle, directory, followSymlinks)
+    // Opening changes nothing, so a link may be followed anywhere as long as
+    // the result is refused when it lies outside `dir`.
+    let handle = openIn(dir.handle, path, request).?;
+    if mayLeave(path, follows) and not isHandleWithin(dir, handle) {
+        _ = CloseHandle(handle);
+        return .CrossDevice!;
+    }
+    rejectLink(handle, directory, follows)
+}
+
+// Opens `path` beneath `dir` to create or truncate it, which must never
+// happen outside `dir`, so nothing is checked after the fact: the parent is
+// opened beneath `dir` first, which changes nothing, and a final link is
+// refused rather than followed, as on macOS.
+fun openChanging(
+    dir: FileDescriptor,
+    path: &u8,
+    request: Request,
+    directory: bool,
+    truncate: bool,
+) Errno!FileDescriptor {
+    let mut parent: [u8; maxPathBytes];
+    let nameStart = splitFinal(path, &mut parent[..]).?;
+    let name = &path[nameStart];
+    checkEntryName(name).?;
+    let held = openParent(dir, &parent[0]).?;
+    let opened = openFinal(held.dir(), name, request, directory, truncate);
+    let closed = held.close();
+    match opened {
+        !file => {
+            if closed is failure! {
+                _ = file.close();
+                return failure!;
+            }
+            !file
+        },
+        failure! => failure!,
+    }
+}
+
+// Writes the directory part of `path` to `storage`, `.` when it has none, and
+// returns where its final component starts.
+fun splitFinal(path: &u8, storage: &mut [u8]) Errno!usize {
+    let mut length: usize = 0;
+    let mut nameStart: usize = 0;
+    while path[length] != 0 {
+        if path[length] == b'/' or path[length] == b'\\' {
+            nameStart = length + 1;
+        }
+        length += 1;
+    }
+    if nameStart == 0 {
+        storage[0] = b'.';
+        storage[1] = 0;
+        return !0;
+    }
+    if nameStart > storage.len() {
+        return .TooLong!;
+    }
+    for index in 0..nameStart - 1 {
+        storage[index] = path[index];
+    }
+    storage[nameStart - 1] = 0;
+    !nameStart
+}
+
+// Opens `name` in `parent` by `request`, which does not follow links. A link
+// opened itself is refused once open, which an open that only creates leaves
+// unchanged; one that truncates checks first, as it would truncate the link.
+fun openFinal(
+    parent: FileDescriptor,
+    name: &u8,
+    request: Request,
+    directory: bool,
+    truncate: bool,
+) Errno!FileDescriptor {
+    if truncate and isLinkIn(parent, name).? {
+        return linkError(directory)!;
+    }
+    let handle = openIn(parent.handle, name, request).?;
+    rejectLink(handle, directory, false)
+}
+
+// Whether `name` in `parent` is a link; false when there is no such entry.
+fun isLinkIn(parent: FileDescriptor, name: &u8) Errno!bool {
+    let handle = match openIn(parent.handle, name, entryRequest(0, 0)) {
+        !handle => handle,
+        .NoEntry! => return !false,
+        failure! => return failure!,
+    };
+    let entry = FileDescriptor::init(handle);
+    isLinkHandle(handle).cleanupAfter(entry.close())
 }
 
 // The request that opens a file or directory as the portable flags ask. A
@@ -244,8 +336,7 @@ fun openRequest(
 }
 
 // Takes the handle an open returned, rejecting a link that was opened itself
-// because links were not followed: as `O_NOFOLLOW` does, a link fails a file
-// open, and it is not a directory.
+// because links were not followed.
 fun rejectLink(handle: usize, directory: bool, followSymlinks: bool) Errno!FileDescriptor {
     let file = FileDescriptor::init(handle);
     if followSymlinks {
@@ -262,10 +353,13 @@ fun rejectLink(handle: usize, directory: bool, followSymlinks: bool) Errno!FileD
         return !file;
     }
     _ = file.close();
-    if directory {
-        return .NotDir!;
-    }
-    .SymlinkLoop!
+    linkError(directory)!
+}
+
+// The error an open that does not follow links reports for one: as with
+// `O_NOFOLLOW`, a link fails a file open, and it is not a directory.
+fun linkError(directory: bool) Errno {
+    if directory { .NotDir } else { .SymlinkLoop }
 }
 
 // The final component of a `*AtBeneath` mutation names one entry of a parent

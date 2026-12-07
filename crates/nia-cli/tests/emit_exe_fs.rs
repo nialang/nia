@@ -472,6 +472,7 @@ fn emit_exe_std_fs_dir_rejects_symlink_escape_without_side_effects() {
     std::fs::create_dir(outside.join("sentinel-dir")).expect("create outside sentinel directory");
     std::fs::write(root.join("rename-source.txt"), b"source").expect("write rename source");
     symlink(&*outside, root.join("escape")).expect("create escape symlink");
+    symlink(outside.join("made.txt"), root.join("dangling")).expect("create dangling symlink");
 
     let main = root.join("main.nia");
     let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
@@ -488,6 +489,22 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let createPath = fs::RelativePathView::fromText(&"escape/new-dir").?;
     match cwd.createDir(createPath, fs::CreateDirOptions::init()) {
         !ok => { _ = ok; return process::ExitCode(4)!; },
+        error! => { _ = error; },
+    }
+    let createFilePath = fs::RelativePathView::fromText(&"escape/new.txt").?;
+    match cwd.createFile(createFilePath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(9)!; },
+        error! => { _ = error; },
+    }
+    let truncatePath = fs::RelativePathView::fromText(&"escape/sentinel.txt").?;
+    match cwd.createFile(truncatePath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(10)!; },
+        error! => { _ = error; },
+    }
+    // A link to a file that does not exist yet, outside the directory.
+    let danglingPath = fs::RelativePathView::fromText(&"dangling").?;
+    match cwd.createFile(danglingPath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(11)!; },
         error! => { _ = error; },
     }
     let deleteFilePath = fs::RelativePathView::fromText(&"escape/sentinel.txt").?;
@@ -562,6 +579,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
         b"outside"
     );
     assert!(!outside.join("new-dir").exists());
+    assert!(!outside.join("new.txt").exists());
+    assert!(!outside.join("made.txt").exists());
     assert!(outside.join("sentinel-dir").is_dir());
     assert_eq!(
         std::fs::read(root.join("rename-source.txt")).expect("read rename source"),

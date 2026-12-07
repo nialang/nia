@@ -760,6 +760,9 @@ fn windows_directory_mutations_reject_junction_escape() {
         "{}",
         String::from_utf8_lossy(&junction.stderr)
     );
+    // Creating a symbolic link needs Developer Mode or an elevated process.
+    std::os::windows::fs::symlink_file(outside.join("made.txt"), root.join("dangling"))
+        .expect("creating a symbolic link needs Windows Developer Mode or elevation");
     let exe = emit(
         &root,
         "mutation_junction_escape",
@@ -784,6 +787,22 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let createPath = fs::RelativePathView::fromText(&"escape/new-dir").?;
     match cwd.createDir(createPath, fs::CreateDirOptions::init()) {
         !ok => { _ = ok; return process::ExitCode(2)!; },
+        error! => { _ = error; },
+    }
+    let createFilePath = fs::RelativePathView::fromText(&"escape/new.txt").?;
+    match cwd.createFile(createFilePath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(14)!; },
+        error! => { _ = error; },
+    }
+    let truncatePath = fs::RelativePathView::fromText(&"escape/sentinel.txt").?;
+    match cwd.createFile(truncatePath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(15)!; },
+        error! => { _ = error; },
+    }
+    // A link to a file that does not exist yet, outside the directory.
+    let danglingPath = fs::RelativePathView::fromText(&"dangling").?;
+    match cwd.createFile(danglingPath, fs::CreateOptions::init()) {
+        !file => { _ = file; return process::ExitCode(16)!; },
         error! => { _ = error; },
     }
     let deleteFilePath = fs::RelativePathView::fromText(&"escape/sentinel.txt").?;
@@ -862,6 +881,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
     assert!(outside.join("sentinel-dir").is_dir());
     assert!(!outside.join("new-dir").exists());
+    assert!(!outside.join("new.txt").exists());
+    assert!(!outside.join("made.txt").exists());
     assert_eq!(
         std::fs::read(root.join("rename-source.txt")).expect("read rename source"),
         b"source"
