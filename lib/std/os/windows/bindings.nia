@@ -16,6 +16,7 @@ pub const memCommit: u32 = 0x1000;
 pub const memReserve: u32 = 0x2000;
 pub const memRelease: u32 = 0x8000;
 pub const pageReadWrite: u32 = 0x04;
+pub const fileAttributeHidden: u32 = 0x2;
 pub const fileAttributeDirectory: u32 = 0x10;
 pub const fileFlagBackupSemantics: u32 = 0x02000000;
 pub const fileFlagOpenReparsePoint: u32 = 0x00200000;

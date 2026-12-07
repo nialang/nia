@@ -106,6 +106,6 @@ extend os::DirectoryEntry {
         let listed = self.listedMetadata().map[Metadata, _](
             \value: os::FileMetadata -> value.asFsMetadata(),
         );
-        .init(self.kind().asFsFileKind(), self.name(), listed)
+        .init(self.kind().asFsFileKind(), self.name(), listed, self.isHidden())
     }
 }

@@ -117,6 +117,7 @@ pub struct DirectoryEntry {
     // The metadata the listing records, without following a link, where the
     // platform's listing records it.
     listed: ?FileMetadata,
+    hidden: bool,
 }
 
 pub struct DirectoryReader {
@@ -233,7 +234,7 @@ extend platform::DirectoryEntry {
         let listed = self.listedMetadata().map[FileMetadata, _](
             \value: platform::FileMetadata -> value.asOsMetadata(),
         );
-        .init(self.kind().asOsFileKind(), self.name(), listed)
+        .init(self.kind().asOsFileKind(), self.name(), listed, self.isHidden())
     }
 }
 
@@ -253,8 +254,8 @@ extend Timestamp {
 }
 
 extend DirectoryEntry {
-    pub fun init(kind: FileKind, name: &[u8], listed: ?FileMetadata) DirectoryEntry {
-        .{ kind, name, listed }
+    pub fun init(kind: FileKind, name: &[u8], listed: ?FileMetadata, hidden: bool) DirectoryEntry {
+        .{ kind, name, listed, hidden }
     }
 
     pub fun kind(&self) FileKind {
@@ -267,6 +268,10 @@ extend DirectoryEntry {
 
     pub fun listedMetadata(&self) ?FileMetadata {
         self.listed
+    }
+
+    pub fun isHidden(&self) bool {
+        self.hidden
     }
 }
 

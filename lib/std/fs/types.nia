@@ -110,6 +110,7 @@ pub struct DirEntry {
     kind: FileKind,
     name: &[u8],
     listed: ?Metadata,
+    hidden: bool,
 }
 
 // DirIterator borrows the directory owner and caller-provided buffer. It
@@ -212,8 +213,15 @@ extend File {
 }
 
 extend DirEntry {
-    pub(root) fun init(kind: FileKind, name: &[u8], listed: ?Metadata) DirEntry {
-        .{ kind, name, listed }
+    pub(root) fun init(kind: FileKind, name: &[u8], listed: ?Metadata, hidden: bool) DirEntry {
+        .{ kind, name, listed, hidden }
+    }
+
+    // Whether the system marks the entry hidden: the hidden attribute on
+    // Windows. Other systems keep no such mark in a listing, and hiding names
+    // that start with `.` is a convention left to the caller.
+    pub fun isHidden(&self) bool {
+        self.hidden
     }
 
     pub fun kind(&self) FileKind {

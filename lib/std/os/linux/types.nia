@@ -425,6 +425,11 @@ extend DirectoryEntry {
     pub fun listedMetadata(&self) ?FileMetadata {
         null
     }
+
+    // Linux has no hidden mark; a leading `.` is a convention.
+    pub fun isHidden(&self) bool {
+        false
+    }
 }
 
 extend Timestamp {

@@ -14,6 +14,7 @@ using root::os::windows::bindings::{
     FileFullDirectoryInfo,
     errorFileNotFound,
     errorNoMoreFiles,
+    fileAttributeHidden,
     fileFullDirectoryInfo,
     fileFullDirectoryInfoNameOffset,
     fileFullDirectoryRestartInfo,
@@ -101,7 +102,8 @@ pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer:
     if nameLen == 0 {
         return .Invalid!;
     }
-    !DirectoryEntry::init(&reader.name[0..nameLen], listedMetadata(info))
+    let hidden = (info.attributes & fileAttributeHidden) != 0;
+    !DirectoryEntry::init(&reader.name[0..nameLen], listedMetadata(info), hidden)
 }
 
 pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize {

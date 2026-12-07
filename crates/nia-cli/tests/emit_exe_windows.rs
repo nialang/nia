@@ -436,6 +436,57 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn windows_hidden_attribute_marks_directory_entries_hidden() {
+    let root = temp_dir("windows_hidden_directory_entries");
+    std::fs::write(root.join("hidden"), b"").expect("create hidden file");
+    std::fs::write(root.join(".visible"), b"").expect("create dot file");
+    let attrib = Command::new("attrib")
+        .args(["+h", "hidden"])
+        .current_dir(&root)
+        .output_timeout_for_runtime("set hidden attribute");
+    assert!(
+        attrib.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attrib.stderr)
+    );
+    let exe = emit(
+        &root,
+        "hidden",
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut dir = fs::Dir::cwd().?;
+    defer dir.close().?;
+    let mut buffer: [u8; 1024] = [0; 1024];
+    let mut entries = dir.entries(&mut buffer[..]).?;
+    defer entries.close().?;
+    let mut seen: usize = 0;
+    for result in entries {
+        let entry = result.?;
+        if entry.name().equals(&b"hidden") {
+            if not entry.isHidden() { return process::ExitCode(1)!; }
+            seen += 1;
+        } else if entry.name().equals(&b".visible") {
+            if entry.isHidden() { return process::ExitCode(2)!; }
+            seen += 1;
+        }
+    }
+    if seen != 2 { return process::ExitCode(3)!; }
+    !()
+}
+"#,
+    );
+    let status = Command::new(exe)
+        .current_dir(&root)
+        .status_timeout("run hidden entry regression");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
 fn windows_directory_capabilities_reject_junction_escape() {
     let root = temp_dir("windows_directory_junction_escape");
     let outside = temp_dir("windows_directory_junction_escape_target");

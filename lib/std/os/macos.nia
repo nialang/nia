@@ -76,6 +76,8 @@ extend DirectoryEntry {
     pub fun name(&self) &[u8] { self.name }
     // A listing records no metadata beyond the kind.
     pub fun listedMetadata(&self) ?FileMetadata { null }
+    // The listing carries no hidden flag; a leading `.` is a convention.
+    pub fun isHidden(&self) bool { false }
 }
 extend ProcessId {
     pub const fun init(pid: i32) ProcessId { .{ pid } }

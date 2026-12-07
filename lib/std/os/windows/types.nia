@@ -66,7 +66,7 @@ pub struct FileMetadata {
     mtime: Timestamp,
     ctime: ?Timestamp,
 }
-pub struct DirectoryEntry { name: &[u8], metadata: FileMetadata }
+pub struct DirectoryEntry { name: &[u8], metadata: FileMetadata, hidden: bool }
 
 // A Windows HANDLE is pointer-sized. Keeping it opaque prevents accidental
 // arithmetic in the facade while retaining a stable raw value for the ABI.
@@ -118,14 +118,16 @@ extend FileMetadata {
 }
 
 extend DirectoryEntry {
-    pub fun init(name: &[u8], metadata: FileMetadata) DirectoryEntry {
-        .{ name, metadata }
+    pub fun init(name: &[u8], metadata: FileMetadata, hidden: bool) DirectoryEntry {
+        .{ name, metadata, hidden }
     }
 
     pub fun kind(&self) FileKind { self.metadata.kind() }
     pub fun name(&self) &[u8] { self.name }
     // The listing records the entry's metadata, without following a link.
     pub fun listedMetadata(&self) ?FileMetadata { ?self.metadata }
+    // The hidden attribute.
+    pub fun isHidden(&self) bool { self.hidden }
 }
 
 extend ProcessId {
