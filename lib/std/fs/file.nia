@@ -40,6 +40,20 @@ pub fun getCwd(buffer: &mut [u8]) Error!&[u8] {
     !(os::getCwd(buffer).?)
 }
 
+// The metadata of the file at `path`, absolute or relative to the current
+// directory. Unlike `Dir::metadata`, the path and any link it follows may
+// lead anywhere.
+pub fun metadata(path: PathView, options: MetadataOptions) OperationError!Metadata {
+    let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+    let native = path.encode(&mut storage[..]).withOperation(.Metadata).?;
+    nativeMetadata(native, options)
+}
+
+pub fun nativeMetadata(path: NativePathView, options: MetadataOptions) OperationError!Metadata {
+    let metadata = os::metadataPath(path.ptr(), options.followSymlinks()).withOperation(.Metadata).?;
+    !metadata.asFsMetadata()
+}
+
 const maxI64AsU64: u64 = 9223372036854775807;
 
 struct ParentSplit {

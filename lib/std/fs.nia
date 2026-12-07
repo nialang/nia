@@ -23,7 +23,7 @@ using root::fs::path;
 pub using path;
 using root::fs::types;
 
-pub using file::getCwd;
+pub using file::{getCwd, metadata, nativeMetadata};
 pub using types::{
     CreateDirOptions,
     CreateOptions,

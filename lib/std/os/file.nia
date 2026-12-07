@@ -122,6 +122,11 @@ pub fun readLinkAtBeneath(dir: FileHandle, parent: &u8, name: &u8, buffer: &mut 
     !length
 }
 
+// The metadata of `path`, absolute or relative to the current directory.
+pub fun metadataPath(path: &u8, followSymlinks: bool) Error!FileMetadata {
+    !(platform::metadataPath(path, followSymlinks).?.asOsMetadata())
+}
+
 pub fun metadataAtBeneath(dir: FileHandle, path: &u8, followSymlinks: bool) Error!FileMetadata {
     let metadata = platform::metadataAtBeneath(
         dir.platform(),

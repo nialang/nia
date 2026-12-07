@@ -784,6 +784,14 @@ fun finalComponentStart(storage: &[u8], length: usize) usize {
     0
 }
 
+// The metadata of `path`, absolute or relative to the current directory.
+pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
+    let flags = if followSymlinks { 0 } else { bindings::atSymlinkNoFollow };
+    let mut stat: bindings::DarwinStat;
+    if bindings::fstatat(atFdCwd, path, &mut stat, flags) != 0 { return errno()!; }
+    stat.asMetadata()
+}
+
 fun metadataAtDirent(handle: FileDescriptor, path: &u8) Errno!FileMetadata {
     let mut stat: bindings::DarwinStat;
     if bindings::fstatat(handle.fd, path, &mut stat, bindings::atSymlinkNoFollow) != 0 { return errno()!; }

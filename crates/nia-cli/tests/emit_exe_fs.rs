@@ -2396,6 +2396,85 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn emit_exe_std_fs_metadata_by_path_follows_links_anywhere() {
+    let root = temp_dir("emit_exe_std_fs_metadata_by_path_follows_links_anywhere");
+    std::fs::create_dir(root.join("inner")).expect("create listed directory");
+    std::fs::create_dir(root.join("target")).expect("create link target directory");
+    std::fs::write(root.join("five"), b"12345").expect("create link target file");
+    // Both links lead out of `inner`, where a `Dir` would refuse to follow.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../target", root.join("inner/up")).expect("create link");
+        std::os::unix::fs::symlink(root.join("five"), root.join("inner/away"))
+            .expect("create link");
+    }
+    // Creating a symbolic link needs Developer Mode or an elevated process.
+    #[cfg(windows)]
+    {
+        let hint = "creating a symbolic link needs Windows Developer Mode or elevation";
+        std::os::windows::fs::symlink_dir(r"..\target", root.join("inner/up")).expect(hint);
+        std::os::windows::fs::symlink_file(root.join("five"), root.join("inner/away")).expect(hint);
+    }
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fs;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let up = fs::PathView::init(&"inner/up");
+    if fs::metadata(up, fs::MetadataOptions::init()).?.kind() != .Directory {
+        return process::ExitCode(1)!;
+    }
+    if fs::metadata(up, fs::MetadataOptions::noFollow()).?.kind() != .Symlink {
+        return process::ExitCode(2)!;
+    }
+    let away = fs::metadata(fs::PathView::init(&"inner/away"), fs::MetadataOptions::init()).?;
+    if away.kind() != .File or away.size() != 5 {
+        return process::ExitCode(3)!;
+    }
+
+    // A `Dir` keeps the same lookups beneath it.
+    let mut inner = fs::Dir::open(fs::PathView::init(&"inner"), fs::OpenDirOptions::init()).?;
+    defer inner.close().?;
+    let path = fs::RelativePathView::fromText(&"up").?;
+    if inner.metadata(path, fs::MetadataOptions::init()) is !_ {
+        return process::ExitCode(4)!;
+    }
+
+    let missing = fs::metadata(fs::PathView::init(&"inner/missing"), fs::MetadataOptions::init());
+    if missing is !_ {
+        return process::ExitCode(5)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe)
+        .current_dir(&root)
+        .status_timeout("run emitted executable");
+    assert_eq!(status.code(), Some(0), "status: {status:?}");
+}
+
+#[test]
 fn emit_exe_std_fs_can_open_dirs_as_capabilities() {
     let root = temp_dir("emit_exe_std_fs_can_open_dirs_as_capabilities");
     let data_path = root.join("subdir").join("inside.txt");

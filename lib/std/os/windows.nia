@@ -69,6 +69,7 @@ pub using root::os::windows::fd::{
 
 pub using root::os::windows::stat::{
     metadataAtBeneath,
+    metadataPath,
 };
 
 // The metadata of the entry `name` listed in `dir`, for what the listing

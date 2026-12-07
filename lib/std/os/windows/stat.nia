@@ -26,23 +26,34 @@ using root::os::windows::error::{
     lastError,
 };
 using root::os::windows::path::isHandleWithin;
-using root::os::windows::open::{Request, mayLeave, openIn};
+using root::os::windows::open::{Request, mayLeave, openIn, openPath};
 
 const windowsEpochTicks: u64 = 116444736000000000;
 const ticksPerSecond: u64 = 10000000;
 
+// The metadata of `path`, absolute or relative to the current directory.
+pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
+    let handle = openPath(path, metadataRequest(followSymlinks)).?;
+    metadataHandle(handle).cleanupAfter(FileDescriptor::init(handle).close())
+}
+
 pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) Errno!FileMetadata {
-    let mut options = fileOpenForBackupIntent;
-    if not followSymlinks {
-        options = options | fileOpenReparsePoint;
-    }
-    let handle = openIn(dir.raw(), path, Request::init(fileReadAttributes, fileOpen, options)).?;
+    let handle = openIn(dir.raw(), path, metadataRequest(followSymlinks)).?;
     let file = FileDescriptor::init(handle);
     if mayLeave(path, followSymlinks) and not isHandleWithin(dir, handle) {
         _ = file.close();
         return .CrossDevice!;
     }
     metadataHandle(handle).cleanupAfter(file.close())
+}
+
+// The request that opens a file of any kind to read its metadata.
+fun metadataRequest(followSymlinks: bool) Request {
+    let mut options = fileOpenForBackupIntent;
+    if not followSymlinks {
+        options = options | fileOpenReparsePoint;
+    }
+    Request::init(fileReadAttributes, fileOpen, options)
 }
 
 // Whether the file `handle` names is a link: a symbolic link or a junction.

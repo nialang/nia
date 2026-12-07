@@ -81,6 +81,12 @@ pub(root) fun directoryEntryMetadata(dir: FileDescriptor, name: &u8) Errno!FileM
     statxAt(dir, name, atSymlinkNoFollow, statxRequestBasic)
 }
 
+// The metadata of `path`, absolute or relative to the current directory.
+pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
+    let flags = if followSymlinks { 0 } else { atSymlinkNoFollow };
+    statxAt(FileDescriptor::init(types::atFdCwd), path, flags, statxRequestBasic)
+}
+
 pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) Errno!FileMetadata {
     let mut flags = types::openPath;
     if not followSymlinks {

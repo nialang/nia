@@ -164,6 +164,10 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     stat::metadataAtBeneath(dir, path, followSymlinks)
 }
 
+pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
+    stat::metadataPath(path, followSymlinks)
+}
+
 // The metadata of the entry `name` listed in `dir`. A single name cannot
 // leave `dir` unless a link is followed, so only following needs the
 // confined lookup.
