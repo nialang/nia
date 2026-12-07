@@ -436,6 +436,125 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn windows_links_without_a_print_name_read_as_win32_paths() {
+    let root = temp_dir("windows_links_without_a_print_name");
+    std::fs::create_dir(root.join("local")).expect("create local junction directory");
+    std::fs::create_dir(root.join("unc")).expect("create UNC junction directory");
+    let exe = emit(
+        &root,
+        "substitute",
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+extern fun CreateFileW(
+    path: &u16,
+    access: u32,
+    share: u32,
+    security: usize,
+    disposition: u32,
+    flags: u32,
+    template: usize,
+) usize;
+extern fun DeviceIoControl(
+    handle: usize,
+    code: u32,
+    input: usize,
+    inputBytes: u32,
+    output: usize,
+    outputBytes: u32,
+    returned: &mut u32,
+    overlapped: usize,
+) i32;
+extern fun CloseHandle(handle: usize) i32;
+
+const genericWrite: u32 = 0x40000000;
+const shareAll: u32 = 7;
+const openExisting: u32 = 3;
+const backupSemantics: u32 = 0x02000000;
+const openReparsePoint: u32 = 0x00200000;
+const reparseTagMountPoint: u32 = 0xa0000003;
+const setReparsePoint: u32 = 0x000900a4;
+
+// Makes the empty directory `name` a junction to the ASCII NT path
+// `substitute`, with an empty print name. Unlike a symbolic link, a junction
+// needs no privilege.
+fun makeJunction(name: &[u8], substitute: &[u8]) bool {
+    let mut path: [u16; 16] = [0; 16];
+    for index in 0..name.len() {
+        path[index] = name[index] as u16;
+    }
+    let handle = CreateFileW(
+        &path[0],
+        genericWrite,
+        shareAll,
+        0,
+        openExisting,
+        backupSemantics | openReparsePoint,
+        0,
+    );
+    if handle == (-1) as usize {
+        return false;
+    }
+    // The tag and the data length, then the substitute name's offset and
+    // length, then the empty print name's, then both names with their NULs.
+    let units = substitute.len();
+    let pathBytes = (units + 2) * 2;
+    let mut data: [u16; 256] = [0; 256];
+    data[0] = reparseTagMountPoint as u16;
+    data[1] = (reparseTagMountPoint >> 16) as u16;
+    data[2] = (8 + pathBytes) as u16;
+    data[5] = (units * 2) as u16;
+    data[6] = ((units + 1) * 2) as u16;
+    for index in 0..units {
+        data[8 + index] = substitute[index] as u16;
+    }
+    let mut returned: u32 = 0;
+    let set = DeviceIoControl(
+        handle,
+        setReparsePoint,
+        &data[0] as usize,
+        (16 + pathBytes) as u32,
+        0,
+        0,
+        &mut returned,
+        0,
+    );
+    _ = CloseHandle(handle);
+    set != 0
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if not makeJunction(&b"local", &b"\\??\\C:\\nowhere\\dir") {
+        return process::ExitCode(1)!;
+    }
+    if not makeJunction(&b"unc", &b"\\??\\UNC\\server\\share\\dir") {
+        return process::ExitCode(2)!;
+    }
+    let mut dir = fs::Dir::cwd().?;
+    defer dir.close().?;
+    let mut buffer: [u8; 256] = [0; 256];
+    let local = dir.readLink(fs::RelativePathView::fromText(&"local").?, &mut buffer[..]).?;
+    if not local.equals(&b"C:\\nowhere\\dir") {
+        return process::ExitCode(3)!;
+    }
+    let unc = dir.readLink(fs::RelativePathView::fromText(&"unc").?, &mut buffer[..]).?;
+    if not unc.equals(&b"\\\\server\\share\\dir") {
+        return process::ExitCode(4)!;
+    }
+    !()
+}
+"#,
+    );
+    let status = Command::new(exe)
+        .current_dir(&root)
+        .status_timeout("run substitute name regression");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
 fn windows_hidden_attribute_marks_directory_entries_hidden() {
     let root = temp_dir("windows_hidden_directory_entries");
     std::fs::write(root.join("hidden"), b"").expect("create hidden file");
