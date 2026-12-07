@@ -436,6 +436,78 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn windows_symbolic_links_read_and_resolve_like_posix_links() {
+    let root = temp_dir("windows_symbolic_links");
+    std::fs::create_dir_all(root.join("target")).expect("create link target directory");
+    std::fs::create_dir(root.join("sub")).expect("create nested link directory");
+    std::fs::write(root.join("five"), b"12345").expect("create link target file");
+    // Creating a symbolic link needs Developer Mode or an elevated process.
+    let hint = "creating a symbolic link needs Windows Developer Mode or elevation";
+    std::os::windows::fs::symlink_dir("target", root.join("dirLink")).expect(hint);
+    std::os::windows::fs::symlink_file("five", root.join("fileLink")).expect(hint);
+    std::os::windows::fs::symlink_file(r"..\five", root.join(r"sub\up")).expect(hint);
+    let exe = emit(
+        &root,
+        "symlinks",
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut dir = fs::Dir::cwd().?;
+    defer dir.close().?;
+    let mut buffer: [u8; 256] = [0; 256];
+    if not dir.readLink(fs::RelativePathView::fromText(&"dirLink").?, &mut buffer[..]).?.equals(&b"target") {
+        return process::ExitCode(1)!;
+    }
+    if not dir.readLink(fs::RelativePathView::fromText(&"fileLink").?, &mut buffer[..]).?.equals(&b"five") {
+        return process::ExitCode(2)!;
+    }
+    if not dir.readLink(fs::RelativePathView::fromText(&"sub/up").?, &mut buffer[..]).?.equals(&b"..\\five") {
+        return process::ExitCode(3)!;
+    }
+
+    let mut listing: [u8; 1024] = [0; 1024];
+    let mut entries = dir.entries(&mut listing[..]).?;
+    defer entries.close().?;
+    let mut seen: usize = 0;
+    for result in entries {
+        let entry = result.?;
+        let isDirLink = entry.name().equals(&b"dirLink");
+        let isFileLink = entry.name().equals(&b"fileLink");
+        if not isDirLink and not isFileLink {
+            continue;
+        }
+        let own = entries.metadata(entry, fs::MetadataOptions::noFollow()).?;
+        let followed = entries.metadata(entry, fs::MetadataOptions::init()).?;
+        if entry.kind() != .Symlink or own.kind() != .Symlink {
+            return process::ExitCode(4)!;
+        }
+        if isDirLink and followed.kind() != .Directory {
+            return process::ExitCode(5)!;
+        }
+        if isFileLink and (followed.kind() != .File or followed.size() != 5) {
+            return process::ExitCode(6)!;
+        }
+        seen += 1;
+    }
+    if seen != 2 {
+        return process::ExitCode(7)!;
+    }
+    !()
+}
+"#,
+    );
+    let status = Command::new(exe)
+        .current_dir(&root)
+        .status_timeout("run symbolic link regression");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
 fn windows_links_without_a_print_name_read_as_win32_paths() {
     let root = temp_dir("windows_links_without_a_print_name");
     std::fs::create_dir(root.join("local")).expect("create local junction directory");
