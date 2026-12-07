@@ -51,6 +51,7 @@ pub using root::os::windows::directory::{
     initDirectoryReader,
     closeDirectoryReader,
     readDirEntries,
+    firstDirEntryOffset,
     dirEntryAt,
     dirEntryNextOffset,
 };

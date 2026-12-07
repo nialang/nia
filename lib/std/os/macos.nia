@@ -39,7 +39,7 @@ pub struct FileMetadata {
     blockSize: u32, atime: ?Timestamp, mtime: Timestamp, ctime: ?Timestamp,
 }
 pub struct DirectoryEntry { kind: FileKind, name: &[u8], size: u64 }
-pub struct DirectoryReader { base: i64 }
+pub struct DirectoryReader { base: i64, started: bool }
 pub struct FileDescriptor { fd: i32 }
 pub struct StdOutput { file: FileDescriptor }
 pub struct ProcessId { pid: i32 }
@@ -168,17 +168,25 @@ extend FileDescriptor {
     }
 }
 
-pub fun initDirectoryReader() DirectoryReader { .{ base: 0 } }
+pub fun initDirectoryReader() DirectoryReader { .{ base: 0, started: false } }
 pub fun closeDirectoryReader(reader: &mut DirectoryReader) Errno!() { _ = reader; !() }
 pub fun readDirEntries(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &mut [u8]) Errno!usize {
     if buffer.len() == 0 { return .Invalid!; }
+    // A listing starts at the directory's beginning, wherever an earlier one
+    // stopped.
+    if not reader.started {
+        _ = handle.seek(0, .Start).?;
+        reader.started = true;
+    }
     let ret = bindings::getdirentries64(handle.fd, buffer.ptrMut(), buffer.len(), &mut reader.base);
     if ret < 0 { return errno()!; }
     let amount = ret as usize;
     if amount > buffer.len() { return .Io!; }
     !amount
 }
-pub fun dirEntryAt(handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
+pub fun firstDirEntryOffset(buffer: &[u8]) usize { _ = buffer; 0 }
+pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
+    _ = reader;
     if parseDirent(buffer, offset) is ?parsed {
         let metadata = metadataAtDirent(handle, &buffer[parsed.nameStart]).?;
         return !DirectoryEntry::init(

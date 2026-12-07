@@ -2631,3 +2631,88 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .status_timeout("run emitted executable");
     assert_eq!(status.code(), Some(0), "status: {status:?}");
 }
+
+#[test]
+fn emit_exe_std_fs_each_listing_starts_at_the_beginning() {
+    let root = temp_dir("emit_exe_std_fs_each_listing_starts_at_the_beginning");
+    let entries = root.join("entries");
+    std::fs::create_dir(&entries).expect("create listed directory");
+    for index in 0..60 {
+        std::fs::write(entries.join(format!("entry-{index:02}-ünïcødé-名前")), b"")
+            .expect("create listed file");
+    }
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fs;
+using std::process;
+
+// The number of entries other than `.` and `..`, and their names' total length.
+fun listing(dir: &mut fs::Dir, buffer: &mut [u8]) fs::Error!(usize, usize) {
+    let mut entries = dir.entries(buffer).?;
+    defer entries.close().?;
+    let mut count: usize = 0;
+    let mut nameBytes: usize = 0;
+    for result in entries {
+        let entry = result.?;
+        if not entry.isDot() and not entry.isDotDot() {
+            count += 1;
+            nameBytes += entry.name().len();
+        }
+    }
+    !(count, nameBytes)
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut cwd = fs::Dir::cwd().?;
+    defer cwd.close().?;
+    let mut dir = cwd.openDir(fs::RelativePathView::fromText(&"entries").?, fs::OpenDirOptions::init()).?;
+    defer dir.close().?;
+
+    // A buffer at an odd address, then one that takes many batches.
+    let mut large: [u8; 4097] = [0; 4097];
+    let mut small: [u8; 1024] = [0; 1024];
+    let (count, nameBytes) = listing(dir, &mut large[1..]).?;
+    if count != 60 {
+        return process::ExitCode(2)!;
+    }
+    let (again, againBytes) = listing(dir, &mut small[..]).?;
+    if again != count or againBytes != nameBytes {
+        return process::ExitCode(3)!;
+    }
+
+    // A listing stopped early leaves the next one unaffected.
+    let mut partial = dir.entries(&mut small[..]).?;
+    _ = partial.next();
+    partial.close().?;
+    let (again, againBytes) = listing(dir, &mut large[..]).?;
+    if again != count or againBytes != nameBytes {
+        return process::ExitCode(4)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe)
+        .current_dir(&root)
+        .status_timeout("run emitted executable");
+    assert_eq!(status.code(), Some(0), "status: {status:?}");
+}

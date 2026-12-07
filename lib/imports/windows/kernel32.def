@@ -13,9 +13,6 @@ EXPORTS
     DeleteProcThreadAttributeList
     DuplicateHandle
     ExitProcess
-    FindClose
-    FindFirstFileW
-    FindNextFileW
     FlushFileBuffers
     FreeEnvironmentStringsW
     GetCommandLineW

@@ -104,7 +104,7 @@ pub(root) fun metadataHandle(handle: usize) Errno!FileMetadata {
     if (info.attributes & fileAttributeReparsePoint) != 0 {
         let mut tag: FileAttributeTagInfo = .{ attributes: 0, reparseTag: 0 };
         if GetFileInformationByHandleEx(
-            handle, fileAttributeTagInfo, &mut tag,
+            handle, fileAttributeTagInfo, &mut tag as usize,
             root::builtin::size[FileAttributeTagInfo]() as u32,
         ) == 0 { return lastError()!; }
         reparseTag = tag.reparseTag;

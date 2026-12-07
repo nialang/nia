@@ -168,6 +168,10 @@ extend Dir {
         self.nativeMetadata(native, options)
     }
 
+    // Lists the directory from its beginning. `buffer` receives entries in
+    // batches, so a few KiB take few system calls; it must hold the longest
+    // entry the platform can return, about 600 bytes on Windows, or listing
+    // fails with `Invalid`.
     pub fun entries(&mut self, buffer: &mut [u8]) Error!DirIterator {
         if buffer.len() == 0 {
             .Invalid!

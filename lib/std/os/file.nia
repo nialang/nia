@@ -185,7 +185,7 @@ extend DirectoryReader {
         if self.start >= self.end {
             let result = handle.readDirEntries(&mut self.platform, self.buffer);
             if result is !value {
-                self.start = 0;
+                self.start = platform::firstDirEntryOffset(self.buffer);
                 self.end = value;
             }
             if result is err! {
@@ -198,7 +198,7 @@ extend DirectoryReader {
             }
         }
 
-        let entry = match platform::dirEntryAt(handle.platform(), &self.buffer[0..self.end], self.start) {
+        let entry = match platform::dirEntryAt(&mut self.platform, handle.platform(), &self.buffer[0..self.end], self.start) {
             !value => value.asOsDirectoryEntry(),
             error! => {
                 _ = self.close();

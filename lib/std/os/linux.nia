@@ -26,17 +26,26 @@ pub using types;
 
 pub using memory::MappedPages;
 
-pub struct DirectoryReader {}
+// The descriptor holds the listing position; `started` records whether this
+// reader has rewound it.
+pub struct DirectoryReader {
+    started: bool,
+}
 
-pub fun initDirectoryReader() DirectoryReader { .{} }
+pub fun initDirectoryReader() DirectoryReader { .{ started: false } }
 
 pub fun closeDirectoryReader(reader: &mut DirectoryReader) Errno!() {
     _ = reader;
     !()
 }
 
+// A listing starts at the directory's beginning, wherever an earlier one
+// stopped.
 pub fun readDirEntries(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &mut [u8]) Errno!usize {
-    _ = reader;
+    if not reader.started {
+        _ = handle.seek(0, .Start).?;
+        reader.started = true;
+    }
     handle.readDirEntries(buffer)
 }
 
@@ -158,7 +167,13 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     stat::metadataAtBeneath(dir, path, followSymlinks)
 }
 
-pub fun dirEntryAt(handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
+pub fun firstDirEntryOffset(buffer: &[u8]) usize {
+    _ = buffer;
+    0
+}
+
+pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
+    _ = reader;
     fd::dirEntryAt(handle, buffer, offset)
 }
 

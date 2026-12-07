@@ -19,6 +19,7 @@ pub const pageReadWrite: u32 = 0x04;
 pub const fileAttributeDirectory: u32 = 0x10;
 pub const fileFlagBackupSemantics: u32 = 0x02000000;
 pub const fileFlagOpenReparsePoint: u32 = 0x00200000;
+pub const fileListDirectory: u32 = 0x1;
 pub const fileReadAttributes: u32 = 0x80;
 pub const genericRead: u32 = 0x80000000;
 pub const genericWrite: u32 = 0x40000000;
@@ -59,8 +60,8 @@ pub const codePageUtf8: u32 = 65001;
 pub const multiByteErrInvalidChars: u32 = 8;
 pub const wideCharErrInvalidChars: u32 = 0x80;
 pub const maxPathUnits: usize = 32768;
-pub const findDataNameUnits: usize = 260;
-pub const findDataAlternateUnits: usize = 14;
+// The most UTF-16 units in one path component on every Windows file system.
+pub const maxNameUnits: usize = 255;
 pub const fileAttributeNormal: u32 = 0x80;
 pub const fileAttributeReparsePoint: u32 = 0x400;
 
@@ -96,7 +97,27 @@ pub extern struct FileEndOfFileInfo { endOfFile: i64 }
 pub extern fun SetFileInformationByHandle(handle: usize, infoClass: u32, info: usize, size: u32) i32;
 pub const fileAttributeTagInfo: u32 = 9;
 pub extern struct FileAttributeTagInfo { attributes: u32, reparseTag: u32 }
-pub extern fun GetFileInformationByHandleEx(handle: usize, infoClass: u32, info: &mut FileAttributeTagInfo, size: u32) i32;
+pub const fileFullDirectoryInfo: u32 = 14;
+pub const fileFullDirectoryRestartInfo: u32 = 15;
+// `FILE_FULL_DIR_INFO`, whose name follows `eaSize` at
+// `fileFullDirectoryInfoNameOffset`. When `attributes` marks a reparse point,
+// `eaSize` holds its tag.
+pub extern struct FileFullDirectoryInfo {
+    next: u32,
+    index: u32,
+    creation: i64,
+    accessed: i64,
+    modified: i64,
+    changed: i64,
+    endOfFile: u64,
+    allocation: u64,
+    attributes: u32,
+    nameBytes: u32,
+    eaSize: u32,
+}
+pub const fileFullDirectoryInfoNameOffset: usize = 68;
+// `info` points to the structure of `infoClass`, `size` bytes long.
+pub extern fun GetFileInformationByHandleEx(handle: usize, infoClass: u32, info: usize, size: u32) i32;
 // Symbolic links and junctions set this tag bit; cloud placeholders and other
 // storage reparse points name ordinary files and directories.
 pub const reparseTagNameSurrogate: u32 = 0x20000000;
@@ -152,9 +173,6 @@ pub extern fun RemoveDirectoryW(path: &u16) i32;
 pub extern fun MoveFileExW(oldPath: &u16, newPath: &u16, flags: u32) i32;
 pub extern fun GetFileAttributesW(path: &u16) u32;
 pub extern fun SetFileAttributesW(path: &u16, attributes: u32) i32;
-pub extern fun FindFirstFileW(pattern: &u16, data: &mut FindData) usize;
-pub extern fun FindNextFileW(search: usize, data: &mut FindData) i32;
-pub extern fun FindClose(search: usize) i32;
 // ProcessPrng is the documented process random number generator; it always
 // succeeds and returns TRUE.
 pub extern fun ProcessPrng(buffer: &mut u8, length: usize) i32;
@@ -203,22 +221,6 @@ pub extern struct SystemInfo {
     allocationGranularity: u32,
     processorLevel: u16,
     processorRevision: u16,
-}
-
-pub extern struct FindData {
-    attributes: u32,
-    creationLow: u32,
-    creationHigh: u32,
-    accessLow: u32,
-    accessHigh: u32,
-    writeLow: u32,
-    writeHigh: u32,
-    sizeHigh: u32,
-    sizeLow: u32,
-    reserved0: u32,
-    reserved1: u32,
-    name: [u16; findDataNameUnits],
-    alternate: [u16; findDataAlternateUnits],
 }
 
 pub extern struct FileTime { low: u32, high: u32 }

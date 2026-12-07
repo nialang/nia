@@ -110,7 +110,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         return process::ExitCode(3)!;
     }
 
-    let mut buffer: [u8; 40] = [0; 40];
+    let mut buffer: [u8; 1024] = [0; 1024];
     let mut entries = dir.entries(&mut buffer[..]).?;
     defer entries.close().?;
     let mut count: usize = 0;
@@ -408,7 +408,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     if dir.metadata(target, fs::MetadataOptions::noFollow()).?.kind() != .Directory {
         return process::ExitCode(3)!;
     }
-    let mut buffer: [u8; 256] = [0; 256];
+    let mut buffer: [u8; 1024] = [0; 1024];
     let mut entries = dir.entries(&mut buffer[..]).?;
     defer entries.close().?;
     let mut seen: usize = 0;

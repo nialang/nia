@@ -1,135 +1,115 @@
-using root::option;
-using root::os::windows::bindings::{
-    invalidHandle, maxPathUnits,
-    errorNoMoreFiles, errorFileNotFound, findDataNameUnits, findDataAlternateUnits,
-    GetLastError, FindFirstFileW, FindNextFileW, FindClose, FindData,
-};
-using root::os::windows::types::{Errno, FileKind, DirectoryEntry, FileDescriptor, fileKind};
-using root::os::windows::error::{errno, lastError};
-using root::os::windows::path::{pathFromHandle, joinPath};
-using root::os::windows::encoding::{wideToUtf8, wideStringLen};
+// Directory listing through `GetFileInformationByHandleEx` with the
+// `FileFullDirectoryInfo` class. One call fills the caller's buffer with as
+// many `FILE_FULL_DIR_INFO` records as fit, which entries are then read from
+// in place, so a listing makes one call per batch rather than one per entry.
+// The records carry each entry's attributes and size, so no entry is opened.
+//
+// The directory's own handle holds the enumeration position, as a POSIX
+// descriptor does. A reader's first call restarts it, so every listing starts
+// at the beginning.
 
-const directoryRecordHeader: usize = 16;
-const encodedNameCapacity: usize = findDataNameUnits * 3;
+using root::os::windows::bindings::{
+    GetFileInformationByHandleEx,
+    GetLastError,
+    FileFullDirectoryInfo,
+    errorFileNotFound,
+    errorNoMoreFiles,
+    fileFullDirectoryInfo,
+    fileFullDirectoryInfoNameOffset,
+    fileFullDirectoryRestartInfo,
+    maxNameUnits,
+};
+using root::os::windows::types::{Errno, DirectoryEntry, FileDescriptor, fileKind};
+using root::os::windows::error::errno;
+using root::os::windows::encoding::wideToUtf8;
+
+// The kernel writes records at 8-byte boundaries.
+const recordAlign: usize = 8;
+// The longest record: its fixed fields and a name of the most units.
+const maxRecordBytes: usize = fileFullDirectoryInfoNameOffset + maxNameUnits * 2;
+// A UTF-16 unit takes at most 3 bytes of UTF-8.
+const nameCapacity: usize = maxNameUnits * 3;
 
 pub struct DirectoryReader {
-    search: usize,
-    data: FindData,
-    done: bool,
-    pendingError: ?Errno,
+    started: bool,
+    // The UTF-8 name of the entry last read.
+    name: [u8; nameCapacity],
 }
 
 pub fun initDirectoryReader() DirectoryReader {
-    .{ search: invalidHandle, data: .{
-        attributes: 0, creationLow: 0, creationHigh: 0, accessLow: 0, accessHigh: 0,
-        writeLow: 0, writeHigh: 0, sizeHigh: 0, sizeLow: 0, reserved0: 0, reserved1: 0,
-        name: [0; findDataNameUnits], alternate: [0; findDataAlternateUnits],
-    }, done: false, pendingError: null }
+    .{ started: false, name: [0; nameCapacity] }
 }
 
 pub fun closeDirectoryReader(reader: &mut DirectoryReader) Errno!() {
-    let search = reader.search;
-    reader.search = invalidHandle;
-    reader.done = true;
-    reader.pendingError = null;
-    if search != invalidHandle and FindClose(search) == 0 {
-        return lastError()!;
-    }
+    _ = reader;
     !()
 }
 
-// Preserve a completed batch, then report the original failure once. Never
-// retry FindNextFile on a stale record after an enumeration error.
-fun stopWithError(reader: &mut DirectoryReader, error: Errno, written: usize) Errno!usize {
-    _ = closeDirectoryReader(reader);
-    if written == 0 { return error!; }
-    reader.pendingError = ?error;
-    !written
-}
-
+// Reads the next batch into `buffer` and returns where it ends; the first
+// record is at `firstDirEntryOffset(buffer)`. Returns 0 after the last entry.
+// The buffer must hold the longest record wherever it is aligned.
 pub fun readDirEntries(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &mut [u8]) Errno!usize {
-    if reader.pendingError is ?error {
-        reader.pendingError = null;
-        return error!;
+    let start = firstDirEntryOffset(buffer);
+    if buffer.len() < start + maxRecordBytes {
+        return .Invalid!;
     }
-    if reader.done { return !0; }
-    if buffer.len() < directoryRecordHeader + 1 { return .Invalid!; }
-    if reader.search == invalidHandle {
-        let mut pathStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-        let path = pathFromHandle(handle, &b".\0"[0], &mut pathStorage[..]).?;
-        let mut patternStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-        let pattern = joinPath(path, &b"*\0"[0], &mut patternStorage[..]).?;
-        reader.search = FindFirstFileW(pattern, &mut reader.data);
-        if reader.search == invalidHandle {
-            let code = GetLastError();
-            reader.done = true;
-            if code == errorFileNotFound or code == errorNoMoreFiles { return !0; }
-            return errno(code)!;
+    let infoClass = if reader.started { fileFullDirectoryInfo } else { fileFullDirectoryRestartInfo };
+    let batch = &mut buffer[start..];
+    if GetFileInformationByHandleEx(handle.raw(), infoClass, batch.ptrMut() as usize, batch.len() as u32) == 0 {
+        let code = GetLastError();
+        // An empty directory without `.` and `..`, such as a volume root,
+        // reports its end on the first call.
+        if code == errorNoMoreFiles or (code == errorFileNotFound and not reader.started) {
+            reader.started = true;
+            return !0;
         }
+        return errno(code)!;
     }
-    let mut written: usize = 0;
+    reader.started = true;
+    // The call does not report how many bytes it wrote; the last record ends
+    // the batch.
+    let mut offset = start;
     loop {
-        let nameUnits = wideStringLen(&reader.data.name[0]);
-        let mut name: [u8; encodedNameCapacity] = [0; encodedNameCapacity];
-        let nameLen = match wideToUtf8(&reader.data.name[0..nameUnits], &mut name[..]) {
-            !value => value,
-            error! => return stopWithError(reader, error, written),
-        };
-        if nameLen != 0 {
-            let recordLen = directoryRecordHeader + nameLen;
-            if recordLen > buffer.len() - written {
-                if written == 0 { return stopWithError(reader, .OutOfRange, 0); }
-                return !written;
+        let info = recordAt(buffer, offset);
+        let end = offset + fileFullDirectoryInfoNameOffset + info.nameBytes as usize;
+        if info.next == 0 {
+            if end > buffer.len() {
+                return .Io!;
             }
-            buffer[written] = fileKind(reader.data.attributes, reader.data.reserved0) as u8;
-            buffer[written + 1] = 0;
-            buffer[written + 2] = nameLen as u8;
-            buffer[written + 3] = (nameLen >> 8) as u8;
-            buffer[written + 4] = recordLen as u8;
-            buffer[written + 5] = (recordLen >> 8) as u8;
-            buffer[written + 6] = (recordLen >> 16) as u8;
-            buffer[written + 7] = (recordLen >> 24) as u8;
-            let size = ((reader.data.sizeHigh as u64) << 32) | reader.data.sizeLow as u64;
-            let mut sizeIndex: usize = 0;
-            while sizeIndex < 8 {
-                buffer[written + 8 + sizeIndex] = (size >> (sizeIndex * 8)) as u8;
-                sizeIndex += 1;
-            }
-            let mut index: usize = 0;
-            while index < nameLen { buffer[written + directoryRecordHeader + index] = name[index]; index += 1; }
-            written += recordLen;
+            return !end;
         }
-        if FindNextFileW(reader.search, &mut reader.data) == 0 {
-            let code = GetLastError();
-            if code != errorNoMoreFiles { return stopWithError(reader, errno(code), written); }
-            if closeDirectoryReader(reader) is error! { return stopWithError(reader, error, written); }
-            return !written;
+        offset += info.next as usize;
+        if offset + fileFullDirectoryInfoNameOffset > buffer.len() {
+            return .Io!;
         }
     }
 }
 
-pub fun dirEntryAt(handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
+pub fun firstDirEntryOffset(buffer: &[u8]) usize {
+    let misalignment = buffer.ptr() as usize % recordAlign;
+    if misalignment == 0 { 0 } else { recordAlign - misalignment }
+}
+
+// `buffer` ends where the batch does.
+pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!DirectoryEntry {
     _ = handle;
-    if parseDirectoryRecord(buffer, offset) is ?record {
-        return !DirectoryEntry::init(record.kind, &buffer[record.nameStart..record.nameEnd], record.size);
+    let info = recordAt(buffer, offset);
+    let units = info.nameBytes as usize / 2;
+    let nameStart = &buffer[offset + fileFullDirectoryInfoNameOffset] as usize as &u16;
+    let nameLen = wideToUtf8(&nameStart[0..units], &mut reader.name[..]).?;
+    if nameLen == 0 {
+        return .Invalid!;
     }
-    .Invalid!
+    // The extended-attribute size field holds a reparse point's tag.
+    let kind = fileKind(info.attributes, info.eaSize);
+    !DirectoryEntry::init(kind, &reader.name[0..nameLen], info.endOfFile)
 }
-pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize { parseDirectoryRecord(buffer, offset).map[usize, _](\record: DirectoryRecord -> record.end) }
 
-struct DirectoryRecord { end: usize, kind: FileKind, nameStart: usize, nameEnd: usize, size: u64 }
+pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize {
+    let next = recordAt(buffer, offset).next as usize;
+    if next == 0 { ?buffer.len() } else { ?(offset + next) }
+}
 
-fun parseDirectoryRecord(buffer: &[u8], offset: usize) ?DirectoryRecord {
-    if offset >= buffer.len() or buffer.len() - offset < directoryRecordHeader { return null; }
-    let length = (buffer[offset + 4] as usize) | ((buffer[offset + 5] as usize) << 8) | ((buffer[offset + 6] as usize) << 16) | ((buffer[offset + 7] as usize) << 24);
-    if length <= directoryRecordHeader or length > buffer.len() - offset { return null; }
-    let nameLen = (buffer[offset + 2] as usize) | ((buffer[offset + 3] as usize) << 8);
-    if nameLen == 0 or nameLen > length - directoryRecordHeader { return null; }
-    let mut size: u64 = 0;
-    let mut sizeIndex: usize = 0;
-    while sizeIndex < 8 {
-        size = size | ((buffer[offset + 8 + sizeIndex] as u64) << (sizeIndex * 8));
-        sizeIndex += 1;
-    }
-    ?. { end: offset + length, kind: buffer[offset] as FileKind, nameStart: offset + directoryRecordHeader, nameEnd: offset + directoryRecordHeader + nameLen, size }
+fun recordAt(buffer: &[u8], offset: usize) &FileFullDirectoryInfo {
+    &buffer[offset] as usize as &FileFullDirectoryInfo
 }

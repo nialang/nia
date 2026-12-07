@@ -7,6 +7,7 @@ using root::os::windows::bindings::{
     stdOutputHandle,
     stdErrorHandle,
     fileFlagBackupSemantics,
+    fileListDirectory,
     fileFlagOpenReparsePoint,
     genericRead,
     genericWrite,
@@ -141,7 +142,7 @@ pub fun cwd() FileDescriptor {
     let path: [u16; 2] = [46, 0];
     .init(CreateFileW(
         &path[0],
-        0,
+        fileListDirectory,
         fileShareRead | fileShareWrite | fileShareDelete,
         0,
         openExisting,
@@ -170,7 +171,7 @@ pub fun openAt(dir: FileDescriptor, path: &u8, mode: OpenMode, create: bool, tru
 fun createHandle(dir: FileDescriptor, path: &u8, mode: OpenMode, directory: bool, create: bool, truncate: bool, exclusive: bool, followSymlinks: bool) Errno!usize {
     let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
     let native = pathFromHandle(dir, path, &mut storage[..]).?;
-    let access = if directory { 0 } else { match mode { .ReadOnly => genericRead, .WriteOnly => genericWrite, .ReadWrite => genericRead | genericWrite, _ => return .Invalid!, } };
+    let access = if directory { fileListDirectory } else { match mode { .ReadOnly => genericRead, .WriteOnly => genericWrite, .ReadWrite => genericRead | genericWrite, _ => return .Invalid!, } };
     let disposition = if create and exclusive { createNew } else if create and truncate { createAlways } else if create { openAlways } else if truncate { truncateExisting } else { openExisting };
     let mut flags = if directory { fileFlagBackupSemantics } else { 0 };
     if not followSymlinks { flags = flags | fileFlagOpenReparsePoint; }
