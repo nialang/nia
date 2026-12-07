@@ -347,6 +347,22 @@ pub fun renameAtBeneath(oldDir: FileDescriptor, oldParent: &u8, oldName: &u8, ne
     let operation = checkZero(result);
     operation.cleanupAfter(oldHandle.close()).cleanupAfter(newHandle.close())
 }
+// Writes the target of the symbolic link `name` in `parent`, beneath `dir`, to
+// `buffer` and returns its length. Fails with `Invalid` when the file is not a
+// link and with `TooLong` when the target does not fit.
+pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
+    let parentHandle = openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, false).?;
+    let ret = bindings::readlinkat(parentHandle.fd, name, buffer.ptrMut(), buffer.len());
+    let result: Errno!usize = if ret < 0 {
+        errno()!
+    } else if ret as usize >= buffer.len() {
+        // A target that fills the buffer may have been cut short.
+        .TooLong!
+    } else {
+        !(ret as usize)
+    };
+    result.cleanupAfter(parentHandle.close())
+}
 pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) Errno!FileMetadata {
     if followSymlinks {
         let handle = openAtBeneath(dir, path, .ReadOnly, false, false, false, false, 0, true).?;

@@ -26,6 +26,7 @@ using root::os::windows::bindings::{
     errorNotSameDevice,
     errorNegativeSeek,
     errorOperationAborted,
+    errorNotAReparsePoint,
     GetLastError,
 };
 using root::os::windows::types::{
@@ -58,6 +59,7 @@ pub(root) fun errno(code: u32) Errno {
         (errorWriteProtect) => .ReadOnly,
         (errorNotSameDevice) => .CrossDevice,
         (errorNegativeSeek) => .Invalid,
+        (errorNotAReparsePoint) => .Invalid,
         (errorOperationAborted) => .Interrupted,
         _ => .Io,
     }

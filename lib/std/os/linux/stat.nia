@@ -107,6 +107,34 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     }
 }
 
+// Writes the target of the symbolic link `name` in `parent`, beneath `dir`, to
+// `buffer` and returns its length. Fails with `Invalid` when the file is not a
+// link and with `TooLong` when the target does not fit.
+pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
+    let parentHandle = fd::openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, true).?;
+    let result = readLinkAt(parentHandle, name, buffer);
+    result.cleanupAfter(parentHandle.close())
+}
+
+fun readLinkAt(parent: FileDescriptor, name: &u8, buffer: &mut [u8]) Errno!usize {
+    let ret = syscall::syscall4(
+        syscall::readlinkat,
+        parent.raw() as usize,
+        name as usize,
+        buffer.ptrMut() as usize,
+        buffer.len(),
+    );
+    if ret < 0 {
+        return ret.syscallError()!;
+    }
+    // A target that fills the buffer may have been cut short.
+    let length = ret as usize;
+    if length >= buffer.len() {
+        return .TooLong!;
+    }
+    !length
+}
+
 fun statxAt(dir: FileDescriptor, path: &u8, flags: usize, mask: u32) Errno!FileMetadata {
     let mut stx: Statx;
     let mut bytes = &mut ((&mut stx as &mut u8)[0..root::builtin::size[Statx]()]);

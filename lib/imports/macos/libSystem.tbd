@@ -12,7 +12,7 @@ exports:
                       _fcntl, _fdatasync, _fchmod, _fork, _fsync, _ftruncate,
                       _getcwd, ___getdirentries64, _getentropy, _kill, _lseek,
                       _mkdirat, _mmap, _munmap, _openat, _pipe, _read,
-                      _renameat, _unlinkat, _waitpid, _write ]
+                      _readlinkat, _renameat, _unlinkat, _waitpid, _write ]
   - targets:         [ arm64-macos ]
     symbols:        [ _fstat, _fstatat ]
   - targets:         [ x86_64-macos ]

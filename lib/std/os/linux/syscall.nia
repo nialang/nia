@@ -29,6 +29,7 @@ pub using platform::{
     openat2,
     pipe2,
     read,
+    readlinkat,
     renameat,
     statx,
     wait4,

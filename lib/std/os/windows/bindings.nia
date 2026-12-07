@@ -121,6 +121,21 @@ pub extern fun GetFileInformationByHandleEx(handle: usize, infoClass: u32, info:
 // Symbolic links and junctions set this tag bit; cloud placeholders and other
 // storage reparse points name ordinary files and directories.
 pub const reparseTagNameSurrogate: u32 = 0x20000000;
+pub const reparseTagSymlink: u32 = 0xa000000c;
+pub const reparseTagMountPoint: u32 = 0xa0000003;
+pub const fsctlGetReparsePoint: u32 = 0x000900a8;
+pub const maximumReparseDataBytes: usize = 16384;
+pub const errorNotAReparsePoint: u32 = 4390;
+pub extern fun DeviceIoControl(
+    handle: usize,
+    code: u32,
+    input: usize,
+    inputBytes: u32,
+    output: usize,
+    outputBytes: u32,
+    returned: &mut u32,
+    overlapped: usize,
+) i32;
 pub extern fun FlushFileBuffers(handle: usize) i32;
 pub extern fun GetCurrentDirectoryW(length: u32, buffer: &mut u16) u32;
 pub extern fun GetFinalPathNameByHandleW(

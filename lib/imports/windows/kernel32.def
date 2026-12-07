@@ -11,6 +11,7 @@ EXPORTS
     CreateProcessW
     DeleteFileW
     DeleteProcThreadAttributeList
+    DeviceIoControl
     DuplicateHandle
     ExitProcess
     FlushFileBuffers

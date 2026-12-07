@@ -13,6 +13,7 @@ pub(root) module directory;
 pub(root) module encoding;
 pub(root) module error;
 pub(root) module fd;
+pub(root) module link;
 pub(root) module mem;
 pub(root) module path;
 pub(root) module process;
@@ -69,6 +70,8 @@ pub using root::os::windows::fd::{
 pub using root::os::windows::stat::{
     metadataAtBeneath,
 };
+
+pub using root::os::windows::link::readLinkAtBeneath;
 
 pub using root::os::windows::mem::{
     MappedPages,

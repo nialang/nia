@@ -15,6 +15,7 @@ pub extern fun openat(fd: i32, path: &u8, flags: i32, ...) i32;
 pub extern fun mkdirat(fd: i32, path: &u8, mode: u16) i32;
 pub extern fun unlinkat(fd: i32, path: &u8, flags: i32) i32;
 pub extern fun renameat(oldFd: i32, oldPath: &u8, newFd: i32, newPath: &u8) i32;
+pub extern fun readlinkat(fd: i32, path: &u8, buffer: &mut u8, length: usize) i64;
 pub extern fun lseek(fd: i32, offset: i64, whence: i32) i64;
 pub extern fun ftruncate(fd: i32, length: i64) i32;
 pub extern fun fchmod(fd: i32, mode: u16) i32;

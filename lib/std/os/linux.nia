@@ -167,6 +167,10 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     stat::metadataAtBeneath(dir, path, followSymlinks)
 }
 
+pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
+    stat::readLinkAtBeneath(dir, parent, name, buffer)
+}
+
 pub fun firstDirEntryOffset(buffer: &[u8]) usize {
     _ = buffer;
     0

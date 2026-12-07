@@ -31,8 +31,7 @@ using root::os::windows::error::{
 };
 using root::os::windows::path::{
     pathFromHandle,
-    handlePathLength,
-    isPathWithin,
+    isHandleWithin,
 };
 
 const windowsEpochTicks: u64 = 116444736000000000;
@@ -48,15 +47,7 @@ fun metadataPath(dir: FileDescriptor, path: &u16, followSymlinks: bool) Errno!Fi
     let flags = fileFlagBackupSemantics | if followSymlinks { 0 } else { fileFlagOpenReparsePoint };
     let handle = CreateFileW(path, fileReadAttributes, fileShareRead | fileShareWrite | fileShareDelete, 0, openExisting, flags, 0);
     if handle == invalidHandle { return lastError()!; }
-    let mut rootStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let rootLength = handlePathLength(dir.handle, &mut rootStorage[..]);
-    let mut candidateStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let candidateLength = handlePathLength(handle, &mut candidateStorage[..]);
-    let within = match (rootLength, candidateLength) {
-        (!base, !candidate) => isPathWithin(&rootStorage[0], base, &candidateStorage[0], candidate),
-        _ => false,
-    };
-    if not within {
+    if not isHandleWithin(dir, handle) {
         _ = CloseHandle(handle);
         return .SymlinkLoop!;
     }

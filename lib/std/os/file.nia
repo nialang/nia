@@ -108,6 +108,14 @@ pub fun renameAtBeneath(
     ).?)
 }
 
+pub fun readLinkAtBeneath(dir: FileHandle, parent: &u8, name: &u8, buffer: &mut [u8]) Error!usize {
+    let length = platform::readLinkAtBeneath(dir.platform(), parent, name, buffer).?;
+    if length > buffer.len() {
+        return .Invalid!;
+    }
+    !length
+}
+
 pub fun metadataAtBeneath(dir: FileHandle, path: &u8, followSymlinks: bool) Error!FileMetadata {
     let metadata = platform::metadataAtBeneath(
         dir.platform(),

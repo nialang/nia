@@ -157,6 +157,7 @@
     "std/os/windows/encoding.nia",
     "std/os/windows/error.nia",
     "std/os/windows/fd.nia",
+    "std/os/windows/link.nia",
     "std/os/windows/mem.nia",
     "std/os/windows/path.nia",
     "std/os/windows/process.nia",

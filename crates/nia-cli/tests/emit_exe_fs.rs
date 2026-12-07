@@ -2716,3 +2716,96 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .status_timeout("run emitted executable");
     assert_eq!(status.code(), Some(0), "status: {status:?}");
 }
+
+#[test]
+fn emit_exe_std_fs_read_link_returns_the_stored_target() {
+    let root = temp_dir("emit_exe_std_fs_read_link_returns_the_stored_target");
+    std::fs::create_dir(root.join("target")).expect("create link target");
+    std::fs::create_dir(root.join("links")).expect("create link directory");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../target", root.join("links/link")).expect("create symbolic link");
+    #[cfg(windows)]
+    {
+        // A junction needs no privilege, unlike a symbolic link.
+        let junction = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J", "link", r"..\target"])
+            .current_dir(root.join("links"))
+            .output_timeout_for_runtime("create directory junction");
+        assert!(
+            junction.status.success(),
+            "{}",
+            String::from_utf8_lossy(&junction.stderr)
+        );
+    }
+    let expected = std::fs::read_link(root.join("links/link")).expect("read link target");
+    let expected = expected.to_str().expect("UTF-8 link target");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+fun cause(result: fs::OperationError!&[u8]) ?fs::Error {
+    match result {
+        fs::OperationError::System { operation: fs::Operation::ReadLink, cause }! => ?cause,
+        _ => null,
+    }
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut cwd = fs::Dir::cwd().?;
+    defer cwd.close().?;
+    let link = fs::RelativePathView::fromText(&"links/link").?;
+    let mut buffer: [u8; 1024] = [0; 1024];
+    let target = cwd.readLink(link, &mut buffer[..]).?;
+    if not target.equals(&b"EXPECTED") {
+        return process::ExitCode(2)!;
+    }
+    let mut small: [u8; 3] = [0; 3];
+    if cause(cwd.readLink(link, &mut small[..])) != ?fs::Error::TooLong {
+        return process::ExitCode(3)!;
+    }
+    let directory = fs::RelativePathView::fromText(&"target").?;
+    if cause(cwd.readLink(directory, &mut buffer[..])) != ?fs::Error::Invalid {
+        return process::ExitCode(4)!;
+    }
+    let missing = fs::RelativePathView::fromText(&"links/missing").?;
+    if cause(cwd.readLink(missing, &mut buffer[..])) != ?fs::Error::NotFound {
+        return process::ExitCode(5)!;
+    }
+    !()
+}
+"#
+        .replace("EXPECTED", &byte_literal(expected)),
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe)
+        .current_dir(&root)
+        .status_timeout("run emitted executable");
+    assert_eq!(status.code(), Some(0), "status: {status:?}");
+}
+
+fn byte_literal(text: &str) -> String {
+    text.as_bytes()
+        .iter()
+        .map(|byte| format!("\\x{byte:02x}"))
+        .collect()
+}

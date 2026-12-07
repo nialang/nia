@@ -1,0 +1,142 @@
+// Reading the target of a symbolic link or a junction.
+//
+// Both are reparse points that store two forms of the target: the substitute
+// name, an NT path such as `\??\C:\dir` that the system resolves, and the print
+// name, the form the link was created with and the one users see. The print
+// name is read; a link without one gives its substitute name as a Win32 path.
+
+using root::error;
+using root::os::windows::bindings::{
+    CreateFileW,
+    DeviceIoControl,
+    fileFlagBackupSemantics,
+    fileFlagOpenReparsePoint,
+    fileReadAttributes,
+    fileShareDelete,
+    fileShareRead,
+    fileShareWrite,
+    fsctlGetReparsePoint,
+    invalidHandle,
+    maxPathUnits,
+    maximumReparseDataBytes,
+    openExisting,
+    reparseTagMountPoint,
+    reparseTagSymlink,
+};
+using root::os::windows::types::{Errno, FileDescriptor};
+using root::os::windows::error::lastError;
+using root::os::windows::path::pathFromHandle;
+using root::os::windows::fd::openAtBeneath;
+using root::os::windows::encoding::wideToUtf8;
+
+// `REPARSE_DATA_BUFFER` up to its path buffer, which starts after the flags
+// for a symbolic link and right after `printBytes` for a junction.
+extern struct LinkReparseData {
+    tag: u32,
+    dataBytes: u16,
+    reserved: u16,
+    substituteOffset: u16,
+    substituteBytes: u16,
+    printOffset: u16,
+    printBytes: u16,
+}
+const symlinkPathsOffset: usize = 20;
+const junctionPathsOffset: usize = 16;
+
+// Writes the target of the link `name` in `parent`, beneath `dir`, to
+// `buffer` as UTF-8 and returns its length. Fails with `Invalid` when the file
+// is not a link and with `TooLong` when the target does not fit.
+pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
+    let parentHandle = openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, false).?;
+    let result = readLinkIn(parentHandle, name, buffer);
+    result.cleanupAfter(parentHandle.close())
+}
+
+fun readLinkIn(parent: FileDescriptor, name: &u8, buffer: &mut [u8]) Errno!usize {
+    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
+    let path = pathFromHandle(parent, name, &mut storage[..]).?;
+    let handle = CreateFileW(
+        path,
+        fileReadAttributes,
+        fileShareRead | fileShareWrite | fileShareDelete,
+        0,
+        openExisting,
+        fileFlagBackupSemantics | fileFlagOpenReparsePoint,
+        0,
+    );
+    if handle == invalidHandle {
+        return lastError()!;
+    }
+    let link = FileDescriptor::init(handle);
+    readLink(handle, buffer).cleanupAfter(link.close())
+}
+
+fun readLink(handle: usize, buffer: &mut [u8]) Errno!usize {
+    let mut data: [u32; maximumReparseDataBytes / 4] = [0; maximumReparseDataBytes / 4];
+    let mut returned: u32 = 0;
+    if DeviceIoControl(
+        handle,
+        fsctlGetReparsePoint,
+        0,
+        0,
+        data.ptrMut() as usize,
+        maximumReparseDataBytes as u32,
+        &mut returned,
+        0,
+    ) == 0 {
+        return lastError()!;
+    }
+    let header = &data[0] as usize as &LinkReparseData;
+    let pathsOffset = match header.tag {
+        (reparseTagSymlink) => symlinkPathsOffset,
+        (reparseTagMountPoint) => junctionPathsOffset,
+        _ => return .Invalid!,
+    };
+    let (offset, bytes) = if header.printBytes != 0 {
+        (header.printOffset as usize, header.printBytes as usize)
+    } else {
+        (header.substituteOffset as usize, header.substituteBytes as usize)
+    };
+    let start = pathsOffset + offset;
+    if start + bytes > returned as usize or bytes % 2 != 0 {
+        return .Io!;
+    }
+    let units = &data[0] as usize as &u16;
+    let name = &units[(start / 2)..((start + bytes) / 2)];
+    if header.printBytes != 0 {
+        return wideToUtf8(name, buffer);
+    }
+    win32Path(name, buffer)
+}
+
+// Writes an NT path from a substitute name as the Win32 path it names:
+// `\??\C:\dir` as `C:\dir` and `\??\UNC\server\share` as `\\server\share`.
+fun win32Path(name: &[u16], buffer: &mut [u8]) Errno!usize {
+    let ntPrefix: [u16; 4] = [92, 63, 63, 92];
+    let uncPrefix: [u16; 8] = [92, 63, 63, 92, 85, 78, 67, 92];
+    if startsWith(name, &uncPrefix[..]) {
+        if buffer.len() == 0 {
+            return .TooLong!;
+        }
+        // Keep the separator after `UNC` and add the second leading one.
+        buffer[0] = b'\\';
+        let written = wideToUtf8(&name[7..], &mut buffer[1..]).?;
+        return !(written + 1);
+    }
+    if startsWith(name, &ntPrefix[..]) {
+        return wideToUtf8(&name[4..], buffer);
+    }
+    wideToUtf8(name, buffer)
+}
+
+fun startsWith(text: &[u16], prefix: &[u16]) bool {
+    if text.len() < prefix.len() {
+        return false;
+    }
+    for index in 0..prefix.len() {
+        if text[index] != prefix[index] {
+            return false;
+        }
+    }
+    true
+}

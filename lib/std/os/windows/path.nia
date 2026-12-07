@@ -1,4 +1,4 @@
-using root::os::windows::bindings::{fileNameNormalized, GetFinalPathNameByHandleW, CompareStringOrdinal};
+using root::os::windows::bindings::{fileNameNormalized, maxPathUnits, GetFinalPathNameByHandleW, CompareStringOrdinal};
 using root::os::windows::types::{Errno, FileDescriptor};
 using root::os::windows::error::lastError;
 using root::os::windows::encoding::{utf8ToWide, wideStringLen};
@@ -16,7 +16,20 @@ pub(root) fun handlePathLength(handle: usize, storage: &mut [u16]) Errno!usize {
     !(length as usize)
 }
 
-pub(root) fun isPathWithin(base: &u16, baseLength: usize, candidate: &u16, candidateLength: usize) bool {
+// Whether the file `handle` names lies beneath the directory `dir` names, as
+// their final paths show after any links were followed.
+pub(root) fun isHandleWithin(dir: FileDescriptor, handle: usize) bool {
+    let mut rootStorage: [u16; maxPathUnits] = [0; maxPathUnits];
+    let rootLength = handlePathLength(dir.handle, &mut rootStorage[..]);
+    let mut candidateStorage: [u16; maxPathUnits] = [0; maxPathUnits];
+    let candidateLength = handlePathLength(handle, &mut candidateStorage[..]);
+    match (rootLength, candidateLength) {
+        (!base, !candidate) => isPathWithin(&rootStorage[0], base, &candidateStorage[0], candidate),
+        _ => false,
+    }
+}
+
+fun isPathWithin(base: &u16, baseLength: usize, candidate: &u16, candidateLength: usize) bool {
     if candidateLength < baseLength { return false; }
     if CompareStringOrdinal(base, baseLength as i32, candidate, baseLength as i32, 1) != 2 { return false; }
     candidateLength == baseLength or base[baseLength - 1] == 92 or base[baseLength - 1] == 47 or candidate[baseLength] == 92 or candidate[baseLength] == 47

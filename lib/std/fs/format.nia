@@ -44,6 +44,7 @@ extend Operation : fmt::Format {
             .DeleteDir => "delete directory",
             .Rename => "rename",
             .Metadata => "metadata",
+            .ReadLink => "read link",
         })
     }
 }

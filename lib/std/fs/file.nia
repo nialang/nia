@@ -88,6 +88,27 @@ fun parentSplit(bytes: &[u8], trimTrailingSeparators: bool) ParentSplit {
     .{ end, separator: null }
 }
 
+// The directory holding the final component of `bytes`, `.` when it has no
+// separator, and that component's name, each lowered into its own storage.
+fun lowerParentAndName(
+    bytes: &[u8],
+    trimTrailingSeparators: bool,
+    operation: Operation,
+    parentStorage: &mut [u8],
+    nameStorage: &mut [u8],
+) OperationError!(RelativeNativePathView, RelativeNativePathView) {
+    let split = parentSplit(bytes, trimTrailingSeparators);
+    let current = b".";
+    let (parent, nameStart) = if split.separator is ?index {
+        (&bytes[0..index], index + 1)
+    } else {
+        (&current[..], 0)
+    };
+    let parentView = lowerNativeBytes(parent, parentStorage, operation).?;
+    let nameView = lowerNativeBytes(&bytes[nameStart..split.end], nameStorage, operation).?;
+    !(parentView, nameView)
+}
+
 extend Dir {
     fun fromOwnedDescriptor(handle: os::FileHandle) Dir {
         .{ handle: ?handle }
@@ -166,6 +187,17 @@ extend Dir {
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
         let native = path.encode(&mut storage[..]).withOperation(.Metadata).?;
         self.nativeMetadata(native, options)
+    }
+
+    // Writes the target of the symbolic link at `path` to `buffer` and returns
+    // it, as the link stores it: a relative target is relative to the link's
+    // directory. On Windows a junction counts as a link and its target is
+    // converted to UTF-8. Fails with `Invalid` when the file is not a link and
+    // with `TooLong` when the target does not fit in `buffer`.
+    pub fun readLink(&self, path: RelativePathView, buffer: &mut [u8]) OperationError!&[u8] {
+        let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+        let native = path.encode(&mut storage[..]).withOperation(.ReadLink).?;
+        self.readNativeLink(native, buffer)
     }
 
     // Lists the directory from its beginning. `buffer` receives entries in
@@ -266,18 +298,15 @@ extend Dir {
         directory: bool,
         trimTrailingSeparators: bool,
     ) OperationError!() {
-        let bytes = path.bytes();
-        let split = parentSplit(bytes, trimTrailingSeparators);
-        let current = b".";
         let mut parentStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let parent = if split.separator is ?index {
-            lowerNativeBytes(&bytes[0..index], &mut parentStorage[..], operation).?
-        } else {
-            lowerNativeBytes(&current[..], &mut parentStorage[..], operation).?
-        };
-        let nameStart = if split.separator is ?index { index + 1 } else { 0 };
         let mut nameStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let name = lowerNativeBytes(&bytes[nameStart..split.end], &mut nameStorage[..], operation).?;
+        let (parent, name) = lowerParentAndName(
+            path.bytes(),
+            trimTrailingSeparators,
+            operation,
+            &mut parentStorage[..],
+            &mut nameStorage[..],
+        ).?;
         os::deleteAtBeneath(
             self.borrowHandle().withOperation(operation).?,
             parent.ptr(),
@@ -292,37 +321,23 @@ extend Dir {
         newDir: &Dir,
         newPath: RelativeNativePathView,
     ) OperationError!() {
-        let oldBytes = oldPath.bytes();
-        let oldSplit = parentSplit(oldBytes, false);
-        let current = b".";
         let mut oldParentStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let oldParent = if oldSplit.separator is ?index {
-            lowerNativeBytes(&oldBytes[0..index], &mut oldParentStorage[..], .Rename).?
-        } else {
-            lowerNativeBytes(&current[..], &mut oldParentStorage[..], .Rename).?
-        };
-        let oldNameStart = if oldSplit.separator is ?index { index + 1 } else { 0 };
         let mut oldNameStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let oldName = lowerNativeBytes(
-            &oldBytes[oldNameStart..oldSplit.end],
+        let (oldParent, oldName) = lowerParentAndName(
+            oldPath.bytes(),
+            false,
+            .Rename,
+            &mut oldParentStorage[..],
             &mut oldNameStorage[..],
-            .Rename,
         ).?;
-
-        let newBytes = newPath.bytes();
-        let newSplit = parentSplit(newBytes, false);
         let mut newParentStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let newParent = if newSplit.separator is ?index {
-            lowerNativeBytes(&newBytes[0..index], &mut newParentStorage[..], .Rename).?
-        } else {
-            lowerNativeBytes(&current[..], &mut newParentStorage[..], .Rename).?
-        };
-        let newNameStart = if newSplit.separator is ?index { index + 1 } else { 0 };
         let mut newNameStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
-        let newName = lowerNativeBytes(
-            &newBytes[newNameStart..newSplit.end],
-            &mut newNameStorage[..],
+        let (newParent, newName) = lowerParentAndName(
+            newPath.bytes(),
+            false,
             .Rename,
+            &mut newParentStorage[..],
+            &mut newNameStorage[..],
         ).?;
 
         os::renameAtBeneath(
@@ -333,6 +348,25 @@ extend Dir {
             newParent.ptr(),
             newName.ptr(),
         ).withOperation(.Rename)
+    }
+
+    pub fun readNativeLink(&self, path: RelativeNativePathView, buffer: &mut [u8]) OperationError!&[u8] {
+        let mut parentStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+        let mut nameStorage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+        let (parent, name) = lowerParentAndName(
+            path.bytes(),
+            false,
+            .ReadLink,
+            &mut parentStorage[..],
+            &mut nameStorage[..],
+        ).?;
+        let length = os::readLinkAtBeneath(
+            self.borrowHandle().withOperation(.ReadLink).?,
+            parent.ptr(),
+            name.ptr(),
+            buffer,
+        ).withOperation(.ReadLink).?;
+        !&buffer[0..length]
     }
 
     pub fun nativeMetadata(&self, path: RelativeNativePathView, options: MetadataOptions) OperationError!Metadata {
