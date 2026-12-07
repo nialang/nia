@@ -2287,6 +2287,96 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn emit_exe_std_fs_dir_open_takes_paths_that_lead_anywhere() {
+    let root = temp_dir("emit_exe_std_fs_dir_open_takes_paths_that_lead_anywhere");
+    let tree = root.join("tree");
+    std::fs::create_dir(&tree).expect("create opened directory");
+    std::fs::write(tree.join("leaf.txt"), b"leaf").expect("create listed file");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("tree", root.join("alias")).expect("create directory link");
+    // Creating a symbolic link needs Developer Mode or an elevated process.
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir("tree", root.join("alias"))
+        .expect("creating a symbolic link needs Windows Developer Mode or elevation");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::fs;
+using std::process;
+using std::slice;
+
+fun holdsLeaf(dir: &mut fs::Dir) fs::Error!bool {
+    let mut buffer: [u8; 1024] = [0; 1024];
+    let mut entries = dir.entries(&mut buffer[..]).?;
+    defer entries.close().?;
+    for result in entries {
+        if result.?.name().equals(&b"leaf.txt") {
+            return !true;
+        }
+    }
+    !false
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    // An absolute path, from the current directory.
+    let mut storage: [u8; 4096] = [0; 4096];
+    let cwd = fs::getCwd(&mut storage[..]).?;
+    let length = cwd.len();
+    let suffix = b"/tree\0";
+    _ = (&mut storage[length..length + suffix.len()]).copyFrom(&suffix);
+    let absolute = fs::NativePathView::fromBytes(&storage[0..length + suffix.len()]).?;
+    let mut dir = fs::Dir::openNative(absolute, fs::OpenDirOptions::init()).?;
+    defer dir.close().?;
+    if not holdsLeaf(dir).? {
+        return process::ExitCode(1)!;
+    }
+
+    let mut relative = fs::Dir::open(fs::PathView::init(&"tree"), fs::OpenDirOptions::init()).?;
+    defer relative.close().?;
+    if not holdsLeaf(relative).? {
+        return process::ExitCode(2)!;
+    }
+
+    let mut followed = fs::Dir::open(fs::PathView::init(&"alias"), fs::OpenDirOptions::init()).?;
+    defer followed.close().?;
+    if not holdsLeaf(followed).? {
+        return process::ExitCode(3)!;
+    }
+    if fs::Dir::open(fs::PathView::init(&"alias"), fs::OpenDirOptions::noFollow()) is !_ {
+        return process::ExitCode(4)!;
+    }
+    if fs::Dir::open(fs::PathView::init(&"tree/leaf.txt"), fs::OpenDirOptions::init()) is !_ {
+        return process::ExitCode(5)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe");
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe)
+        .current_dir(&root)
+        .status_timeout("run emitted executable");
+    assert_eq!(status.code(), Some(0), "status: {status:?}");
+}
+
+#[test]
 fn emit_exe_std_fs_can_open_dirs_as_capabilities() {
     let root = temp_dir("emit_exe_std_fs_can_open_dirs_as_capabilities");
     let data_path = root.join("subdir").join("inside.txt");

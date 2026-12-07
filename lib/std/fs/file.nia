@@ -26,6 +26,7 @@ using types::{
     File,
     Metadata,
     MetadataOptions,
+    NativePathView,
     OpenDirOptions,
     OpenOptions,
     Operation,
@@ -117,6 +118,28 @@ extend Dir {
     pub fun cwd() Error!Dir {
         let current = b".\0";
         let handle = os::openPath(&current[0], .ReadOnly, true, false, false, false, 0, true).?;
+        !.fromOwnedDescriptor(handle)
+    }
+
+    // Opens the directory at `path`, absolute or relative to the current
+    // directory. Unlike `openDir`, the path may lead anywhere.
+    pub fun open(path: PathView, options: OpenDirOptions) OperationError!Dir {
+        let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
+        let native = path.encode(&mut storage[..]).withOperation(.OpenDir).?;
+        Dir::openNative(native, options)
+    }
+
+    pub fun openNative(path: NativePathView, options: OpenDirOptions) OperationError!Dir {
+        let handle = os::openPath(
+            path.ptr(),
+            .ReadOnly,
+            true,
+            false,
+            false,
+            false,
+            0,
+            options.followSymlinks(),
+        ).withOperation(.OpenDir).?;
         !.fromOwnedDescriptor(handle)
     }
 
