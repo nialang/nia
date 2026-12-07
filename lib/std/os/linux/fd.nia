@@ -121,10 +121,6 @@ extend FileDescriptor {
     }
 }
 
-pub fun cwd() FileDescriptor {
-    .init(types::atFdCwd)
-}
-
 pub fun pipeCloseOnExec() Errno!Pipe {
     let mut fds: [i32; 2] = [0, 0];
     let ret = syscall::syscall2(
@@ -162,16 +158,21 @@ pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     }
 }
 
-pub fun openAt(
-    dir: FileDescriptor,
+// Opens `path`, absolute or relative to the current directory.
+pub fun openPath(
     path: &u8,
     mode: OpenMode,
+    directory: bool,
     create: bool,
     truncate: bool,
     exclusive: bool,
     permissions: u32,
+    followSymlinks: bool,
 ) Errno!FileDescriptor {
     let mut flags = mode as i32;
+    if directory {
+        flags = flags + types::openDirectory;
+    }
     if create {
         flags = flags + types::openCreate;
     }
@@ -181,10 +182,12 @@ pub fun openAt(
     if truncate {
         flags = flags + types::openTruncate;
     }
-
+    if not followSymlinks {
+        flags = flags + types::openNoFollow;
+    }
     let ret = syscall::syscall4(
         syscall::openat,
-        dir.raw() as usize,
+        types::atFdCwd as usize,
         path as usize,
         flags as usize,
         permissions as usize,

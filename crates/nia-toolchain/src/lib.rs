@@ -502,7 +502,7 @@ impl ToolchainLayout {
         target: TargetConfig,
     ) -> Result<Vec<ImportDescription>, ToolchainLayoutError> {
         let (directory, libraries, extension): (&str, &[&str], &str) = match target.os() {
-            Os::Windows => ("windows", &["kernel32", "bcryptprimitives"], "def"),
+            Os::Windows => ("windows", &["kernel32", "ntdll", "bcryptprimitives"], "def"),
             Os::Linux => return Ok(Vec::new()),
             Os::Macos => ("macos", &["libSystem"], "tbd"),
         };
@@ -1124,6 +1124,7 @@ mod tests {
         let imports = root.join("lib/imports/windows");
         fs::create_dir_all(&imports).expect("create import descriptions");
         fs::write(imports.join("kernel32.def"), b"LIBRARY kernel32.dll\n").expect("write");
+        fs::write(imports.join("ntdll.def"), b"LIBRARY ntdll.dll\n").expect("write");
         fs::write(
             imports.join("bcryptprimitives.def"),
             b"LIBRARY bcryptprimitives.dll\n",
@@ -1137,6 +1138,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("kernel32", &b"LIBRARY kernel32.dll\n"[..]),
+                ("ntdll", &b"LIBRARY ntdll.dll\n"[..]),
                 ("bcryptprimitives", &b"LIBRARY bcryptprimitives.dll\n"[..]),
             ]
         );

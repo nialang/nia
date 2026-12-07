@@ -1,0 +1,8 @@
+; Native API functions that Microsoft documents for user mode: naming a file
+; relative to a directory handle, which Win32 cannot do, and translating the
+; status they return.
+LIBRARY ntdll.dll
+EXPORTS
+    NtCreateFile
+    NtSetInformationFile
+    RtlNtStatusToDosError

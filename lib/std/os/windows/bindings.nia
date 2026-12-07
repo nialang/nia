@@ -1,10 +1,10 @@
 // Windows SDK ABI declarations shared by the platform implementation.
 //
-// `imports/windows/kernel32.def` and `bcryptprimitives.def` list exactly the
-// Win32 functions declared by the toolchain's Windows sources; the linker
-// generates their import libraries, so no platform SDK is needed. Adding or
-// removing an `extern fun` here requires the same change to its description,
-// and `cargo maintain check` enforces the match.
+// `imports/windows/kernel32.def`, `ntdll.def`, and `bcryptprimitives.def` list
+// exactly the system functions declared by the toolchain's Windows sources;
+// the linker generates their import libraries, so no platform SDK is needed.
+// Adding or removing an `extern fun` here requires the same change to its
+// description, and `cargo maintain check` enforces the match.
 pub const invalidHandle: usize = (-1) as usize;
 pub const stdInputHandle: i32 = -10;
 pub const stdOutputHandle: i32 = -11;
@@ -18,20 +18,16 @@ pub const memRelease: u32 = 0x8000;
 pub const pageReadWrite: u32 = 0x04;
 pub const fileAttributeHidden: u32 = 0x2;
 pub const fileAttributeDirectory: u32 = 0x10;
-pub const fileFlagBackupSemantics: u32 = 0x02000000;
-pub const fileFlagOpenReparsePoint: u32 = 0x00200000;
 pub const fileListDirectory: u32 = 0x1;
 pub const fileReadAttributes: u32 = 0x80;
+pub const deleteAccess: u32 = 0x10000;
+pub const synchronize: u32 = 0x100000;
 pub const genericRead: u32 = 0x80000000;
 pub const genericWrite: u32 = 0x40000000;
 pub const fileShareRead: u32 = 0x00000001;
 pub const fileShareWrite: u32 = 0x00000002;
 pub const fileShareDelete: u32 = 0x00000004;
-pub const createNew: u32 = 1;
-pub const createAlways: u32 = 2;
 pub const openExisting: u32 = 3;
-pub const openAlways: u32 = 4;
-pub const truncateExisting: u32 = 5;
 pub const fileBegin: u32 = 0;
 pub const fileCurrent: u32 = 1;
 pub const fileEnd: u32 = 2;
@@ -96,6 +92,12 @@ pub extern fun SetFilePointerEx(handle: usize, distance: i64, result: &mut i64, 
 pub const fileEndOfFileInfo: u32 = 6;
 pub extern struct FileEndOfFileInfo { endOfFile: i64 }
 pub extern fun SetFileInformationByHandle(handle: usize, infoClass: u32, info: usize, size: u32) i32;
+pub const fileDispositionInfo: u32 = 4;
+pub const fileDispositionInfoEx: u32 = 21;
+pub extern struct FileDispositionInfo { deleteFile: u8 }
+pub extern struct FileDispositionInfoEx { flags: u32 }
+pub const fileDispositionFlagDelete: u32 = 0x1;
+pub const fileDispositionFlagPosixSemantics: u32 = 0x2;
 pub const fileAttributeTagInfo: u32 = 9;
 pub extern struct FileAttributeTagInfo { attributes: u32, reparseTag: u32 }
 pub const fileFullDirectoryInfo: u32 = 14;
@@ -139,6 +141,7 @@ pub extern fun DeviceIoControl(
 ) i32;
 pub extern fun FlushFileBuffers(handle: usize) i32;
 pub extern fun GetCurrentDirectoryW(length: u32, buffer: &mut u16) u32;
+pub extern fun GetFullPathNameW(path: &u16, length: u32, buffer: &mut u16, filePart: usize) u32;
 pub extern fun GetFinalPathNameByHandleW(
     handle: usize,
     buffer: &mut u16,
@@ -183,10 +186,6 @@ pub extern fun CreateFileW(
     flags: u32,
     template: usize,
 ) usize;
-pub extern fun CreateDirectoryW(path: &u16, security: usize) i32;
-pub extern fun DeleteFileW(path: &u16) i32;
-pub extern fun RemoveDirectoryW(path: &u16) i32;
-pub extern fun MoveFileExW(oldPath: &u16, newPath: &u16, flags: u32) i32;
 pub extern fun GetFileAttributesW(path: &u16) u32;
 pub extern fun SetFileAttributesW(path: &u16, attributes: u32) i32;
 // ProcessPrng is the documented process random number generator; it always
@@ -279,6 +278,7 @@ pub extern struct StartupInfo {
 
 pub extern struct ProcessInformation { process: usize, thread: usize, processId: u32, threadId: u32 }
 pub const errorFileExists: u32 = 80;
+pub const errorInvalidFunction: u32 = 1;
 pub const errorInvalidParameter: u32 = 87;
 pub const errorInsufficientBuffer: u32 = 122;
 pub const errorNoUnicodeTranslation: u32 = 1113;
@@ -301,3 +301,61 @@ pub extern struct StartupInfoEx { base: StartupInfo, attributes: usize }
 pub extern fun InitializeProcThreadAttributeList(list: usize, count: u32, flags: u32, size: &mut usize) i32;
 pub extern fun UpdateProcThreadAttribute(list: usize, flags: u32, attribute: usize, value: usize, size: usize, previous: usize, returnedSize: usize) i32;
 pub extern fun DeleteProcThreadAttributeList(list: usize) ();
+
+// The documented Native API that `ntdll.dll` exports. Win32 names files only
+// by path; `NtCreateFile` also opens a name relative to a directory handle, the
+// counterpart of POSIX `openat`, and `NtSetInformationFile` renames a file to
+// one, which `SetFileInformationByHandle` rejects.
+pub extern struct UnicodeString { length: u16, maximumLength: u16, buffer: usize }
+pub extern struct ObjectAttributes {
+    length: u32,
+    rootDirectory: usize,
+    objectName: usize,
+    attributes: u32,
+    securityDescriptor: usize,
+    securityQualityOfService: usize,
+}
+pub extern struct IoStatusBlock { status: usize, information: usize }
+pub const objCaseInsensitive: u32 = 0x40;
+pub const statusFileIsADirectory: u32 = 0xc00000ba;
+pub const fileOpen: u32 = 1;
+pub const fileCreate: u32 = 2;
+pub const fileOpenIf: u32 = 3;
+pub const fileOverwrite: u32 = 4;
+pub const fileOverwriteIf: u32 = 5;
+pub const fileDirectoryFile: u32 = 0x1;
+pub const fileSynchronousIoNonalert: u32 = 0x20;
+pub const fileNonDirectoryFile: u32 = 0x40;
+pub const fileOpenForBackupIntent: u32 = 0x4000;
+pub const fileOpenReparsePoint: u32 = 0x200000;
+pub extern fun NtCreateFile(
+    handle: &mut usize,
+    access: u32,
+    attributes: &ObjectAttributes,
+    status: &mut IoStatusBlock,
+    allocationSize: usize,
+    fileAttributes: u32,
+    shareAccess: u32,
+    disposition: u32,
+    options: u32,
+    extendedAttributes: usize,
+    extendedAttributesLength: u32,
+) i32;
+pub const fileRenameInformation: u32 = 10;
+// `FILE_RENAME_INFORMATION` up to its name, which follows at
+// `fileRenameInformationNameOffset`.
+pub extern struct FileRenameInformation {
+    replaceIfExists: u32,
+    rootDirectory: usize,
+    nameBytes: u32,
+}
+pub const fileRenameInformationNameOffset: usize = 20;
+// `info` points to the structure of `infoClass`, `size` bytes long.
+pub extern fun NtSetInformationFile(
+    handle: usize,
+    status: &mut IoStatusBlock,
+    info: usize,
+    size: u32,
+    infoClass: u32,
+) i32;
+pub extern fun RtlNtStatusToDosError(status: i32) u32;

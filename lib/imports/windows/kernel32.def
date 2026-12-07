@@ -5,11 +5,9 @@ LIBRARY kernel32.dll
 EXPORTS
     CloseHandle
     CompareStringOrdinal
-    CreateDirectoryW
     CreateFileW
     CreatePipe
     CreateProcessW
-    DeleteFileW
     DeleteProcThreadAttributeList
     DeviceIoControl
     DuplicateHandle
@@ -26,16 +24,15 @@ EXPORTS
     GetFileInformationByHandle
     GetFileInformationByHandleEx
     GetFinalPathNameByHandleW
+    GetFullPathNameW
     GetLastError
     GetStdHandle
     GetSystemInfo
     InitializeProcThreadAttributeList
-    MoveFileExW
     MultiByteToWideChar
     QueryPerformanceCounter
     QueryPerformanceFrequency
     ReadFile
-    RemoveDirectoryW
     SetConsoleMode
     SetFileAttributesW
     SetFileInformationByHandle

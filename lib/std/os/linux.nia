@@ -75,10 +75,6 @@ pub fun sigTerm() i32 {
     types::sigTerm
 }
 
-pub fun cwd() FileDescriptor {
-    fd::cwd()
-}
-
 pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     fd::getCwd(buffer)
 }
@@ -91,16 +87,17 @@ pub fun pageAlignedLen(len: usize) Errno!usize {
     memory::pageAlignedLen(len)
 }
 
-pub fun openAt(
-    dir: FileDescriptor,
+pub fun openPath(
     path: &u8,
     mode: OpenMode,
+    directory: bool,
     create: bool,
     truncate: bool,
     exclusive: bool,
     permissions: u32,
+    followSymlinks: bool,
 ) Errno!FileDescriptor {
-    fd::openAt(dir, path, mode, create, truncate, exclusive, permissions)
+    fd::openPath(path, mode, directory, create, truncate, exclusive, permissions, followSymlinks)
 }
 
 pub fun openAtBeneath(

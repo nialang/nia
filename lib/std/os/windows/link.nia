@@ -7,26 +7,20 @@
 
 using root::error;
 using root::os::windows::bindings::{
-    CreateFileW,
     DeviceIoControl,
-    fileFlagBackupSemantics,
-    fileFlagOpenReparsePoint,
+    fileOpen,
+    fileOpenForBackupIntent,
+    fileOpenReparsePoint,
     fileReadAttributes,
-    fileShareDelete,
-    fileShareRead,
-    fileShareWrite,
     fsctlGetReparsePoint,
-    invalidHandle,
-    maxPathUnits,
     maximumReparseDataBytes,
-    openExisting,
     reparseTagMountPoint,
     reparseTagSymlink,
 };
 using root::os::windows::types::{Errno, FileDescriptor};
 using root::os::windows::error::lastError;
-using root::os::windows::path::pathFromHandle;
-using root::os::windows::fd::openAtBeneath;
+using root::os::windows::fd::{checkEntryName, openParent};
+using root::os::windows::open::{Request, openIn};
 using root::os::windows::encoding::wideToUtf8;
 
 // `REPARSE_DATA_BUFFER` up to its path buffer, which starts after the flags
@@ -47,26 +41,14 @@ const junctionPathsOffset: usize = 16;
 // `buffer` as UTF-8 and returns its length. Fails with `Invalid` when the file
 // is not a link and with `TooLong` when the target does not fit.
 pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
-    let parentHandle = openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, false).?;
-    let result = readLinkIn(parentHandle, name, buffer);
-    result.cleanupAfter(parentHandle.close())
+    checkEntryName(name).?;
+    let held = openParent(dir, parent).?;
+    readLinkIn(held.dir(), name, buffer).cleanupAfter(held.close())
 }
 
 fun readLinkIn(parent: FileDescriptor, name: &u8, buffer: &mut [u8]) Errno!usize {
-    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let path = pathFromHandle(parent, name, &mut storage[..]).?;
-    let handle = CreateFileW(
-        path,
-        fileReadAttributes,
-        fileShareRead | fileShareWrite | fileShareDelete,
-        0,
-        openExisting,
-        fileFlagBackupSemantics | fileFlagOpenReparsePoint,
-        0,
-    );
-    if handle == invalidHandle {
-        return lastError()!;
-    }
+    let options = fileOpenForBackupIntent | fileOpenReparsePoint;
+    let handle = openIn(parent.raw(), name, Request::init(fileReadAttributes, fileOpen, options)).?;
     let link = FileDescriptor::init(handle);
     readLink(handle, buffer).cleanupAfter(link.close())
 }

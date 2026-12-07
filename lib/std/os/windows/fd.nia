@@ -2,23 +2,27 @@ using root::os::windows::bindings::{
     invalidHandle,
     errorBrokenPipe,
     errorHandleEof,
+    errorInvalidFunction,
+    errorInvalidParameter,
+    errorNotSupported,
     GetLastError,
     stdInputHandle,
     stdOutputHandle,
     stdErrorHandle,
-    fileFlagBackupSemantics,
+    deleteAccess,
     fileListDirectory,
-    fileFlagOpenReparsePoint,
+    fileReadAttributes,
     genericRead,
     genericWrite,
-    fileShareRead,
-    fileShareWrite,
-    fileShareDelete,
-    createNew,
-    createAlways,
-    openExisting,
-    openAlways,
-    truncateExisting,
+    fileOpen,
+    fileCreate,
+    fileOpenIf,
+    fileOverwrite,
+    fileOverwriteIf,
+    fileDirectoryFile,
+    fileNonDirectoryFile,
+    fileOpenForBackupIntent,
+    fileOpenReparsePoint,
     fileBegin,
     fileCurrent,
     fileEnd,
@@ -31,19 +35,27 @@ using root::os::windows::bindings::{
     SetFileInformationByHandle,
     FileEndOfFileInfo,
     fileEndOfFileInfo,
+    FileDispositionInfo,
+    FileDispositionInfoEx,
+    fileDispositionInfo,
+    fileDispositionInfoEx,
+    fileDispositionFlagDelete,
+    fileDispositionFlagPosixSemantics,
+    FileRenameInformation,
+    IoStatusBlock,
+    NtSetInformationFile,
+    fileRenameInformation,
+    fileRenameInformationNameOffset,
     FlushFileBuffers,
     GetCurrentDirectoryW,
     GetFileAttributesW,
     SetFileAttributesW,
     invalidFileAttributes,
     maxPathUnits,
-    CreateFileW,
-    CreateDirectoryW,
-    DeleteFileW,
-    RemoveDirectoryW,
-    MoveFileExW,
 };
 using root::error;
+using root::os::windows::open;
+using root::os::windows::open::{Request, mayLeave, openIn, statusError};
 using root::os::windows::types::{
     Errno,
     OpenMode,
@@ -56,15 +68,16 @@ using root::os::windows::error::{
     errno,
 };
 using root::os::windows::path::{
-    pathFromHandle,
     handlePath,
     isHandleWithin,
-    joinPath,
 };
 using root::os::windows::encoding::{
+    utf8ToWide,
+    wideStringLen,
     wideToUtf8,
 };
 using root::os::windows::stat::{
+    isLinkHandle,
     metadataHandle,
 };
 
@@ -137,19 +150,6 @@ extend FileDescriptor {
     pub fun metadata(&self) Errno!FileMetadata { metadataHandle(self.handle) }
 }
 
-pub fun cwd() FileDescriptor {
-    let path: [u16; 2] = [46, 0];
-    .init(CreateFileW(
-        &path[0],
-        fileListDirectory,
-        fileShareRead | fileShareWrite | fileShareDelete,
-        0,
-        openExisting,
-        fileFlagBackupSemantics,
-        0,
-    ))
-}
-
 pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     if buffer.len() == 0 { return .Invalid!; }
     let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
@@ -160,65 +160,119 @@ pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     !&buffer[0..written]
 }
 
-// Like POSIX `openat`, a relative path resolves against `dir` and an absolute
-// path is opened as given; only `openAtBeneath` confines the result to `dir`.
-pub fun openAt(dir: FileDescriptor, path: &u8, mode: OpenMode, create: bool, truncate: bool, exclusive: bool, permissions: u32) Errno!FileDescriptor {
-    let handle = createHandle(dir, path, mode, false, create, truncate, exclusive, true).?;
-    !.init(handle)
+
+// Opens `path` as Win32 resolves it, absolute or relative to the current
+// directory, like POSIX `open`.
+pub fun openPath(
+    path: &u8,
+    mode: OpenMode,
+    directory: bool,
+    create: bool,
+    truncate: bool,
+    exclusive: bool,
+    permissions: u32,
+    followSymlinks: bool,
+) Errno!FileDescriptor {
+    _ = permissions;
+    let request = openRequest(mode, directory, create, truncate, exclusive, followSymlinks).?;
+    let handle = open::openPath(path, request).?;
+    rejectLink(handle, directory, followSymlinks)
 }
 
-fun createHandle(dir: FileDescriptor, path: &u8, mode: OpenMode, directory: bool, create: bool, truncate: bool, exclusive: bool, followSymlinks: bool) Errno!usize {
-    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let native = pathFromHandle(dir, path, &mut storage[..]).?;
-    let access = if directory { fileListDirectory } else { match mode { .ReadOnly => genericRead, .WriteOnly => genericWrite, .ReadWrite => genericRead | genericWrite, _ => return .Invalid!, } };
-    let disposition = if create and exclusive { createNew } else if create and truncate { createAlways } else if create { openAlways } else if truncate { truncateExisting } else { openExisting };
-    let mut flags = if directory { fileFlagBackupSemantics } else { 0 };
-    if not followSymlinks { flags = flags | fileFlagOpenReparsePoint; }
-    let handle = CreateFileW(native, access, fileShareRead | fileShareWrite | fileShareDelete, 0, disposition, flags, 0);
-    if handle == invalidHandle { return lastError()!; }
-    !handle
-}
-
-pub fun openAtBeneath(dir: FileDescriptor, path: &u8, mode: OpenMode, directory: bool, create: bool, truncate: bool, exclusive: bool, permissions: u32, followSymlinks: bool) Errno!FileDescriptor {
-    let handle = createHandle(dir, path, mode, directory, create, truncate, exclusive, followSymlinks).?;
-    if not isHandleWithin(dir, handle) {
+pub fun openAtBeneath(
+    dir: FileDescriptor,
+    path: &u8,
+    mode: OpenMode,
+    directory: bool,
+    create: bool,
+    truncate: bool,
+    exclusive: bool,
+    permissions: u32,
+    followSymlinks: bool,
+) Errno!FileDescriptor {
+    _ = permissions;
+    let request = openRequest(mode, directory, create, truncate, exclusive, followSymlinks).?;
+    let handle = openIn(dir.handle, path, request).?;
+    if mayLeave(path, followSymlinks) and not isHandleWithin(dir, handle) {
         _ = CloseHandle(handle);
         return .SymlinkLoop!;
     }
-    if directory {
-        let metadata = match metadataHandle(handle) {
-            !value => value,
-            error! => {
-                _ = CloseHandle(handle);
-                return error!;
-            },
-        };
-        if metadata.kind() != .Directory {
-            _ = CloseHandle(handle);
-            return .NotDir!;
-        }
-    } else if not followSymlinks {
-        let metadata = match metadataHandle(handle) {
-            !value => value,
-            error! => {
-                _ = CloseHandle(handle);
-                return error!;
-            },
-        };
-        if metadata.kind() == .Symlink {
-            _ = CloseHandle(handle);
-            return .SymlinkLoop!;
-        }
-    }
-    !.init(handle)
+    rejectLink(handle, directory, followSymlinks)
 }
 
-// The final component of a `*AtBeneath` mutation is joined to a parent that
-// was already checked against the capability root, so it must name one entry
-// of that parent. Windows also treats `\`, a drive prefix (`C:`), and an
-// alternate data stream (`name:stream`) as path syntax, and `..` would leave
-// the parent; any of them would reach past the containment check.
-fun checkEntryName(name: &u8) Errno!() {
+// The request that opens a file or directory as the portable flags ask. A
+// handle can always read attributes, as Win32 handles can, so its metadata can
+// be queried.
+fun openRequest(
+    mode: OpenMode,
+    directory: bool,
+    create: bool,
+    truncate: bool,
+    exclusive: bool,
+    followSymlinks: bool,
+) Errno!Request {
+    let access = if directory {
+        fileListDirectory
+    } else {
+        match mode {
+            .ReadOnly => genericRead,
+            .WriteOnly => genericWrite,
+            .ReadWrite => genericRead | genericWrite,
+            _ => return .Invalid!,
+        }
+    };
+    let disposition = if create and exclusive {
+        fileCreate
+    } else if create and truncate {
+        fileOverwriteIf
+    } else if create {
+        fileOpenIf
+    } else if truncate {
+        fileOverwrite
+    } else {
+        fileOpen
+    };
+    let mut options = if directory {
+        fileDirectoryFile | fileOpenForBackupIntent
+    } else {
+        fileNonDirectoryFile
+    };
+    if not followSymlinks {
+        options = options | fileOpenReparsePoint;
+    }
+    !Request::init(access | fileReadAttributes, disposition, options)
+}
+
+// Takes the handle an open returned, rejecting a link that was opened itself
+// because links were not followed: as `O_NOFOLLOW` does, a link fails a file
+// open, and it is not a directory.
+fun rejectLink(handle: usize, directory: bool, followSymlinks: bool) Errno!FileDescriptor {
+    let file = FileDescriptor::init(handle);
+    if followSymlinks {
+        return !file;
+    }
+    let isLink = match isLinkHandle(handle) {
+        !value => value,
+        error! => {
+            _ = file.close();
+            return error!;
+        },
+    };
+    if not isLink {
+        return !file;
+    }
+    _ = file.close();
+    if directory {
+        return .NotDir!;
+    }
+    .SymlinkLoop!
+}
+
+// The final component of a `*AtBeneath` mutation names one entry of a parent
+// already opened beneath the capability root. A separator would walk further,
+// following any link on the way, `name:stream` names an alternate data stream,
+// and `..` would leave the parent.
+pub(root) fun checkEntryName(name: &u8) Errno!() {
     if name[0] == 0 { return .Invalid!; }
     if name[0] == b'.' and (name[1] == 0 or (name[1] == b'.' and name[2] == 0)) {
         return .Invalid!;
@@ -226,125 +280,156 @@ fun checkEntryName(name: &u8) Errno!() {
     let mut index: usize = 0;
     while name[index] != 0 {
         let byte = name[index];
-        if byte == 92 or byte == b'/' or byte == b':' { return .Invalid!; }
+        if byte == b'\\' or byte == b'/' or byte == b':' { return .Invalid!; }
         index += 1;
     }
     !()
 }
 
-fun createDirPath(parent: &u16, name: &u8) Errno!() {
-    checkEntryName(name).?;
-    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let fullPath = joinPath(parent, name, &mut storage[..]).?;
-    if CreateDirectoryW(fullPath, 0) == 0 { return lastError()!; }
-    !()
+// The directory a `*AtBeneath` mutation names its entry in: the capability
+// root itself for `.`, else a directory opened beneath it, which `close`
+// closes.
+pub(root) struct Parent {
+    dir: FileDescriptor,
+    owned: bool,
 }
 
-fun deletePath(parent: &u16, name: &u8, directory: bool) Errno!() {
+extend Parent {
+    pub(root) fun dir(&self) FileDescriptor { self.dir }
+
+    pub(root) fun close(&self) Errno!() {
+        if self.owned { self.dir.close() } else { !() }
+    }
+}
+
+pub(root) fun openParent(dir: FileDescriptor, parent: &u8) Errno!Parent {
+    if parent[0] == b'.' and parent[1] == 0 {
+        return !.{ dir, owned: false };
+    }
+    let opened = openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, false).?;
+    !.{ dir: opened, owned: true }
+}
+
+// The request that opens the entry an operation acts on, the link itself when
+// the entry is one: a directory, a non-directory, or either for `kind` 0.
+fun entryRequest(access: u32, kind: u32) Request {
+    let options = kind | fileOpenForBackupIntent | fileOpenReparsePoint;
+    .init(access | fileReadAttributes, fileOpen, options)
+}
+
+pub fun createDirAtBeneath(
+    dir: FileDescriptor,
+    parent: &u8,
+    name: &u8,
+    permissions: u32,
+) Errno!() {
+    _ = permissions;
     checkEntryName(name).?;
-    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let fullPath = joinPath(parent, name, &mut storage[..]).?;
-    if directory {
-        if RemoveDirectoryW(fullPath) == 0 { return lastError()!; }
-    } else if DeleteFileW(fullPath) == 0 {
+    let held = openParent(dir, parent).?;
+    let options = fileDirectoryFile | fileOpenForBackupIntent;
+    let request = Request::init(fileReadAttributes, fileCreate, options);
+    let result = match openIn(held.dir().raw(), name, request) {
+        !handle => FileDescriptor::init(handle).close(),
+        failure! => failure!,
+    };
+    result.cleanupAfter(held.close())
+}
+
+pub fun deleteAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, directory: bool) Errno!() {
+    checkEntryName(name).?;
+    let held = openParent(dir, parent).?;
+    deleteIn(held.dir(), name, directory).cleanupAfter(held.close())
+}
+
+fun deleteIn(parent: FileDescriptor, name: &u8, directory: bool) Errno!() {
+    let kind = if directory { fileDirectoryFile } else { fileNonDirectoryFile };
+    let handle = openIn(parent.handle, name, entryRequest(deleteAccess, kind)).?;
+    let entry = FileDescriptor::init(handle);
+    markDeleted(entry.handle).cleanupAfter(entry.close())
+}
+
+// Deletes the file `handle` names when the handle closes. POSIX semantics
+// remove the name at once, even while other handles keep the file open, as
+// `unlink` does; file systems without them, such as FAT, take the classic
+// request, which removes the name when the last handle closes.
+fun markDeleted(handle: usize) Errno!() {
+    let posix: FileDispositionInfoEx = .{
+        flags: fileDispositionFlagDelete | fileDispositionFlagPosixSemantics,
+    };
+    let size = root::builtin::size[FileDispositionInfoEx]() as u32;
+    if SetFileInformationByHandle(handle, fileDispositionInfoEx, &posix as usize, size) != 0 {
+        return !();
+    }
+    let code = GetLastError();
+    let unsupported = code == errorInvalidParameter
+        or code == errorNotSupported
+        or code == errorInvalidFunction;
+    if not unsupported {
+        return errno(code)!;
+    }
+    let classic: FileDispositionInfo = .{ deleteFile: 1 };
+    let size = root::builtin::size[FileDispositionInfo]() as u32;
+    if SetFileInformationByHandle(handle, fileDispositionInfo, &classic as usize, size) == 0 {
         return lastError()!;
     }
     !()
 }
 
-fun renamePath(oldParent: &u16, oldName: &u8, newParent: &u16, newName: &u8) Errno!() {
+pub fun renameAtBeneath(
+    oldDir: FileDescriptor,
+    oldParent: &u8,
+    oldName: &u8,
+    newDir: FileDescriptor,
+    newParent: &u8,
+    newName: &u8,
+) Errno!() {
     checkEntryName(oldName).?;
     checkEntryName(newName).?;
-    let mut oldStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let oldPath = joinPath(oldParent, oldName, &mut oldStorage[..]).?;
-    let mut newStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let newPath = joinPath(newParent, newName, &mut newStorage[..]).?;
-    if MoveFileExW(oldPath, newPath, 1) == 0 { return lastError()!; }
-    !()
-}
-
-pub fun createDirAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, permissions: u32) Errno!() {
-    _ = permissions;
-    let parentHandle = openAtBeneath(
-        dir,
-        parent,
-        .ReadOnly,
-        true,
-        false,
-        false,
-        false,
-        0,
-        false,
-    ).?;
-    let mut parentStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let parentPath = handlePath(parentHandle.handle, &mut parentStorage[..]);
-    let result = match parentPath {
-        !parentPath => createDirPath(parentPath, name),
-        error! => error!,
-    };
-    result.cleanupAfter(parentHandle.close())
-}
-
-pub fun deleteAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, directory: bool) Errno!() {
-    let parentHandle = openAtBeneath(
-        dir,
-        parent,
-        .ReadOnly,
-        true,
-        false,
-        false,
-        false,
-        0,
-        false,
-    ).?;
-    let mut parentStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let parentPath = handlePath(parentHandle.handle, &mut parentStorage[..]);
-    let result = match parentPath {
-        !parentPath => deletePath(parentPath, name, directory),
-        error! => error!,
-    };
-    result.cleanupAfter(parentHandle.close())
-}
-
-pub fun renameAtBeneath(oldDir: FileDescriptor, oldParent: &u8, oldName: &u8, newDir: FileDescriptor, newParent: &u8, newName: &u8) Errno!() {
-    let oldParentHandle = openAtBeneath(
-        oldDir,
-        oldParent,
-        .ReadOnly,
-        true,
-        false,
-        false,
-        false,
-        0,
-        false,
-    ).?;
-    let newParentHandle = match openAtBeneath(
-        newDir,
-        newParent,
-        .ReadOnly,
-        true,
-        false,
-        false,
-        false,
-        0,
-        false,
-    ) {
-        !handle => handle,
-        error! => {
-            _ = oldParentHandle.close();
-            return error!;
+    let source = openParent(oldDir, oldParent).?;
+    let target = match openParent(newDir, newParent) {
+        !held => held,
+        failure! => {
+            _ = source.close();
+            return failure!;
         },
     };
-    let mut oldParentStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let oldParentPath = handlePath(oldParentHandle.handle, &mut oldParentStorage[..]);
-    let mut newParentStorage: [u16; maxPathUnits] = [0; maxPathUnits];
-    let newParentPath = handlePath(newParentHandle.handle, &mut newParentStorage[..]);
-    let result = match (oldParentPath, newParentPath) {
-        (!oldParentPath, !newParentPath) => renamePath(oldParentPath, oldName, newParentPath, newName),
-        (error!, _) => error!,
-        (_, error!) => error!,
-    };
-    result
-        .cleanupAfter(oldParentHandle.close())
-        .cleanupAfter(newParentHandle.close())
+    renameIn(source.dir(), oldName, target.dir(), newName)
+        .cleanupAfter(source.close())
+        .cleanupAfter(target.close())
+}
+
+fun renameIn(
+    oldParent: FileDescriptor,
+    oldName: &u8,
+    newParent: FileDescriptor,
+    newName: &u8,
+) Errno!() {
+    let handle = openIn(oldParent.handle, oldName, entryRequest(deleteAccess, 0)).?;
+    let entry = FileDescriptor::init(handle);
+    moveTo(entry.handle, newParent, newName).cleanupAfter(entry.close())
+}
+
+// `FILE_RENAME_INFORMATION` with a name of up to `maxPathUnits` units, in
+// words so that the structure is aligned.
+const renameInfoWords: usize = (fileRenameInformationNameOffset + maxPathUnits * 2 + 7) / 8;
+
+// Gives the file `handle` names the name `name` in the directory `parent`,
+// replacing a file of that name, as POSIX `rename` does.
+fun moveTo(handle: usize, parent: FileDescriptor, name: &u8) Errno!() {
+    let mut storage: [u64; renameInfoWords];
+    let start = &mut storage[0] as usize;
+    // The structure's tail padding overlaps the name, so it is written first.
+    let info = start as &mut FileRenameInformation;
+    info.* = .{ replaceIfExists: 1, rootDirectory: parent.handle, nameBytes: 0 };
+    let nameUnits = &mut ((start + fileRenameInformationNameOffset) as &mut u16)[0..maxPathUnits];
+    _ = utf8ToWide(name, nameUnits).?;
+    let nameBytes = wideStringLen(&nameUnits[0]) * 2;
+    info.*.nameBytes = nameBytes as u32;
+    let size = (fileRenameInformationNameOffset + nameBytes) as u32;
+    let mut io: IoStatusBlock = .{ status: 0, information: 0 };
+    let status = NtSetInformationFile(handle, &mut io, start, size, fileRenameInformation);
+    if status < 0 {
+        return statusError(status)!;
+    }
+    !()
 }

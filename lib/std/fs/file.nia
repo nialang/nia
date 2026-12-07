@@ -116,17 +116,7 @@ extend Dir {
 
     pub fun cwd() Error!Dir {
         let current = b".\0";
-        let handle = os::openAtBeneath(
-            os::cwd(),
-            &current[0],
-            .ReadOnly,
-            true,
-            false,
-            false,
-            false,
-            0,
-            true,
-        ).?;
+        let handle = os::openPath(&current[0], .ReadOnly, true, false, false, false, 0, true).?;
         !.fromOwnedDescriptor(handle)
     }
 
@@ -388,14 +378,15 @@ extend File {
     pub fun open(path: PathView, options: OpenOptions) OperationError!File {
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
         let native = path.encode(&mut storage[..]).withOperation(.OpenFile).?;
-        let handle = os::openAt(
-            os::cwd(),
+        let handle = os::openPath(
             native.ptr(),
             options.osMode().withOperation(.OpenFile).?,
             false,
             false,
             false,
+            false,
             0,
+            true,
         ).withOperation(.OpenFile).?;
         !.fromOwnedDescriptor(handle)
     }
@@ -403,14 +394,15 @@ extend File {
     pub fun create(path: PathView, options: CreateOptions) OperationError!File {
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
         let native = path.encode(&mut storage[..]).withOperation(.CreateFile).?;
-        let handle = os::openAt(
-            os::cwd(),
+        let handle = os::openPath(
             native.ptr(),
             options.osMode().withOperation(.CreateFile).?,
+            false,
             true,
             options.truncate(),
             options.isExclusive(),
             options.permissions(),
+            true,
         ).withOperation(.CreateFile).?;
         !.fromOwnedDescriptor(handle)
     }

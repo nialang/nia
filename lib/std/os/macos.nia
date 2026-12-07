@@ -10,6 +10,8 @@ using root::option;
 // fcntl(F_GETPATH) buffer below is only used for capability containment.
 pub const maxPathBytes: usize = 4096;
 const fdPathBytes: usize = 1024;
+// `AT_FDCWD`: the directory `*at` calls resolve a relative path against.
+const atFdCwd: i32 = -2;
 
 pub enum Errno: i32 {
     PermissionDenied = 1, NoEntry = 2, Interrupted = 4, Io = 5,
@@ -224,7 +226,6 @@ pub fun entryMetadata(dir: FileDescriptor, name: &u8, followSymlinks: bool) Errn
 pub fun dirEntryNextOffset(buffer: &[u8], offset: usize) ?usize {
     parseDirent(buffer, offset).map[usize, _](\parsed: ParsedDirent -> parsed.recordEnd)
 }
-pub fun cwd() FileDescriptor { .init(-2) }
 pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     if buffer.len() == 0 { return .Invalid!; }
     let result = bindings::getcwd(buffer.ptrMut(), buffer.len());
@@ -277,9 +278,19 @@ pub fun random(bytes: &mut [u8]) Errno!() {
     }
     !()
 }
-pub fun openAt(dir: FileDescriptor, path: &u8, mode: OpenMode, create: bool, truncate: bool, exclusive: bool, permissions: u32) Errno!FileDescriptor {
-    let flags = openFlags(mode, false, create, truncate, exclusive, true);
-    let ret = bindings::openat(dir.fd, path, flags, permissions);
+// Opens `path`, absolute or relative to the current directory.
+pub fun openPath(
+    path: &u8,
+    mode: OpenMode,
+    directory: bool,
+    create: bool,
+    truncate: bool,
+    exclusive: bool,
+    permissions: u32,
+    followSymlinks: bool,
+) Errno!FileDescriptor {
+    let flags = openFlags(mode, directory, create, truncate, exclusive, followSymlinks);
+    let ret = bindings::openat(atFdCwd, path, flags, permissions);
     if ret < 0 { return errno()!; }
     !FileDescriptor::init(ret)
 }
@@ -641,7 +652,7 @@ fun applyCwd(options: SpawnOptions) Errno!() {
 
 fun openDevNull() Errno!FileDescriptor {
     let path = b"/dev/null\0";
-    openAt(cwd(), &path[0], .ReadWrite, false, false, false, 0)
+    openPath(&path[0], .ReadWrite, false, false, false, false, 0, true)
 }
 
 fun dupTo(from: FileDescriptor, to: FileDescriptor) Errno!() {
@@ -848,13 +859,7 @@ pub fun errno() Errno {
 
 fun fdPath(fd: FileDescriptor, buffer: &mut [u8]) Errno!&[u8] {
     if buffer.len() == 0 { return .Invalid!; }
-    let result = if fd.fd == -2 {
-        bindings::getcwd(buffer.ptrMut(), buffer.len()) as usize
-    } else {
-        if bindings::fcntl(fd.fd, bindings::fGetPath, buffer.ptrMut()) != 0 { return errno()!; }
-        buffer.ptrMut() as usize
-    };
-    if result == 0 { return errno()!; }
+    if bindings::fcntl(fd.fd, bindings::fGetPath, buffer.ptrMut()) != 0 { return errno()!; }
     let mut length: usize = 0;
     while length < buffer.len() and buffer[length] != 0 { length += 1; }
     if length == buffer.len() { return .TooLong!; }

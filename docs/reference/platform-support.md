@@ -32,9 +32,9 @@ built into the LLVM that the compiler links.
 
 By default every executable links with LLD for its target; the
 [linking options](cli.md#nia-check-and-nia-emit) of `nia emit --exe` select
-another linker. Windows links import `kernel32` and `bcryptprimitives`, and
-macOS links `libSystem`, through import descriptions shipped with the
-toolchain, so neither needs a platform SDK. macOS executables require macOS 15
+another linker. Windows links import `kernel32`, `ntdll`, and
+`bcryptprimitives`, and macOS links `libSystem`, through import descriptions
+shipped with the toolchain, so neither needs a platform SDK. macOS executables require macOS 15
 or later.
 
 ## Target Facts
@@ -154,7 +154,7 @@ counterpart in this model.
 | Platform | Stable boundary | Nia startup and system access | Not used by default |
 | --- | --- | --- | --- |
 | Linux | Kernel system-call ABI | `_start` from the kernel entry stack; self-relocating static-pie; direct system calls | libc, CRT objects, an interpreter |
-| Windows | Documented Win32 API in system DLLs | Nia entry called by the loader; `kernel32` and `bcryptprimitives` | MSVC CRT, UCRT, undocumented exports |
+| Windows | Documented Win32 and Native API in system DLLs | Nia entry called by the loader; `kernel32`, `ntdll`, and `bcryptprimitives` | MSVC CRT, UCRT, undocumented exports |
 | macOS | `libSystem` system interfaces | `main` entry called by `dyld` through `LC_MAIN`; `libSystem` system calls | `crt1.o`, C stdio and allocation |
 
 macOS keeps neither its system-call numbers nor its system-call ABI stable, and

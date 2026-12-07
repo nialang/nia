@@ -16,32 +16,32 @@ pub fun pageAlignedLen(len: usize) Error!usize {
     !(platform::pageAlignedLen(len).?)
 }
 
-pub fun cwd() FileHandle {
-    .fromPlatform(platform::cwd())
-}
-
 pub fun getCwd(buffer: &mut [u8]) Error!&[u8] {
     !(platform::getCwd(buffer).?)
 }
 
-pub fun openAt(
-    dir: FileHandle,
+// Opens `path`, absolute or relative to the current directory. Unlike the
+// `*AtBeneath` operations, the result may lie anywhere.
+pub fun openPath(
     path: &u8,
     mode: OpenMode,
+    directory: bool,
     create: bool,
     truncate: bool,
     exclusive: bool,
     permissions: u32,
+    followSymlinks: bool,
 ) Error!FileHandle {
     let platformMode = mode.asPlatformOpenMode().?;
-    let handle = platform::openAt(
-        dir.platform(),
+    let handle = platform::openPath(
         path,
         platformMode,
+        directory,
         create,
         truncate,
         exclusive,
         permissions,
+        followSymlinks,
     ).?;
     !.fromPlatform(handle)
 }

@@ -134,6 +134,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
         partial.close().?;
         partial.close().?;
         if partial.next() is ?_ { return process::ExitCode(8)!; }
+        // Opening by path takes no handle beyond the one it returns.
+        let mut current = fs::Dir::cwd().?;
+        current.close().?;
+        let mut opened = fs::File::open(fs::PathView::init(&"$RENAMED"), fs::OpenOptions::readOnly()).?;
+        opened.close().?;
         iteration += 1;
     }
     let mut after: u32 = 0;
@@ -1050,10 +1055,12 @@ fn windows_links_without_an_sdk_and_imports_only_documented_libraries() {
     std::fs::create_dir(&empty_kits).expect("create empty kits directory");
     let main = root.join("main.nia");
     let exe = root.join("main.exe");
-    // A random-seeded hash map draws its seed from `ProcessPrng`.
+    // A random-seeded hash map draws its seed from `ProcessPrng`, and a
+    // directory opens through `NtCreateFile`.
     std::fs::write(
         &main,
         r#"
+using std::fs;
 using std::process;
 
 pub fun main(init: process::Init) process::ExitCode!() {
@@ -1063,6 +1070,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     } else {
         return process::ExitCode(1)!;
     }
+    let mut dir = fs::Dir::cwd().?;
+    dir.close().?;
     !()
 }
 "#,
@@ -1092,6 +1101,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .to_ascii_lowercase();
     let contains = |name: &[u8]| image.windows(name.len()).any(|window| window == name);
     assert!(contains(b"kernel32.dll"));
+    assert!(contains(b"ntdll.dll"));
     assert!(contains(b"bcryptprimitives.dll"));
     assert!(!contains(b"advapi32"));
 }
