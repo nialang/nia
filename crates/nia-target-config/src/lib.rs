@@ -998,6 +998,14 @@ mod tests {
             ),
             ("x86_64-apple-macos", "x86_64", "apple", "macos", "", 64),
             ("aarch64-apple-macos", "aarch64", "apple", "macos", "", 64),
+            (
+                "aarch64-pc-windows-msvc",
+                "aarch64",
+                "pc",
+                "windows",
+                "msvc",
+                64,
+            ),
         ];
         assert_eq!(expected.len(), nia_target::SUPPORTED_TARGETS.len());
         for (name, arch, vendor, os, env, width) in expected {
