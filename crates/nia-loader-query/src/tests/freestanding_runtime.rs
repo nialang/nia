@@ -9,39 +9,52 @@ fn windows_startup_loads_separate_entry_and_native_support_only_when_selected() 
         &main,
         "using std::process; pub fun main(init: process::Init) process::ExitCode!() { _ = init; !() }",
     );
-    let target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
-    let load = |runtime| {
-        load_program_request(
-            LoadRequest::new(main.to_string_lossy().into_owned())
-                .with_target(target)
-                .with_runtime(runtime)
-                .with_toolchain_layout(test_toolchain_layout()),
-        )
-        .expect("Windows program load")
-    };
-    let program = load(
-        RuntimeSpec::freestanding(&test_toolchain_layout(), &target)
-            .expect("Windows freestanding startup"),
-    );
-    assert_no_error_diagnostics(&program);
-    for module in [
-        "lib/runtime/main.nia",
-        "lib/runtime/start/freestanding/windows/x86_64.nia",
-        "lib/runtime/start/freestanding/windows/startup.nia",
-        "lib/runtime/start/freestanding/windows/arguments.nia",
-        "lib/runtime/builtins/windows/x86_64.nia",
+    for (target_name, startup_module, builtin_module) in [
+        (
+            "x86_64-pc-windows-msvc",
+            "lib/runtime/start/freestanding/windows/x86_64.nia",
+            "lib/runtime/builtins/windows/x86_64.nia",
+        ),
+        (
+            "aarch64-pc-windows-msvc",
+            "lib/runtime/start/freestanding/windows/aarch64.nia",
+            "lib/runtime/builtins/windows/aarch64.nia",
+        ),
     ] {
-        assert_module_loaded(&program, module);
-    }
-    assert_module_not_loaded(&program, "lib/runtime/start/freestanding/linux/x86_64.nia");
+        let target = TargetConfig::parse(target_name).unwrap();
+        let load = |runtime| {
+            load_program_request(
+                LoadRequest::new(main.to_string_lossy().into_owned())
+                    .with_target(target)
+                    .with_runtime(runtime)
+                    .with_toolchain_layout(test_toolchain_layout()),
+            )
+            .expect("Windows program load")
+        };
+        let program = load(
+            RuntimeSpec::freestanding(&test_toolchain_layout(), &target)
+                .expect("Windows freestanding startup"),
+        );
+        assert_no_error_diagnostics(&program);
+        for module in [
+            "lib/runtime/main.nia",
+            startup_module,
+            "lib/runtime/start/freestanding/windows/startup.nia",
+            "lib/runtime/start/freestanding/windows/arguments.nia",
+            builtin_module,
+        ] {
+            assert_module_loaded(&program, module);
+        }
+        assert_module_not_loaded(&program, "lib/runtime/start/freestanding/linux/x86_64.nia");
 
-    let bare = load(RuntimeSpec::Bare);
-    assert_no_error_diagnostics(&bare);
-    assert!(
-        bare.modules
-            .iter()
-            .all(|module| !module.path.as_str().contains("lib/runtime/"))
-    );
+        let bare = load(RuntimeSpec::Bare);
+        assert_no_error_diagnostics(&bare);
+        assert!(
+            bare.modules
+                .iter()
+                .all(|module| !module.path.as_str().contains("lib/runtime/"))
+        );
+    }
 }
 
 #[test]

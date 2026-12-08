@@ -69,6 +69,7 @@ fun initBuild(init: process::Init, allocator: &mut mem::Allocator) build::Error!
         target(&"x86_64-pc-windows-msvc", &endian, 64u32),
         target(&"x86_64-apple-macos", &endian, 64u32),
         target(&"aarch64-apple-macos", &endian, 64u32),
+        target(&"aarch64-pc-windows-msvc", &endian, 64u32),
     ];
     let mut initialization = build::Build::init(
         allocator,
@@ -738,6 +739,14 @@ pub fun main(init: process::Init) process::ExitCode!() {
     ), 12usize) {
         return process::ExitCode(37)!;
     }
+    let windowsArm = api.target(&"aarch64-pc-windows-msvc").?;
+    if not textIs(windowsArm.arch(), &"aarch64")
+        or not textIs(windowsArm.os(), &"windows")
+        or not textIs(windowsArm.env(), &"msvc")
+        or not textIs(windowsArm.executableExtension(), &"exe")
+    {
+        return process::ExitCode(42)!;
+    }
     if not rejectsTargetName(api.target(&"aarch64-apple-mac99")) {
         return process::ExitCode(38)!;
     }
@@ -749,6 +758,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
     ), 4usize) {
         return process::ExitCode(39)!;
     }
+    let windowsArmExecutable = api.addExecutable(
+        build::ExecutableOptions::init(&"windows-arm-app", moduleHandle)
+            .withOutputName(&"windows-arm-app")
+            .forTarget(windowsArm),
+    ).?;
+    _ = api.addEmitExecutableStep(&"windows-arm-emit", windowsArmExecutable).?;
 
     let mut missingLinkedProducer = initBuild(init, &mut allocator).?;
     defer missingLinkedProducer.deinit().?;

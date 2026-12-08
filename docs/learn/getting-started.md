@@ -16,6 +16,7 @@ Archives for the supported compiler hosts are published on the
 | Linux x86_64 | `nia-<version>-linux-x86_64.tar.gz` |
 | Linux AArch64 | `nia-<version>-linux-aarch64.tar.gz` |
 | Windows x86_64 | `nia-<version>-windows-x86_64.zip` |
+| Windows ARM64 | `nia-<version>-windows-aarch64.zip` |
 | macOS Intel | `nia-<version>-darwin-x86_64.tar.gz` |
 | macOS Apple silicon | `nia-<version>-darwin-aarch64.tar.gz` |
 

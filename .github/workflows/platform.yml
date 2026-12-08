@@ -35,6 +35,130 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  windows-arm64:
+    name: Windows correctness (ARM64)
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      LLVM_SOURCE_ROOT: ${{ github.workspace }}\target\llvm-source
+      LLVM_BUILD_ROOT: ${{ github.workspace }}\target\llvm-static\build
+      LLVM_INSTALL_ROOT: ${{ github.workspace }}\target\llvm-static\install
+      LLVM_SYS_231_PREFIX: ${{ github.workspace }}\target\llvm-static\install
+      LLVM_TARGETS_TO_BUILD: X86;AArch64
+      LLVM_ENABLE_PROJECTS: clang;lld
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Verify native Windows ARM64 runner
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64' -or
+              [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ne 'Arm64') {
+            throw 'The Windows ARM64 matrix must run natively on ARM64.'
+          }
+
+      - name: Cache static LLVM prefix
+        id: llvm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: target/llvm-static/install
+          key: nia-llvm-23.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/build-static.ps1') }}
+
+      - name: Build pinned static LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: tools/llvm/build-static.ps1
+
+      - name: Verify native static LLVM and ARM64 linker
+        shell: pwsh
+        run: |
+          if ((& "$env:LLVM_SYS_231_PREFIX\bin\llvm-config.exe" --version).Trim() -ne '23.1.2') {
+            throw 'Unexpected LLVM version.'
+          }
+          if ((& "$env:LLVM_SYS_231_PREFIX\bin\llvm-config.exe" --shared-mode).Trim() -ne 'static') {
+            throw 'The Windows ARM64 test toolchain requires static LLVM.'
+          }
+          if (-not (Test-Path "$env:LLVM_SYS_231_PREFIX\bin\lld-link.exe")) {
+            throw 'The static LLVM prefix is missing lld-link.exe.'
+          }
+
+      - name: Configure native ARM64 MSVC, Windows SDK, and LLVM
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $component = 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+          $vsRoot = (& $vswhere -latest -products * -requires $component -property installationPath).Trim()
+          if (-not $vsRoot) { throw 'Visual Studio with the native ARM64 MSVC tools was not found.' }
+          $vsDevCmd = Join-Path $vsRoot 'Common7\Tools\VsDevCmd.bat'
+          $environment = & cmd.exe /d /c "`"$vsDevCmd`" -arch=arm64 -host_arch=arm64 && set"
+          if ($LASTEXITCODE -ne 0) { throw 'Visual Studio ARM64 environment initialization failed.' }
+          foreach ($line in $environment) {
+            if ($line -match '^(?<name>[^=]+)=(?<value>.*)$') { Set-Item -Path "Env:$($Matches.name)" -Value $Matches.value }
+          }
+          $env:LLVM_SYS_231_PREFIX = "$env:GITHUB_WORKSPACE\target\llvm-static\install"
+          $env:CLANG = "$env:LLVM_SYS_231_PREFIX\bin\clang.exe"
+          $env:Path = "$env:LLVM_SYS_231_PREFIX\bin;$env:Path"
+          @("LLVM_SYS_231_PREFIX=$env:LLVM_SYS_231_PREFIX", "CLANG=$env:CLANG", "LIB=$env:LIB", "INCLUDE=$env:INCLUDE", "PATH=$env:PATH") |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Save verified static LLVM prefix
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/llvm-static/install
+          key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
+
+      - name: Check maintenance tooling
+        shell: pwsh
+        run: cargo maintain check
+
+      - name: Format and lint
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --no-default-features --target aarch64-pc-windows-msvc -- -D warnings
+
+      - name: Run Windows ARM64 workspace tests
+        id: arm64-suite
+        shell: pwsh
+        run: cargo test --workspace --no-default-features --target aarch64-pc-windows-msvc --no-fail-fast
+
+      - name: Record Windows ARM64 execution evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $evidence = @(
+            "suite_status=${{ steps.arm64-suite.outcome }}"
+            "commit=$env:GITHUB_SHA"
+            "run_id=$env:GITHUB_RUN_ID"
+            "runner=$env:ImageOS/$env:ImageVersion"
+            "architecture=$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+            "rust=$((rustc --version) -join ' ')"
+            "llvm=$((& "$env:LLVM_SYS_231_PREFIX\bin\llvm-config.exe" --version) -join '')"
+            "clang=$((& $env:CLANG --version | Select-Object -First 1) -join '')"
+          )
+          $evidence | Set-Content target/windows-arm64-evidence.txt
+
+      - name: Publish Windows ARM64 evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nia-windows-arm64-evidence
+          path: target/windows-arm64-evidence.txt
+          if-no-files-found: warn
+          retention-days: 30
+
   darwin:
     name: Darwin correctness (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}

@@ -7,6 +7,8 @@ using root::start::freestanding::linux::x86;
 using root::start::freestanding::linux::aarch64;
 @[if os == "windows" and arch == "x86_64"]
 using root::start::freestanding::windows::x86_64;
+@[if os == "windows" and arch == "aarch64"]
+using root::start::freestanding::windows::aarch64;
 @[if os == "macos" and arch == "x86_64"]
 using root::start::freestanding::macos::x86_64;
 @[if os == "macos" and arch == "aarch64"]

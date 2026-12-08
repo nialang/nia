@@ -75,6 +75,7 @@ maps to Nia (see [C type mapping](../guides/c-interop.md#c-and-nia-type-mapping)
 | `x86_64-apple-macos` | LP64 | 8 bytes | 8 |
 | `aarch64-apple-macos` | LP64 | 8 bytes | 8 |
 | `x86_64-pc-windows-msvc` | LLP64 | 8 bytes | 8 |
+| `aarch64-pc-windows-msvc` | LLP64 | 8 bytes | 8 |
 | `x86-unknown-linux` | ILP32 (System V i386) | 4 bytes | 4 |
 
 Nia-owned and `extern` aggregates use the same primitive alignments, so a
@@ -341,6 +342,7 @@ implements it:
 | `x86_64-pc-windows-msvc` | Microsoft x64 |
 | `aarch64-unknown-linux` | AAPCS64 |
 | `aarch64-apple-macos` | Apple arm64 (AAPCS64 variant) |
+| `aarch64-pc-windows-msvc` | Windows ARM64 (AAPCS64 variant; fixed-parameter functions) |
 
 The convention classifies each argument and the result from its C byte layout.
 Small aggregates travel in registers, larger ones by hidden pointer, and small

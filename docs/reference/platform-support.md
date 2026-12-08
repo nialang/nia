@@ -27,7 +27,7 @@ built into the LLVM that the compiler links.
 | `x86-unknown-linux` | Linux i686 (experimental) | yes |
 | `aarch64-unknown-linux` | Linux AArch64 | yes |
 | `x86_64-pc-windows-msvc` | Windows x64 | yes |
-| `aarch64-pc-windows-msvc` | Windows ARM64 (experimental) | yes |
+| `aarch64-pc-windows-msvc` | Windows ARM64 | yes |
 | `x86_64-apple-macos` | macOS Intel | yes |
 | `aarch64-apple-macos` | macOS Apple silicon | yes |
 
@@ -56,7 +56,7 @@ them as constants from `std::builtin::target` (`arch`, `vendor`, `os`, `env`,
 | `aarch64-apple-macos` | `"aarch64"` | `"apple"` | `"macos"` | `""` | `"little"` | `64` |
 
 `env` names the platform ABI flavor, not a C library: Linux targets link no
-libc, and `msvc` selects the Windows x64 ABI without the MSVC runtime.
+libc, and `msvc` selects the Windows ABI without the MSVC runtime.
 
 ```nia
 using std::builtin::target;
@@ -174,6 +174,7 @@ macOS entry symbol `main` (`_main` in Mach-O) is Nia startup, not a C runtime
 | Linux x86_64 (Ubuntu 24.04-class, current Fedora) | full test suite | freestanding executables and standard library | release archive published |
 | Linux AArch64 | native release build and CLI smoke test; cross-target executable tests under user-mode QEMU | selected freestanding executables | release archive published |
 | Windows x86_64, MSVC toolchain | full test suite | freestanding executables, including child processes with redirected streams | release archive published |
+| Windows ARM64, MSVC toolchain | full test suite | freestanding executables, including child processes with redirected streams | release archive published |
 | macOS Intel and Apple silicon | executable and standard-library suites | native executables | release archives published |
 | Linux i686 target | cross-linked and executed in the Linux matrix | selected freestanding executables | target output; no separate compiler host archive |
 
@@ -196,12 +197,10 @@ in [Development setup](../dev/setup.md).
 
 ## Current Limits
 
-Windows ARM64 is experimental. Its initial scope is ARM64 COFF objects, static
-archives, fixed-prototype C interop, and freestanding console executables.
-Variadic `extern fun` declarations are rejected on this target until their
-Windows-specific argument classification is implemented; use a fixed-parameter
-C wrapper. This does not imply a native Windows ARM64 compiler release or full
-standard-library validation.
+Windows ARM64 supports ARM64 COFF objects, static archives, fixed-prototype C
+interop, and freestanding console executables. Variadic `extern fun`
+declarations are rejected on this target until their Windows-specific argument
+classification is implemented; use a fixed-parameter C wrapper.
 
 Nia does not support:
 

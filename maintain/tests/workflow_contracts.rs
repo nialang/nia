@@ -458,8 +458,41 @@ fn platform_workflow_runs_both_darwin_execution_matrices() {
 }
 
 #[test]
-fn platform_workflow_saves_verified_llvm_before_running_nia_suites() {
+fn platform_workflow_runs_windows_arm64_natively() {
     let workflow = workflow("platform.yml");
+    let job = workflow
+        .split("\n  windows-arm64:\n")
+        .nth(1)
+        .expect("Windows ARM64 job")
+        .split("\n  darwin:")
+        .next()
+        .unwrap();
+    for contract in [
+        "runs-on: windows-11-arm",
+        "The Windows ARM64 matrix must run natively on ARM64.",
+        "tools/llvm/build-static.ps1",
+        "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+        "-arch=arm64 -host_arch=arm64",
+        "cargo clippy --workspace --all-targets --no-default-features --target aarch64-pc-windows-msvc -- -D warnings",
+        "cargo test --workspace --no-default-features --target aarch64-pc-windows-msvc --no-fail-fast",
+        "actions/cache/save@v6",
+        "actions/upload-artifact@v7",
+        "suite_status=${{ steps.arm64-suite.outcome }}",
+    ] {
+        assert!(
+            job.contains(contract),
+            "missing Windows ARM64 contract {contract}"
+        );
+    }
+}
+
+#[test]
+fn platform_workflow_saves_verified_llvm_before_running_nia_suites() {
+    let workflow_text = workflow("platform.yml");
+    let workflow = workflow_text
+        .split("\n  darwin:\n")
+        .nth(1)
+        .expect("Darwin job");
     assert!(workflow.contains("actions/cache/restore@v6"));
     assert!(workflow.contains("actions/cache/save@v6"));
     assert!(workflow.contains("key: ${{ steps.llvm-cache.outputs.cache-primary-key }}"));
