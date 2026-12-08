@@ -193,6 +193,7 @@
     "std/test.nia",
     "std/test/failing_allocator.nia",
     "std/unicode.nia",
+    "runtime/builtins/windows/aarch64.nia",
     "runtime/builtins/windows/x86_64.nia",
     "runtime/main.nia",
     "runtime/start.nia",
@@ -208,6 +209,7 @@
     "runtime/start/freestanding/macos/startup.nia",
     "runtime/start/freestanding/macos/x86_64.nia",
     "runtime/start/freestanding/windows.nia",
+    "runtime/start/freestanding/windows/aarch64.nia",
     "runtime/start/freestanding/windows/arguments.nia",
     "runtime/start/freestanding/windows/startup.nia",
     "runtime/start/freestanding/windows/x86_64.nia"
