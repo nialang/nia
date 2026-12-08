@@ -1258,9 +1258,14 @@ pub fun main() i32 { baseline(1) + featured(2) }
 "#,
     );
     let module_id = fixture.entry_id();
+    let target = nia_target::TargetConfig::parse("x86_64-unknown-linux")
+        .expect("maintained x86_64 test target");
     let codegen = CompilerDatabase::new(
-        CompileRequest::new(fixture.freestanding_program())
-            .with_optimization(NiaOptimizationLevel::O2),
+        CompileRequest::new(fixture.freestanding_program_with_target(
+            "using program; pub extern fun _start() () { _ = &program::main; }",
+            target,
+        ))
+        .with_optimization(NiaOptimizationLevel::O2),
     )
     .codegen_program();
     let backend = &codegen.backend_lowering;

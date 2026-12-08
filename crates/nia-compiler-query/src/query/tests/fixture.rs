@@ -177,6 +177,17 @@ impl LoadedProgramFixture {
     }
 
     pub(super) fn add_freestanding_runtime(&mut self, source: &str) -> ModuleId {
+        self.add_freestanding_runtime_for_target(
+            source,
+            TargetConfig::host().expect("tests run on a maintained host"),
+        )
+    }
+
+    fn add_freestanding_runtime_for_target(
+        &mut self,
+        source: &str,
+        target: TargetConfig,
+    ) -> ModuleId {
         let runtime_root_path =
             SourcePath::with_identity("runtime/root.nia", "toolchain:/runtime/root.nia");
         let runtime_root = self
@@ -209,20 +220,8 @@ impl LoadedProgramFixture {
             "pub(root) module freestanding;",
             SourceRevision::INITIAL,
         ));
-        let platform = if cfg!(target_os = "windows") {
-            "windows"
-        } else if cfg!(target_os = "macos") {
-            "macos"
-        } else {
-            "linux"
-        };
-        let architecture = if cfg!(target_arch = "aarch64") {
-            "aarch64"
-        } else if cfg!(target_arch = "x86") {
-            "x86"
-        } else {
-            "x86_64"
-        };
+        let platform = target.os().name();
+        let architecture = target.arch().name();
         let implementation_path =
             format!("runtime/start/freestanding/{platform}/{architecture}.nia");
         let freestanding = self.add_child_with_source_path(
@@ -349,14 +348,32 @@ impl LoadedProgramFixture {
     }
 
     pub(super) fn freestanding_program_with_runtime(&self, source: &str) -> LoadedProgram {
+        self.freestanding_program_with_target(
+            source,
+            TargetConfig::host().expect("tests run on a maintained host"),
+        )
+    }
+
+    pub(super) fn freestanding_program_with_target(
+        &self,
+        source: &str,
+        target: TargetConfig,
+    ) -> LoadedProgram {
         let mut fixture = Self {
             graph: self.graph.clone(),
             modules: self.modules.clone(),
             sources: self.sources.clone(),
         };
-        fixture.add_freestanding_runtime(source);
+        fixture.add_freestanding_runtime_for_target(source, target);
         let mut program = fixture.program();
-        program.runtime = test_freestanding_runtime();
+        program.target = target;
+        program.cpu_features = nia_target::CpuFeatures::baseline(target);
+        program.runtime = RuntimeSpec::source_from_package(
+            &nia_toolchain::ToolchainPackage::new("runtime", "runtime", "root.nia"),
+            &target,
+            [],
+        )
+        .expect("target freestanding runtime");
         program
     }
 
