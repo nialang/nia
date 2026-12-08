@@ -131,7 +131,7 @@ pub(super) fn emit_native_objects(
             }
         };
     let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
-    let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
+    let program_diagnostics = validate_backend_program(&index);
     if !program_diagnostics.is_empty() {
         return LlvmObjectOutput {
             link_inputs: IncrementalLinkInputs::default(),
@@ -264,7 +264,7 @@ pub(super) fn emit_lto_modules(
             }
         };
     let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
-    let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
+    let program_diagnostics = validate_backend_program(&index);
     if !program_diagnostics.is_empty() {
         return LlvmLtoModuleOutput {
             pre_link,

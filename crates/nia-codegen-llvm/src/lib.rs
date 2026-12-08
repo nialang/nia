@@ -49,7 +49,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use backend_validate::{
     validate_backend_declaration_module, validate_backend_partition_declarations,
-    validate_backend_program, validate_native_backend_program,
+    validate_backend_program,
 };
 use module_codegen::ModuleCodegen;
 pub use nia_backend_ir::{
@@ -229,7 +229,7 @@ impl<'session> LlvmNativeObjectReadinessEmitter<'session> {
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
             "llvm_finish.program_validation",
-            || validate_native_backend_program(&index, builtin_symbols),
+            || validate_backend_program(&index),
         );
         let worker_lanes = self.partition_count.min(self.tasks.capacity());
         let task_outcomes =
@@ -415,7 +415,7 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
             "llvm_finish.program_validation",
-            || validate_native_backend_program(&index, builtin_symbols),
+            || validate_backend_program(&index),
         );
         let worker_lanes = self.partition_count.min(self.tasks.capacity());
         let task_outcomes =

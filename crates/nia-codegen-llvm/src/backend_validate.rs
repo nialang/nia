@@ -20,10 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use crate::{
-    compiler_builtins::CompilerBuiltinSymbols,
-    declaration_membership::CodegenDeclarationMembership, program_index::ProgramIndex,
-};
+use crate::{declaration_membership::CodegenDeclarationMembership, program_index::ProgramIndex};
 use nia_backend_ir::{
     BackendClosureEntry, BackendClosureEntryKey, BackendClosureEntryOwner, BackendFunction,
     BackendFunctionInstance, BackendGlobal, BackendGlobalInstance, BackendLinkage, BackendModule,
@@ -255,66 +252,6 @@ fn validate_inline_always_cycles(index: &ProgramIndex, diagnostics: &mut Vec<Dia
             }
         }
     }
-}
-
-pub(super) fn validate_native_backend_program(
-    index: &ProgramIndex,
-    builtin_symbols: CompilerBuiltinSymbols,
-) -> Vec<Diagnostic> {
-    let mut diagnostics = validate_backend_program(index);
-    let reserved = builtin_symbols
-        .external_definitions()
-        .collect::<HashSet<_>>();
-    for module_id in index.module_ids() {
-        let Some(module) = index.module(*module_id) else {
-            continue;
-        };
-        // Declaring a reserved routine refers to the compiler's definition, as
-        // a call to it from C would; only a second definition collides.
-        for function in &module.functions {
-            if function.linkage.is_extern()
-                && function.function_body.is_some()
-                && let Some(symbol) = function.linkage.external_symbol()
-                && reserved.contains(symbol)
-            {
-                diagnostics.push(compiler_builtin_collision_diagnostic(
-                    "extern function",
-                    symbol,
-                    function.span,
-                ));
-            }
-        }
-        for global in &module.globals {
-            if global.linkage.is_extern()
-                && let Some(symbol) = global.linkage.external_symbol()
-                && reserved.contains(symbol)
-            {
-                diagnostics.push(compiler_builtin_collision_diagnostic(
-                    "extern global",
-                    symbol,
-                    global.span,
-                ));
-            }
-        }
-    }
-    diagnostics
-}
-
-fn compiler_builtin_collision_diagnostic(
-    kind: &'static str,
-    symbol: &str,
-    span: nia_span::Span,
-) -> Diagnostic {
-    Diagnostic::user_error(
-        nia_diagnostic::codes::LLVM_CODEGEN,
-        format!("{kind} external symbol `{symbol}` is reserved for compiler runtime support"),
-    )
-    .primary(span, format!("external symbol `{symbol}` is reserved"))
-    .note(format!(
-        "the compiler emits `{symbol}` for runtime support and cannot provide a second definition"
-    ))
-    .help("choose a different external symbol name")
-    .finish()
 }
 
 fn validate_generated_symbols(index: &ProgramIndex, diagnostics: &mut Vec<Diagnostic>) {

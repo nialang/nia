@@ -977,114 +977,51 @@ fun divrem(value: u128, by: u128) u128 {
     );
 }
 
+// A support routine's name is the platform's, not the compiler's: Nia code
+// may define one, and its definition takes precedence over the program's
+// support routine at link time, as a C library's would.
 #[test]
-fn rejects_external_symbols_owned_by_required_compiler_builtins() {
-    let root = temp_dir("rejects_external_symbols_owned_by_required_compiler_builtins");
-    let plain = root.join("plain.nia");
+fn nia_definitions_of_support_routine_names_are_ordinary_definitions() {
+    let root = temp_dir("nia_definitions_of_support_routine_names_are_ordinary_definitions");
+    let main = root.join("main.nia");
     std::fs::write(
-        &plain,
+        &main,
         r#"
-extern fun __udivti3(lhs: u128, rhs: u128) u128 {
+pub extern fun __udivti3(lhs: u128, rhs: u128) u128 {
     _ = rhs;
     lhs
 }
-extern static mut __umodti3: u128;
-
-fun main() i32 { 0 }
-"#,
-    )
-    .expect("write unreserved builtin-name source");
-
-    let codegen = codegen_program(plain.to_string_lossy().into_owned());
-    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
-    let output = emit_native_objects(
-        &codegen.backend_lowering,
-        &codegen.type_store,
-        LlvmCodegenOptions::default(),
-    );
-    assert!(
-        output.diagnostics.is_empty(),
-        "unused builtin names must remain available to externs: {:?}",
-        output.diagnostics
-    );
-
-    let wide = root.join("wide.nia");
-    std::fs::write(
-        &wide,
-        r#"
-extern fun __udivti3(lhs: u128, rhs: u128) u128 {
-    _ = rhs;
-    lhs
+pub extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+    _ = source;
+    _ = len;
+    dest
 }
 extern static mut __umodti3: u128;
 
 fun divrem(value: u128, by: u128) u128 {
     (value / by) + (value % by)
 }
-"#,
-    )
-    .expect("write reserved builtin-name source");
-
-    let codegen = codegen_program(wide.to_string_lossy().into_owned());
-    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
-    let output = emit_native_objects(
-        &codegen.backend_lowering,
-        &codegen.type_store,
-        LlvmCodegenOptions::default(),
-    );
-    assert!(output.link_inputs.is_empty());
-    for expected in [
-        "extern function external symbol `__udivti3` is reserved for compiler runtime support",
-        "extern global external symbol `__umodti3` is reserved for compiler runtime support",
-    ] {
-        assert!(
-            output.diagnostics.iter().any(|diagnostic| {
-                diagnostic.category() == nia_diagnostic::DiagnosticCategory::User
-                    && diagnostic.code.as_str() == codes::LLVM_CODEGEN.as_str()
-                    && diagnostic.summary.contains(expected)
-                    && diagnostic
-                        .help
-                        .iter()
-                        .any(|help| help.contains("different external symbol"))
-            }),
-            "missing `{expected}` in {:?}",
-            output.diagnostics
-        );
-    }
-
-    // The memory routines are part of every native program, so their names
-    // are always reserved.
-    let memory = root.join("memory.nia");
-    std::fs::write(
-        &memory,
-        r#"
-extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
-    _ = source;
-    _ = len;
-    dest
-}
 
 fun main() i32 { 0 }
 "#,
     )
-    .expect("write memory-routine source");
-    let codegen = codegen_program(memory.to_string_lossy().into_owned());
+    .expect("write source defining support routine names");
+
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
     assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
     let output = emit_native_objects(
         &codegen.backend_lowering,
         &codegen.type_store,
         LlvmCodegenOptions::default(),
     );
-    assert!(output.link_inputs.is_empty());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     assert!(
         output
-            .diagnostics
+            .link_inputs
+            .as_slice()
             .iter()
-            .any(|diagnostic| diagnostic.summary.contains(
-                "extern function external symbol `memcpy` is reserved for compiler runtime support"
-            )),
-        "{:?}",
-        output.diagnostics
+            .any(|input| input.object.unit == CodegenUnitId::CompilerBuiltins),
+        "the program still has its support routines"
     );
 }
 

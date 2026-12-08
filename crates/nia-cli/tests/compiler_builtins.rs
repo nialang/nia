@@ -178,3 +178,92 @@ pub fun build(b: &mut build::Build) build::Error!() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// A program may define a support routine itself, as a C library may. A
+// `pub extern fun` is present even though only generated code calls it, and
+// it takes precedence over the program's support routine in every pipeline.
+#[test]
+fn a_program_definition_of_a_support_routine_takes_precedence() {
+    let root = test_dir("program_defined_support_routine");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &main,
+        r#"using std::process;
+
+static mut calls: usize = 0;
+
+// Copies one byte at a time; every function is compiled without library
+// builtins, so the loop does not become a call to the routine it implements.
+fun copyBytes(dest: &mut u8, source: &u8, len: usize) () {
+    calls += 1;
+    let mut index: usize = 0;
+    while index < len {
+        (((dest as usize) + index) as &mut u8).* = (((source as usize) + index) as &u8).*;
+        index += 1;
+    }
+}
+
+pub extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+    copyBytes(dest, source, len);
+    dest
+}
+
+pub extern fun memmove(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+    if (dest as usize) <= (source as usize) {
+        copyBytes(dest, source, len);
+    } else {
+        calls += 1;
+        let mut index = len;
+        while index > 0 {
+            index -= 1;
+            (((dest as usize) + index) as &mut u8).* = (((source as usize) + index) as &u8).*;
+        }
+    }
+    dest
+}
+
+struct Block {
+    bytes: [u8; 4096],
+}
+
+@[inlineNever]
+fun copyBlock(to: &mut Block, from: &Block) () {
+    to.* = from.*;
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let source = Block { bytes: [7; 4096] };
+    let mut target = Block { bytes: [0; 4096] };
+    copyBlock(&mut target, &source);
+    if calls == 0 or target.bytes[4095] != 7 {
+        return process::ExitCode(1)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write program defining memcpy");
+    for options in [
+        &["-O0", "--lto", "off"][..],
+        &["-O2", "--lto", "off"],
+        &["-O2", "--lto", "thin"],
+        &["-O2", "--lto", "full"],
+    ] {
+        let output = support::nia_command()
+            .args(["emit", "--exe"])
+            .args(options)
+            .arg(&main)
+            .arg("-o")
+            .arg(&exe)
+            .output_timeout_for_build("emit a program defining memcpy");
+        assert!(
+            output.status.success(),
+            "{options:?}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let run = Command::new(&exe).status_timeout("run a program defining memcpy");
+        assert_eq!(run.code(), Some(0), "{options:?}");
+    }
+}

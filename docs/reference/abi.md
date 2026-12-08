@@ -428,8 +428,12 @@ duplicate definition. The routines are never exported:
   no `<name>`.
 
 Nia code may call a support routine through a bodyless `extern fun`
-declaration, as C code linked into the image may. Defining in Nia a routine
-that the program's support object contains is an error.
+declaration, as C code linked into the image may. A program may also define
+one itself, with the routine's C semantics, as a `pub extern fun`, which is
+present whether or not Nia code calls it (see
+[Executable Exports](#executable-exports)); that definition then takes
+precedence like any other. As in C, the definition must not itself copy or
+fill enough memory that the compiler calls the routine being defined.
 
 ### Trap Reports
 
