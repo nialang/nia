@@ -680,13 +680,13 @@ fn write_system_imports(
     libraries: &[SystemImportLibrary],
 ) -> Result<(), DriverError> {
     for (description, library) in descriptions.iter().zip(libraries) {
-        let machine : nia_llvm::coff::CoffMachine = match (target.object_format(), target.arch()) {
+        let machine: nia_llvm::coff::CoffMachine = match (target.object_format(), target.arch()) {
             (nia_target::ObjectFormat::Coff, nia_target::Arch::X86_64) => {
                 nia_llvm::coff::CoffMachine::Amd64
             }
-			(nia_target::ObjectFormat::Coff, nia_target::Arch::Aarch64) => {
-				nia_llvm::coff::CoffMachine::Arm64
-			}
+            (nia_target::ObjectFormat::Coff, nia_target::Arch::Aarch64) => {
+                nia_llvm::coff::CoffMachine::Arm64
+            }
             (nia_target::ObjectFormat::MachO, _) => {
                 write_output_file(library.path(), description.contents()).map_err(|error| {
                     DriverError::SystemImportLibrary {

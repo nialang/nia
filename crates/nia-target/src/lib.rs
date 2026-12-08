@@ -137,8 +137,8 @@ pub const SUPPORTED_TARGETS: [TargetConfig; 7] = [
     TargetConfig::new_unchecked(Arch::X86_64, Os::Windows),
     TargetConfig::new_unchecked(Arch::X86_64, Os::Macos),
     TargetConfig::new_unchecked(Arch::Aarch64, Os::Macos),
-	// Append targets so existing protocol matrix indices remain unchanged.
-	TargetConfig::new_unchecked(Arch::Aarch64, Os::Windows),
+    // Append targets so existing protocol matrix indices remain unchanged.
+    TargetConfig::new_unchecked(Arch::Aarch64, Os::Windows),
 ];
 
 /// A target name outside the maintained matrix.
@@ -180,8 +180,8 @@ impl TargetConfig {
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::Aarch64, Os::Linux));
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::X86_64, Os::Windows));
-	#[cfg(all(target_arch = "aarch64", target_os = "windows"))]
-	const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::Aarch64, Os::Windows));
+    #[cfg(all(target_arch = "aarch64", target_os = "windows"))]
+    const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::Aarch64, Os::Windows));
     #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
     const COMPILED_HOST: Option<Self> = Some(Self::new_unchecked(Arch::X86_64, Os::Macos));
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -191,7 +191,7 @@ impl TargetConfig {
         all(target_arch = "x86_64", target_os = "linux"),
         all(target_arch = "aarch64", target_os = "linux"),
         all(target_arch = "x86_64", target_os = "windows"),
-		all(target_arch = "aarch64", target_os = "windows"),
+        all(target_arch = "aarch64", target_os = "windows"),
         all(target_arch = "x86_64", target_os = "macos"),
         all(target_arch = "aarch64", target_os = "macos")
     )))]
@@ -859,6 +859,7 @@ mod tests {
                 "x86_64-pc-windows-msvc",
                 "x86_64-apple-macos",
                 "aarch64-apple-macos",
+                "aarch64-pc-windows-msvc",
             ]
         );
     }
@@ -883,7 +884,10 @@ mod tests {
         assert_eq!(windows.object_format(), ObjectFormat::Coff);
         assert_eq!(windows.executable_extension(), "exe");
         assert_eq!(windows.env(), "msvc");
-        assert_eq!(TargetConfig::new(Arch::Aarch64, Os::Windows), None);
+        assert_eq!(
+            TargetConfig::new(Arch::Aarch64, Os::Windows),
+            Some(TargetConfig::parse("aarch64-pc-windows-msvc").unwrap())
+        );
     }
 
     #[test]
@@ -904,6 +908,8 @@ mod tests {
         let expected = Some(TargetConfig::new_unchecked(Arch::Aarch64, Os::Linux));
         #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
         let expected = Some(TargetConfig::new_unchecked(Arch::X86_64, Os::Windows));
+        #[cfg(all(target_arch = "aarch64", target_os = "windows"))]
+        let expected = Some(TargetConfig::new_unchecked(Arch::Aarch64, Os::Windows));
         #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
         let expected = Some(TargetConfig::new_unchecked(Arch::X86_64, Os::Macos));
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -913,6 +919,7 @@ mod tests {
             all(target_arch = "x86_64", target_os = "linux"),
             all(target_arch = "aarch64", target_os = "linux"),
             all(target_arch = "x86_64", target_os = "windows"),
+            all(target_arch = "aarch64", target_os = "windows"),
             all(target_arch = "x86_64", target_os = "macos"),
             all(target_arch = "aarch64", target_os = "macos")
         )))]

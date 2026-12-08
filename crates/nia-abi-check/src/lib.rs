@@ -582,16 +582,16 @@ impl AbiChecker<'_> {
                 "extern function cannot have generic parameters",
             ));
         }
-		if signature.is_variadic
-			&& self.target.arch() == Arch::Aarch64
-			&& self.target.os() == Os::Windows
-		{
-			self.diagnostics.push(Diagnostic::user_error_at(
+        if signature.is_variadic
+            && self.target.arch() == Arch::Aarch64
+            && self.target.os() == Os::Windows
+        {
+            self.diagnostics.push(Diagnostic::user_error_at(
 				codes::STATIC_CHECK,
 				signature.span,
 				"extern variadic functions are not yet supported on Windows ARM64; use a fixed-parameter C wrapper",
 			));
-		}
+        }
         if signature.is_variadic && signature.params.is_empty() {
             self.diagnostics.push(Diagnostic::user_error_at(
                 codes::STATIC_CHECK,

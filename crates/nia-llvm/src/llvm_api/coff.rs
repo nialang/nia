@@ -10,15 +10,15 @@ use super::base::{LlvmError, LlvmResult};
 pub enum CoffMachine {
     /// `IMAGE_FILE_MACHINE_AMD64`.
     Amd64,
-	/// `IMAGE_FILE_MACHINE_ARM64`.
-	Arm64,
+    /// `IMAGE_FILE_MACHINE_ARM64`.
+    Arm64,
 }
 
 impl CoffMachine {
     const fn image_file_machine(self) -> u16 {
         match self {
             Self::Amd64 => 0x8664,
-			Self::Arm64 => 0xAA64,
+            Self::Arm64 => 0xAA64,
         }
     }
 }

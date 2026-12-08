@@ -557,8 +557,8 @@ pub(crate) fn emit_object(
     target
         .configure_module(&module)
         .map_err(|error| error.diagnostic())?;
-	let windows_i128_abi : bool = artifact_target.os() == nia_target::Os::Windows
-		&& artifact_target.arch() == nia_target::Arch::X86_64;
+    let windows_i128_abi: bool = artifact_target.os() == nia_target::Os::Windows
+        && artifact_target.arch() == nia_target::Arch::X86_64;
     emit_definitions(
         &context,
         &module,
@@ -588,8 +588,8 @@ pub(crate) fn emit_lto_bitcode(
     target
         .configure_module(&module)
         .map_err(|error| error.diagnostic())?;
-	let windows_i128_abi : bool = artifact_target.os() == nia_target::Os::Windows
-		&& artifact_target.arch() == nia_target::Arch::X86_64;
+    let windows_i128_abi: bool = artifact_target.os() == nia_target::Os::Windows
+        && artifact_target.arch() == nia_target::Arch::X86_64;
     emit_definitions(
         &context,
         &module,

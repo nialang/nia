@@ -214,24 +214,24 @@ impl RuntimeSpec {
     ) -> Result<Self, RuntimeSpecError> {
         // Native entry points call their startup helper by symbol name, so the
         // helper is rooted explicitly rather than through a code operand.
-		let startup: (&str, &str) = match target.os() {
-			Os::Linux => ("start/freestanding/linux/startup.nia", "niaStartStack"),
-			Os::Windows => ("start/freestanding/windows/startup.nia", "niaWindowsStart"),
-			Os::Macos => ("start/freestanding/macos/startup.nia", "niaDarwinStart"),
-		};
-		let mut required_exports: Vec<RuntimeExport> = vec![
-			RuntimeExport::new(package.identity(startup.0), startup.1),
-			RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
-		];
-		if matches!(
-			(target.os(), target.arch()),
-			(Os::Windows, Arch::X86_64 | Arch::Aarch64)
-		) {
-			required_exports.push(RuntimeExport::new(
-				package.identity(&format!("builtins/windows/{}.nia", target.arch().name())),
-				"__chkstk",
-			));
-		}
+        let startup: (&str, &str) = match target.os() {
+            Os::Linux => ("start/freestanding/linux/startup.nia", "niaStartStack"),
+            Os::Windows => ("start/freestanding/windows/startup.nia", "niaWindowsStart"),
+            Os::Macos => ("start/freestanding/macos/startup.nia", "niaDarwinStart"),
+        };
+        let mut required_exports: Vec<RuntimeExport> = vec![
+            RuntimeExport::new(package.identity(startup.0), startup.1),
+            RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
+        ];
+        if matches!(
+            (target.os(), target.arch()),
+            (Os::Windows, Arch::X86_64 | Arch::Aarch64)
+        ) {
+            required_exports.push(RuntimeExport::new(
+                package.identity(&format!("builtins/windows/{}.nia", target.arch().name())),
+                "__chkstk",
+            ));
+        }
         Self::source_from_package(package, target, required_exports)
     }
 
@@ -244,18 +244,18 @@ impl RuntimeSpec {
         required_exports: impl IntoIterator<Item = RuntimeExport>,
     ) -> Result<Self, RuntimeSpecError> {
         // The startup module is named by architecture below its OS directory.
-		match (target.os(), target.arch()) {
-			(Os::Linux, Arch::X86_64 | Arch::X86 | Arch::Aarch64)
-			| (Os::Windows, Arch::X86_64 | Arch::Aarch64)
-			| (Os::Macos, Arch::X86_64 | Arch::Aarch64) => {}
-			_ => return Err(RuntimeSpecError::UnsupportedTarget(*target)),
-		}
-		let implementation: &str = target.arch().name();
-		let (definition_name, linker_symbol): (&str, &str) = if target.os() == Os::Macos {
-			("main", "_main")
-		} else {
-			("_start", "_start")
-		};
+        match (target.os(), target.arch()) {
+            (Os::Linux, Arch::X86_64 | Arch::X86 | Arch::Aarch64)
+            | (Os::Windows, Arch::X86_64 | Arch::Aarch64)
+            | (Os::Macos, Arch::X86_64 | Arch::Aarch64) => {}
+            _ => return Err(RuntimeSpecError::UnsupportedTarget(*target)),
+        }
+        let implementation: &str = target.arch().name();
+        let (definition_name, linker_symbol): (&str, &str) = if target.os() == Os::Macos {
+            ("main", "_main")
+        } else {
+            ("_start", "_start")
+        };
         Ok(Self::Source(Box::new(SourceRuntimeSpec {
             package: package.clone(),
             entry_point: RuntimeEntryPoint {
@@ -1235,6 +1235,7 @@ mod tests {
             ("x86_64-pc-windows-msvc", "x86_64"),
             ("x86_64-apple-macos", "x86_64"),
             ("aarch64-apple-macos", "aarch64"),
+            ("aarch64-pc-windows-msvc", "aarch64"),
         ] {
             let target = TargetConfig::parse(name).expect("maintained target");
             let runtime = RuntimeSpec::freestanding(&layout, &target).expect("runtime target");
@@ -1292,7 +1293,7 @@ mod tests {
                         ),
                         RuntimeExport::new("toolchain:/runtime/builtins/trap.nia", "__nia_trap",),
                         RuntimeExport::new(
-                            "toolchain:/runtime/builtins/windows/x86_64.nia",
+                            format!("toolchain:/runtime/builtins/windows/{implementation}.nia"),
                             "__chkstk",
                         ),
                     ]
@@ -1316,8 +1317,8 @@ mod tests {
 
     #[test]
     fn runtime_selection_rejects_unknown_and_mismatched_targets() {
-        let unsupported = TargetConfig::parse("aarch64-pc-windows-msvc").unwrap_err();
-        assert_eq!(unsupported.name, "aarch64-pc-windows-msvc");
+        let unsupported = TargetConfig::parse("x86_64-unknown-linux-gnu").unwrap_err();
+        assert_eq!(unsupported.name, "x86_64-unknown-linux-gnu");
 
         let target = TargetConfig::parse("x86_64-unknown-linux").unwrap();
         let package = ToolchainPackage::new("runtime", "runtime", "root.nia");
