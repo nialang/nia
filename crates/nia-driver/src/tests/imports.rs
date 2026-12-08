@@ -2057,13 +2057,16 @@ fun main() () {
     let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 
+    let active_platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     write(
         &root.join("private.nia"),
-        r#"
-using std::os::linux::stat;
-
-fun main() () {}
-"#,
+        &format!("using std::os::{active_platform}::stat;\n\nfun main() () {{}}\n"),
     );
 
     let program = check_entry_program(root.join("private.nia").to_string_lossy().into_owned());

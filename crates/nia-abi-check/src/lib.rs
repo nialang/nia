@@ -1056,6 +1056,45 @@ mod tests {
     fn linux_x86_64() -> TargetConfig {
         TargetConfig::parse("x86_64-unknown-linux").expect("maintained target")
     }
+
+    #[test]
+    fn windows_arm64_reports_variadic_extern_limitation() {
+        let target = TargetConfig::parse("aarch64-pc-windows-msvc").expect("maintained target");
+        let (module, errors) = parse_module("extern fun log(value: i32, ...);\n");
+        assert!(errors.is_empty(), "{errors:?}");
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let defs = collect_module_defs(module_id, &module).expect("collect definitions");
+        let resolved = resolve_module_types(&module, &defs);
+        let type_store = TypeStore::new().expect("create type store");
+        let lowered = lower_module_types_with_context(
+            module_id,
+            &module,
+            &resolved,
+            TypeLoweringContext::empty(&type_store),
+        )
+        .expect("lower module types");
+        let signatures = collect_item_signatures(ItemSignatureInput {
+            source: ItemSignatureSource::Module(&module),
+            defs: &defs,
+            lowered: &lowered,
+            type_store: &type_store,
+            symbols: None,
+        })
+        .expect("collect item signatures");
+        let checked = check_module_abi(&defs, &type_store, &signatures, target)
+            .expect("check Windows ARM64 module ABI");
+
+        assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
+        assert!(
+            checked.diagnostics[0]
+                .summary
+                .contains("not yet supported on Windows ARM64")
+        );
+    }
+
     use nia_defs::collect_module_defs;
     use nia_ids::ModuleIdAllocator;
     use nia_item_signatures::{

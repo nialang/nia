@@ -52,6 +52,15 @@ fn command_fixture(root: &Path, policy: &str, explicit_environment: bool) {
     } else {
         ""
     };
+    let system_root_input = if cfg!(windows) {
+        let system_root = std::env::var("SystemRoot").expect("Windows system root");
+        let escaped_system_root = system_root.replace('\\', "\\\\");
+        format!(
+            "build::CommandEnvironmentInput::init(&\"SystemRoot\", &\"{escaped_system_root}\"),"
+        )
+    } else {
+        String::new()
+    };
     fs::write(
         root.join("build.nia"),
         format!(
@@ -66,7 +75,10 @@ pub fun build(b: &mut build::Build) build::Error!() {{
         build::CommandArgument::packageInput(b.rootPackage(), fs::PathView::init(&"input.txt")),
         build::CommandArgument::buildOutput(build::BuildPathView::init(&"result.txt")),
     ];
-    let environment = [build::CommandEnvironmentInput::init(&"NIA_COMMAND_VALUE", &"override")];
+    let environment = [
+        build::CommandEnvironmentInput::init(&"NIA_COMMAND_VALUE", &"override"),
+        {system_root_input}
+    ];
     let step = b.addExternalCommandStep(
         &"cached-command",
         build::ExternalCommandOptions::search(&"{program}")

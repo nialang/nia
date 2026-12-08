@@ -1,6 +1,9 @@
 // Common OS services and target-specific native interfaces.
+@[if os == "linux"]
 pub module linux;
+@[if os == "windows"]
 pub module windows;
+@[if os == "macos"]
 pub module macos;
 pub(root) module file;
 pub(root) module process;

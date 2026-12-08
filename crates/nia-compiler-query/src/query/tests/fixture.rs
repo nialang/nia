@@ -209,11 +209,22 @@ impl LoadedProgramFixture {
             "pub(root) module freestanding;",
             SourceRevision::INITIAL,
         ));
-        let (platform, implementation_path) = if cfg!(windows) {
-            ("windows", "runtime/start/freestanding/windows/x86_64.nia")
+        let platform = if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
         } else {
-            ("linux", "runtime/start/freestanding/linux/x86_64.nia")
+            "linux"
         };
+        let architecture = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else if cfg!(target_arch = "x86") {
+            "x86"
+        } else {
+            "x86_64"
+        };
+        let implementation_path =
+            format!("runtime/start/freestanding/{platform}/{architecture}.nia");
         let freestanding = self.add_child_with_source_path(
             start,
             "freestanding",
@@ -232,14 +243,14 @@ impl LoadedProgramFixture {
                 format!("runtime/start/freestanding/{platform}.nia"),
                 format!("toolchain:/runtime/start/freestanding/{platform}.nia"),
             ),
-            "pub(root) module x86_64;",
+            &format!("pub(root) module {architecture};"),
         );
         let implementation = self.add_child_with_source_path(
             platform_module,
-            "x86_64",
+            architecture,
             nia_ids::Visibility::PublicRoot,
             SourcePath::with_identity(
-                implementation_path,
+                implementation_path.clone(),
                 format!("toolchain:/{implementation_path}"),
             ),
             source,

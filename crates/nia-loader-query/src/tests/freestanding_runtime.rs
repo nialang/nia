@@ -46,6 +46,7 @@ fn windows_startup_loads_separate_entry_and_native_support_only_when_selected() 
             assert_module_loaded(&program, module);
         }
         assert_module_not_loaded(&program, "lib/runtime/start/freestanding/linux/x86_64.nia");
+        assert_module_not_loaded(&program, "lib/std/os/macos/bindings.nia");
 
         let bare = load(RuntimeSpec::Bare);
         assert_no_error_diagnostics(&bare);
@@ -103,12 +104,28 @@ fn darwin_startup_selects_main_entry_and_libsystem_runtime_modules() {
 }
 
 fn host_freestanding_start_module() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "lib/runtime/start/freestanding/windows/x86_64.nia"
-    } else if cfg!(target_arch = "x86") {
-        "lib/runtime/start/freestanding/linux/x86.nia"
+    let platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
     } else {
-        "lib/runtime/start/freestanding/linux/x86_64.nia"
+        "linux"
+    };
+    let architecture = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else if cfg!(target_arch = "x86") {
+        "x86"
+    } else {
+        "x86_64"
+    };
+    match (platform, architecture) {
+        ("windows", "aarch64") => "lib/runtime/start/freestanding/windows/aarch64.nia",
+        ("windows", _) => "lib/runtime/start/freestanding/windows/x86_64.nia",
+        ("macos", "aarch64") => "lib/runtime/start/freestanding/macos/aarch64.nia",
+        ("macos", _) => "lib/runtime/start/freestanding/macos/x86_64.nia",
+        ("linux", "aarch64") => "lib/runtime/start/freestanding/linux/aarch64.nia",
+        ("linux", "x86") => "lib/runtime/start/freestanding/linux/x86.nia",
+        _ => "lib/runtime/start/freestanding/linux/x86_64.nia",
     }
 }
 

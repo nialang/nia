@@ -822,7 +822,8 @@ fun main() i32 {
     )
     .expect("write test source");
 
-    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    let codegen =
+        codegen_program_for_target(main.to_string_lossy().into_owned(), "x86_64-unknown-linux");
     assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
 
     let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);

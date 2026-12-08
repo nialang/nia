@@ -100,6 +100,19 @@ pub(super) fn codegen_program(entry_path: impl Into<String>) -> nia_compiler_que
     codegen_program_with_options(entry_path, NiaOptimizationLevel::default())
 }
 
+pub(super) fn codegen_program_for_target(
+    entry_path: impl Into<String>,
+    target: &str,
+) -> nia_compiler_query::CodegenProgram {
+    let target = nia_target::TargetConfig::parse(target).expect("maintained test target");
+    codegen_program_request(
+        nia_loader_query::LoadRequest::new(entry_path)
+            .with_module_map(nia_imports::ModuleMap::new())
+            .with_target(target),
+        NiaOptimizationLevel::default(),
+    )
+}
+
 pub(super) fn codegen_program_with_options(
     entry_path: impl Into<String>,
     optimization: NiaOptimizationLevel,

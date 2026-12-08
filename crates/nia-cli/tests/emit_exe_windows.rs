@@ -34,7 +34,11 @@ fn emit_with_fixture_imports(root: &Path, name: &str, source: &str) -> PathBuf {
         std::fs::write(&definition, contents).expect("write fixture module definition");
         let status = Command::new("lld-link")
             .arg("-lib")
-            .arg("-machine:x64")
+            .arg(if cfg!(target_arch = "aarch64") {
+                "-machine:arm64"
+            } else {
+                "-machine:x64"
+            })
             .arg(format!("-def:{}", definition.display()))
             .arg(format!("-out:{}", library.display()))
             .status_timeout("generate fixture import library");

@@ -128,6 +128,19 @@ fn check_document(document: &str) {
     ));
     let mut failures = Vec::new();
     for block in blocks {
+        // Windows ARM64 currently rejects C variadic declarations by design.
+        // Their syntax and semantics are exercised on the other maintained
+        // targets, while the target-specific diagnostic is covered by ABI
+        // tests.
+        let contains_variadic_declaration = block
+            .source
+            .lines()
+            .any(|line| line.trim_start().starts_with("extern fun") && line.contains("..."));
+        if cfg!(all(target_os = "windows", target_arch = "aarch64"))
+            && contains_variadic_declaration
+        {
+            continue;
+        }
         let source = root.join(format!("line_{}.nia", block.line));
         std::fs::write(&source, &block.source).expect("write documentation block");
         let runtime = if block.source.contains("pub fun main(init") {

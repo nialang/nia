@@ -94,8 +94,14 @@ fn emit_exe_entry_name_is_chosen_by_selected_runtime_not_compiler() {
     let std_start_freestanding_windows =
         resource_root.join("runtime/start/freestanding/windows.nia");
     let std_start_freestanding_macos = resource_root.join("runtime/start/freestanding/macos.nia");
-    let std_start_windows_x86_64 =
-        resource_root.join("runtime/start/freestanding/windows/x86_64.nia");
+    let windows_arch = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let std_start_windows_arch = resource_root.join(format!(
+        "runtime/start/freestanding/windows/{windows_arch}.nia"
+    ));
     let std_start_macos_arch = resource_root.join(format!(
         "runtime/start/freestanding/macos/{}.nia",
         if cfg!(target_arch = "aarch64") {
@@ -104,12 +110,13 @@ fn emit_exe_entry_name_is_chosen_by_selected_runtime_not_compiler() {
             "x86_64"
         }
     ));
-    let windows_builtins = resource_root.join("runtime/builtins/windows/x86_64.nia");
+    let windows_builtins =
+        resource_root.join(format!("runtime/builtins/windows/{windows_arch}.nia"));
     let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(std_start_linux_x86_64.parent().expect("std start parent"))
         .expect("create custom runtime dir");
     std::fs::create_dir_all(
-        std_start_windows_x86_64
+        std_start_windows_arch
             .parent()
             .expect("std Windows start parent"),
     )
@@ -194,11 +201,11 @@ pub(root) module windows;",
     .expect("write trap reporter");
     std::fs::write(
         resource_root.join("runtime/builtins/windows.nia"),
-        "pub(root) module x86_64;",
+        format!("pub(root) module {windows_arch};"),
     )
     .expect("write Windows builtins facade");
     std::fs::copy(
-        workspace_root.join("lib/runtime/builtins/windows/x86_64.nia"),
+        workspace_root.join(format!("lib/runtime/builtins/windows/{windows_arch}.nia")),
         &windows_builtins,
     )
     .expect("copy Windows stack probe");
@@ -224,10 +231,11 @@ pub const fun trap() never;
     .expect("write custom std builtin");
     std::fs::write(
         &std_start,
-        r#"
+        format!(
+            r#"
 @[if os == "linux" and (arch == "x86_64" or arch == "x86")]
 pub(root) module freestanding;
-@[if os == "windows" and arch == "x86_64"]
+@[if os == "windows" and arch == "{windows_arch}"]
 pub(root) module freestanding;
 @[if os == "macos" and (arch == "x86_64" or arch == "aarch64")]
 pub(root) module freestanding;
@@ -235,11 +243,12 @@ pub(root) module freestanding;
 using root::start::freestanding::linux::x86_64;
 @[if os == "linux" and arch == "x86"]
 using root::start::freestanding::linux::x86;
-@[if os == "windows" and arch == "x86_64"]
-using root::start::freestanding::windows::x86_64;
+@[if os == "windows" and arch == "{windows_arch}"]
+using root::start::freestanding::windows::{windows_arch};
 @[if os == "macos"]
 using root::start::freestanding::macos;
 "#,
+        ),
     )
     .expect("write custom std start facade");
     std::fs::write(
@@ -256,7 +265,9 @@ pub(root) module macos;
     .expect("write custom std freestanding facade");
     std::fs::write(
         &std_start_freestanding_windows,
-        "pub(root) module startup;\n@[if arch == \"x86_64\"]\npub(root) module x86_64;\n",
+        format!(
+            "pub(root) module startup;\n@[if arch == \"{windows_arch}\"]\npub(root) module {windows_arch};\n"
+        ),
     )
     .expect("write custom std Windows freestanding facade");
     std::fs::write(
@@ -351,13 +362,20 @@ pub extern fun _start() () {
     )
     .expect("write custom i686 std start");
     std::fs::write(
-        &std_start_windows_x86_64,
-        "using root::builtins::windows::x86_64::__chkstk;\n\n@[naked]\npub extern fun _start() () {\n    std::builtin::asm(.{ code: b\"sub rsp, 40\\ncall niaWindowsStart\\nud2\", clobbers: [b\"memory\"], options: [b\"volatile\"] });\n    loop {}\n}\n",
+        &std_start_windows_arch,
+        format!(
+            "using root::builtins::windows::{windows_arch}::__chkstk;\n\n@[naked]\npub extern fun _start() () {{\n    std::builtin::asm(.{{ code: b\"{}\", clobbers: [b\"memory\"], options: [b\"volatile\"] }});\n    loop {{}}\n}}\n",
+            if windows_arch == "aarch64" {
+                "bl niaWindowsStart\\nbrk #0"
+            } else {
+                "sub rsp, 40\\ncall niaWindowsStart\\nud2"
+            }
+        ),
     )
     .expect("write custom Windows std start");
     // The runtime roots Windows startup in `startup.nia` by definition name.
     std::fs::write(
-        std_start_windows_x86_64.with_file_name("startup.nia"),
+        std_start_windows_arch.with_file_name("startup.nia"),
         "using program;\n\nextern fun ExitProcess(code: u32) ();\n\nextern fun niaWindowsStart() () { ExitProcess(11u32); loop {} }\n",
     )
     .expect("write custom Windows startup");

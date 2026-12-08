@@ -209,6 +209,8 @@ fun example() {
 A bodyless `extern fun` may end with `...` after at least one fixed parameter.
 Extra arguments receive C's default promotions: integers narrower than 32 bits
 widen to 32 bits and `f32` widens to `f64`.
+Windows ARM64 currently rejects variadic declarations. Use a fixed-parameter C
+wrapper on that target.
 
 ```nia
 extern fun sum_ints(count: i32, ...) i64;
