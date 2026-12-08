@@ -89,6 +89,14 @@ jobs:
             neovim: nvim-linux-arm64
           - platform: windows-x86_64
             runner: windows-2022
+            rust-target: x86_64-pc-windows-msvc
+            msvc-arch: x64
+            msvc-component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64
+          - platform: windows-aarch64
+            runner: windows-11-arm
+            rust-target: aarch64-pc-windows-msvc
+            msvc-arch: arm64
+            msvc-component: Microsoft.VisualStudio.Component.VC.Tools.ARM64
           - platform: darwin-x86_64
             runner: macos-15-intel
             neovim: nvim-macos-x86_64
@@ -122,6 +130,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+          if [[ '${{ runner.os }}' == 'Windows' ]]; then rustup target add '${{ matrix.rust-target }}'; fi
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -133,7 +142,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: nia-source/target/llvm-static/install
-          key: nia-llvm-23.1.2-Windows-X64-${{ hashFiles('release-tools/tools/llvm/build-static.ps1') }}
+          key: nia-llvm-23.1.2-X86;AArch64-clang;lld-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('release-tools/tools/llvm/build-static.ps1') }}
       - name: Cache Darwin static LLVM
         if: runner.os == 'macOS'
         id: darwin-llvm-cache
@@ -158,10 +167,10 @@ jobs:
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsRoot = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
-          if (-not $vsRoot) { throw 'Visual Studio with the x64 MSVC tools was not found.' }
+          $vsRoot = (& $vswhere -latest -products * -requires '${{ matrix.msvc-component }}' -property installationPath).Trim()
+          if (-not $vsRoot) { throw 'Visual Studio with the native MSVC tools was not found.' }
           $vsDevCmd = Join-Path $vsRoot 'Common7\Tools\VsDevCmd.bat'
-          $environment = & cmd.exe /d /c "`"$vsDevCmd`" -arch=x64 -host_arch=x64 && set"
+          $environment = & cmd.exe /d /c "`"$vsDevCmd`" -arch=${{ matrix.msvc-arch }} -host_arch=${{ matrix.msvc-arch }} && set"
           if ($LASTEXITCODE -ne 0) { throw 'Visual Studio environment initialization failed.' }
           foreach ($line in $environment) {
             if ($line -match '^(?<name>[^=]+)=(?<value>.*)$') { Set-Item -Path "Env:$($Matches.name)" -Value $Matches.value }
@@ -189,13 +198,13 @@ jobs:
           if ((& $llvmConfig --version).Trim() -ne '23.1.2') { throw 'unexpected LLVM version' }
           if ((& $llvmConfig --shared-mode).Trim() -ne 'static') { throw 'release LLVM must be static' }
           Push-Location nia-source
-          cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target x86_64-pc-windows-msvc
+          cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target ${{ matrix.rust-target }}
           if ($LASTEXITCODE -ne 0) { throw 'Windows release compiler build failed' }
           Pop-Location
           $env:NIA_REPO_ROOT = "$env:GITHUB_WORKSPACE\nia-source"
           $env:NIA_RELEASE_OUTPUT = "$env:GITHUB_WORKSPACE\nia-source\target\release-package"
-          & .\release-tools\tools\release\package.ps1
-          & ".\nia-source\target\release-package\nia-${{ needs.validate.outputs.version }}-windows-x86_64\bin\nia.exe" --resource-root ".\nia-source\target\release-package\nia-${{ needs.validate.outputs.version }}-windows-x86_64\lib" --version
+          & .\release-tools\tools\release\package.ps1 -Platform '${{ matrix.platform }}'
+          & ".\nia-source\target\release-package\nia-${{ needs.validate.outputs.version }}-${{ matrix.platform }}\bin\nia.exe" --resource-root ".\nia-source\target\release-package\nia-${{ needs.validate.outputs.version }}-${{ matrix.platform }}\lib" --version
           if ($LASTEXITCODE -ne 0) { throw 'packaged Windows compiler failed to start' }
       - name: Verify Unix archive layout
         if: runner.os != 'Windows'
@@ -231,7 +240,7 @@ jobs:
           $server = Join-Path $unpacked "nia-${{ needs.validate.outputs.version }}-${{ matrix.platform }}\bin\nia-lsp.exe"
           $env:NIA_LSP_SMOKE_SERVER = $server
           Push-Location nia-source
-          cargo test --locked --release -p nia-lsp --test smoke --no-default-features --features llvm-static --target x86_64-pc-windows-msvc
+          cargo test --locked --release -p nia-lsp --test smoke --no-default-features --features llvm-static --target ${{ matrix.rust-target }}
           $status = $LASTEXITCODE
           Pop-Location
           if ($status -ne 0) { throw 'packaged Windows language server failed protocol checks' }
@@ -252,8 +261,9 @@ jobs:
           tar -xzf "$archive" -C "$editor_dir"
           "${editor_dir}/${NEOVIM_ASSET}/bin/nvim" --headless -u NONE -i NONE \
             -l tools/lsp-neovim-smoke.lua "$NIA_SMOKE_SERVER"
+      # The shared editor action downloads x64 desktops; publish its universal VSIX once.
       - name: Test Windows editors with the unpacked toolchain
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'windows-x86_64'
         timeout-minutes: 15
         uses: ./nia-source/.github/actions/windows-editor-smoke
         with:
@@ -270,7 +280,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload verified VS Code extension
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'windows-x86_64'
         uses: actions/upload-artifact@v7
         with:
           name: nia-release-vscode

@@ -44,6 +44,8 @@ pub enum CConvention {
     I386,
     /// Microsoft x64.
     Win64,
+	/// Microsoft's ARM64 variant of AAPCS64 (non-variadic signatures).
+	WinArm64,
     /// AAPCS64 as used by Linux.
     Aapcs64,
     /// Apple's arm64 variant of AAPCS64.
@@ -57,6 +59,7 @@ impl CConvention {
             (Arch::X86_64, Os::Windows) => Self::Win64,
             (Arch::X86_64, _) => Self::SysV64,
             (Arch::X86, _) => Self::I386,
+			(Arch::Aarch64, Os::Windows) => Self::WinArm64,
             (Arch::Aarch64, Os::Macos) => Self::AppleArm64,
             (Arch::Aarch64, _) => Self::Aapcs64,
         }
@@ -66,7 +69,7 @@ impl CConvention {
     pub fn pointer_size(self) -> u64 {
         match self {
             Self::I386 => 4,
-            Self::SysV64 | Self::Win64 | Self::Aapcs64 | Self::AppleArm64 => 8,
+			Self::SysV64 | Self::Win64 | Self::WinArm64 | Self::Aapcs64 | Self::AppleArm64 => 8,
         }
     }
 }
@@ -265,6 +268,11 @@ fn int_bits(bytes: u64) -> u32 {
 /// Classifies a C function. `params` lists every argument in order,
 /// including variadic extras after their default promotions; `ret` is `None`
 /// for a `void` result.
+///
+/// Windows ARM64 currently supports only non-variadic signatures here: its
+/// variadic convention changes even named homogeneous floating-point aggregate
+/// parameters to integer register forms. This interface has no variadic flag;
+/// default argument promotions alone cannot represent that distinction.
 pub fn classify_c_function(
     convention: CConvention,
     params: &[CType],
@@ -274,6 +282,7 @@ pub fn classify_c_function(
         CConvention::SysV64 => sysv64::classify(params, ret),
         CConvention::I386 => i386::classify(params, ret),
         CConvention::Win64 => win64::classify(params, ret),
+		CConvention::WinArm64 => winarm64::classify(params, ret),
         CConvention::Aapcs64 => aapcs64::classify(params, ret, false),
         CConvention::AppleArm64 => aapcs64::classify(params, ret, true),
     }
@@ -606,13 +615,82 @@ mod win64 {
     }
 }
 
+/// Windows ARM64 uses ordinary AAPCS64 register forms, but does not attach
+/// Linux's `alignstack(8)` to HFA arguments or preserve pointer aggregate types.
+mod winarm64 {
+	use super::*;
+
+	const POINTER_SIZE: u64 = 8;
+
+	fn homogeneous_float(aggregate: &CAggregate) -> Option<(CAbiType, u32)> {
+		let fields: Vec<(u64, Leaf)> = leaves(aggregate, POINTER_SIZE);
+		let (elem, count): (CAbiType, u32) = aapcs64::homogeneous_float(&fields)?;
+		let stride: u64 = fields.first()?.1.size(POINTER_SIZE);
+		// Padding (including extra tail padding from explicit alignment) prevents
+		// HFA classification; packed but contiguous float fields still qualify.
+		if aggregate.size != stride * u64::from(count)
+			|| !fields.iter().enumerate().all(|(index, (offset, _))| {
+				*offset == index as u64 * stride
+			})
+		{
+			return None;
+		}
+		Some((elem, count))
+	}
+
+	pub(super) fn classify(params: &[CType], ret: Option<&CType>) -> CFunctionAbi {
+		let ret: CRet = match ret {
+			None => CRet::Void,
+			Some(CType::Aggregate(aggregate)) if aggregate.size == 0 => CRet::Void,
+			Some(CType::Aggregate(aggregate)) => {
+				if homogeneous_float(aggregate).is_some() {
+					CRet::Direct {
+						pass: CPass::Natural,
+						extension: CExtension::None,
+					}
+				} else if aggregate.size > 16 {
+					CRet::SRet { align: aggregate.align }
+				} else if aggregate.align >= 16 {
+					coerced_ret(CAbiType::Int(128))
+				} else if aggregate.size <= 8 {
+					coerced_ret(CAbiType::Int(int_bits(aggregate.size)))
+				} else {
+					coerced_ret(CAbiType::Array(Box::new(CAbiType::Int(64)), 2))
+				}
+			}
+			Some(_) => CRet::Direct {
+				pass: CPass::Natural,
+				extension: CExtension::None,
+			},
+		};
+		let args: Vec<CArg> = params.iter().map(|param: &CType| match param {
+			CType::Aggregate(aggregate) if aggregate.size == 0 => CArg::Ignore,
+			CType::Aggregate(aggregate) => {
+				if let Some((elem, count)) = homogeneous_float(aggregate) {
+					coerced(CAbiType::Array(Box::new(elem), count))
+				} else if aggregate.size > 16 {
+					CArg::Indirect { align: aggregate.align }
+				} else if aggregate.align >= 16 {
+					coerced(CAbiType::Int(128))
+				} else if aggregate.size <= 8 {
+					coerced(CAbiType::Int(64))
+				} else {
+					coerced(CAbiType::Array(Box::new(CAbiType::Int(64)), 2))
+				}
+			}
+			_ => natural(CExtension::None),
+		}).collect();
+		CFunctionAbi { args, ret }
+	}
+}
+
 mod aapcs64 {
     use super::*;
 
     const POINTER_SIZE: u64 = 8;
 
     /// The element type and count of a homogeneous floating-point aggregate.
-    fn homogeneous_float(leaves: &[(u64, Leaf)]) -> Option<(CAbiType, u32)> {
+	pub(super) fn homogeneous_float(leaves: &[(u64, Leaf)]) -> Option<(CAbiType, u32)> {
         let first = leaves.first()?.1;
         let elem = match first {
             Leaf::Float => CAbiType::Float,

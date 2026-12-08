@@ -27,7 +27,7 @@ use nia_item_signatures::{
 };
 use nia_layout::{TargetDataLayout, TypeLayout};
 use nia_span::Span;
-use nia_target::{Arch, TargetConfig};
+use nia_target::{Arch, Os, TargetConfig};
 use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind, TypeStore};
 
 pub mod c_abi;
@@ -582,6 +582,16 @@ impl AbiChecker<'_> {
                 "extern function cannot have generic parameters",
             ));
         }
+		if signature.is_variadic
+			&& self.target.arch() == Arch::Aarch64
+			&& self.target.os() == Os::Windows
+		{
+			self.diagnostics.push(Diagnostic::user_error_at(
+				codes::STATIC_CHECK,
+				signature.span,
+				"extern variadic functions are not yet supported on Windows ARM64; use a fixed-parameter C wrapper",
+			));
+		}
         if signature.is_variadic && signature.params.is_empty() {
             self.diagnostics.push(Diagnostic::user_error_at(
                 codes::STATIC_CHECK,

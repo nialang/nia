@@ -1,0 +1,16 @@
+using root::builtins::windows::aarch64::__chkstk;
+
+@[naked]
+pub extern fun _start() () {
+	std::builtin::asm(.{
+		code:
+			// Windows enters with SP 16-byte aligned. Unlike x64, ARM64
+			// needs no shadow space; BL leaves that alignment unchanged.
+			// The direct call is PC-relative and needs no import thunk.
+			b"bl niaWindowsStart\n"
+			b"brk #0",
+		clobbers: [b"x30", b"memory"],
+		options: [b"volatile"],
+	});
+	loop {}
+}
