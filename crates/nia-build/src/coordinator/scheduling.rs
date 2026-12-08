@@ -142,8 +142,16 @@ fn execute_action_batch(
             let action = (*action).clone();
             let action_key = action.key.clone();
             let resource_class = action.resource_class();
+            let terminal_handover = match &action.kind {
+                ActionKind::RunExecutable(_) => true,
+                ActionKind::ExternalCommand(command) => command.outputs.is_empty(),
+                _ => false,
+            };
             let action_progress = progress.clone();
             (resource_class, action_key, move || {
+                if terminal_handover && let Some(progress) = &action_progress {
+                    progress.flush();
+                }
                 execute_scheduled_action(
                     &executor,
                     &action,

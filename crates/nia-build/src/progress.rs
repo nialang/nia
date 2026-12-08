@@ -31,6 +31,7 @@ struct ProgressQueue {
     events: BTreeMap<u64, ProgressEvent>,
     spans: BTreeMap<SpanKey, PendingSpan>,
     resource: Option<(u64, u64)>,
+    in_flight: Option<u64>,
     closed: bool,
 }
 
@@ -390,13 +391,19 @@ impl ProgressSession {
                             };
                             queue = next;
                         }
-                        queue.events.pop_first().map(|(_, event)| event)
+                        let next = queue.events.pop_first().map(|(_, event)| event);
+                        queue.in_flight = next.as_ref().map(|event| event.sequence);
+                        next
                     };
                     let Some(event) = event else {
                         break;
                     };
                     let _ =
                         panic::catch_unwind(AssertUnwindSafe(|| worker_observer.observe(event)));
+                    if let Ok(mut queue) = worker_queue.0.lock() {
+                        queue.in_flight = None;
+                        worker_queue.1.notify_all();
+                    }
                 }
             });
         let worker = worker.ok();
@@ -454,6 +461,41 @@ impl ProgressSession {
         {
             queue.push(event);
             self.inner.queue.1.notify_one();
+        }
+    }
+
+    /// Waits until every event emitted so far has been observed. Terminal-run
+    /// actions use this barrier so their output cannot overtake the progress
+    /// records that hand the terminal to the child process.
+    pub(crate) fn flush(&self) {
+        let Ok(_dispatch) = self.inner.dispatch_lock.lock() else {
+            return;
+        };
+        let target = self
+            .inner
+            .next_sequence
+            .load(Ordering::Acquire)
+            .saturating_sub(1);
+        drop(_dispatch);
+        let worker_finished = self.inner.worker.lock().ok().is_none_or(|worker| {
+            worker
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+        });
+        if worker_finished {
+            return;
+        }
+        let (lock, wake) = &*self.inner.queue;
+        let Ok(mut queue) = lock.lock() else {
+            return;
+        };
+        while queue.events.range(..=target).next().is_some()
+            || queue.in_flight.is_some_and(|sequence| sequence <= target)
+        {
+            let Ok(next) = wake.wait(queue) else {
+                return;
+            };
+            queue = next;
         }
     }
 
@@ -1015,6 +1057,34 @@ mod tests {
             ProgressEventKind::ActionFinished { .. }
         ));
         assert_eq!(events[4].kind, ProgressEventKind::BuildFailed);
+    }
+
+    #[test]
+    fn flush_waits_for_events_emitted_before_its_snapshot() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let session = ProgressSession::new(Arc::new(move |_event: ProgressEvent| {
+            entered_tx.send(()).unwrap();
+            release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }));
+        session.emit(ProgressEventKind::BuildStarted);
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let flushing_session = session.clone();
+        let (flushed_tx, flushed_rx) = mpsc::channel();
+        let flusher = std::thread::spawn(move || {
+            flushing_session.flush();
+            flushed_tx.send(()).unwrap();
+        });
+        assert!(flushed_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        release_tx.send(()).unwrap();
+        flushed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        flusher.join().unwrap();
     }
 
     #[test]
