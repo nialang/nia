@@ -302,8 +302,17 @@ fn release_workflow_publishes_the_supported_host_matrix() {
 fn windows_release_packager_parses_cargo_pkgid_path_form() {
     let script = fs::read_to_string(repository_root().join("tools/release/package.ps1"))
         .expect("read Windows release packaging script");
-    assert!(script.contains("$pkgid = (& cargo pkgid -p nia-cli | Select-Object -Last 1).Trim()"));
-    assert!(script.contains("$version = ($pkgid -split '#')[-1]"));
+    assert!(script.contains("$pkgid = & cargo pkgid -p nia-cli"));
+    assert!(
+        script.contains(
+            "if ($LASTEXITCODE -ne 0) { throw 'failed to determine nia-cli package ID' }"
+        )
+    );
+    assert!(
+        script.contains(
+            "$version = (([string]($pkgid | Select-Object -Last 1)).Trim() -split '#')[-1]"
+        )
+    );
     assert!(!script.contains("nia-cli@"));
 }
 
