@@ -17,7 +17,7 @@ use nia_llvm::{
 };
 use nia_ty::{PrimitiveTy, TyKind};
 
-use crate::program_index::ProgramIndex;
+use crate::{BuiltinRuntime, program_index::ProgramIndex};
 
 mod memory;
 mod shifts;
@@ -25,10 +25,15 @@ mod shifts;
 pub(crate) fn required_symbols(
     index: &ProgramIndex,
     target: nia_target::TargetConfig,
+	builtin_runtime: BuiltinRuntime,
 ) -> CompilerBuiltinSymbols {
-    let mut collector = CompilerBuiltinCollector {
+	let mut collector: CompilerBuiltinCollector = CompilerBuiltinCollector {
         symbols: CompilerBuiltinSymbols {
-            zero_fill: memory::zero_fill_symbol(target),
+			builtin_runtime,
+			zero_fill: match builtin_runtime {
+				BuiltinRuntime::SelfContained => memory::zero_fill_symbol(target),
+				BuiltinRuntime::Host => None,
+			},
             ..CompilerBuiltinSymbols::default()
         },
         // 32-bit targets lower 64-bit division through helper calls.
@@ -56,10 +61,11 @@ pub(crate) fn required_symbols(
     collector.symbols
 }
 
-/// The helpers a program needs beyond the memory routines, which every native
-/// image defines; see [`memory`].
+/// The helpers a program needs and the policy controlling memory definitions.
+/// Self-contained images additionally define the routines in [`memory`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CompilerBuiltinSymbols {
+	pub(crate) builtin_runtime: BuiltinRuntime,
     /// The target's zero-fill routine, when it is not `memset`; see
     /// [`memory::zero_fill_symbol`].
     pub(crate) zero_fill: Option<&'static str>,
@@ -113,8 +119,10 @@ impl CompilerBuiltinSymbols {
         ]
         .into_iter()
         .flatten()
-        .chain(memory::MEMORY_ROUTINES)
-        .chain(self.zero_fill)
+		.chain(memory::MEMORY_ROUTINES.into_iter().filter(move |_| {
+			self.builtin_runtime == BuiltinRuntime::SelfContained
+		}))
+		.chain(self.zero_fill.filter(|_| self.builtin_runtime == BuiltinRuntime::SelfContained))
     }
 }
 
@@ -612,7 +620,9 @@ fn emit_definitions<'ctx>(
     windows_i128_abi: bool,
     pointer_bits: u32,
 ) -> Result<(), Diagnostic> {
-    memory::emit_memory_routines(context, module, pointer_bits, symbols.zero_fill)?;
+	if symbols.builtin_runtime == BuiltinRuntime::SelfContained {
+		memory::emit_memory_routines(context, module, pointer_bits, symbols.zero_fill)?;
+	}
     if symbols.u64_shifts {
         shifts::emit(context, module, 64, false).map_err(diagnostic_from_llvm_error)?;
     }
@@ -1762,7 +1772,7 @@ mod tests {
 
         let target = nia_target::TargetConfig::parse("x86_64-unknown-linux").unwrap();
         assert_eq!(
-            required_symbols(&index, target),
+            required_symbols(&index, target, BuiltinRuntime::SelfContained),
             CompilerBuiltinSymbols::default()
         );
     }
@@ -1784,7 +1794,8 @@ mod tests {
             ("x86_64-pc-windows-msvc", None),
         ] {
             let target = nia_target::TargetConfig::parse(target).unwrap();
-            let symbols = required_symbols(&index, target);
+			let symbols: CompilerBuiltinSymbols =
+				required_symbols(&index, target, BuiltinRuntime::SelfContained);
             assert_eq!(symbols.zero_fill, expected, "{target:?}");
             assert_eq!(
                 symbols

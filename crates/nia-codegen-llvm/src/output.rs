@@ -117,6 +117,20 @@ pub struct NativeObject {
     pub bytes: Vec<u8>,
 }
 
+/// Provider of the memory routines LLVM may call during code generation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BuiltinRuntime {
+	/// Define memory routines in the compiler-builtins object (no C runtime needed).
+	#[default]
+	SelfContained,
+	/// Leave memory routines to the final link's host runtime.
+	///
+	/// Integer arithmetic, conversion, and other compiler helpers remain provided
+	/// by Nia. The caller must link a runtime compatible with the artifact target,
+	/// including its Darwin zero-fill routine when applicable.
+	Host,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Policy inputs that affect LLVM output and incremental object identity.
 pub struct LlvmCodegenOptions {
@@ -131,6 +145,8 @@ pub struct LlvmCodegenOptions {
     /// Oldest processor of the target that the code may run on, already
     /// checked against the target.
     pub cpu: nia_target::CpuLevel,
+	/// Provider of LLVM memory libcalls; defaults to self-contained builtins.
+	pub builtin_runtime: BuiltinRuntime,
 }
 
 impl LlvmCodegenOptions {
@@ -170,6 +186,7 @@ impl Default for LlvmCodegenOptions {
             target: nia_target::TargetConfig::parse("x86_64-unknown-linux")
                 .expect("maintained target"),
             cpu: nia_target::CpuLevel::Baseline,
+			builtin_runtime: BuiltinRuntime::default(),
         }
     }
 }

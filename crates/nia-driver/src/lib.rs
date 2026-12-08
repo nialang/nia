@@ -46,6 +46,7 @@ pub use nia_compiler_query::{
     TimingMode,
 };
 pub use nia_imports::{ModuleMap, ROOT_MODULE_MAP_NAME};
+pub use nia_codegen_llvm::BuiltinRuntime;
 pub use nia_loader_query::{SourceInput, SourceInputContent, SourceInputManifest};
 pub use nia_opt::{NiaOptimizationLevel, OptimizationPolicy};
 pub use nia_package_metadata::PackageId;

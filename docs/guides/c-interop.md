@@ -322,13 +322,22 @@ Emit the library's objects without Nia startup and link them from C with the
 C toolchain:
 
 ```sh
-nia emit --obj mathlib.nia --out-dir objs
+nia emit --obj mathlib.nia --builtin-runtime host --out-dir objs
 cc main.c objs/*.o -o main
 ```
 
 `--out-dir` receives one object per codegen unit, and one more that holds the
 [compiler support routines](../reference/abi.md#compiler-support-routines),
-such as `memcpy`; link all of them.
+such as wide-integer arithmetic helpers; link all of them.
+
+Use `--builtin-runtime host` when the final program supplies a C runtime: Nia
+then does not define `memcpy`, `memmove`, `memset`, or target-specific zeroing
+routines, preventing duplicate strong definitions with the host CRT. Calls to
+these routines must be resolved by that host. The default `self-contained`
+mode keeps Nia's implementations for freestanding or CRT-free consumers.
+This choice is independent of `--runtime bare`, which only omits process
+startup. It is currently exposed for direct `emit --obj` and through the Rust
+driver API; build-script artifacts retain their self-contained default.
 
 ```c
 #include <stdint.h>

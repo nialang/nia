@@ -172,6 +172,7 @@ pub(crate) enum EmitTarget {
 pub(crate) struct EmitObjOptions {
     /// Receives one object file per codegen unit.
     pub(crate) out_dir: PathBuf,
+	pub(crate) builtin_runtime : nia_driver::BuiltinRuntime,
     pub(crate) runtime: RuntimeMode,
     pub(crate) cache_dir: Option<PathBuf>,
 }
@@ -1066,7 +1067,16 @@ fn parse_emit_obj(scanned: &Scanned, topic: HelpTopic) -> CliResult<EmitObjOptio
             topic,
         ));
     };
+	let builtin_runtime : nia_driver::BuiltinRuntime = match scanned.last(OptionId::BuiltinRuntime).map(value) {
+		None | Some("self-contained") => nia_driver::BuiltinRuntime::SelfContained,
+		Some("host") => nia_driver::BuiltinRuntime::Host,
+		Some(other) => return Err(CliError::new(
+			format!("invalid builtin runtime `{other}`; expected `self-contained` or `host`"),
+			topic,
+		)),
+	};
     Ok(EmitObjOptions {
+		builtin_runtime,
         out_dir: PathBuf::from(value(out_dir)),
         runtime: runtime(scanned, RuntimeMode::Bare, topic)?,
         cache_dir: cache_dir(scanned),

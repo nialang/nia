@@ -63,6 +63,7 @@ use nia_opt::NiaOptimizationLevel;
 use nia_query::{FingerprintDomain, QueryFingerprintBuilder, QuerySession};
 use nia_ty::TypeStore;
 pub use output::{
+	BuiltinRuntime,
     FullLtoCodegenConfig, LlvmCodegenOptions, LlvmCodegenOutput, LlvmLtoModuleOutput,
     LlvmModuleOutput, LlvmObjectOutput, LtoMode, LtoModule, NativeObject, ThinLtoCodegenConfig,
     target_machine_identity,
@@ -222,7 +223,11 @@ impl<'session> LlvmNativeObjectReadinessEmitter<'session> {
         })?;
         let builtin_symbols =
             time_codegen_stage(self.options.timings, "llvm_finish.builtin_symbols", || {
-                compiler_builtins::required_symbols(&index, self.options.target)
+                compiler_builtins::required_symbols(
+					&index,
+					self.options.target,
+					self.options.builtin_runtime,
+				)
             });
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
@@ -407,7 +412,11 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
         })?;
         let builtin_symbols =
             time_codegen_stage(self.options.timings, "llvm_finish.builtin_symbols", || {
-                compiler_builtins::required_symbols(&index, self.options.target)
+                compiler_builtins::required_symbols(
+					&index,
+					self.options.target,
+					self.options.builtin_runtime,
+				)
             });
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
@@ -1071,6 +1080,7 @@ fn full_lto_backend_fingerprint(
     fingerprint::write_target_identity(&mut builder, target);
     fingerprint::write_toolchain_identity(&mut builder, options.toolchain_identity);
     fingerprint::write_optimization(&mut builder, options.optimization);
+	fingerprint::write_builtin_runtime(&mut builder, options.builtin_runtime);
     builder.write_u64(parallelism as u64);
     builder.write_u64(preserved_symbols.len() as u64);
     for symbol in preserved_symbols {
