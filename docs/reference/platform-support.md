@@ -174,7 +174,7 @@ macOS entry symbol `main` (`_main` in Mach-O) is Nia startup, not a C runtime
 | Linux x86_64 (Ubuntu 24.04-class, current Fedora) | full test suite | freestanding executables and standard library | release archive published |
 | Linux AArch64 | native release build and CLI smoke test; cross-target executable tests under user-mode QEMU | selected freestanding executables | release archive published |
 | Windows x86_64, MSVC toolchain | full test suite | freestanding executables, including child processes with redirected streams | release archive published |
-| Windows ARM64, MSVC toolchain | full test suite | freestanding executables, including child processes with redirected streams | release archive published |
+| Windows ARM64, MSVC toolchain | native workspace suite; Clang ABI probes run for all targets in the Linux matrix | freestanding executables, including child processes with redirected streams | release archive published |
 | macOS Intel and Apple silicon | executable and standard-library suites | native executables | release archives published |
 | Linux i686 target | cross-linked and executed in the Linux matrix | selected freestanding executables | target output; no separate compiler host archive |
 

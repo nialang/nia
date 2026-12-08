@@ -108,7 +108,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       LLVM_TARGETS_TO_BUILD: X86;AArch64
-      LLVM_ENABLE_PROJECTS: clang;lld
+      LLVM_ENABLE_PROJECTS: ${{ matrix.platform == 'windows-aarch64' && 'lld' || 'clang;lld' }}
       LLVM_SYS_231_PREFIX: ${{ github.workspace }}/nia-source/target/llvm-static/install
       LLVM_SOURCE_ROOT: ${{ github.workspace }}/nia-source/target/llvm-source
       LLVM_BUILD_ROOT: ${{ github.workspace }}/nia-source/target/llvm-static/build

@@ -280,6 +280,7 @@ fn release_workflow_publishes_the_supported_host_matrix() {
         "linux-x86_64",
         "linux-aarch64",
         "windows-x86_64",
+        "windows-aarch64",
         "darwin-x86_64",
         "darwin-aarch64",
     ] {
@@ -294,6 +295,9 @@ fn release_workflow_publishes_the_supported_host_matrix() {
     assert!(workflow.contains("SHA256SUMS"));
     assert!(workflow.contains("gh release upload"));
     assert!(workflow.contains("gh release create"));
+    assert!(workflow.contains(
+        "LLVM_ENABLE_PROJECTS: ${{ matrix.platform == 'windows-aarch64' && 'lld' || 'clang;lld' }}"
+    ));
     assert!(workflow.contains("--verify-tag"));
     assert!(workflow.contains("--generate-notes"));
 }
@@ -473,8 +477,9 @@ fn platform_workflow_runs_windows_arm64_natively() {
         "tools/llvm/build-static.ps1",
         "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
         "-arch=arm64 -host_arch=arm64",
+        "LLVM_ENABLE_PROJECTS: lld",
         "cargo clippy --workspace --all-targets --no-default-features --target aarch64-pc-windows-msvc -- -D warnings",
-        "cargo test --workspace --no-default-features --target aarch64-pc-windows-msvc --no-fail-fast",
+        "cargo test --workspace --no-default-features --target aarch64-pc-windows-msvc --no-fail-fast -- --skip extern_declarations_match_clang_on_every_target",
         "actions/cache/save@v6",
         "actions/upload-artifact@v7",
         "suite_status=${{ steps.arm64-suite.outcome }}",
