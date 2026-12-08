@@ -7,19 +7,19 @@
 // https://learn.microsoft.com/en-us/cpp/build/arm64-windows-abi-conventions
 @[naked]
 pub extern fun __chkstk() () {
-	std::builtin::asm(.{
-		code:
-			b"lsl x16, x15, #4\n"
-			b"mov x17, sp\n"
-			b".Lnia_chkstk_loop:\n"
-			b"sub x17, x17, #4096\n"
-			b"subs x16, x16, #4096\n"
-			b"ldr xzr, [x17]\n"
-			b"b.gt .Lnia_chkstk_loop\n"
-			b"ret",
-		inputs: .{},
-		clobbers: [b"x16", b"x17", b"cc", b"memory"],
-		options: [b"volatile"],
-	});
-	loop {}
+    std::builtin::asm(.{
+        code:
+            b"lsl x16, x15, #4\n"
+            b"mov x17, sp\n"
+            b".Lnia_chkstk_loop:\n"
+            b"sub x17, x17, #4096\n"
+            b"subs x16, x16, #4096\n"
+            b"ldr xzr, [x17]\n"
+            b"b.gt .Lnia_chkstk_loop\n"
+            b"ret",
+        inputs: .{},
+        clobbers: [b"x16", b"x17", b"cc", b"memory"],
+        options: [b"volatile"],
+    });
+    loop {}
 }
