@@ -136,3 +136,64 @@ fn shared_libraries_export_only_extern_definitions() {
         assert_eq!(dynamic_exports(&library), ["shapes_area"], "{target}");
     }
 }
+
+// A C library linked after the Nia objects defines `memcpy` beside a function
+// the program needs, so the linker pulls that member in after the Nia support
+// object. Its `memcpy` must take precedence instead of colliding.
+const C_LIBRARY: &str = r#"
+#include <stddef.h>
+int c_memcpy_calls;
+void *memcpy(void *dst, const void *src, size_t len) {
+    unsigned char *out = dst;
+    const unsigned char *in = src;
+    c_memcpy_calls++;
+    while (len--) *out++ = *in++;
+    return dst;
+}
+int c_marker(void) { return 1; }
+"#;
+
+const C_LIBRARY_PROGRAM: &str = r#"
+#include <string.h>
+extern int c_memcpy_calls;
+int c_marker(void);
+int shapes_area(int, int, int);
+int main(int argc, char **argv) {
+    char from[64] = "nia", to[64];
+    (void)argv;
+    memcpy(to, from, (size_t)argc + 40);
+    return shapes_area(3, 4, 5) == 30 && c_marker() && c_memcpy_calls > 0 ? 0 : 1;
+}
+"#;
+
+#[test]
+fn a_c_library_definition_of_a_support_routine_takes_precedence() {
+    let root = temp_dir("c_interop_support_routine_precedence");
+    let objects = emit_objects(&root, "x86_64-unknown-linux");
+    std::fs::write(root.join("cmem.c"), C_LIBRARY).expect("write C library source");
+    std::fs::write(root.join("main.c"), C_LIBRARY_PROGRAM).expect("write C program");
+    let status = Command::new("cc")
+        .args(["-c", "-O0", "-fno-builtin", "-o"])
+        .arg(root.join("cmem.o"))
+        .arg(root.join("cmem.c"))
+        .status_timeout("compile the C library");
+    assert!(status.success(), "cc -c failed: {status}");
+    let status = Command::new("ar")
+        .arg("rcs")
+        .arg(root.join("libcmem.a"))
+        .arg(root.join("cmem.o"))
+        .status_timeout("archive the C library");
+    assert!(status.success(), "ar failed: {status}");
+    let program = root.join("program");
+    let status = Command::new("cc")
+        .args(["-O0", "-fno-builtin"])
+        .arg(root.join("main.c"))
+        .args(&objects)
+        .arg(root.join("libcmem.a"))
+        .arg("-o")
+        .arg(&program)
+        .status_timeout("link Nia objects before a C library defining memcpy");
+    assert!(status.success(), "cc failed: {status}");
+    let status = Command::new(&program).status_timeout("run C program");
+    assert_eq!(status.code(), Some(0));
+}

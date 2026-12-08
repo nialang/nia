@@ -3,7 +3,7 @@ use std::{fmt::Write, fs, process::Command};
 
 mod support;
 
-use nia_test_support::{CommandExt, CommandStatusExt, test_dir};
+use nia_test_support::{CommandExt, CommandStatusExt, TestWorkload, test_dir};
 
 #[test]
 fn wide_shift_runtime_matches_every_limb_boundary_in_all_pipelines() {
@@ -94,4 +94,87 @@ pub fun main(init: process::Init) process::ExitCode!() {{
         let run = Command::new(&exe).status_timeout("run wide shift runtime executable");
         assert_eq!(run.code(), Some(0), "{options:?}");
     }
+}
+
+// A Nia static library carries its own copy of the support routines, and an
+// executable linking it pulls that copy in for a routine only the library
+// uses (`__floattidf` here). Both copies define `memcpy`, so the link only
+// succeeds because support routines yield to other definitions of their names.
+#[test]
+fn support_routines_of_a_linked_nia_static_library_coexist_with_the_programs() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = test_dir("support_routines_of_two_images");
+    fs::create_dir_all(root.join("src")).expect("create source directory");
+    fs::write(
+        root.join("src/wide.nia"),
+        r#"struct Block {
+    bytes: [u8; 4096],
+}
+
+pub extern fun wide_half(value: u64) f64 {
+    ((value as i128) * -1) as f64 / -2.0
+}
+
+pub extern fun wide_fill(out: &mut [u8; 4096], value: u8) () {
+    let block = Block { bytes: [value; 4096] };
+    out.* = block.bytes;
+}
+"#,
+    )
+    .expect("write library source");
+    fs::write(
+        root.join("src/main.nia"),
+        r#"using std::process;
+
+extern fun wide_half(value: u64) f64;
+extern fun wide_fill(out: &mut [u8; 4096], value: u8) ();
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let mut block: [u8; 4096] = [0; 4096];
+    wide_fill(&mut block, 7);
+    let copy = block;
+    if wide_half(7) != 3.5 or copy[4095] != 7 {
+        return process::ExitCode(1)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write program source");
+    fs::write(
+        root.join("build.nia"),
+        r#"using std::build;
+using std::fs;
+
+pub fun build(b: &mut build::Build) build::Error!() {
+    let wide = b.addModule(
+        build::ModuleOptions::init(&"wide", fs::PathView::init(&"src/wide.nia")),
+    ).?;
+    let archive = b.addStaticArchive(build::StaticArchiveOptions::init(&"wide", wide)).?;
+    _ = b.addEmitStaticArchiveStep(&"wide", archive).?;
+    let app = b.addModule(
+        build::ModuleOptions::init(&"app", fs::PathView::init(&"src/main.nia")),
+    ).?;
+    let archives = [archive];
+    let exe = b.addExecutable(
+        build::ExecutableOptions::init(&"app", app).withStaticArchives(&archives[..]),
+    ).?;
+    _ = b.addEmitExecutableStep(&"app", exe).?;
+    _ = b.addRunExecutableStep(&"run", build::RunOptions::init(exe)).?;
+    !()
+}
+"#,
+    )
+    .expect("write build script");
+
+    let output = support::nia_command()
+        .args(["build", "run", "--root"])
+        .arg(&root)
+        .output_timeout_for_build("link a Nia static library into a Nia executable");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

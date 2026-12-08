@@ -63,7 +63,6 @@ use nia_opt::NiaOptimizationLevel;
 use nia_query::{FingerprintDomain, QueryFingerprintBuilder, QuerySession};
 use nia_ty::TypeStore;
 pub use output::{
-	BuiltinRuntime,
     FullLtoCodegenConfig, LlvmCodegenOptions, LlvmCodegenOutput, LlvmLtoModuleOutput,
     LlvmModuleOutput, LlvmObjectOutput, LtoMode, LtoModule, NativeObject, ThinLtoCodegenConfig,
     target_machine_identity,
@@ -75,7 +74,8 @@ use readiness::{
 use target_machine_cache::with_target_machine;
 pub use work_product::{
     CodegenUnitFingerprintComponents, CodegenUnitFingerprintSet, CodegenWorkProductInvalidation,
-    CodegenWorkProductLookup, LtoModuleWorkProductCache, ObjectWorkProductCache,
+    CodegenWorkProductLookup, LtoModuleWorkProductCache, LtoWorkProductCaches,
+    ObjectWorkProductCache,
 };
 use work_product::{WorkProductReuse, WorkProductReuseCounts, WorkProductReuseMiss};
 
@@ -142,6 +142,7 @@ pub struct LlvmLtoReadinessEmitter<'session> {
     pre_link: LtoMode,
     options: LlvmCodegenOptions,
     cache: Option<Arc<dyn LtoModuleWorkProductCache>>,
+    support_cache: Option<Arc<dyn ObjectWorkProductCache>>,
     target_identity: Option<Arc<TargetMachineIdentity>>,
     outputs: Vec<LtoModule>,
     partition_diagnostics: Vec<(CodegenUnitKey, Vec<nia_diagnostic::Diagnostic>)>,
@@ -223,11 +224,7 @@ impl<'session> LlvmNativeObjectReadinessEmitter<'session> {
         })?;
         let builtin_symbols =
             time_codegen_stage(self.options.timings, "llvm_finish.builtin_symbols", || {
-                compiler_builtins::required_symbols(
-					&index,
-					self.options.target,
-					self.options.builtin_runtime,
-				)
+                compiler_builtins::required_symbols(&index, self.options.target)
             });
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
@@ -341,7 +338,7 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
         owners: Arc<nia_backend_ir::BackendModuleOwnerDirectory>,
         options: LlvmCodegenOptions,
         pre_link: LtoMode,
-        cache: Option<Arc<dyn LtoModuleWorkProductCache>>,
+        caches: LtoWorkProductCaches,
         session: &'session QuerySession,
     ) -> nia_ice::IceResult<Self> {
         let target_identity = Some(Arc::new(options.target_machine_identity().map_err(
@@ -356,7 +353,8 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
             coordinator: CodegenReadinessCoordinator::new(modules, type_store, owners),
             pre_link,
             options,
-            cache,
+            cache: caches.modules,
+            support_cache: caches.support,
             target_identity,
             outputs: Vec::new(),
             partition_diagnostics: Vec::new(),
@@ -412,11 +410,7 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
         })?;
         let builtin_symbols =
             time_codegen_stage(self.options.timings, "llvm_finish.builtin_symbols", || {
-                compiler_builtins::required_symbols(
-					&index,
-					self.options.target,
-					self.options.builtin_runtime,
-				)
+                compiler_builtins::required_symbols(&index, self.options.target)
             });
         let program_diagnostics = time_codegen_stage(
             self.options.timings,
@@ -452,19 +446,16 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
                 }
             }
         }
-        if program_diagnostics.is_empty()
-            && let Some(target_identity) = self.target_identity.as_deref()
-        {
-            match emit_compiler_builtins_lto_module(
+        let mut support_object = None;
+        if program_diagnostics.is_empty() {
+            match emit_compiler_builtins_object(
                 builtin_symbols,
                 self.options,
-                self.pre_link,
-                target_identity,
-                self.cache.as_deref(),
+                self.support_cache.as_deref(),
             ) {
                 Ok((output, reuse)) => {
                     self.reuse_counts.record(reuse);
-                    self.outputs.push(output);
+                    support_object = Some(output);
                 }
                 Err(diagnostic) => self
                     .partition_diagnostics
@@ -502,7 +493,8 @@ impl<'session> LlvmLtoReadinessEmitter<'session> {
             pre_link: self.pre_link,
             target: self.target_identity.map(Arc::unwrap_or_clone),
             modules: self.outputs,
-            linker_visible_symbols: lto_linker_visible_symbols(&index, builtin_symbols),
+            support_object,
+            linker_visible_symbols: lto_linker_visible_symbols(&index),
             diagnostics,
         })
     }
@@ -656,30 +648,22 @@ pub fn emit_llvm_ir_with_options(
 ///
 /// This does not build a combined index or emit native objects. The returned
 /// modules are an explicit intermediate product for a later whole-program
-/// coordination step selected by `mode`.
+/// coordination step selected by `mode`. The native support object is
+/// emitted beside them.
 pub fn emit_lto_modules(
     lowering: Arc<BackendLowering>,
     type_store: Arc<TypeStore>,
     session: &QuerySession,
     options: LlvmCodegenOptions,
     pre_link: LtoMode,
-    cache: Option<Arc<dyn LtoModuleWorkProductCache>>,
+    caches: LtoWorkProductCaches,
 ) -> LlvmLtoModuleOutput {
-    orchestration::emit_lto_modules(lowering, type_store, session, options, pre_link, cache)
+    orchestration::emit_lto_modules(lowering, type_store, session, options, pre_link, caches)
 }
 
-// Exported Nia definitions, plus the compiler builtins that code generation
-// itself references. LTO sees no IR reference to a builtin such as `_fltused`
-// or `__udivdi3`, so without this it would drop the definition that the
-// objects it emits still need.
-fn lto_linker_visible_symbols(
-    index: &ProgramIndex,
-    builtins: compiler_builtins::CompilerBuiltinSymbols,
-) -> Vec<String> {
-    let mut symbols = builtins
-        .external_definitions()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+// Exported Nia definitions, which objects outside the LTO unit may use.
+fn lto_linker_visible_symbols(index: &ProgramIndex) -> Vec<String> {
+    let mut symbols = Vec::new();
     for module_id in index.module_ids() {
         let Some(module) = index.module(*module_id) else {
             continue;
@@ -716,8 +700,8 @@ fn lto_linker_visible_symbols(
 
 /// Coordinates a complete set of summary modules and emits native ThinLTO objects.
 ///
-/// This is a final-link operation: `input` must contain every source and
-/// compiler-provided module in the linkage unit, and `preserved_symbols` must
+/// This is a final-link operation: `input` must contain every source module
+/// in the linkage unit and its support object, and `preserved_symbols` must
 /// name definitions observed by regular native linker inputs.
 pub fn emit_thin_lto_objects(
     input: LlvmLtoModuleOutput,
@@ -885,6 +869,7 @@ pub fn emit_thin_lto_objects(
             )],
         };
     }
+    outputs.extend(input.support_object);
     outputs.sort_unstable_by(|left, right| left.key.cmp(&right.key));
     match IncrementalLinkInputs::new(outputs) {
         Ok(link_inputs) => LlvmObjectOutput {
@@ -1047,6 +1032,7 @@ pub fn emit_full_lto_objects(
             },
         });
     }
+    outputs.extend(input.support_object);
     outputs.sort_unstable_by(|left, right| left.key.cmp(&right.key));
     match IncrementalLinkInputs::new(outputs) {
         Ok(link_inputs) => LlvmObjectOutput {
@@ -1080,7 +1066,6 @@ fn full_lto_backend_fingerprint(
     fingerprint::write_target_identity(&mut builder, target);
     fingerprint::write_toolchain_identity(&mut builder, options.toolchain_identity);
     fingerprint::write_optimization(&mut builder, options.optimization);
-	fingerprint::write_builtin_runtime(&mut builder, options.builtin_runtime);
     builder.write_u64(parallelism as u64);
     builder.write_u64(preserved_symbols.len() as u64);
     for symbol in preserved_symbols {
@@ -1124,7 +1109,6 @@ enum NativeCodegenTask {
 enum LtoCodegenTask {
     Partition(Box<CodegenPartitionPreparation>),
     DeclarationModule(ModuleId),
-    CompilerBuiltins(compiler_builtins::CompilerBuiltinSymbols),
 }
 
 enum LlvmIrTask {
@@ -1435,76 +1419,6 @@ fn emit_native_object_partition(
                 name: module.name.clone(),
                 bytes,
             },
-        },
-        WorkProductReuse::Miss {
-            reason: miss,
-            write_error,
-        },
-    ))
-}
-
-fn emit_compiler_builtins_lto_module(
-    symbols: compiler_builtins::CompilerBuiltinSymbols,
-    options: LlvmCodegenOptions,
-    pre_link: LtoMode,
-    target_identity: &TargetMachineIdentity,
-    cache: Option<&dyn LtoModuleWorkProductCache>,
-) -> Result<(LtoModule, WorkProductReuse), nia_diagnostic::Diagnostic> {
-    let fingerprints = fingerprint::compiler_builtins_lto_fingerprint(
-        &symbols,
-        options,
-        target_identity,
-        pre_link,
-    );
-    let miss = match load_lto_work_product(
-        cache,
-        pre_link,
-        &CodegenUnitKey::CompilerBuiltins,
-        fingerprints,
-    ) {
-        WorkProductReuseLookup::Hit(bitcode) => {
-            return Ok((
-                LtoModule {
-                    unit: CodegenUnitId::CompilerBuiltins,
-                    key: CodegenUnitKey::CompilerBuiltins,
-                    fingerprint: fingerprints.fingerprint,
-                    name: "nia.compiler_builtins".to_owned(),
-                    module_identifier: "nia:cgu:compiler-builtins".to_owned(),
-                    bitcode,
-                },
-                WorkProductReuse::Hit,
-            ));
-        }
-        WorkProductReuseLookup::Miss(miss) => miss,
-    };
-    let memory_permit =
-        nia_query::acquire_llvm_memory_permit().map_err(nia_diagnostic::Diagnostic::from)?;
-    record_memory_permit(options.timings, memory_permit.waited());
-    let level = compiler_builtins::pipeline_level(options.optimization.level);
-    let bitcode = with_target_machine(
-        target_identity,
-        level.codegen_level(),
-        options.timings,
-        |target| {
-            compiler_builtins::emit_lto_bitcode(target, options.target, symbols, level, pre_link)
-        },
-    )
-    .map_err(|error| error.diagnostic())??;
-    let write_error = publish_lto_work_product(
-        cache,
-        pre_link,
-        &CodegenUnitKey::CompilerBuiltins,
-        fingerprints,
-        &bitcode,
-    );
-    Ok((
-        LtoModule {
-            unit: CodegenUnitId::CompilerBuiltins,
-            key: CodegenUnitKey::CompilerBuiltins,
-            fingerprint: fingerprints.fingerprint,
-            name: "nia.compiler_builtins".to_owned(),
-            module_identifier: "nia:cgu:compiler-builtins".to_owned(),
-            bitcode,
         },
         WorkProductReuse::Miss {
             reason: miss,

@@ -3,13 +3,11 @@
 //!
 //! LLVM expands a memory intrinsic inline only up to a target-chosen size and
 //! lowers the rest to calls to `memcpy`, `memmove`, and `memset`, even in
-//! freestanding code. In self-contained mode Nia links no C library, so the
-//! compiler defines these three in every native image. Host mode leaves them
-//! to the target runtime while retaining the other compiler builtins. Darwin
-//! self-contained targets add the routine LLVM calls there to zero memory
-//! instead of `memset`; see [`zero_fill_symbol`]. They are ordinary definitions: a
-//! library linked into the same image that defines them as well collides at
-//! link time, as any other duplicate symbol does.
+//! freestanding code. Nia links no C library, so every program's support
+//! object defines these three, like its other support routines; a C library
+//! in the same link takes precedence (see the parent module). Darwin targets
+//! add the routine LLVM calls there to zero memory instead of `memset`; see
+//! [`zero_fill_symbol`].
 //!
 //! The bodies are byte loops. The module pipeline vectorizes them, and the
 //! `no-builtins` attribute it puts on every function keeps it from recognizing
@@ -25,7 +23,7 @@ use nia_llvm::{
     values::{BasicValue, FunctionValue, IntValue, PointerValue},
 };
 
-use super::{diagnostic_from_llvm_error, hide_builtin};
+use super::diagnostic_from_llvm_error;
 
 /// Symbols that [`emit_memory_routines`] defines on every target.
 pub(super) const MEMORY_ROUTINES: [&str; 3] = ["memcpy", "memmove", "memset"];
@@ -209,7 +207,6 @@ impl<'m, 'ctx> MemoryRoutines<'m, 'ctx> {
             .module
             .add_function(name, fn_ty, Some(Linkage::External))
             .map_err(diagnostic_from_llvm_error)?;
-        hide_builtin(function);
         let builder = self
             .context
             .create_builder()

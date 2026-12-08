@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_backend_ir::{
-    CodegenUnitFingerprint, CodegenUnitId, CodegenUnitKey, IncrementalLinkInputs,
+    CodegenUnitFingerprint, CodegenUnitId, CodegenUnitKey, IncrementalLinkInput,
+    IncrementalLinkInputs,
 };
 use nia_diagnostic::Diagnostic;
 use nia_llvm::target::TargetMachineIdentity;
@@ -43,6 +44,9 @@ pub struct LlvmLtoModuleOutput {
     pub target: Option<TargetMachineIdentity>,
     /// Deterministically ordered LTO pre-link inputs.
     pub modules: Vec<LtoModule>,
+    /// The native support object, which joins the link beside the LTO result
+    /// instead of entering it, or `None` when the program is invalid.
+    pub support_object: Option<IncrementalLinkInput<NativeObject>>,
     /// External definitions that must remain visible to regular linker inputs.
     pub linker_visible_symbols: Vec<String>,
     /// Validation, LLVM construction, or target failures from omitted units.
@@ -117,20 +121,6 @@ pub struct NativeObject {
     pub bytes: Vec<u8>,
 }
 
-/// Provider of the memory routines LLVM may call during code generation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BuiltinRuntime {
-	/// Define memory routines in the compiler-builtins object (no C runtime needed).
-	#[default]
-	SelfContained,
-	/// Leave memory routines to the final link's host runtime.
-	///
-	/// Integer arithmetic, conversion, and other compiler helpers remain provided
-	/// by Nia. The caller must link a runtime compatible with the artifact target,
-	/// including its Darwin zero-fill routine when applicable.
-	Host,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Policy inputs that affect LLVM output and incremental object identity.
 pub struct LlvmCodegenOptions {
@@ -145,8 +135,6 @@ pub struct LlvmCodegenOptions {
     /// Oldest processor of the target that the code may run on, already
     /// checked against the target.
     pub cpu: nia_target::CpuLevel,
-	/// Provider of LLVM memory libcalls; defaults to self-contained builtins.
-	pub builtin_runtime: BuiltinRuntime,
 }
 
 impl LlvmCodegenOptions {
@@ -186,7 +174,6 @@ impl Default for LlvmCodegenOptions {
             target: nia_target::TargetConfig::parse("x86_64-unknown-linux")
                 .expect("maintained target"),
             cpu: nia_target::CpuLevel::Baseline,
-			builtin_runtime: BuiltinRuntime::default(),
         }
     }
 }

@@ -193,15 +193,19 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
             .unwrap_or_else(|| {
                 nia_target::CpuFeatures::from_llvm_features(options.target, &cpu_identity.features)
             });
+        let module = context
+            .create_module(&source.name)
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        // Any unit may call the support routines, so each object carries the
+        // directives that let it find them.
+        crate::compiler_builtins::add_fallback_directives(&module, options.target);
         Ok(Self {
             context,
             source,
             partition,
             declarations,
             program,
-            module: context
-                .create_module(&source.name)
-                .map_err(Self::diagnostic_from_llvm_error)?,
+            module,
             structs: HashMap::new(),
             unions: HashMap::new(),
             struct_instances: HashMap::new(),

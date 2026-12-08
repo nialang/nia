@@ -1,4 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The compiler's support routines: the memory routines and integer and float
+//! helpers that LLVM calls by their C and compiler-rt names.
+//!
+//! Every program's objects include one object that defines the routines the
+//! program needs. These names belong to the platform's C ABI, not to Nia, so
+//! the definitions are fallbacks: any other definition of a name in the link,
+//! such as a C runtime's `memcpy`, takes precedence without a duplicate
+//! definition, and the support objects of several Nia programs linked into
+//! one image coexist.
+//!
+//! - ELF and Mach-O definitions are weak and hidden. A weak definition yields
+//!   to a strong one even when the strong one arrives later, in an archive
+//!   member pulled in for another symbol.
+//! - A COFF weak definition does not survive a second copy (both copies
+//!   define the same `.weak.<name>.default` symbol). The support object
+//!   therefore defines `__nia_<name>` in a COMDAT that keeps any one copy, and
+//!   every Nia object carries `/alternatename:<name>=__nia_<name>`, which the
+//!   linker applies only after its library search finds no `<name>`.
+//!
+//! The support object is always a native object, never an LTO input: LLVM
+//! introduces most calls to these routines during code generation, after LTO
+//! has decided which definitions are used.
 use nia_ast::{AssignOp, BinaryOp};
 use nia_diagnostic::Diagnostic;
 use nia_function_ir::{
@@ -10,14 +32,14 @@ use nia_function_ir::{
 use nia_llvm::{
     Context, FloatPredicate, IntPredicate, LlvmError,
     module::{Linkage, Visibility},
-    pipeline::{PipelineLevel, emit_full_lto_bitcode, emit_thin_lto_bitcode, optimize_module},
+    pipeline::{PipelineLevel, optimize_module},
     target::TargetMachine,
     types::BasicTypeEnum,
     values::{BasicMetadataValueEnum, BasicValueEnum, IntValue, PointerValue},
 };
 use nia_ty::{PrimitiveTy, TyKind};
 
-use crate::{BuiltinRuntime, program_index::ProgramIndex};
+use crate::program_index::ProgramIndex;
 
 mod memory;
 mod shifts;
@@ -25,15 +47,10 @@ mod shifts;
 pub(crate) fn required_symbols(
     index: &ProgramIndex,
     target: nia_target::TargetConfig,
-	builtin_runtime: BuiltinRuntime,
 ) -> CompilerBuiltinSymbols {
-	let mut collector: CompilerBuiltinCollector = CompilerBuiltinCollector {
+    let mut collector = CompilerBuiltinCollector {
         symbols: CompilerBuiltinSymbols {
-			builtin_runtime,
-			zero_fill: match builtin_runtime {
-				BuiltinRuntime::SelfContained => memory::zero_fill_symbol(target),
-				BuiltinRuntime::Host => None,
-			},
+            zero_fill: memory::zero_fill_symbol(target),
             ..CompilerBuiltinSymbols::default()
         },
         // 32-bit targets lower 64-bit division through helper calls.
@@ -61,11 +78,11 @@ pub(crate) fn required_symbols(
     collector.symbols
 }
 
-/// The helpers a program needs and the policy controlling memory definitions.
-/// Self-contained images additionally define the routines in [`memory`].
+/// The support routines a program's code may call: the memory routines,
+/// which every program has (see [`memory`]), and the helpers its operations
+/// need.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CompilerBuiltinSymbols {
-	pub(crate) builtin_runtime: BuiltinRuntime,
     /// The target's zero-fill routine, when it is not `memset`; see
     /// [`memory::zero_fill_symbol`].
     pub(crate) zero_fill: Option<&'static str>,
@@ -87,7 +104,32 @@ pub(crate) struct CompilerBuiltinSymbols {
 }
 
 impl CompilerBuiltinSymbols {
-    /// Returns the externally visible definitions emitted for this exact set.
+    /// Returns every support routine that code generated for `target` may
+    /// call, whatever the program.
+    pub(crate) fn callable(target: nia_target::TargetConfig) -> Self {
+        // 32-bit targets lower 64-bit division and shifts through helpers.
+        let narrow = target.pointer_width() < 64;
+        Self {
+            zero_fill: memory::zero_fill_symbol(target),
+            windows_fltused: target.object_format() == nia_target::ObjectFormat::Coff,
+            u64_div_rem: narrow,
+            i64_div_rem: narrow,
+            u64_shifts: narrow,
+            u128_shifts: true,
+            u128_div_rem: true,
+            i128_div_rem: true,
+            u128_from_f32: true,
+            u128_from_f64: true,
+            i128_from_f32: true,
+            i128_from_f64: true,
+            f32_from_u128: true,
+            f64_from_u128: true,
+            f32_from_i128: true,
+            f64_from_i128: true,
+        }
+    }
+
+    /// Returns the names of the routines in this set.
     ///
     /// Keep this list beside the emitter flags: native-program validation uses
     /// it to reserve only helpers that the compiler-builtins object will own.
@@ -119,10 +161,8 @@ impl CompilerBuiltinSymbols {
         ]
         .into_iter()
         .flatten()
-		.chain(memory::MEMORY_ROUTINES.into_iter().filter(move |_| {
-			self.builtin_runtime == BuiltinRuntime::SelfContained
-		}))
-		.chain(self.zero_fill.filter(|_| self.builtin_runtime == BuiltinRuntime::SelfContained))
+        .chain(memory::MEMORY_ROUTINES)
+        .chain(self.zero_fill)
     }
 }
 
@@ -565,15 +605,7 @@ pub(crate) fn emit_object(
     target
         .configure_module(&module)
         .map_err(|error| error.diagnostic())?;
-    let windows_i128_abi: bool = artifact_target.os() == nia_target::Os::Windows
-        && artifact_target.arch() == nia_target::Arch::X86_64;
-    emit_definitions(
-        &context,
-        &module,
-        symbols,
-        windows_i128_abi,
-        artifact_target.pointer_width(),
-    )?;
+    emit_definitions(&context, &module, symbols, artifact_target)?;
     module.verify().map_err(diagnostic_from_llvm_error)?;
     optimize_module(&module, target, level).map_err(diagnostic_from_llvm_error)?;
     target
@@ -581,48 +613,18 @@ pub(crate) fn emit_object(
         .map_err(diagnostic_from_llvm_error)
 }
 
-pub(crate) fn emit_lto_bitcode(
-    target: &TargetMachine,
-    artifact_target: nia_target::TargetConfig,
-    symbols: CompilerBuiltinSymbols,
-    level: PipelineLevel,
-    pre_link: crate::LtoMode,
-) -> Result<Vec<u8>, Diagnostic> {
-    let context = Context::create().map_err(diagnostic_from_llvm_error)?;
-    let module = context
-        .create_module("nia.compiler_builtins")
-        .map_err(diagnostic_from_llvm_error)?;
-    module.set_identifier("nia:cgu:compiler-builtins");
-    target
-        .configure_module(&module)
-        .map_err(|error| error.diagnostic())?;
-    let windows_i128_abi: bool = artifact_target.os() == nia_target::Os::Windows
-        && artifact_target.arch() == nia_target::Arch::X86_64;
-    emit_definitions(
-        &context,
-        &module,
-        symbols,
-        windows_i128_abi,
-        artifact_target.pointer_width(),
-    )?;
-    module.verify().map_err(diagnostic_from_llvm_error)?;
-    match pre_link {
-        crate::LtoMode::Thin => emit_thin_lto_bitcode(&module, target, level),
-        crate::LtoMode::Full => emit_full_lto_bitcode(&module, target, level),
-    }
-    .map_err(diagnostic_from_llvm_error)
-}
-
+// Defines `symbols` for `target` with the linkage that lets every other
+// definition of their names win; see the module documentation.
 fn emit_definitions<'ctx>(
     context: &'ctx Context,
     module: &nia_llvm::module::Module<'ctx>,
     symbols: CompilerBuiltinSymbols,
-    windows_i128_abi: bool,
-    pointer_bits: u32,
+    target: nia_target::TargetConfig,
 ) -> Result<(), Diagnostic> {
-	if symbols.builtin_runtime == BuiltinRuntime::SelfContained {
-		memory::emit_memory_routines(context, module, pointer_bits, symbols.zero_fill)?;
-	}
+    let windows_i128_abi =
+        target.os() == nia_target::Os::Windows && target.arch() == nia_target::Arch::X86_64;
+    let pointer_bits = target.pointer_width();
+    memory::emit_memory_routines(context, module, pointer_bits, symbols.zero_fill)?;
     if symbols.u64_shifts {
         shifts::emit(context, module, 64, false).map_err(diagnostic_from_llvm_error)?;
     }
@@ -677,7 +679,60 @@ fn emit_definitions<'ctx>(
     if symbols.f64_from_i128 {
         emit_i128_to_float(context, module, PrimitiveTy::F64, true, windows_i128_abi)?;
     }
+    for symbol in symbols.external_definitions() {
+        let global = match module
+            .get_function(symbol)
+            .map_err(diagnostic_from_llvm_error)?
+        {
+            Some(function) => function.as_global_value(),
+            None => module
+                .get_global(symbol)
+                .map_err(diagnostic_from_llvm_error)?
+                .ok_or_else(|| {
+                    diagnostic_from_llvm_error(LlvmError::ice(format!(
+                        "support routine `{symbol}` was not defined"
+                    )))
+                })?,
+        };
+        match target.object_format() {
+            nia_target::ObjectFormat::Elf | nia_target::ObjectFormat::MachO => {
+                global.set_linkage(Linkage::WeakAny);
+                global.set_visibility(Visibility::Hidden);
+            }
+            nia_target::ObjectFormat::Coff => {
+                global.set_name(&coff_fallback_name(symbol));
+                global.set_linkage(Linkage::WeakOdr);
+                global.set_comdat_any(module);
+            }
+        }
+    }
+    add_fallback_directives(module, target);
     Ok(())
+}
+
+/// Names the definition that stands in for the support routine `symbol` on
+/// COFF, where `symbol` itself stays undefined in Nia objects.
+fn coff_fallback_name(symbol: &str) -> String {
+    format!("__nia_{symbol}")
+}
+
+/// Directs a COFF link to the support routines for every routine name that
+/// no other input defines. Every object Nia emits for `target` carries these
+/// directives, so an object pulls in the support routines it calls even from
+/// a static library.
+pub(crate) fn add_fallback_directives(
+    module: &nia_llvm::module::Module<'_>,
+    target: nia_target::TargetConfig,
+) {
+    if target.object_format() != nia_target::ObjectFormat::Coff {
+        return;
+    }
+    for symbol in CompilerBuiltinSymbols::callable(target).external_definitions() {
+        module.add_linker_option(&format!(
+            "/alternatename:{symbol}={}",
+            coff_fallback_name(symbol)
+        ));
+    }
 }
 
 fn emit_i128_to_float<'ctx>(
@@ -740,7 +795,6 @@ fn emit_i128_to_float<'ctx>(
     let function = module
         .add_function(function_name, fn_ty, Some(Linkage::External))
         .map_err(diagnostic_from_llvm_error)?;
-    hide_builtin(function);
     let entry = context
         .append_basic_block(function, "entry")
         .map_err(diagnostic_from_llvm_error)?;
@@ -1099,7 +1153,6 @@ fn emit_i128_from_float<'ctx>(
     let function = module
         .add_function(function_name, fn_ty, Some(Linkage::External))
         .map_err(diagnostic_from_llvm_error)?;
-    hide_builtin(function);
     let entry = context
         .append_basic_block(function, "entry")
         .map_err(diagnostic_from_llvm_error)?;
@@ -1245,11 +1298,9 @@ fn emit_wide_div_rem<'ctx>(
     let div = module
         .add_function(div_name, fn_ty, Some(Linkage::External))
         .map_err(diagnostic_from_llvm_error)?;
-    hide_builtin(div);
     let rem = module
         .add_function(rem_name, fn_ty, Some(Linkage::External))
         .map_err(diagnostic_from_llvm_error)?;
-    hide_builtin(rem);
 
     let divmod_ty = int_ty
         .fn_type(
@@ -1726,14 +1777,6 @@ fn diagnostic_from_llvm_error(error: LlvmError) -> Diagnostic {
     error.diagnostic()
 }
 
-// Builtins satisfy LLVM libcalls inside the linked image; they are not part
-// of a program's exported interface.
-fn hide_builtin(function: nia_llvm::values::FunctionValue<'_>) {
-    function
-        .as_global_value()
-        .set_visibility(Visibility::Hidden);
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1772,7 +1815,7 @@ mod tests {
 
         let target = nia_target::TargetConfig::parse("x86_64-unknown-linux").unwrap();
         assert_eq!(
-            required_symbols(&index, target, BuiltinRuntime::SelfContained),
+            required_symbols(&index, target),
             CompilerBuiltinSymbols::default()
         );
     }
@@ -1794,8 +1837,7 @@ mod tests {
             ("x86_64-pc-windows-msvc", None),
         ] {
             let target = nia_target::TargetConfig::parse(target).unwrap();
-			let symbols: CompilerBuiltinSymbols =
-				required_symbols(&index, target, BuiltinRuntime::SelfContained);
+            let symbols = required_symbols(&index, target);
             assert_eq!(symbols.zero_fill, expected, "{target:?}");
             assert_eq!(
                 symbols
@@ -1817,14 +1859,13 @@ mod tests {
                 zero_fill: Some("bzero"),
                 ..CompilerBuiltinSymbols::default()
             },
-            false,
-            64,
+            nia_target::TargetConfig::parse("aarch64-apple-macos").unwrap(),
         )
         .expect("emit Darwin builtins");
         module.verify().expect("verify Darwin builtin module");
         let ir = module.ir_string().expect("render builtin IR");
-        assert!(ir.contains("define hidden void @bzero(ptr "), "{ir}");
-        assert!(ir.contains("define hidden ptr @memset(ptr "), "{ir}");
+        assert!(ir.contains("define weak hidden void @bzero(ptr "), "{ir}");
+        assert!(ir.contains("define weak hidden ptr @memset(ptr "), "{ir}");
     }
 
     #[test]
@@ -1844,8 +1885,7 @@ mod tests {
                 f64_from_u128: true,
                 ..CompilerBuiltinSymbols::default()
             },
-            true,
-            64,
+            nia_target::TargetConfig::parse("x86_64-pc-windows-msvc").unwrap(),
         )
         .expect("emit Windows i128 builtins");
         module.verify().expect("verify Windows builtin module");
@@ -1854,10 +1894,10 @@ mod tests {
         for symbol in ["__udivti3", "__umodti3", "__divti3", "__modti3"] {
             let signature = ir
                 .lines()
-                .find(|line| line.contains(&format!("@{symbol}(")))
+                .find(|line| line.contains(&format!("@__nia_{symbol}(")))
                 .unwrap_or_else(|| panic!("missing {symbol} definition:\n{ir}"));
             assert!(
-                signature.starts_with("define hidden <2 x i64> ")
+                signature.starts_with("define weak_odr <2 x i64> ")
                     && signature.contains("(ptr ")
                     && signature.matches("ptr ").count() == 2,
                 "{symbol} does not use the Windows compiler-rt ABI:\n{signature}"
@@ -1865,16 +1905,16 @@ mod tests {
         }
         for symbol in ["__ashlti3", "__lshrti3", "__ashrti3"] {
             assert!(
-                ir.contains(&format!("define hidden <2 x i64> @{symbol}(ptr ")),
+                ir.contains(&format!("define weak_odr <2 x i64> @__nia_{symbol}(ptr ")),
                 "{symbol} must use the Windows compiler-rt ABI:\n{ir}"
             );
         }
         assert!(
-            ir.contains("define hidden <2 x i64> @__fixunsdfti(double "),
+            ir.contains("define weak_odr <2 x i64> @__nia___fixunsdfti(double "),
             "Windows float-to-i128 helper must return the vector ABI:\n{ir}"
         );
         assert!(
-            ir.contains("define hidden double @__floatuntidf(<2 x i64> "),
+            ir.contains("define weak_odr double @__nia___floatuntidf(<2 x i64> "),
             "Windows i128-to-float helper must accept the vector ABI:\n{ir}"
         );
         assert!(
@@ -1897,8 +1937,7 @@ mod tests {
                 u128_shifts: true,
                 ..CompilerBuiltinSymbols::default()
             },
-            false,
-            64,
+            nia_target::TargetConfig::parse("x86_64-unknown-linux").unwrap(),
         )
         .expect("emit shift builtins");
         module.verify().expect("verify shift builtin module");
@@ -1906,17 +1945,16 @@ mod tests {
         let ir = module.ir_string().expect("render shift builtin IR");
         for symbol in ["__ashldi3", "__lshrdi3", "__ashrdi3"] {
             assert!(
-                ir.contains(&format!("define hidden i64 @{symbol}(i64 ")),
+                ir.contains(&format!("define weak hidden i64 @{symbol}(i64 ")),
                 "{symbol}:\n{ir}"
             );
         }
         for symbol in ["__ashlti3", "__lshrti3", "__ashrti3"] {
             assert!(
-                ir.contains(&format!("define hidden i128 @{symbol}(i128 ")),
+                ir.contains(&format!("define weak hidden i128 @{symbol}(i128 ")),
                 "{symbol}:\n{ir}"
             );
         }
-        assert!(ir.contains("define hidden i128 @__ashlti3(i128 "), "{ir}");
         assert!(
             !ir.lines()
                 .any(|line| line.contains("call") && line.contains("@__ashl")),
@@ -1943,13 +1981,114 @@ mod tests {
                 windows_fltused: true,
                 ..CompilerBuiltinSymbols::default()
             },
-            true,
-            64,
+            nia_target::TargetConfig::parse("x86_64-pc-windows-msvc").unwrap(),
         )
         .expect("emit Windows ABI support");
 
         module.verify().expect("verify Windows ABI support");
         let ir = module.ir_string().expect("render Windows ABI support");
-        assert!(ir.contains("@_fltused = global i32 0"), "{ir}");
+        assert!(
+            ir.contains("@__nia__fltused = weak_odr global i32 0, comdat"),
+            "{ir}"
+        );
+    }
+
+    // Each routine yields to any other definition of its name in the link: a
+    // weak definition on ELF and Mach-O, and on COFF a COMDAT fallback that an
+    // `/alternatename` directive names only when nothing else defines it.
+    #[test]
+    fn support_routines_yield_to_other_definitions_of_their_names() {
+        let symbols = CompilerBuiltinSymbols {
+            u128_div_rem: true,
+            ..CompilerBuiltinSymbols::default()
+        };
+        for target in ["x86_64-unknown-linux", "aarch64-apple-macos"] {
+            let context = Context::create().expect("create LLVM context");
+            let module = context.create_module("support").expect("create module");
+            let target = nia_target::TargetConfig::parse(target).unwrap();
+            emit_definitions(&context, &module, symbols, target).expect("emit support");
+            module.verify().expect("verify support module");
+            let ir = module.ir_string().expect("render support IR");
+            for symbol in symbols.external_definitions() {
+                assert!(
+                    ir.lines()
+                        .any(|line| line.starts_with("define weak hidden ")
+                            && line.contains(&format!(" @{symbol}("))),
+                    "{target:?} {symbol}:\n{ir}"
+                );
+            }
+            assert!(
+                !ir.contains("comdat") && !ir.contains("llvm.linker.options"),
+                "{ir}"
+            );
+        }
+
+        let context = Context::create().expect("create LLVM context");
+        let module = context.create_module("support").expect("create module");
+        let target = nia_target::TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
+        emit_definitions(&context, &module, symbols, target).expect("emit support");
+        module.verify().expect("verify support module");
+        let ir = module.ir_string().expect("render support IR");
+        for symbol in symbols.external_definitions() {
+            let fallback = format!("__nia_{symbol}");
+            assert!(
+                ir.contains(&format!("${fallback} = comdat any")),
+                "{symbol}:\n{ir}"
+            );
+            assert!(
+                ir.lines().any(|line| line.starts_with("define weak_odr ")
+                    && line.contains(&format!(" @{fallback}("))),
+                "{symbol}:\n{ir}"
+            );
+            assert!(!ir.contains(&format!(" @{symbol}(")), "{symbol}:\n{ir}");
+            assert!(
+                ir.contains(&format!("!\"/alternatename:{symbol}={fallback}\"")),
+                "{symbol}:\n{ir}"
+            );
+        }
+    }
+
+    // A COFF object names a fallback for every routine any program may call,
+    // so a static library's objects find the routines they use.
+    #[test]
+    fn coff_directives_cover_every_callable_routine() {
+        let cases: [(&str, &[&str], &[&str]); 2] = [
+            (
+                "x86_64-pc-windows-msvc",
+                &["memcpy", "_fltused", "__udivti3"],
+                &["__udivdi3", "bzero"],
+            ),
+            (
+                "aarch64-pc-windows-msvc",
+                &["memmove", "__floattidf"],
+                &["__ashldi3"],
+            ),
+        ];
+        for (target, present, absent) in cases {
+            let context = Context::create().expect("create LLVM context");
+            let module = context.create_module("unit").expect("create module");
+            add_fallback_directives(&module, nia_target::TargetConfig::parse(target).unwrap());
+            let ir = module.ir_string().expect("render unit IR");
+            for symbol in present {
+                assert!(
+                    ir.contains(&format!("/alternatename:{symbol}=__nia_{symbol}\"")),
+                    "{target} {symbol}:\n{ir}"
+                );
+            }
+            for symbol in absent {
+                assert!(
+                    !ir.contains(&format!(":{symbol}=")),
+                    "{target} {symbol}:\n{ir}"
+                );
+            }
+        }
+        let context = Context::create().expect("create LLVM context");
+        let module = context.create_module("unit").expect("create module");
+        add_fallback_directives(
+            &module,
+            nia_target::TargetConfig::parse("x86_64-unknown-linux").unwrap(),
+        );
+        let ir = module.ir_string().expect("render unit IR");
+        assert!(!ir.contains("llvm.linker.options"), "{ir}");
     }
 }

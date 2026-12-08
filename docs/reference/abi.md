@@ -406,22 +406,30 @@ without text relocations.
 
 ### Compiler Support Routines
 
-Every native image also contains the compiler's support routines, in one
-object of their own. `memcpy`, `memmove`, and `memset` are always there,
-because generated code calls them for large copies and fills; macOS images
-also contain the routine generated code calls there to zero memory, `bzero` on
-`aarch64-apple-macos` and `__bzero` on `x86_64-apple-macos`. Helpers for wide
-integer arithmetic and the MSVC `_fltused` marker are there when the target
-and program need them. They have C semantics and C symbol names, and they are
-ordinary definitions with hidden visibility: they link with the program's
-other objects but are never exported.
+Generated code calls a few routines by their C and compiler-rt names:
+`memcpy`, `memmove`, and `memset` for large copies and fills, the routine that
+zeroes memory on macOS (`bzero` on `aarch64-apple-macos`, `__bzero` on
+`x86_64-apple-macos`), helpers for wide integer arithmetic and conversions,
+and the MSVC `_fltused` marker. Every program's objects include one more
+object, of its own, that defines the routines the program needs, with C
+semantics.
+
+These names belong to the platform, so the definitions give way. Any other
+definition of the same name in the link takes precedence, whether it comes
+from an object, a static library such as a C runtime, or the support routines
+of another Nia program linked into the same image; none of these is a
+duplicate definition. The routines are never exported:
+
+- On ELF and Mach-O targets they are weak, hidden definitions of the names
+  themselves.
+- On COFF targets they are defined as `__nia_<name>`, in a COMDAT that keeps
+  any one copy, and every object Nia emits directs the linker with
+  `/alternatename:<name>=__nia_<name>` to use them only when the link defines
+  no `<name>`.
 
 Nia code may call a support routine through a bodyless `extern fun`
 declaration, as C code linked into the image may. Defining in Nia a routine
-that the image contains is an error. An object or static-library member in the
-same link that defines one is a duplicate definition, as with any other
-symbol; a C library linked as a shared library or import library defines
-nothing in the image and does not conflict.
+that the program's support object contains is an error.
 
 ### Trap Reports
 

@@ -260,8 +260,6 @@ pub struct DriverConfig {
     /// Oldest processor of `artifact_target` that generated code may run
     /// on. Callers check it against the target before building.
     pub cpu: nia_target::CpuLevel,
-	/// Whether memory libcalls are defined here or supplied by the embedding host.
-	pub builtin_runtime : nia_codegen_llvm::BuiltinRuntime,
     /// Optional persistent artifact-cache directory.
     pub artifact_cache_dir: Option<PathBuf>,
     /// Whether frontend cache hits receive semantic verification.
@@ -276,7 +274,6 @@ impl DriverConfig {
             toolchain,
             artifact_target,
             cpu: nia_target::CpuLevel::Baseline,
-			builtin_runtime : nia_codegen_llvm::BuiltinRuntime::SelfContained,
             artifact_cache_dir: None,
             verify_frontend_cache: false,
         }

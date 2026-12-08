@@ -169,7 +169,6 @@ Each option below is accepted by `nia check` and by the emit kinds listed:
 | `--cpu <level>` | all but `--tokens` and `--ast` | Select a [CPU level](platform-support.md#cpu-levels): it decides which [`hasFeature`](language.md#conditional-compilation) conditions hold and which instructions generated code uses. |
 | `--opt-report` | `--backend`, `--llvm`, `--obj`, `--exe` | Print the optimization report to stderr. |
 | `--cache-dir <path>` | `--obj`, `--exe` | Reuse compiler products from this directory. |
-| `--builtin-runtime <self-contained\|host>` | `--obj` | `self-contained` (default) defines memory libcalls locally. `host` leaves `memcpy`, `memmove`, `memset` and target-specific zeroing routines to the embedding host; other required compiler helpers remain. |
 
 `--exe` also accepts the linking options: `-L <dir>` (`--library-path`) and
 `-l <name>` (`--library`) for native libraries, `--link-arg <arg>`,

@@ -49,7 +49,6 @@ impl Driver {
                 self.config.toolchain.identity().fingerprint(),
                 self.config.artifact_target,
                 self.config.cpu,
-				self.config.builtin_runtime,
             );
             let optimization = preparation.optimization;
             let diagnostics = preparation.diagnostics;
@@ -199,7 +198,6 @@ impl Driver {
                     self.config.toolchain.identity().fingerprint(),
                     self.config.artifact_target,
                     self.config.cpu,
-				self.config.builtin_runtime,
                 ),
             );
             if !output.diagnostics.is_empty() {
@@ -340,7 +338,6 @@ impl Driver {
             self.config.toolchain.identity().fingerprint(),
             self.config.artifact_target,
             self.config.cpu,
-				self.config.builtin_runtime,
         );
         let session = database.query_session();
         let object_cache = self.object_cache.as_ref().map(|cache| {
@@ -383,7 +380,10 @@ impl Driver {
                                                 schedule.owner_directory(),
                                                 options,
                                                 lto_mode,
-                                                lto_module_cache,
+                                                nia_codegen_llvm::LtoWorkProductCaches {
+                                                    modules: lto_module_cache,
+                                                    support: object_cache,
+                                                },
                                                 &session,
                                             )
                                             .map(ObjectReadinessEmitter::Lto)
@@ -510,7 +510,6 @@ impl Driver {
                     self.config.toolchain.identity().fingerprint(),
                     self.config.artifact_target,
                     self.config.cpu,
-				self.config.builtin_runtime,
                 ),
                 cache,
             );

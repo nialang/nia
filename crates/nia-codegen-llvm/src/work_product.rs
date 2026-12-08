@@ -231,3 +231,13 @@ pub trait LtoModuleWorkProductCache: Send + Sync {
         bytes: &[u8],
     ) -> io::Result<()>;
 }
+
+/// The caches one LTO emission reuses work from: its pre-link modules, and
+/// the native support object that joins the link beside them.
+#[derive(Clone, Default)]
+pub struct LtoWorkProductCaches {
+    /// Pre-link bitcode of the program's codegen units.
+    pub modules: Option<std::sync::Arc<dyn LtoModuleWorkProductCache>>,
+    /// The support object, which is never an LTO input.
+    pub support: Option<std::sync::Arc<dyn ObjectWorkProductCache>>,
+}

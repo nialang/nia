@@ -1254,7 +1254,6 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
         return ExitCode::FAILURE;
     };
     let driver = nia_driver::Driver::with_config(nia_driver::DriverConfig {
-		builtin_runtime : options.builtin_runtime,
         artifact_cache_dir: options.cache_dir,
         ..nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default())

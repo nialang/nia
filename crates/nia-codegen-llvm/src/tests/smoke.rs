@@ -90,8 +90,8 @@ fun main() i32 {
         "{:?}",
         thin_output.diagnostics
     );
-    // One module per partition, and the compiler-builtins module.
-    assert_eq!(thin_output.modules.len(), source_partitions.len() + 1);
+    // One module per partition; the support object stays outside LTO.
+    assert_eq!(thin_output.modules.len(), source_partitions.len());
     let identifiers = thin_output
         .modules
         .iter()
@@ -109,7 +109,8 @@ fun main() i32 {
         })
     );
 
-    let module_count = thin_output.modules.len();
+    // Every module becomes an object, and the support object joins them.
+    let module_count = thin_output.modules.len() + 1;
     let objects = crate::emit_thin_lto_objects(
         thin_output,
         LlvmCodegenOptions::default(),
@@ -139,7 +140,7 @@ fun main() i32 {
         "{:?}",
         full_output.diagnostics
     );
-    assert_eq!(full_output.modules.len(), source_partitions.len() + 1);
+    assert_eq!(full_output.modules.len(), source_partitions.len());
     let full_objects = crate::emit_full_lto_objects(
         full_output,
         LlvmCodegenOptions::default(),
@@ -154,8 +155,14 @@ fun main() i32 {
         "{:?}",
         full_objects.diagnostics
     );
-    assert!(!full_objects.link_inputs.is_empty());
-    assert!(full_objects.link_inputs.as_slice().iter().all(|input| {
+    let (support, partitions): (Vec<_>, Vec<_>) = full_objects
+        .link_inputs
+        .as_slice()
+        .iter()
+        .partition(|input| input.key == CodegenUnitKey::CompilerBuiltins);
+    assert_eq!(support.len(), 1);
+    assert!(!partitions.is_empty());
+    assert!(partitions.iter().all(|input| {
         matches!(
             (&input.key, input.object.unit),
             (

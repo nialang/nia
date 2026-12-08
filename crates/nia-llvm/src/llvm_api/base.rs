@@ -486,6 +486,9 @@ pub enum Linkage {
     LinkOnceOdr,
     /// Weak ODR definition.
     WeakOdr,
+    /// Weak definition that yields to any other definition of the symbol in
+    /// the link, which need not be equivalent.
+    WeakAny,
     /// Module-local definition.
     Internal,
     /// Module-local definition that has no symbol in the object file.
@@ -502,6 +505,7 @@ impl From<Linkage> for LLVMLinkage {
             Linkage::Appending => LLVMLinkage::LLVMAppendingLinkage,
             Linkage::LinkOnceOdr => LLVMLinkage::LLVMLinkOnceODRLinkage,
             Linkage::WeakOdr => LLVMLinkage::LLVMWeakODRLinkage,
+            Linkage::WeakAny => LLVMLinkage::LLVMWeakAnyLinkage,
             Linkage::Internal => LLVMLinkage::LLVMInternalLinkage,
             Linkage::Private => LLVMLinkage::LLVMPrivateLinkage,
             Linkage::AvailableExternally => LLVMLinkage::LLVMAvailableExternallyLinkage,
@@ -2456,6 +2460,28 @@ impl<'ctx> GlobalValue<'ctx> {
         unsafe {
             LLVMSetUnnamedAddress(self.raw, llvm_sys::LLVMUnnamedAddr::LLVMGlobalUnnamedAddr)
         };
+    }
+
+    /// Renames the global; LLVM appends a suffix if `name` is already taken.
+    pub fn set_name(self, name: &str) {
+        unsafe { llvm_sys::core::LLVMSetValueName2(self.raw, name.as_ptr().cast(), name.len()) };
+    }
+
+    /// Places the global in a COMDAT of its own name whose selection keeps
+    /// any one of the definitions the link contains.
+    pub fn set_comdat_any(self, module: &super::Module<'ctx>) {
+        let mut name_len = 0;
+        let name = unsafe { llvm_sys::core::LLVMGetValueName2(self.raw, &mut name_len) };
+        // LLVM copies the name into the module's COMDAT table; the C API takes
+        // a NUL-terminated string, which the value name already is.
+        let comdat = unsafe { llvm_sys::comdat::LLVMGetOrInsertComdat(module.raw, name) };
+        unsafe {
+            llvm_sys::comdat::LLVMSetComdatSelectionKind(
+                comdat,
+                llvm_sys::comdat::LLVMComdatSelectionKind::LLVMAnyComdatSelectionKind,
+            );
+            llvm_sys::comdat::LLVMSetComdat(self.raw, comdat);
+        }
     }
 
     /// Sets the global's visibility.

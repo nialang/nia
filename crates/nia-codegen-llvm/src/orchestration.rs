@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole-program LLVM IR orchestration.
 
-use super::{*, compiler_builtins::CompilerBuiltinSymbols};
+use super::*;
 
 pub(super) fn emit_llvm_ir_with_options(
     lowering: Arc<BackendLowering>,
@@ -130,8 +130,7 @@ pub(super) fn emit_native_objects(
                 };
             }
         };
-	let builtin_symbols: CompilerBuiltinSymbols =
-		compiler_builtins::required_symbols(&index, options.target, options.builtin_runtime);
+    let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
     let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
     if !program_diagnostics.is_empty() {
         return LlvmObjectOutput {
@@ -226,8 +225,12 @@ pub(super) fn emit_lto_modules(
     session: &QuerySession,
     options: LlvmCodegenOptions,
     pre_link: LtoMode,
-    cache: Option<Arc<dyn LtoModuleWorkProductCache>>,
+    caches: LtoWorkProductCaches,
 ) -> LlvmLtoModuleOutput {
+    let LtoWorkProductCaches {
+        modules: cache,
+        support: support_cache,
+    } = caches;
     let timings = options.timings;
     if let Err(ice) = lowering
         .codegen_partitions
@@ -237,6 +240,7 @@ pub(super) fn emit_lto_modules(
             pre_link,
             target: None,
             modules: Vec::new(),
+            support_object: None,
             linker_visible_symbols: Vec::new(),
             diagnostics: vec![nia_diagnostic::Diagnostic::from(ice)],
         };
@@ -253,19 +257,20 @@ pub(super) fn emit_lto_modules(
                     pre_link,
                     target: None,
                     modules: Vec::new(),
+                    support_object: None,
                     linker_visible_symbols: Vec::new(),
                     diagnostics: vec![nia_diagnostic::Diagnostic::from(ice)],
                 };
             }
         };
-	let builtin_symbols: CompilerBuiltinSymbols =
-		compiler_builtins::required_symbols(&index, options.target, options.builtin_runtime);
+    let builtin_symbols = compiler_builtins::required_symbols(&index, options.target);
     let program_diagnostics = validate_native_backend_program(&index, builtin_symbols);
     if !program_diagnostics.is_empty() {
         return LlvmLtoModuleOutput {
             pre_link,
             target: None,
             modules: Vec::new(),
+            support_object: None,
             linker_visible_symbols: Vec::new(),
             diagnostics: program_diagnostics,
         };
@@ -279,6 +284,7 @@ pub(super) fn emit_lto_modules(
                 pre_link,
                 target: None,
                 modules: Vec::new(),
+                support_object: None,
                 linker_visible_symbols: Vec::new(),
                 diagnostics: vec![error.diagnostic()],
             };
@@ -294,7 +300,6 @@ pub(super) fn emit_lto_modules(
             .into_iter()
             .map(LtoCodegenTask::DeclarationModule),
     );
-    tasks.push(LtoCodegenTask::CompilerBuiltins(builtin_symbols));
     let worker_lanes = codegen_worker_lanes(session, tasks.len());
     let outcomes = match session.run_tasks_bounded(
         tasks.into_iter().map(|task| {
@@ -320,15 +325,6 @@ pub(super) fn emit_lto_modules(
                     LtoCodegenTask::DeclarationModule(module_id) => {
                         validate_declaration_module(module_id, &index).map(|()| None)
                     }
-                    LtoCodegenTask::CompilerBuiltins(symbols) => emit_compiler_builtins_lto_module(
-                        symbols,
-                        options,
-                        pre_link,
-                        &target_identity,
-                        cache.as_deref(),
-                    )
-                    .map(Some)
-                    .map_err(|diagnostic| vec![diagnostic]),
                 })
             }
         }),
@@ -340,7 +336,8 @@ pub(super) fn emit_lto_modules(
                 pre_link,
                 target: Some(Arc::unwrap_or_clone(target_identity)),
                 modules: Vec::new(),
-                linker_visible_symbols: lto_linker_visible_symbols(&index, builtin_symbols),
+                support_object: None,
+                linker_visible_symbols: lto_linker_visible_symbols(&index),
                 diagnostics: vec![nia_diagnostic::Diagnostic::from(ice)],
             };
         }
@@ -359,6 +356,17 @@ pub(super) fn emit_lto_modules(
         }
     }
     modules.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    let support_object =
+        match emit_compiler_builtins_object(builtin_symbols, options, support_cache.as_deref()) {
+            Ok((object, reuse)) => {
+                reuse_counts.record(reuse);
+                Some(object)
+            }
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                None
+            }
+        };
     if timings.enabled() {
         nia_timing::emit_counter("llvm.units", modules.len() as u64);
         nia_timing::emit_counter("llvm.worker_lanes", worker_lanes as u64);
@@ -368,7 +376,8 @@ pub(super) fn emit_lto_modules(
         pre_link,
         target: Some(Arc::unwrap_or_clone(target_identity)),
         modules,
-        linker_visible_symbols: lto_linker_visible_symbols(&index, builtin_symbols),
+        support_object,
+        linker_visible_symbols: lto_linker_visible_symbols(&index),
         diagnostics,
     }
 }

@@ -17,7 +17,6 @@ use nia_ty::{
 };
 
 use crate::{
-	BuiltinRuntime,
     CodegenUnitFingerprintComponents, CodegenUnitFingerprintSet, LlvmCodegenOptions,
     backend_validate::validate_backend_partition_declarations,
     compiler_builtins::CompilerBuiltinSymbols,
@@ -76,7 +75,6 @@ pub(super) fn source_unit_fingerprint(
     policy.compiler_contract(options.toolchain_identity);
     policy.codegen_unit_key(&partition.key);
     policy.optimization(options.optimization);
-	write_builtin_runtime(&mut policy.builder, options.builtin_runtime);
     policy.artifact_kind(target);
     // Objects and pre-link bitcode are the output of an LLVM pipeline, so a
     // change to how that pipeline is assembled invalidates them.
@@ -116,40 +114,14 @@ pub(super) fn compiler_builtins_fingerprint(
     options: LlvmCodegenOptions,
     target: &TargetMachineIdentity,
 ) -> CodegenUnitFingerprintSet {
-    compiler_builtins_fingerprint_inner(symbols, options, target, None)
-}
-
-pub(super) fn compiler_builtins_lto_fingerprint(
-    symbols: &CompilerBuiltinSymbols,
-    options: LlvmCodegenOptions,
-    target: &TargetMachineIdentity,
-    pre_link: crate::LtoMode,
-) -> CodegenUnitFingerprintSet {
-    compiler_builtins_fingerprint_inner(symbols, options, target, Some(pre_link))
-}
-
-fn compiler_builtins_fingerprint_inner(
-    symbols: &CompilerBuiltinSymbols,
-    options: LlvmCodegenOptions,
-    target: &TargetMachineIdentity,
-    lto: Option<crate::LtoMode>,
-) -> CodegenUnitFingerprintSet {
     let mut policy = QueryFingerprintBuilder::new(BUILTINS_POLICY_DOMAIN);
     write_toolchain_identity(&mut policy, options.toolchain_identity);
     policy.write_u64(llvm_sys_version());
     write_optimization(&mut policy, options.optimization);
-	write_builtin_runtime(&mut policy, options.builtin_runtime);
     policy
         .write_str(crate::compiler_builtins::pipeline_level(options.optimization.level).identity());
-    if let Some(pre_link) = lto {
-        policy.write_str(match pre_link {
-            crate::LtoMode::Thin => "artifact:thin-lto-prelink",
-            crate::LtoMode::Full => "artifact:full-lto-prelink",
-        });
-    }
 
     let mut definition = QueryFingerprintBuilder::new(BUILTINS_DEFINITION_DOMAIN);
-	write_builtin_runtime(&mut definition, symbols.builtin_runtime);
     definition.write_str(symbols.zero_fill.unwrap_or_default());
     definition.write_u8(u8::from(symbols.windows_fltused));
     definition.write_u8(u8::from(symbols.u64_div_rem));
@@ -170,12 +142,6 @@ fn compiler_builtins_fingerprint_inner(
     let declarations = QueryFingerprintBuilder::new(BUILTINS_DECLARATIONS_DOMAIN);
     let mut target_component = QueryFingerprintBuilder::new(BUILTINS_TARGET_DOMAIN);
     write_target_identity(&mut target_component, target);
-    if let Some(pre_link) = lto {
-        target_component.write_str(match pre_link {
-            crate::LtoMode::Thin => "artifact:thin-lto-prelink",
-            crate::LtoMode::Full => "artifact:full-lto-prelink",
-        });
-    }
     CodegenUnitFingerprintSet::new(CodegenUnitFingerprintComponents {
         policy: finish_builder(policy),
         definition: finish_builder(definition),
@@ -2252,16 +2218,6 @@ pub(super) fn write_toolchain_identity(
     }
 }
 
-pub(super) fn write_builtin_runtime(
-	builder: &mut QueryFingerprintBuilder,
-	builtin_runtime: BuiltinRuntime,
-) {
-	builder.write_str(match builtin_runtime {
-		BuiltinRuntime::SelfContained => "builtin-runtime:self-contained",
-		BuiltinRuntime::Host => "builtin-runtime:host",
-	});
-}
-
 pub(super) fn write_optimization(
     builder: &mut QueryFingerprintBuilder,
     policy: OptimizationPolicy,
@@ -3341,24 +3297,14 @@ mod tests {
                 ..baseline
             },
         ];
-        for lto in [None, Some(crate::LtoMode::Thin), Some(crate::LtoMode::Full)] {
-            let fingerprint = |symbols: &CompilerBuiltinSymbols| {
-                compiler_builtins_fingerprint_inner(
-                    symbols,
-                    LlvmCodegenOptions::default(),
-                    &target,
-                    lto,
-                )
+        let fingerprint = |symbols: &CompilerBuiltinSymbols| {
+            compiler_builtins_fingerprint(symbols, LlvmCodegenOptions::default(), &target)
                 .fingerprint
-            };
-            let mut distinct = std::collections::HashSet::new();
-            distinct.insert(fingerprint(&baseline));
-            for symbols in variants {
-                assert!(
-                    distinct.insert(fingerprint(&symbols)),
-                    "{symbols:?} {lto:?}"
-                );
-            }
+        };
+        let mut distinct = std::collections::HashSet::new();
+        distinct.insert(fingerprint(&baseline));
+        for symbols in variants {
+            assert!(distinct.insert(fingerprint(&symbols)), "{symbols:?}");
         }
     }
 

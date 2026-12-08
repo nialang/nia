@@ -119,19 +119,23 @@ fn lto_module_cache_hit_skips_prelink_emission_and_publish() {
         &nia_query::QuerySession::new().expect("create query session"),
         LlvmCodegenOptions::default(),
         crate::LtoMode::Thin,
-        Some(cache.clone()),
+        crate::LtoWorkProductCaches {
+            modules: Some(cache.clone()),
+            support: None,
+        },
     );
 
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
-    // The program module and the compiler-builtins module.
-    assert_eq!(output.modules.len(), 2);
+    // Only the program module is an LTO input; the support object stays native.
+    assert_eq!(output.modules.len(), 1);
     assert!(
         output
             .modules
             .iter()
             .all(|module| module.bitcode == b"cached-prelink-bitcode")
     );
-    assert_eq!(cache.loads.load(Ordering::Relaxed), 2);
+    assert!(output.support_object.is_some());
+    assert_eq!(cache.loads.load(Ordering::Relaxed), 1);
     assert_eq!(cache.publishes.load(Ordering::Relaxed), 0);
 }
 
@@ -1151,10 +1155,13 @@ fun signedTo64(value: i128) f64 {
         LlvmCodegenOptions::default(),
     );
     assert!(thin.diagnostics.is_empty(), "{:?}", thin.diagnostics);
-    assert!(thin.modules.iter().any(|module| {
-        module.key == CodegenUnitKey::CompilerBuiltins
-            && module.module_identifier == "nia:cgu:compiler-builtins"
-    }));
+    // The support object is native code beside the LTO modules, not one of them.
+    assert!(
+        thin.modules
+            .iter()
+            .all(|module| module.key != CodegenUnitKey::CompilerBuiltins)
+    );
+    assert!(thin.support_object.is_some());
     let thin_objects = crate::emit_thin_lto_objects(
         thin,
         LlvmCodegenOptions::default(),

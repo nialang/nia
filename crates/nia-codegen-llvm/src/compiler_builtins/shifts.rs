@@ -10,8 +10,6 @@ use nia_llvm::{
     values::IntValue,
 };
 
-use super::hide_builtin;
-
 #[derive(Clone, Copy)]
 enum Shift {
     Left,
@@ -68,7 +66,6 @@ fn emit_one<'ctx>(
         result_ty.fn_type(&[argument_ty, context.i32_type().into()], false)?,
         Some(Linkage::External),
     )?;
-    hide_builtin(function);
     let builder = context.create_builder()?;
     let entry = context.append_basic_block(function, "entry")?;
     let zero_count = context.append_basic_block(function, "zero")?;

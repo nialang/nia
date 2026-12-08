@@ -173,6 +173,27 @@ impl<'ctx> Module<'ctx> {
         }
     }
 
+    /// Appends `option` to the options the module's object passes to the
+    /// linker, such as a COFF `/alternatename` directive.
+    pub fn add_linker_option(&self, option: &str) {
+        // SAFETY: the metadata is created in the module's own context, and
+        // LLVM copies the string and the operand list.
+        unsafe {
+            let context = llvm_sys::core::LLVMGetModuleContext(self.raw);
+            let mut string = llvm_sys::core::LLVMMDStringInContext2(
+                context,
+                option.as_ptr().cast(),
+                option.len(),
+            );
+            let node = llvm_sys::core::LLVMMDNodeInContext2(context, &mut string, 1);
+            llvm_sys::core::LLVMAddNamedMetadataOperand(
+                self.raw,
+                c"llvm.linker.options".as_ptr(),
+                llvm_sys::core::LLVMMetadataAsValue(context, node),
+            );
+        }
+    }
+
     /// Sets the module target triple after validating it as a C string.
     pub fn set_triple(&self, triple: &str) -> LlvmResult<()> {
         let triple = to_c_string(triple)?;
