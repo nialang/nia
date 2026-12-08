@@ -101,6 +101,7 @@ fn conventions_follow_the_target_matrix() {
     assert_eq!(convention("x86_64-pc-windows-msvc"), CConvention::Win64);
     assert_eq!(convention("aarch64-unknown-linux"), CConvention::Aapcs64);
     assert_eq!(convention("aarch64-apple-macos"), CConvention::AppleArm64);
+    assert_eq!(convention("aarch64-pc-windows-msvc"), CConvention::WinArm64);
 }
 
 #[test]
@@ -368,6 +369,25 @@ fn aapcs64_passes_other_small_aggregates_as_integer_words() {
     assert_eq!(arg(c, s(&[I128])), direct(CAbiType::Int(128)));
     assert_eq!(ret(c, s(&[I128])), coerced_ret(CAbiType::Int(128)));
     assert_eq!(arg(c, s(&[PTR; 3])), CArg::Indirect { align: 8 });
+}
+
+#[test]
+fn windows_arm64_preserves_pointer_words_in_small_aggregate_arguments() {
+    let c = CConvention::WinArm64;
+    let s = |fields: &[CType]| record(c, fields);
+    assert_eq!(arg(c, s(&[CType::Pointer])), direct(CAbiType::Pointer));
+    assert_eq!(
+        arg(c, s(&[CType::Pointer, CType::Pointer])),
+        direct(pair(CAbiType::Pointer))
+    );
+    assert_eq!(
+        arg(c, s(&[CType::Pointer, I64])),
+        direct(pair(CAbiType::Int(64)))
+    );
+    assert_eq!(
+        ret(c, s(&[CType::Pointer, CType::Pointer])),
+        coerced_ret(pair(CAbiType::Int(64)))
+    );
 }
 
 #[test]

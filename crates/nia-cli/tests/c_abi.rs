@@ -20,13 +20,14 @@ const EXCHANGE_C: &str = include_str!("c_abi/exchange.c");
 const EXCHANGE_NIA: &str = include_str!("c_abi/exchange.nia");
 
 /// Each maintained target with the clang triple of the same C ABI.
-const TARGETS: [(&str, &str); 6] = [
+const TARGETS: [(&str, &str); 7] = [
     ("x86_64-unknown-linux", "x86_64-unknown-linux-gnu"),
     ("x86-unknown-linux", "i686-unknown-linux-gnu"),
     ("aarch64-unknown-linux", "aarch64-unknown-linux-gnu"),
     ("x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"),
     ("x86_64-apple-macos", "x86_64-apple-macosx15.0"),
     ("aarch64-apple-macos", "aarch64-apple-macosx15.0"),
+    ("aarch64-pc-windows-msvc", "aarch64-pc-windows-msvc"),
 ];
 
 fn clang() -> &'static str {
@@ -55,9 +56,28 @@ fn clang_triple(target: &str) -> &'static str {
         .expect("maintained target")
 }
 
-fn clang_ir(root: &Path, triple: &str) -> String {
+fn without_variadic_probe(source: &str) -> String {
+    source
+        .replace("int t_var(int, ...);\n", "")
+        .replace(
+            "  t_var(1, (int8_t)2, (uint16_t)3, 3.0f, 4.0, s3, fd, p2, d5);\n",
+            "",
+        )
+        .replace("extern fun t_var(first: i32, ...) i32;\n", "")
+        .replace(
+            "    _ = t_var(1, 2i8, 3u16, 3.0f32, 4.0f64, s3, fd, p2, d5);\n",
+            "",
+        )
+}
+
+fn clang_ir(root: &Path, triple: &str, include_variadic: bool) -> String {
     let source = root.join("declarations.c");
-    std::fs::write(&source, DECLARATIONS_C).expect("write C declarations");
+    let declarations = if include_variadic {
+        DECLARATIONS_C.to_owned()
+    } else {
+        without_variadic_probe(DECLARATIONS_C)
+    };
+    std::fs::write(&source, declarations).expect("write C declarations");
     let output = Command::new(clang())
         .args(["-target", triple, "-O0", "-S", "-emit-llvm", "-o", "-"])
         .arg(&source)
@@ -70,9 +90,12 @@ fn clang_ir(root: &Path, triple: &str) -> String {
     String::from_utf8(output.stdout).expect("clang IR is UTF-8")
 }
 
-fn nia_ir(root: &Path, target: &str) -> String {
+fn nia_ir(root: &Path, target: &str, include_variadic: bool) -> String {
     let source = root.join(format!("declarations-{target}.nia"));
     let mut text = DECLARATIONS_NIA.to_owned();
+    if !include_variadic {
+        text = without_variadic_probe(&text);
+    }
     // i386 C has no 128-bit integer; the ABI checker rejects one there.
     if target != "x86-unknown-linux" {
         text.push_str(DECLARATIONS_I128_NIA);
@@ -175,12 +198,20 @@ fn mask_byval_type(ty: &str) -> String {
 fn extern_declarations_match_clang_on_every_target() {
     let root = test_dir("extern_declarations_match_clang_on_every_target");
     for (target, triple) in TARGETS {
-        let clang = clang_ir(&root, triple);
-        let nia = nia_ir(&root, target);
+        // The Windows ARM64 ABI currently rejects variadic declarations.
+        let include_variadic = target != "aarch64-pc-windows-msvc";
+        let clang = clang_ir(&root, triple, include_variadic);
+        let nia = nia_ir(&root, target, include_variadic);
         let expected = probe_declarations(&clang);
-        assert!(expected.len() >= 58, "{target}: {expected:#?}");
+        let minimum_declarations = if include_variadic { 58 } else { 57 };
+        assert!(
+            expected.len() >= minimum_declarations,
+            "{target}: {expected:#?}"
+        );
         assert_eq!(probe_declarations(&nia), expected, "{target}");
-        assert_eq!(variadic_call(&nia), variadic_call(&clang), "{target}");
+        if include_variadic {
+            assert_eq!(variadic_call(&nia), variadic_call(&clang), "{target}");
+        }
     }
 }
 

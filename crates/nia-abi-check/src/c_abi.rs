@@ -616,7 +616,7 @@ mod win64 {
 }
 
 /// Windows ARM64 uses ordinary AAPCS64 register forms, but does not attach
-/// Linux's `alignstack(8)` to HFA arguments or preserve pointer aggregate types.
+/// Linux's `alignstack(8)` to HFA arguments.
 mod winarm64 {
     use super::*;
 
@@ -679,6 +679,13 @@ mod winarm64 {
                         }
                     } else if aggregate.align >= 16 {
                         coerced(CAbiType::Int(128))
+                    } else if aapcs64::is_pointer_words(aggregate, &leaves(aggregate, POINTER_SIZE))
+                    {
+                        coerced(if aggregate.size == POINTER_SIZE {
+                            CAbiType::Pointer
+                        } else {
+                            CAbiType::Array(Box::new(CAbiType::Pointer), 2)
+                        })
                     } else if aggregate.size <= 8 {
                         coerced(CAbiType::Int(64))
                     } else {
@@ -710,7 +717,7 @@ mod aapcs64 {
             .then_some((elem, count))
     }
 
-    fn is_pointer_words(aggregate: &CAggregate, leaves: &[(u64, Leaf)]) -> bool {
+    pub(super) fn is_pointer_words(aggregate: &CAggregate, leaves: &[(u64, Leaf)]) -> bool {
         aggregate.size.is_multiple_of(8)
             && leaves.len() as u64 == aggregate.size / 8
             && leaves.iter().enumerate().all(|(index, (offset, leaf))| {
