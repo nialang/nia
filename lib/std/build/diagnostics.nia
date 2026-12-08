@@ -21,6 +21,23 @@ pub(root) fun reportBuildError(error: Error) Error!() {
     stderr.flush().withBuildContext(Operation::Report, Subject::Diagnostic)
 }
 
+// A step uses the file of an artifact whose emit step is not declared yet:
+// names the artifact and the call that declares the emit step.
+pub(root) fun reportMissingEmitStep(
+    kind: &[char],
+    name: &[char],
+    declaration: &[char],
+) Error!() {
+    let mut buffer: [u8; 512] = [0; 512];
+    let mut stderr = io::FileWriter::stderr(buffer);
+    stderr.print(
+        "build error: {} `{}` has no emit step declared before the step that uses it; "
+            "declare one with `{}` first\n",
+        &[kind, name, declaration],
+    ).withBuildContext(Operation::Report, Subject::Diagnostic).?;
+    stderr.flush().withBuildContext(Operation::Report, Subject::Diagnostic)
+}
+
 pub(root) fun reportUnknownBuildStep(step: &[char]) Error!() {
     let mut buffer: [u8; 256] = [0; 256];
     let mut stderr = io::FileWriter::stderr(buffer);

@@ -17,7 +17,11 @@ using root::build::error;
 using root::error::CleanupAccumulator;
 using root::build::artifacts;
 using root::build::dependencies::{findGeneratedSourceProducer, hasDependency};
-using root::build::diagnostics::{reportBuildError, reportUnknownBuildStep};
+using root::build::diagnostics::{
+    reportBuildError,
+    reportMissingEmitStep,
+    reportUnknownBuildStep,
+};
 using root::build::handles;
 using root::build::modules::validateModuleImports;
 using root::build::steps;
@@ -482,8 +486,26 @@ extend Build {
         cleanup.finish()
     }
 
+    // Reports `error`, naming the artifacts it refers to as the script does.
     pub fun reportError(&mut self, error: Error) Error!() {
-        reportBuildError(error)
+        match error {
+            .MissingEmitStep(.Executable(index)) => reportMissingEmitStep(
+                "executable",
+                self.executables.asSlice()[index].name.text(),
+                "addEmitExecutableStep",
+            ),
+            .MissingEmitStep(.Object(index)) => reportMissingEmitStep(
+                "object",
+                self.objects.asSlice()[index].name.text(),
+                "addEmitObjectStep",
+            ),
+            .MissingEmitStep(.StaticArchive(index)) => reportMissingEmitStep(
+                "static archive",
+                self.staticArchives.asSlice()[index].name.text(),
+                "addEmitStaticArchiveStep",
+            ),
+            _ => reportBuildError(error),
+        }
     }
 
     // An `[[executable]]` from nia.toml: an emit step named after it and a

@@ -301,6 +301,21 @@ fun rejectsInvalidModule(result: build::Error!build::ModuleHandle, index: usize)
     }
 }
 
+fun rejectsMissingArchiveEmitStep(result: build::Error!build::StepHandle, index: usize) bool {
+    match result {
+        !handle => {
+            _ = handle;
+            false
+        },
+        error! => match error {
+            build::Error::MissingEmitStep(build::ErrorSubject::StaticArchive(actual)) => {
+                actual == index
+            },
+            _ => false,
+        },
+    }
+}
+
 fun rejectsInvalidStep(result: build::Error!build::StepHandle, index: usize) bool {
     match result {
         !handle => {
@@ -680,11 +695,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let missingArchiveProducerArguments = [
         build::CommandArgument::staticArchiveInput(staticArchive),
     ];
-    if not rejectsInvalidStep(api.addExternalCommandStep(
+    if not rejectsMissingArchiveEmitStep(api.addExternalCommandStep(
         &"missing-archive-producer",
         build::ExternalCommandOptions::search(&"tool")
             .withArguments(&missingArchiveProducerArguments[..]),
-    ), 8usize) {
+    ), 0usize) {
         return process::ExitCode(29)!;
     }
     _ = api.addEmitStaticArchiveStep(&"archive-emit", staticArchive).?;
@@ -778,7 +793,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         build::ExecutableOptions::init(&"linked-executable", missingLinkedModule)
             .withStaticArchives(&missingLinkedArchives[..]),
     ).?;
-    if not rejectsInvalidStep(missingLinkedProducer.addEmitExecutableStep(
+    if not rejectsMissingArchiveEmitStep(missingLinkedProducer.addEmitExecutableStep(
         &"missing-linked-producer",
         missingLinkedExecutable,
     ), 0usize) {

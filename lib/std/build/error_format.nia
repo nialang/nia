@@ -111,6 +111,10 @@ extend Error : fmt::Format {
                 formatter.writeUnsigned(step as u128)
             },
             .MissingDefaultStep => formatter.writeText("build declares steps without a default"),
+            .MissingEmitStep(subject) => {
+                subject.format(formatter).?;
+                formatter.writeText(" has no emit step declared before the step that uses it")
+            },
         }
     }
 }

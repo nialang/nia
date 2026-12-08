@@ -255,7 +255,8 @@ target's executable extension, so `app` is written as `app.exe` for a Windows
 target. Executables also support:
 
 - `withStaticArchives([archive, ...])` to link static archives declared in the
-  same script;
+  same script; each archive needs an emit step, declared before the
+  executable's;
 - `withRuntime(build::Runtime::Bare)` to link no startup code. Executables are
   `build::Runtime::Freestanding` by default; see
   [the runtime model](../reference/platform-support.md#runtime-model).
@@ -341,8 +342,11 @@ Steps are the units that `nia build <step>` runs. Each step has a unique name.
 `RunOptions::init(exe).withArguments(args)` passes arguments to the program;
 arguments given after `--` on the command line follow them (see
 [`nia build`](../reference/cli.md#nia-build)). A run step needs an emit step
-for the same executable, and depends on it automatically; manifest executables
-already have one.
+for the same executable, declared before it, and depends on it automatically;
+manifest executables already have one. The same holds for every step that uses
+an artifact's file, such as an install step or a command input: otherwise the
+call fails with `build::Error::MissingEmitStep`, reported with the artifact's
+name.
 
 `b.dependOn(step, dependency)` makes `step` run after `dependency`.
 `b.setDefaultStep(step)` chooses what `nia build` runs without a step name; a

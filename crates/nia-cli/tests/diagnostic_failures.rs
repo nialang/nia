@@ -257,6 +257,69 @@ fn runner_failure_preserves_captured_output_across_workflows() {
     }
 }
 
+// A step that uses an artifact's file before the artifact's emit step is
+// declared fails, and the report names the artifact and the call that
+// declares its emit step.
+#[test]
+fn missing_emit_steps_name_the_artifact_and_its_declaration() {
+    let _resources =
+        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
+    let cases = [
+        (
+            "run",
+            r#"    let exe = b.addExecutable(build::ExecutableOptions::init(&"app", app)).?;
+    _ = b.addRunExecutableStep(&"run", build::RunOptions::init(exe)).?;
+"#,
+            "executable `app` has no emit step declared before the step that uses it; \
+             declare one with `addEmitExecutableStep` first",
+        ),
+        (
+            "archive",
+            r#"    let archive = b.addStaticArchive(build::StaticArchiveOptions::init(&"lib", app)).?;
+    let archives = [archive];
+    let exe = b.addExecutable(
+        build::ExecutableOptions::init(&"app", app).withStaticArchives(&archives[..]),
+    ).?;
+    _ = b.addEmitExecutableStep(&"app", exe).?;
+"#,
+            "static archive `lib` has no emit step declared before the step that uses it; \
+             declare one with `addEmitStaticArchiveStep` first",
+        ),
+    ];
+    for (case, steps, message) in cases {
+        let root = temp_dir(&format!("missing_emit_step_{case}"));
+        std::fs::create_dir_all(root.join("src")).expect("create source directory");
+        std::fs::write(root.join("src/main.nia"), "pub fun main() () {}\n")
+            .expect("write program source");
+        std::fs::write(
+            root.join("build.nia"),
+            format!(
+                r#"using std::build;
+using std::fs;
+
+pub fun build(b: &mut build::Build) build::Error!() {{
+    let app = b.addModule(
+        build::ModuleOptions::init(&"app", fs::PathView::init(&"src/main.nia")),
+    ).?;
+{steps}    !()
+}}
+"#
+            ),
+        )
+        .expect("write build script");
+        let output = support::nia_command()
+            .args(["build", "--root"])
+            .arg(&*root)
+            .output_timeout_in_session("report a missing emit step");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{case}: {stderr}");
+        assert!(
+            stderr.contains(&format!("build error: {message}\n")),
+            "{case}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn external_command_failure_preserves_streams_without_corrupting_json() {
     let _resources =

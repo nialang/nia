@@ -74,6 +74,9 @@ pub enum Error {
     StepCycle { step: usize, dependency: usize },
     StepFailed(usize),
     MissingDefaultStep,
+    // A step needs the file of an executable, object, or static archive whose
+    // emit step the script has not declared yet; the subject names it.
+    MissingEmitStep(ErrorSubject),
 }
 
 extend ErrorCause : builtin::IntoError[process::ExitCode] {
@@ -109,6 +112,7 @@ extend Error : builtin::IntoError[process::ExitCode] {
             .StepCycle { step: _, dependency: _ } => process::ExitCode(22),
             .StepFailed(_) => process::ExitCode(1),
             .MissingDefaultStep => process::ExitCode(22),
+            .MissingEmitStep(_) => process::ExitCode(22),
         }
     }
 }
