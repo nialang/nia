@@ -1317,7 +1317,6 @@ dependencies = [
  "nia-toolchain",
  "nia-ty",
  "serde_json",
- "stacker",
  "windows-sys 0.61.2",
 ]
 

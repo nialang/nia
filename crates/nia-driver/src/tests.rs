@@ -44,17 +44,31 @@ fn checking_long_left_associative_expression_does_not_overflow_the_process_stack
     assert!(output.result.is_ok(), "{output:?}");
 }
 
+// The syntax-tree depth limit is what keeps recursive passes within the
+// compiler stack, so a program at the limit must compile all the way to
+// objects. Query tasks run on worker threads too, which emission uses.
 #[test]
-fn llvm_emission_grows_the_compiler_stack_for_long_expressions() {
+fn llvm_emission_completes_at_the_syntax_tree_depth_limit() {
     let root = common::temp_dir("deep_llvm_emission");
     let main = root.join("main.nia");
-    let expression = std::iter::repeat_n("a", 600)
-        .collect::<Vec<_>>()
-        .join(" + ");
-    common::write(
-        &main,
-        &format!("pub fun sum(a: i32) i32 {{ {expression} }}\n"),
-    );
+    let source = |terms: usize| {
+        let expression = std::iter::repeat_n("a", terms)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        format!("pub fun sum(a: i32) i32 {{ {expression} }}\n")
+    };
+    let within_limit = |terms: usize| {
+        nia_syntax::parse(&source(terms), None)
+            .expect("parse")
+            .errors
+            .iter()
+            .all(|error| !error.message.contains("depth limit"))
+    };
+    // Longer chains are deeper, so the admitted lengths are a prefix.
+    let lengths = (1..=2_048).collect::<Vec<usize>>();
+    let terms = lengths.partition_point(|&terms| within_limit(terms));
+    assert!(terms > 900, "the depth limit admits only {terms} terms");
+    common::write(&main, &source(terms));
 
     let driver = common::test_driver();
     let request = crate::CheckRequest::new(main.to_string_lossy().into_owned());

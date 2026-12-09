@@ -17,6 +17,36 @@ fn session_tasks_move_non_clone_outputs_in_submission_order() {
     );
 }
 
+// A task starts with the compiler's minimum stack on every thread that may
+// take it: the batch owner, whose stack the test harness chose, and a
+// worker.
+#[test]
+fn session_tasks_start_with_the_compiler_stack_minimum() {
+    let session = QuerySession::with_parallelism(2);
+    let barrier = Arc::new(Barrier::new(2));
+    let tasks = (0..2).map(|_| {
+        let barrier = Arc::clone(&barrier);
+        move || {
+            // Both tasks run at once, so one of them is on a worker.
+            barrier.wait();
+            Ok((
+                std::thread::current().id(),
+                stacker::remaining_stack().expect("stack bounds"),
+            ))
+        }
+    });
+
+    let started = session.run_tasks(tasks).expect("session tasks");
+
+    assert_ne!(started[0].0, started[1].0, "one task runs on a worker");
+    for (_, remaining) in started {
+        assert!(
+            remaining >= COMPILER_STACK_MINIMUM,
+            "a task started with {remaining} bytes of stack"
+        );
+    }
+}
+
 #[test]
 fn session_tasks_use_the_shared_executor_budget() {
     let session = QuerySession::with_parallelism(2);

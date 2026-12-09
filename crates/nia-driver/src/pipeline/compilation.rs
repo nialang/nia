@@ -2,13 +2,7 @@
 //! Source, loader, and compiler-session workflow for the driver.
 
 use super::*;
-
-const COMPILER_STACK_RED_ZONE: usize = 8 * 1024 * 1024;
-const COMPILER_STACK_SEGMENT: usize = 32 * 1024 * 1024;
-
-pub(super) fn with_compiler_stack<T>(run: impl FnOnce() -> T) -> T {
-    stacker::maybe_grow(COMPILER_STACK_RED_ZONE, COMPILER_STACK_SEGMENT, run)
-}
+use nia_query::with_compiler_stack;
 
 impl Driver {
     /// Installs or replaces an in-memory source for subsequent requests.

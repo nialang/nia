@@ -8,9 +8,6 @@
 
 use super::*;
 
-const QUERY_STACK_RED_ZONE: usize = 256 * 1024;
-const QUERY_STACK_SEGMENT: usize = 16 * 1024 * 1024;
-
 impl QueryExecutionBudget {
     pub(super) fn new(capacity: NonZeroUsize) -> Self {
         Self {
@@ -134,6 +131,7 @@ impl QueryExecutor {
             let execution_budget = Arc::clone(&self.execution_budget);
             let handle = std::thread::Builder::new()
                 .name(format!("nia-query-{}-{worker_index}", self.session_id.0))
+                .stack_size(COMPILER_THREAD_STACK)
                 .spawn(move || shared.worker_loop(execution_budget))
                 .map_err(|error| {
                     nia_ice::Ice::new(format!("failed to start query executor worker: {error}"))
@@ -380,9 +378,9 @@ impl QueryExecutorShared {
         };
         let _execution_budget_stack = QueryExecutionBudgetStackGuard::enter(execution_budget);
         let _stack = QueryExecutorStackGuard::enter(Arc::as_ptr(self) as usize);
-        stacker::maybe_grow(QUERY_STACK_RED_ZONE, QUERY_STACK_SEGMENT, || {
-            settle(failure);
-        });
+        // A task runs on whichever thread takes it: a worker with the
+        // default stack, or a batch owner already deep in its own work.
+        with_compiler_stack(|| settle(failure));
     }
 
     fn record_active(&self, active: usize) {

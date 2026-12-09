@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LLVM IR and native object emission workflows for the driver.
 
-use super::compilation::with_compiler_stack;
 use super::*;
+use nia_query::with_compiler_stack;
 
 impl Driver {
     /// Emits LLVM IR modules for a checked request.

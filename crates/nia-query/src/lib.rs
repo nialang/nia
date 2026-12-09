@@ -31,9 +31,12 @@ mod descriptor;
 mod executor;
 mod resources;
 mod session;
+mod stack;
 
 pub(crate) use dependency::*;
 pub use descriptor::*;
+use stack::COMPILER_THREAD_STACK;
+pub use stack::{COMPILER_STACK_MINIMUM, with_compiler_stack};
 
 pub use resources::{
     ProcessMemoryPermit, acquire_llvm_memory_permit, effective_available_memory_bytes,
