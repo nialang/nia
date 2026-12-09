@@ -23,6 +23,33 @@ fn nested_bracket_type_retains_ambiguous_const_argument() {
     );
 }
 
+// A bracket argument containing `bool`, a keyword no expression contains,
+// is the array type it spells, not a failed array expression (issue #3).
+#[test]
+fn bracket_argument_with_bool_element_is_an_array_type() {
+    let (module, errors) = parse_module("fun inspect() () { consume[[bool; 10]]() }");
+    assert!(errors.is_empty(), "{errors:?}");
+    let ItemKind::Function(function) = &module.items[0].kind else {
+        panic!("function");
+    };
+    let tail = function.body.as_ref().unwrap().tail.as_ref().unwrap();
+    let ExprKind::Call { callee, .. } = &tail.kind else {
+        panic!("call");
+    };
+    let ExprKind::BracketSuffix { args, .. } = &callee.kind else {
+        panic!("bracket arguments");
+    };
+    assert!(args[0].expr.is_none(), "{:?}", args[0].expr);
+    assert!(
+        matches!(
+            &args[0].ty.as_ref().expect("type reading").kind,
+            TypeKind::Array { .. }
+        ),
+        "{:?}",
+        args[0].ty
+    );
+}
+
 #[test]
 fn rejected_type_recovery_reports_the_error_and_keeps_following_items() {
     for source in [

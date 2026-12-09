@@ -449,6 +449,29 @@ fn nested_ranges_keep_type_readings_when_followed_by_a_call() {
     );
 }
 
+// `bool`, `never`, and `opaque` are keywords that only a type can contain.
+// An expression reading of a bracket argument that holds one fails, and its
+// recovery must not displace the type reading that covers the argument.
+#[test]
+fn bracket_arguments_with_type_only_keywords_are_types() {
+    for argument in [
+        "bool",
+        "[bool]",
+        "[bool; 10]",
+        "(bool, i32)",
+        "&[bool]",
+        "[[bool; 2]; 3]",
+        "[never; 0]",
+        "[&opaque; 2]",
+        "&[opaque]",
+    ] {
+        let source = format!("fun sample() () {{ consume[{argument}](); }}");
+        let parsed = parse(&source, None).expect("generic call parses");
+        assert!(parsed.errors.is_empty(), "{argument}: {:?}", parsed.errors);
+        assert_eq!(parsed.tree.full_text(), source);
+    }
+}
+
 #[test]
 fn complete_grammar_retains_nested_productions_and_semantic_alternates() {
     let source = "type Stored = Box[N];\nfun f[T](x: T) T { let y = call[T](x); match y { ?v => v, null => x, } }";

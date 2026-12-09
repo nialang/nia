@@ -552,8 +552,12 @@ fn bracket_args(p: &mut Parser<'_>) {
 
 /// One bracket argument whose type/expression reading is decided later.
 ///
-/// The longest successful reading owns the tokens. When the expression owns
-/// them and the type covers the same tokens, the type is kept as an
+/// The longest successful reading owns the tokens. A reading that reported
+/// errors has not succeeded, even when its recovery consumed as many tokens:
+/// a type that parses cleanly through the whole argument, such as
+/// `[bool; 10]`, is not displaced by an expression reading that fails at a
+/// type-only keyword and recovers to the same boundary. When the expression
+/// owns the tokens and the type covers the same ones, the type is kept as an
 /// alternate.
 fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
     p.node(|p| {
@@ -573,6 +577,9 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
         // parenthesized expression's span is its inner expression, while a
         // parenthesized type's span includes the parentheses.
         let type_end = ty.as_ref().map(|_| p.previous_end());
+        let type_is_whole_argument = ty.is_some()
+            && p.errors_len() == type_errors
+            && (p.at(TokenKind::Comma) || p.at(TokenKind::RBracket));
         p.rewind(type_checkpoint);
         p.truncate_errors(type_errors);
 
@@ -585,7 +592,11 @@ fn bracket_arg(p: &mut Parser<'_>) -> Option<Parsed> {
             })
         };
         let expr_end = expr.as_ref().map(|_| p.previous_end());
-        if expr.is_none() || expr_end.is_some_and(|expr_end| Some(expr_end) < type_end) {
+        let expr_failed = p.errors_len() > expr_errors;
+        if expr.is_none()
+            || expr_end.is_some_and(|expr_end| Some(expr_end) < type_end)
+            || (expr_failed && type_is_whole_argument)
+        {
             p.rewind(type_checkpoint);
             p.truncate_errors(expr_errors);
             expr = None;
