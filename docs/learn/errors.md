@@ -492,6 +492,67 @@ The failed call pushed `3` before it found `-1`, and the `defer` removed it
 again. Rejecting a negative value reuses `mem::Error::Invalid` only to keep the
 example short; a real API would declare its own error type.
 
+## Failures That Are Bugs
+
+Optionals and error unions are for failures that a caller can act on: a
+missing key, malformed input, a full disk. A state that the code itself rules
+out, such as a broken invariant, is a bug, and no caller can do anything
+useful about it. `std::trap` stops the program there:
+
+- `trap::assert(condition)` traps when `condition` is false.
+- `trap::fail(template, args)` traps with a message, filled like the template
+  of `io::debug`.
+- `trap::unreachable()` marks a branch that the surrounding code rules out.
+
+Each writes one line to standard error, naming where it was called and what
+went wrong, in debug and release builds alike, and then traps:
+
+```nia
+using std::io;
+using std::process;
+using std::trap;
+
+struct Percent {
+    value: u8,
+}
+
+extend Percent {
+    // A percentage. Callers never pass more than 100.
+    @[trackCaller]
+    fun init(value: u8) Percent {
+        trap::assert(value <= 100);
+        .{ value }
+    }
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let half = Percent::init(50);
+    io::debug("{}%\n", [half.value]).?;
+    let tooMuch = Percent::init(150);
+    io::debug("{}%\n", [tooMuch.value]).?;
+    !()
+}
+```
+
+```text
+50%
+nia: main.nia:22:19: assertion failed
+```
+
+The report names the call `Percent::init(150)` because `init` is
+`@[trackCaller]`: a tracked function reports where it was called, as the
+assertions of `std::test` do. Without the attribute, it would name the
+assertion inside `init`.
+
+Nia does not unwind: a trap ends the program at once, so the output after it
+never appears and pending `defer` blocks do not run. Trap only on a bug. If a
+caller could reasonably pass 150, `init` should return an error union and let
+the caller decide. Tests check with `std::test` instead, whose failures are
+errors that the test runner reports before it moves on to the next test (see
+[Testing](testing.md)). An assertion too expensive to keep in a release build
+is written `@[debug] trap::assert(...);`.
+
 ## Summary
 
 - `?T` is a value that may be absent; `E!T` is a success or an error. Both are
@@ -502,5 +563,7 @@ example short; a real API would declare its own error type.
   `std::result` reshape results; import the module whose combinator you call.
 - `defer` runs cleanup on every exit path, `CleanupAccumulator` attempts every
   release, and an update that can fail midway should restore what it changed.
+- `std::trap` stops the program at a bug: `assert`, `fail`, and `unreachable`
+  report where they were called and trap, in every build profile.
 
 Next, [Memory And Allocators](memory.md).

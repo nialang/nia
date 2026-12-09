@@ -1,0 +1,18 @@
+// Ending the program at a state its code rules out.
+//
+// A trap stops the program at once. Nia does not unwind, so nothing runs
+// after it, not even a pending `defer`. `assert`, `fail`, and `unreachable`
+// first report the caller's location and what went wrong on standard error,
+// as in `nia: main.nia:12:5: assertion failed`, in every build profile, then
+// trap through `builtin::trap`. A failure that the caller can handle is a
+// typed error instead: see `std::error`, and `std::test` for assertions in
+// tests.
+
+pub(root) module report;
+pub(root) module stop;
+
+using root::trap::report;
+using root::trap::stop;
+
+pub using report::claimReport;
+pub using stop::{assert, fail, unreachable};

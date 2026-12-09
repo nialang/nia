@@ -148,6 +148,15 @@ that releases several resources attempts all of them with
 `error::CleanupAccumulator`; see
 [Cleaning Up](../learn/errors.md#cleaning-up).
 
+**Trap only on bugs.** A state that the code rules out, such as a broken
+invariant or a branch that cannot be taken, stops the program with
+`std::trap`: `trap::assert(condition)`, `trap::fail(template, args)`, or
+`trap::unreachable()`. Each reports its caller in every profile and traps;
+nothing unwinds and no `defer` runs. Anything a caller could handle is an
+error instead, and a test asserts with `std::test`, whose failures are
+errors. See
+[Failures That Are Bugs](../learn/errors.md#failures-that-are-bugs).
+
 ## Optionals
 
 An optional is read with `is` in a condition, reshaped with a combinator, or
@@ -542,6 +551,7 @@ differences.
 | --- | --- |
 | `Result<T, E>` | `E!T`: the error type comes first. `?T` is an optional. |
 | `x?` | `x.?` |
+| `panic!`, `assert!`, `unreachable!` | `trap::fail(template, args)`, `trap::assert(c)`, `trap::unreachable()` from `std::trap`, for bugs only. Nothing unwinds. In a test, `test::expect(c).?`. |
 | `*p` | `p.*` |
 | `&&`, `\|\|`, `!b` | `and`, `or`, `not b`. `!` builds and matches error unions. |
 | `flags & mask == 0` | `(flags & mask) == 0`. `==` binds tighter than `&`, `\|`, and `^`. |

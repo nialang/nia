@@ -230,10 +230,13 @@ fn query_loader_loads_std_package_root_children_on_demand() {
     assert_module_not_loaded(&program, "lib/std/process/command.nia");
     assert_module_loaded(&program, host_freestanding_start_module());
     assert_module_not_loaded(&program, "lib/std/build/core.nia");
-    // The runtime's trap reporter imports atomic operations. Its declared
-    // imports are part of loading even before executable reachability selects
-    // the reporter body; unrelated std children still stay lazy.
+    // The runtime's trap reporter claims its report through std::trap, whose
+    // claim uses atomic operations. Declared imports are part of loading even
+    // before executable reachability selects the reporter body; the selected
+    // export loads only its own child, and unrelated std children stay lazy.
+    assert_module_loaded(&program, "lib/std/trap/report.nia");
     assert_module_loaded(&program, "lib/std/atomic.nia");
+    assert_module_not_loaded(&program, "lib/std/trap/stop.nia");
     assert_module_not_loaded(&program, "lib/std/io/debug_output.nia");
 }
 

@@ -48,6 +48,7 @@ are also re-exported at the root, such as `std::String`, `std::ArrayList`,
 | `std::string` | Owned Unicode text (`String`) and text utilities |
 | `std::test` | Assertions, an explicit in-process test runner, and `FailingAllocator` fault injection |
 | `std::time` | Monotonic `Instant` readings and `Duration` spans for measuring elapsed time |
+| `std::trap` | `assert`, `fail`, and `unreachable`: report the caller and trap, for states the code rules out |
 | `std::unicode` | UTF-8 decoding and scalar-value validation |
 
 `std::cpu::supports(feature: builtin::target::CpuFeature) bool` reports whether

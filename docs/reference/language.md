@@ -2851,6 +2851,8 @@ Trapping at runtime:
 | array or slice range `&a[s..e]`, `&a[s..=e]` | the end passes the length, or `s` passes the end |
 | `std::builtin::extract`, `insert` | the lane index is out of range |
 | `std::builtin::trap()` | always |
+| `std::trap::assert(c)` | `c` is false |
+| `std::trap::fail`, `std::trap::unreachable` | always |
 
 Arithmetic that is meant to keep the low bits of a result, as hashes do, uses
 the wrapping and truncating forms in
@@ -2875,3 +2877,11 @@ Inside a `@[trackCaller]` function the location is the tracked call site, as
 for `std::callerLocation()`. The program then traps exactly as it would
 without the report. A release build, an object or library compiled on its own,
 a `--runtime bare` program, and the runtime itself trap without a report.
+
+The functions of `std::trap` trap on purpose, at a state the program's code
+rules out, and write their own report in every profile and with every runtime:
+the call site, as `std::callerLocation()` gives it, and a message, either
+`assertion failed`, the formatted template of `fail`, or
+`entered unreachable code`. A program writes at most one report: a failure
+while a report is being written, on any thread, traps without one, and so does
+the trap that ends a `std::trap` report.

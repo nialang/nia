@@ -1,0 +1,12 @@
+using root::{atomic, builtin};
+
+// Claims the report of the failure that ends the program, returning whether
+// this caller is the one to write it. Only the first claim in the process,
+// on any thread, succeeds, so a failure while another is being reported
+// traps without a report. The runtime's reports of failed checks claim it
+// too, so a program reports one failure.
+pub fun claimReport() bool {
+    builtin::atomicRmw[u8](claimed, atomic::Xchg, 1, atomic::AcqRel) == 0
+}
+
+static mut claimed: u8 = 0;

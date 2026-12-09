@@ -1,4 +1,4 @@
-using std::{atomic, builtin, SourceLocation};
+using std::{builtin, SourceLocation, trap};
 using std::builtin::target;
 using std::os::FileHandle;
 using std::os;
@@ -9,12 +9,14 @@ using std::os;
 // Reports" in the ABI reference. `info` packs the cause (bits 0-7), the lane
 // width (bits 8-11), whether the lane type is signed (bit 12), whether the
 // left operand is signed (bit 13), the lane count (bits 16-30, 0 for a
-// scalar) and whether the right operand is signed (bit 31). Operands arrive zero- or sign-extended to 128 bits as low and high
-// halves; `lane` is the first failing lane of a vector operation.
+// scalar) and whether the right operand is signed (bit 31). Operands arrive
+// zero- or sign-extended to 128 bits as low and high halves; `lane` is the
+// first failing lane of a vector operation.
 //
 // It never returns; the C ABI has no `never`, so the compiler marks its calls
-// `noreturn`. Only a check that has already failed reaches it, so a second
-// failure while reporting, on any thread, traps without a report.
+// `noreturn`. The report is claimed through `std::trap::claimReport`, so a
+// failure while another is being reported, on any thread, traps without a
+// report, and so does the trap that ends a `std::trap` report.
 @[inlineNever]
 extern fun __nia_trap(
     location: &SourceLocation,
@@ -25,7 +27,7 @@ extern fun __nia_trap(
     rhsLow: u64,
     rhsHigh: u64,
 ) () {
-    if builtin::atomicRmw[u8](reporting, atomic::Xchg, 1, atomic::AcqRel) == 0 {
+    if trap::claimReport() {
         let check = Check::decode(info, lane, lhsLow, lhsHigh, rhsLow, rhsHigh);
         let mut line = Line::init();
         line.push(&b"nia: ");
@@ -37,8 +39,6 @@ extern fun __nia_trap(
     }
     builtin::trap()
 }
-
-static mut reporting: u8 = 0;
 
 // What the failed check tested. The enum is open: a cause this runtime does
 // not know still reports, as a plain trap.

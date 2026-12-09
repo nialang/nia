@@ -1,0 +1,42 @@
+using root::{builtin, fmt, io};
+using root::fmt::template;  // For .print() extension method
+using root::source::{SourceLocation, callerLocation};
+using root::trap::report::claimReport;
+
+// Traps unless `condition` holds, reporting `assertion failed` at the
+// caller.
+@[trackCaller]
+pub fun assert(condition: bool) () {
+    if not condition {
+        stop(callerLocation(), "assertion failed", &[]);
+    }
+}
+
+// Reports `template` filled from `args` at the caller, then traps.
+@[trackCaller]
+pub fun fail(template: &[char], args: &[&fmt::Format]) never {
+    stop(callerLocation(), template, args)
+}
+
+// Reports `entered unreachable code` at the caller, then traps: for a
+// branch that the code around it rules out.
+@[trackCaller]
+pub fun unreachable() never {
+    stop(callerLocation(), "entered unreachable code", &[])
+}
+
+// Writes `nia: location: message` on standard error, unless another failure
+// has claimed the report, then traps. A message that fails to format or to
+// write is cut short where it failed: the program stops either way.
+@[inlineNever]
+fun stop(location: SourceLocation, template: &[char], args: &[&fmt::Format]) never {
+    if claimReport() {
+        let mut buffer: [u8; 512] = [0; 512];
+        let mut stderr = io::FileWriter::stderr(buffer);
+        _ = stderr.print("nia: {}: ", &[&location]);
+        _ = stderr.print(template, args);
+        _ = stderr.print("\n", &[]);
+        _ = stderr.flush();
+    }
+    builtin::trap()
+}

@@ -39,6 +39,7 @@ pub module source;
 pub module string;
 pub module test;
 pub module time;
+pub module trap;
 pub module unicode;
 
 pub using atomic::Atomic;

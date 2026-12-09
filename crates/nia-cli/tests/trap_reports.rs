@@ -171,6 +171,69 @@ pub fun main(init: std::process::Init) std::process::ExitCode!() {\n\
     );
 }
 
+/// `std::trap` reports its caller and message in every profile, and the
+/// explicit trap that ends its report adds no runtime report of its own.
+#[test]
+fn std_trap_reports_once_in_every_profile() {
+    let _resources =
+        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
+    let root = test_dir("trap_reports_std_trap");
+    for (name, body, report) in [
+        (
+            "assert",
+            "    std::trap::assert(id(false));\n    !()\n}\n",
+            "assert.nia:5:5: assertion failed",
+        ),
+        (
+            "fail",
+            "    if id(true) { std::trap::fail(\"bad {} of {}\", [id(1i32), 3]); }\n    !()\n}\n",
+            "fail.nia:5:19: bad 1 of 3",
+        ),
+        (
+            "unreachable",
+            "    if id(true) { std::trap::unreachable(); }\n    !()\n}\n",
+            "unreachable.nia:5:19: entered unreachable code",
+        ),
+    ] {
+        for options in [&["--debug"][..], &["--release"]] {
+            let stderr = run_failing(&root, name, body, options);
+            assert!(reports(&stderr, report), "{name} {options:?}: {stderr}");
+            assert_eq!(
+                stderr
+                    .lines()
+                    .filter(|line| line.starts_with("nia: "))
+                    .count(),
+                1,
+                "{name} {options:?}: {stderr}"
+            );
+        }
+    }
+}
+
+/// A failure while a report is being written traps without a second
+/// report: the first failure has claimed it.
+#[test]
+fn a_failure_while_reporting_traps_without_a_report() {
+    let _resources =
+        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
+    let root = test_dir("trap_reports_nested");
+    let body = "    if id(true) { std::trap::fail(\"outer {}\", [Inner {}]); }\n    !()\n}\n\
+struct Inner {}\n\
+extend Inner : std::fmt::Format {\n\
+    fun format(&self, formatter: &mut std::fmt::Formatter) std::fmt::Error!() {\n\
+        _ = self;\n        _ = formatter;\n\
+        let x: u8 = id(250u8) + id(10u8);\n        _ = x;\n\
+        std::trap::fail(\"inner\", [])\n    }\n}\n";
+    for options in [&["--debug"][..], &["--release"]] {
+        let stderr = run_failing(&root, "nested", body, options);
+        assert!(
+            !stderr.contains("integer overflow"),
+            "{options:?}: {stderr}"
+        );
+        assert!(!stderr.contains("inner"), "{options:?}: {stderr}");
+    }
+}
+
 #[test]
 fn debug_builds_report_at_every_optimization_and_lto_mode() {
     let _resources =

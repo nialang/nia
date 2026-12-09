@@ -85,6 +85,8 @@ Languages" has the full list, and the sections above it explain each item.
 
 - [ ] Error unions are `E!T`, error first; optionals are `?T`. Propagate
       with `.?`; build a failure with `error!` and a success with `!value`.
+- [ ] Only a bug traps, through `std::trap` (`assert`, `fail`,
+      `unreachable`); nothing unwinds. Tests assert with `test::expect*`.
 - [ ] No `match` whose arms only rewrap or return the error: use `.?`,
       `mapError(.Variant)`, `okOr`, `orElse`, `andThen`, or an `IntoError`
       implementation. Match where a failure's meaning is decided.
