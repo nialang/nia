@@ -1302,3 +1302,35 @@ pub(crate) fn joined_segments(base: &[SymbolId], extra: &[SymbolId]) -> Vec<Symb
     segments.extend_from_slice(extra);
     segments
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_generic_types_collect_each_path_once() {
+        let depth = 10;
+        let source = format!(
+            "type Nested = {}root::types::Leaf{};",
+            "root::types::Box[".repeat(depth),
+            "]".repeat(depth),
+        );
+        let (module, errors) = nia_parser::parse_module(&source);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut paths = Vec::new();
+        QualifiedPathModuleCollector {
+            module_map: &ModuleMap::new(),
+            local_module_names: &[],
+            using_aliases: &SymbolMap::default(),
+            used_aliases: &mut Vec::new(),
+            packages: &mut Vec::new(),
+            paths: &mut paths,
+        }
+        .visit_item(&module.items[0]);
+
+        // Module discovery deduplicates paths after visiting them. Count them
+        // here so a redundant traversal cannot hide behind that deduplication.
+        assert_eq!(paths.len(), depth + 1);
+    }
+}

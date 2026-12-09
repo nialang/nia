@@ -1161,14 +1161,20 @@ fn type_literal_brace_after(
 mod complexity_tests {
     use super::NODE_PRODUCTION_CALLS;
 
-    fn count_production_calls(source: &str) -> usize {
-        NODE_PRODUCTION_CALLS.with(|calls| calls.set(0));
-        crate::parse(source, None).expect("grammar parse");
-        NODE_PRODUCTION_CALLS.with(|calls| calls.get())
-    }
-
-    fn assert_linear_growth(label: &str, source: impl Fn(usize) -> String) {
-        let counts = [8, 16, 24].map(|depth| count_production_calls(&source(depth)));
+    fn assert_linear_growth(label: &str, valid: bool, source: impl Fn(usize) -> String) {
+        let counts = [8, 16, 24].map(|depth| {
+            let source = source(depth);
+            NODE_PRODUCTION_CALLS.with(|calls| calls.set(0));
+            let parsed = crate::parse(&source, None).expect("grammar parse");
+            assert_eq!(
+                parsed.errors.is_empty(),
+                valid,
+                "{label}: {:?}",
+                parsed.errors
+            );
+            assert_eq!(parsed.tree.full_text(), source, "{label}");
+            NODE_PRODUCTION_CALLS.with(|calls| calls.get())
+        });
         assert!(
             counts[2] <= counts[0] * 4,
             "{label} production calls grew superlinearly from 8 to 24 levels: {counts:?}"
@@ -1177,42 +1183,52 @@ mod complexity_tests {
 
     #[test]
     fn nested_ambiguous_grammar_work_grows_linearly() {
-        assert_linear_growth("array literals", |depth| {
+        assert_linear_growth("array literals", true, |depth| {
             format!(
                 "fun f() () {{ {}1{}; }}",
                 "[".repeat(depth),
                 "]".repeat(depth)
             )
         });
-        assert_linear_growth("array types", |depth| {
+        assert_linear_growth("array types", true, |depth| {
             format!(
-                "type Nested = {}i32; 1{};",
+                "type Nested = {}i32{};",
                 "[".repeat(depth),
-                "]".repeat(depth)
+                "; 2]".repeat(depth)
             )
         });
-        assert_linear_growth("nested slice references", |depth| {
+        assert_linear_growth("nested slice references", true, |depth| {
             format!(
                 "type Nested = {}i32{};",
                 "&[".repeat(depth),
                 "]".repeat(depth)
             )
         });
-        assert_linear_growth("nested calls", |depth| {
+        assert_linear_growth("nested pointers to fixed arrays", true, |depth| {
+            format!(
+                "type Nested = {}i32{};",
+                "&[".repeat(depth),
+                "; 2]".repeat(depth)
+            )
+        });
+        assert_linear_growth("nested calls", true, |depth| {
             format!(
                 "fun f() i32 {{ {}0{} }}",
                 "g(".repeat(depth),
                 ")".repeat(depth)
             )
         });
-        assert_linear_growth("nested slice ranges", |depth| {
+        assert_linear_growth("incomplete nested calls", false, |depth| {
+            format!("fun f() i32 {{ {}0", "g(".repeat(depth))
+        });
+        assert_linear_growth("nested slice ranges", true, |depth| {
             format!(
                 "fun f(a: &[i32]) () {{ let _ = {}0..2{}; }}",
                 "a[".repeat(depth),
                 "]".repeat(depth)
             )
         });
-        assert_linear_growth("incomplete nested indexes", |depth| {
+        assert_linear_growth("incomplete nested indexes", false, |depth| {
             format!(
                 "fun f() i32 {{ let _ = {}value; 0 }}",
                 "array[".repeat(depth)
