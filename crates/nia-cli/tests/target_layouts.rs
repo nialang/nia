@@ -56,7 +56,7 @@ pub fun main(init: Init) ExitCode!() {
         stride(&optional[0] as usize, &optional[1] as usize),
     ];
     for index in 0..5 {
-        io::debugPrint(&"{} {}\n", &[&sizes[index], &strides[index]]).?;
+        io::debug(&"{} {}\n", &[&sizes[index], &strides[index]]).?;
     }
     !()
 }

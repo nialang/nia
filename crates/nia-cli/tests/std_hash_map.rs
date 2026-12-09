@@ -1576,7 +1576,7 @@ fun run(init: process::Init) process::ExitCode!() {
 
     _ = map.insert(&mut page, 1, 10).?;
     _ = map.insert(&mut page, 2, 20).?;
-    io::debugPrint(&"hash_map={}\n", &[&map]).?;
+    io::debug(&"hash_map={}\n", &[&map]).?;
     !()
 }
 

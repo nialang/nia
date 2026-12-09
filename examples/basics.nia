@@ -69,9 +69,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     let level = classify(scores[1]) as u8;
     let high = if classify(scores[2]) is .High { 1 } else { 0 };
-    io::debugPrint("distance={} total={} evens={} level={} high={}\n", [
+    io::debug("distance={} total={} evens={} level={} high={}\n", [
         distance, total, evens, level, high,
     ]).?;
-    io::debugPrint("defer order={} {} {}\n", [log[2], log[1], log[0]]).?;
+    io::debug("defer order={} {} {}\n", [log[2], log[1], log[0]]).?;
     !()
 }

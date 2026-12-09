@@ -250,7 +250,7 @@ fn nia_root(graph: &ModuleGraph, accepts_leaf_edit: bool) -> String {
     if accepts_leaf_edit {
         writeln!(source, "    if total == {total}i64 {{").expect("writing to String");
         source.push_str(
-            "        io::debugPrint(&\"synthetic-ok\\n\", &[]).?;\n\
+            "        io::debug(&\"synthetic-ok\\n\", &[]).?;\n\
              return !();\n\
          }\n",
         );
@@ -260,14 +260,14 @@ fn nia_root(graph: &ModuleGraph, accepts_leaf_edit: bool) -> String {
             total + 1
         )
         .expect("writing to String");
-        source.push_str("    io::debugPrint(&\"synthetic-edited\\n\", &[]).?;\n    !()\n}\n");
+        source.push_str("    io::debug(&\"synthetic-edited\\n\", &[]).?;\n    !()\n}\n");
     } else {
         writeln!(
             source,
             "    if total != {total}i64 {{ return ExitCode(1)!; }}"
         )
         .expect("writing to String");
-        source.push_str("    io::debugPrint(&\"synthetic-ok\\n\", &[]).?;\n    !()\n}\n");
+        source.push_str("    io::debug(&\"synthetic-ok\\n\", &[]).?;\n    !()\n}\n");
     }
     source
 }

@@ -9,7 +9,7 @@ using root::process::types;
 using root::test;
 
 using types::{Error, ExitCode, SpawnError, SystemError};
-using io::DebugPrintError;
+using io::DebugError;
 
 extend test::Error : builtin::IntoError[ExitCode] {
     const fun intoError(self) ExitCode {
@@ -21,7 +21,7 @@ extend test::Error : builtin::IntoError[ExitCode] {
     }
 }
 
-extend DebugPrintError : builtin::IntoError[ExitCode] {
+extend DebugError : builtin::IntoError[ExitCode] {
     const fun intoError(self) ExitCode {
         match self {
             .Format(cause) => cause.intoError(),

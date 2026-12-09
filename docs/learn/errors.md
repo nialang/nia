@@ -14,7 +14,7 @@ allocators, which [Closures](closures.md) and [Memory](memory.md) explain
 fully; the examples here use them only in simple forms.
 
 `.?`, the operator that passes a failure on, already appeared after every
-`debugPrint` call. This chapter explains what it does.
+`io::debug` call. This chapter explains what it does.
 
 ## Optional Values
 
@@ -117,7 +117,7 @@ fun describe(text: &[char]) i32 {
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("{} {} {} {}\n", [
+    io::debug("{} {} {} {}\n", [
         describe("42"), describe(""), describe("4x"), describe("300"),
     ]).?;
     !()
@@ -212,7 +212,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let failed = if parsePort("80a") is ConfigError::Parse(.BadDigit(ch))! { ch } else { '-' };
     let digit = if firstDigit("7") is ?value { value } else { 0 };
     let none = firstDigit("").isNull();
-    io::debugPrint("port={} failed={} digit={} none={}\n", [port, failed, digit, none]).?;
+    io::debug("port={} failed={} digit={} none={}\n", [port, failed, digit, none]).?;
     !()
 }
 ```
@@ -230,7 +230,7 @@ ability, choosing a status for each cause.
 
 The same errors also format as text, so a program can report one before it
 exits. A compound error reads from the operation to its cause:
-`io::debugPrint("{}\n", [error])` on a failed `Dir::openDir` prints, for
+`io::debug("{}\n", [error])` on a failed `Dir::openDir` prints, for
 example, `open directory/not found`.
 
 `extend ParseError : std::builtin::IntoError[ConfigError]` implements a
@@ -265,7 +265,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let small = totalLength([3, 4, 5]).?;
     let overflow = totalLength([usize::MAX, 1]).isError();
-    io::debugPrint("small={} overflow={}\n", [small, overflow]).?;
+    io::debug("small={} overflow={}\n", [small, overflow]).?;
     !()
 }
 ```
@@ -340,7 +340,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let doubled = valueOr(doubledSetting(), -1);
     let fallback = valueOr(settingOrZero(false), -1);
     let missing = loadSetting(false).isError();
-    io::debugPrint("loaded={} doubled={} fallback={} missing={}\n", [
+    io::debug("loaded={} doubled={} fallback={} missing={}\n", [
         loaded, doubled, fallback, missing,
     ]).?;
     !()
@@ -422,7 +422,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     let mut handle = Handle { id: 7, busy: false };
     let used = if useAndClose(handle) is !id { id } else { -1 };
-    io::debugPrint("failed={} rightClosed={} used={}\n", [failed, rightClosed, used]).?;
+    io::debug("failed={} rightClosed={} used={}\n", [failed, rightClosed, used]).?;
     !()
 }
 ```
@@ -479,7 +479,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     defer list.deinit(allocator).?;
     appendAll(list, allocator, [1, 2]).?;
     let rejected = appendAll(list, allocator, [3, -1, 4]).isError();
-    io::debugPrint("len={} rejected={}\n", [list.len(), rejected]).?;
+    io::debug("len={} rejected={}\n", [list.len(), rejected]).?;
     !()
 }
 ```

@@ -120,7 +120,7 @@ using std::{io, process};
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let value = [f64]::fromBits(0x7ff8000000000001u64);
-    io::debugPrint("{}", [value]).?;
+    io::debug("{}", [value]).?;
     !()
 }
 "#,

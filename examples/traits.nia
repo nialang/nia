@@ -107,7 +107,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let mixed: [&Shape; 2] = [square, rect];
     let largest = largestArea(mixed);
 
-    io::debugPrint("first={} ints={} cents={} large={} largest={}\n", [
+    io::debug("first={} ints={} cents={} large={} largest={}\n", [
         pair.first, ints, bill.cents, large, largest,
     ]).?;
     !()

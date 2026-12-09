@@ -53,7 +53,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     text.append(allocator, "nia").?;
     text.push(allocator, '!').?;
 
-    io::debugPrint("list={} total={} answer={} keys={} text={}\n", [
+    io::debug("list={} total={} answer={} keys={} text={}\n", [
         values.len(), listTotal, answer, keys, text.len(),
     ]).?;
     !()

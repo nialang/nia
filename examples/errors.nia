@@ -72,7 +72,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let digit = if firstDigit("7up") is ?value { value } else { 0 };
     let none = if firstDigit("up") is ?_ { 1 } else { 0 };
 
-    io::debugPrint("good={} empty={} bad={} large={}\n", [good, empty, bad, large]).?;
-    io::debugPrint("digit={} none={}\n", [digit, none]).?;
+    io::debug("good={} empty={} bad={} large={}\n", [good, empty, bad, large]).?;
+    io::debug("digit={} none={}\n", [digit, none]).?;
     !()
 }

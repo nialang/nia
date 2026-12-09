@@ -6233,8 +6233,8 @@ mod tests {
         for (marked, expected) in [
             ("using std::|", "io"),
             ("using std::i|", "io"),
-            ("using std::io::d|", "debugPrint"),
-            ("io::|; }", "debugPrint"),
+            ("using std::io::d|", "debug"),
+            ("io::|; }", "debug"),
             ("process::ex|; }", "exit"),
         ] {
             let (before, after) = marked.split_once('|').unwrap();
@@ -6262,13 +6262,16 @@ mod tests {
                 .iter()
                 .find(|item| item.label == expected)
                 .unwrap_or_else(|| panic!("{marked}: {items:?}"));
-            if expected == "debugPrint" {
+            if expected == "debug" {
                 assert!(
                     item.detail
                         .as_ref()
-                        .is_some_and(|detail| detail.contains("fun debugPrint"))
+                        .is_some_and(|detail| detail.contains("fun debug"))
                 );
-                assert!(!items.iter().any(|item| item.label == "debug"));
+                // The function is offered once; the package-private module
+                // that defines it is not offered at all.
+                assert_eq!(items.iter().filter(|item| item.label == "debug").count(), 1);
+                assert!(!items.iter().any(|item| item.label == "debug_output"));
             }
         }
     }

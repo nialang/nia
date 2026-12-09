@@ -50,9 +50,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let firstLarge = (1..10).iter().position(\value -> value * value > 20);
     let index = if firstLarge is ?index { index } else { 0 };
 
-    io::debugPrint("a={} b={} c={} calls={} d={} answer={}\n", [
+    io::debug("a={} b={} c={} calls={} d={} answer={}\n", [
         a, b, c, calls, d, answer,
     ]).?;
-    io::debugPrint("squares={} firstLarge={}\n", [squareTotal, index]).?;
+    io::debug("squares={} firstLarge={}\n", [squareTotal, index]).?;
     !()
 }

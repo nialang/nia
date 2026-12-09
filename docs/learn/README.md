@@ -53,7 +53,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let point = Point { x: 3, y: 4 };
     let values = [point.lengthSquared(), 7, 13];
-    io::debugPrint("sum={}\n", [sum(values)]).?;
+    io::debug("sum={}\n", [sum(values)]).?;
     !()
 }
 ```

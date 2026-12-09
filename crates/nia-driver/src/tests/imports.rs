@@ -1743,7 +1743,7 @@ fn imported_modules_do_not_leak_their_private_extension_imports() {
         (
             "io_import_with_io_use",
             "using std::io;\n",
-            "_ = io::debugPrint(\"hello\", []); (1..5).iter().count()",
+            "_ = io::debug(\"hello\", []); (1..5).iter().count()",
             false,
         ),
         (
@@ -1755,7 +1755,7 @@ fn imported_modules_do_not_leak_their_private_extension_imports() {
         (
             "explicit_iter_import_with_io_use",
             "using std::io;\nusing std::iter;\n",
-            "_ = io::debugPrint(\"hello\", []); (1..5).iter().count()",
+            "_ = io::debug(\"hello\", []); (1..5).iter().count()",
             true,
         ),
     ];

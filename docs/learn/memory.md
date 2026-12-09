@@ -57,7 +57,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
 
     let live = not allocator.isEmpty();
-    io::debugPrint("squares={} tenfold={} live={}\n", [squares.len(), tenfold.len(), live]).?;
+    io::debug("squares={} tenfold={} live={}\n", [squares.len(), tenfold.len(), live]).?;
     !()
 }
 ```
@@ -124,7 +124,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     text.append(allocator, "nia").?;
     text.push(allocator, '!').?;
 
-    io::debugPrint("words={} longest={} popped={} threes={} keys={} text={}\n", [
+    io::debug("words={} longest={} popped={} threes={} keys={} text={}\n", [
         words.len(), longest, removed.isPresent(), threes, counts.len(), text.text(),
     ]).?;
     !()
@@ -200,7 +200,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         arena.reset().?;
     }
 
-    io::debugPrint("total={} used={}\n", [total, arena.used()]).?;
+    io::debug("total={} used={}\n", [total, arena.used()]).?;
     !()
 }
 ```
@@ -232,7 +232,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let remaining = fixed.remaining();
     first.deinit(fixed).?;
 
-    io::debugPrint("exhausted={} remaining={}\n", [exhausted, remaining]).?;
+    io::debug("exhausted={} remaining={}\n", [exhausted, remaining]).?;
     !()
 }
 ```
@@ -282,7 +282,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
 
     let view = storage.asSlice();
-    io::debugPrint("x={} slots={} last={}\n", [point.value().x, view.len(), view[3]]).?;
+    io::debug("x={} slots={} last={}\n", [point.value().x, view.len(), view[3]]).?;
     !()
 }
 ```
@@ -317,7 +317,7 @@ fun leakOne() bool {
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("leak reported={}\n", [leakOne()]).?;
+    io::debug("leak reported={}\n", [leakOne()]).?;
     !()
 }
 ```
@@ -371,7 +371,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
     let after = sum(values.asSlice());          // a fresh view
 
-    io::debugPrint("before={} after={}\n", [before, after]).?;
+    io::debug("before={} after={}\n", [before, after]).?;
     !()
 }
 ```

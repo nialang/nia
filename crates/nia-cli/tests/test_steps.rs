@@ -275,7 +275,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let cases = [test::Case::init("failure", failingCase)];
     let mut reporter = \result: test::CaseResult -> {
         if result.error() is ?failure {
-            _ = io::debugPrint("{}\n", [failure]);
+            _ = io::debug("{}\n", [failure]);
         }
     };
     let summary = test::Runner::init(cases).runWith(reporter);
@@ -357,11 +357,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     ];
     let mut reporter = \result: test::CaseResult -> {
         if result.error() is ?failure {
-            _ = io::debugPrint("{}: {}\n", [result.name(), failure]);
+            _ = io::debug("{}: {}\n", [result.name(), failure]);
         }
     };
     let summary = test::Runner::init(cases).runWith(reporter);
-    _ = io::debugPrint("passed={} failed={}\n", [summary.passed(), summary.failed()]);
+    _ = io::debug("passed={} failed={}\n", [summary.passed(), summary.failed()]);
     !()
 }
 "#,

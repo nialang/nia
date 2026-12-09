@@ -55,7 +55,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         return process::ExitCode(1)!;
     }
     let address = &marker;
-    io::debugPrint(&"{p}\n", &[&address]).?;
+    io::debug(&"{p}\n", &[&address]).?;
     !()
 }
 "#;
@@ -91,7 +91,7 @@ fn run(target: &str, path: &Path) -> String {
     let output = nia_test_support::linux_target_command(target, path)
         .output_timeout_for_runtime("run executable form");
     assert_eq!(output.status.code(), Some(0), "{}", path.display());
-    // `debugPrint` writes to standard error.
+    // `io::debug` writes to standard error.
     String::from_utf8_lossy(&output.stderr).trim().to_owned()
 }
 

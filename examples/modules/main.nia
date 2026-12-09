@@ -24,6 +24,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
     if sum + len2 + color + diff != 38 {
         return process::ExitCode(1)!;
     }
-    io::debugPrint("sum={} len2={} color={} diff={}\n", [sum, len2, color, diff]).?;
+    io::debug("sum={} len2={} color={} diff={}\n", [sum, len2, color, diff]).?;
     !()
 }

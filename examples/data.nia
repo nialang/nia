@@ -44,10 +44,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
         null => -1,
     };
 
-    io::debugPrint("window={} {} filled={} name={} bytes={} sum={}\n", [
+    io::debug("window={} {} filled={} name={} bytes={} sum={}\n", [
         window[0], window[1], zeros[5], name.len(), bytes.len(), byteSum(greeting),
     ]).?;
-    io::debugPrint("terminated={} copied={} missing={}\n", [
+    io::debug("terminated={} copied={} missing={}\n", [
         terminated.len(), copied, third,
     ]).?;
     !()

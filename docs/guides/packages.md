@@ -96,7 +96,7 @@ using hello;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("{}\n", [hello::greeting()]).?;
+    io::debug("{}\n", [hello::greeting()]).?;
     !()
 }
 ```

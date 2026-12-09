@@ -28,7 +28,7 @@ using std::process;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     for arg in init.args().skipProgram() {
-        io::debugPrint("hello, {}\n", [arg]).?;
+        io::debug("hello, {}\n", [arg]).?;
     }
     !()
 }
@@ -445,7 +445,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let prefix = greeting::prefix;
     let squared = mathlib::square(7);
     let text = version::text;
-    io::debugPrint("{}{} {} {}\n", [prefix, name, squared, text]).?;
+    io::debug("{}{} {} {}\n", [prefix, name, squared, text]).?;
     !()
 }
 ```

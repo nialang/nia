@@ -99,7 +99,7 @@
     "std/hash/xxhash.nia",
     "std/io.nia",
     "std/io/buffered.nia",
-    "std/io/debug.nia",
+    "std/io/debug_output.nia",
     "std/io/error.nia",
     "std/io/file_adapter.nia",
     "std/io/fixed_buffer.nia",

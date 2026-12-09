@@ -40,12 +40,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
             }
             hasher.update(&data[0..0]);
             if hasher.finish() != expected[checkpoint] or hasher.finish() != expected[checkpoint] {
-                _ = io::debugPrint("FAIL width={} mode={} length={} actual={} expected={}\n",
+                _ = io::debug("FAIL width={} mode={} length={} actual={} expected={}\n",
                     [builtin::target::pointerWidth, mode, fed, hasher.finish(), expected[checkpoint]]);
                 return process::ExitCode(1)!;
             }
         }
-        _ = io::debugPrint("PASS width={} mode={} bytes={} checkpoints={}\n",
+        _ = io::debug("PASS width={} mode={} bytes={} checkpoints={}\n",
             [builtin::target::pointerWidth, mode, fed, offsets.len()]);
     }
     !()

@@ -5,6 +5,6 @@ using std::process;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("hello from nia\n", []).?;
+    io::debug("hello from nia\n", []).?;
     !()
 }

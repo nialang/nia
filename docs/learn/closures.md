@@ -79,7 +79,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let a = addStep(1);
     let b = counted(5);
     let c = counted(6);
-    io::debugPrint("a={} b={} c={} calls={}\n", [a, b, c, calls]).?;
+    io::debug("a={} b={} c={} calls={}\n", [a, b, c, calls]).?;
     !()
 }
 ```
@@ -150,7 +150,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let c = applyGeneric(\x -> x * x, 5);       // an inline closure, generic
     let d = applyPointer(double, 7);            // a function pointer
     let e = applyPointer(\x -> x - 1, 7);       // a capture-free closure
-    io::debugPrint("a={} b={} c={} d={} e={}\n", [a, b, c, d, e]).?;
+    io::debug("a={} b={} c={} d={} e={}\n", [a, b, c, d, e]).?;
     !()
 }
 ```
@@ -215,8 +215,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let largeSum = large.fold(0, \sum, value -> sum + value);
     let latest = readings.iter().copied().rev().find(\value -> value >= 10);
     let latestLarge = if latest is ?value { value } else { 0 };
-    io::debugPrint("total={} firstBig={}\n", [total, index]).?;
-    io::debugPrint("largeSum={} latestLarge={}\n", [largeSum, latestLarge]).?;
+    io::debug("total={} firstBig={}\n", [total, index]).?;
+    io::debug("largeSum={} latestLarge={}\n", [largeSum, latestLarge]).?;
     !()
 }
 ```

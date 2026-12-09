@@ -1,0 +1,36 @@
+// A formatted message on standard error, for looking into a program while
+// writing it.
+
+using root::builtin;
+using root::fmt;
+using root::fmt::template;  // For .print() extension method
+using root::fs;
+using root::io;
+
+pub enum DebugError {
+    Format(fmt::Error),
+    Flush(fs::Error),
+}
+
+extend fmt::Error : builtin::IntoError[DebugError] {
+    const fun intoError(self) DebugError {
+        DebugError::Format(self)
+    }
+}
+
+extend fs::Error : builtin::IntoError[DebugError] {
+    const fun intoError(self) DebugError {
+        DebugError::Flush(self)
+    }
+}
+
+// Writes `template` filled from `args` to standard error, through a small
+// buffer flushed before returning.
+pub fun debug(template: &[char], args: &[&fmt::Format]) DebugError!() {
+    let mut buffer: [u8; 512] = [0; 512];
+    let mut stderr = io::FileWriter::stderr(buffer);
+
+    stderr.print(template, args).?;
+    stderr.flush().?;
+    !()
+}

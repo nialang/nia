@@ -218,7 +218,7 @@ other behavior on its own. The full list of operator traits is in the
 
 ## Printing Your Own Types
 
-Printing is a trait too. `debugPrint` and `print` accept any value whose type
+Printing is a trait too. `io::debug` and `print` accept any value whose type
 implements `fmt::Format`, and the standard library implements it for numbers,
 `bool`, `char`, and text. A struct of your own is rejected until it does:
 
@@ -268,7 +268,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let start = Point { x: 3, y: -4 };
     let name = Name { text: "Ada" };
-    io::debugPrint("start={} name=[{>6}]\n", [start, name]).?;
+    io::debug("start={} name=[{>6}]\n", [start, name]).?;
     !()
 }
 ```
@@ -330,7 +330,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     for n in countdown {
         digits = digits * 10 + n;
     }
-    io::debugPrint("digits={} sum={}\n", [digits, sumAll(Countdown { remaining: 4 })]).?;
+    io::debug("digits={} sum={}\n", [digits, sumAll(Countdown { remaining: 4 })]).?;
     !()
 }
 ```

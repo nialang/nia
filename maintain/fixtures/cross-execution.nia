@@ -15,6 +15,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
     if total != 3 {
         return process::ExitCode(1)!;
     }
-    io::debugPrint(&"cross-execution-ok\n", &[]).?;
+    io::debug(&"cross-execution-ok\n", &[]).?;
     !()
 }

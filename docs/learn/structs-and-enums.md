@@ -208,7 +208,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     for &shape in &shapes[..] {
         total += area(shape);
     }
-    io::debugPrint("total={} grade={}\n", [total, grade(80)]).?;
+    io::debug("total={} grade={}\n", [total, grade(80)]).?;
     !()
 }
 ```

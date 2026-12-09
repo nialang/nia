@@ -34,7 +34,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let corner = Point { x: 3, y: 4 };
     let rect = Rect { min: origin(), max: corner };
     let count = "banana".countOf('a');
-    io::debugPrint("area={} count={}\n", [rect.area(), count]).?;
+    io::debug("area={} count={}\n", [rect.area(), count]).?;
     !()
 }
 ```

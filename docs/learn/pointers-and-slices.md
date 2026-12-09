@@ -309,7 +309,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let vowels = countVowels(word);
     reverse(word);
     let palindrome = word.equals("smetsys");
-    io::debugPrint("vowels={} reversed={} matches={}\n", [vowels, word, palindrome]).?;
+    io::debug("vowels={} reversed={} matches={}\n", [vowels, word, palindrome]).?;
     !()
 }
 ```

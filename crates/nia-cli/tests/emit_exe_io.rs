@@ -19,11 +19,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let cases = [test::Case::init("failure", failingCase)];
     let mut report = \result: test::CaseResult -> {
         if result.error() is ?failure {
-            _ = io::debugPrint("FAIL {}: {}\n", [result.name(), failure]);
+            _ = io::debug("FAIL {}: {}\n", [result.name(), failure]);
         }
     };
     let summary = test::Runner::init(cases).runWith(report);
-    _ = io::debugPrint("{} passed, {} failed\n", [summary.passed(), summary.failed()]);
+    _ = io::debug("{} passed, {} failed\n", [summary.passed(), summary.failed()]);
     if not summary.isSuccessful() {
         return process::ExitCode(1)!;
     }
@@ -1078,34 +1078,34 @@ where E: std::builtin::IntoError[process::ExitCode]
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    match io::debugPrint(&"{", &[]) {
+    match io::debug(&"{", &[]) {
         !ok => {
             _ = ok;
             return process::ExitCode(1)!;
         },
-        io::DebugPrintError::Format(fmt::Error::InvalidTemplate)! => {},
+        io::DebugError::Format(fmt::Error::InvalidTemplate)! => {},
         error! => {
             _ = error;
             return process::ExitCode(2)!;
         },
     }
 
-    match io::debugPrint(&"closed stderr\n", &[]) {
+    match io::debug(&"closed stderr\n", &[]) {
         !ok => {
             _ = ok;
             return process::ExitCode(3)!;
         },
-        io::DebugPrintError::Flush(fs::Error::BadFd)! => {},
+        io::DebugError::Flush(fs::Error::BadFd)! => {},
         error! => {
             _ = error;
             return process::ExitCode(4)!;
         },
     }
 
-    if exitCode(io::DebugPrintError::Format(fmt::Error::MissingArgument)) != 22 {
+    if exitCode(io::DebugError::Format(fmt::Error::MissingArgument)) != 22 {
         return process::ExitCode(5)!;
     }
-    if exitCode(io::DebugPrintError::Flush(fs::Error::BadFd)) != 9 {
+    if exitCode(io::DebugError::Flush(fs::Error::BadFd)) != 9 {
         return process::ExitCode(6)!;
     }
     if exitCode(std::TextFormatError::InvalidUtf8(

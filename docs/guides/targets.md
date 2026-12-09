@@ -64,7 +64,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let sep = separator();
     let width = target::pointerWidth;
-    io::debugPrint("separator={} pointerWidth={}\n", [sep, width]).?;
+    io::debug("separator={} pointerWidth={}\n", [sep, width]).?;
     !()
 }
 ```
@@ -204,12 +204,12 @@ which is useful for extra checks or logging during development:
 ```nia
 fun process(value: i32) i32 {
     @[debug]
-    _ = std::io::debugPrint("process({})\n", [value]);
+    _ = std::io::debug("process({})\n", [value]);
     value * 2
 }
 ```
 
-The call names `std::io::debugPrint` in full instead of importing `std::io`.
+The call names `std::io::debug` in full instead of importing `std::io`.
 A release build drops the statement, and an import used only by it would then
 be reported as unused.
 

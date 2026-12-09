@@ -76,7 +76,7 @@ using std::process;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("hello from nia\n", []).?;
+    io::debug("hello from nia\n", []).?;
     !()
 }
 ```
@@ -106,10 +106,10 @@ Every line of this program says something about how Nia works:
 - The return type `process::ExitCode!()` is an *error union*: the function
   either succeeds with the unit value `()` or fails with an `ExitCode`. Nia has
   no exceptions; failure is part of the return type.
-- `io::debugPrint` writes a formatted message to standard error. Its first
+- `io::debug` writes a formatted message to standard error. Its first
   argument is a template, and `{}` placeholders take their values from the
   array that follows, here empty.
-- Writing to a stream can fail, so `debugPrint` returns an error union too.
+- Writing to a stream can fail, so `io::debug` returns an error union too.
   The postfix `.?` either unwraps a success or returns the error from `main`
   right away. The standard library's input and output errors convert to an
   exit status, so a failed write ends the program with a failure status.
@@ -119,7 +119,7 @@ Every line of this program says something about how Nia works:
 
 ## Printing Values
 
-`debugPrint`'s `{}` placeholders take values from the array that follows, in
+`io::debug`'s `{}` placeholders take values from the array that follows, in
 order. A placeholder can carry a format specification inside its braces:
 
 ```nia
@@ -130,8 +130,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     let answer = 42;
     let name = "nia";
-    io::debugPrint("answer={} padded={>5} hex={#x}\n", [answer, answer, answer]).?;
-    io::debugPrint("name={} short={.2}\n", [name, name]).?;
+    io::debug("answer={} padded={>5} hex={#x}\n", [answer, answer, answer]).?;
+    io::debug("name={} short={.2}\n", [name, name]).?;
     !()
 }
 ```
@@ -161,19 +161,19 @@ The compiler does not check templates, by design: `std::fmt` is an ordinary
 library with no special support from the compiler, and to the compiler a
 template is an array of `char` like any other text. Mistakes therefore
 surface when the program runs. A malformed placeholder, or a value count that
-does not match the placeholders, makes `debugPrint` fail without printing
+does not match the placeholders, makes `io::debug` fail without printing
 anything, and `.?` then ends the program with exit status 22. When a program
 unexpectedly prints nothing and exits with 22, look for a template mistake.
 
 Integers, floating-point numbers, `bool`, `char`, and text can be printed. A
 float prints in the shortest form that reads back as the same value, so `0.1`
 prints as `0.1`. An infinity or NaN cannot be printed: passing one makes
-`debugPrint` fail with `fmt::Error::NonFinite` (exit status 33). An entry of
+`io::debug` fail with `fmt::Error::NonFinite` (exit status 33). An entry of
 the array can be a variable, a field, a call, or an expression such as
 `answer + 1`, but not a literal: `42` or `"nia"` written there is rejected,
 so bind a literal to a name first.
 
-`debugPrint` writes to standard error, which suits diagnostics and these
+`io::debug` writes to standard error, which suits diagnostics and these
 chapters' examples. A program's real output goes to standard output through a
 buffered writer:
 
@@ -199,7 +199,7 @@ count=3
 
 The writer collects output in `buffer` and writes it out when the buffer fills
 or `flush` is called, so flush before the program ends or the last output is
-lost. `print` takes the same templates as `debugPrint`. It is an extension
+lost. `print` takes the same templates as `io::debug`. It is an extension
 method declared in `std::fmt::template`, which is why the program imports that
 module; [Extension Methods](modules.md#extension-methods) explains the rule.
 
@@ -250,7 +250,7 @@ argument as an optional, and `init.env()` gives the environment variables.
 ## Reading Compiler Errors
 
 `nia check` type-checks a program without building it. Remove the `.?` after
-`debugPrint` and check again:
+`io::debug` and check again:
 
 ```sh
 nia check hello.nia --runtime freestanding
@@ -260,7 +260,7 @@ nia check hello.nia --runtime freestanding
 error[E0301]: non-unit expression result is discarded; assign it to `_` explicitly
   --> hello.nia:6:5
   |
-6 |     io::debugPrint("hello from nia\n", []);
+6 |     io::debug("hello from nia\n", []);
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 summary: 1 error, 0 warnings
@@ -350,7 +350,7 @@ using hello;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("{}\n", [hello::greeting()]).?;
+    io::debug("{}\n", [hello::greeting()]).?;
     !()
 }
 ```

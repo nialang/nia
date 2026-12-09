@@ -31,6 +31,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
         return process::ExitCode(2)!;
     }
     let length = output.len();
-    io::debugPrint("child wrote {} bytes and exited cleanly\n", [length]).?;
+    io::debug("child wrote {} bytes and exited cleanly\n", [length]).?;
     !()
 }

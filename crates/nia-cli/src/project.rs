@@ -833,9 +833,9 @@ fn executable_source(package_name: &str, uses_library: bool) -> String {
         String::new()
     };
     let print = if uses_library {
-        format!("io::debugPrint(\"{{}}\\n\", [{package_name}::greeting()])")
+        format!("io::debug(\"{{}}\\n\", [{package_name}::greeting()])")
     } else {
-        "io::debugPrint(\"hello from nia\\n\", [])".to_owned()
+        "io::debug(\"hello from nia\\n\", [])".to_owned()
     };
     format!(
         "using std::io;\nusing std::process;\n{package_import}\npub fun main(init: process::Init) process::ExitCode!() {{\n    _ = init;\n    {print}.?;\n    !()\n}}\n"

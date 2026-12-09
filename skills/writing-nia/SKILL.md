@@ -72,7 +72,7 @@ Read the files themselves, not this summary, when a detail matters.
 6. Run every program whose output is stated in documentation, a test, or an
    answer, and compare: `nia build` for a package (`nia build run-<name>`,
    `nia build test`), `nia emit --exe file.nia -o out` for a single file.
-   `io::debugPrint` writes to standard error.
+   `io::debug` writes to standard error.
 7. When the compiler rejects code the documentation says is valid, reduce it
    to a small program: it may be a compiler bug, to report rather than work
    around silently.

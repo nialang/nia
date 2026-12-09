@@ -797,10 +797,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let spawn: process::Error = .Spawn(.Exec(.NotFound));
     let close: process::Error = .Close { stream: .Stdout, cause: .System(.BadFd) };
     let environment: process::Error = .Environment { index: 1, cause: .DuplicateName(0) };
-    _ = io::debugPrint("{}\n{}\n", [path, system]).?;
-    _ = io::debugPrint("{}\n{}\n{}\n", [spawn, close, environment]).?;
-    _ = io::debugPrint("{}|{}|{}\n", [os::Error::NoChild, process::SystemError::NoChild, 77 as fs::Error]).?;
-    _ = io::debugPrint("{}|{}|{}\n", [mem::Error::Leak, fmt::Error::NonFinite, io::Error::EndOfStream]).?;
+    _ = io::debug("{}\n{}\n", [path, system]).?;
+    _ = io::debug("{}\n{}\n{}\n", [spawn, close, environment]).?;
+    _ = io::debug("{}|{}|{}\n", [os::Error::NoChild, process::SystemError::NoChild, 77 as fs::Error]).?;
+    _ = io::debug("{}|{}|{}\n", [mem::Error::Leak, fmt::Error::NonFinite, io::Error::EndOfStream]).?;
     !()
 }
 "#,

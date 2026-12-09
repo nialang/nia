@@ -279,7 +279,7 @@ fun countOdd(limit: i32) i32 {
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("sum={} power={} odd={}\n", [
+    io::debug("sum={} power={} odd={}\n", [
         sumTo(10), firstPowerOfTwoAbove(100), countOdd(9),
     ]).?;
     !()
@@ -317,7 +317,7 @@ fun steps() i32 {
 
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    io::debugPrint("order={}\n", [steps()]).?;
+    io::debug("order={}\n", [steps()]).?;
     !()
 }
 ```
@@ -388,7 +388,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
             largest = n;
         }
     }
-    io::debugPrint("primes below {}: {} (largest {})\n", [limit, count, largest]).?;
+    io::debug("primes below {}: {} (largest {})\n", [limit, count, largest]).?;
     !()
 }
 ```

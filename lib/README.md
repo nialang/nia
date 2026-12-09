@@ -34,7 +34,7 @@ are also re-exported at the root, such as `std::String`, `std::ArrayList`,
 | `std::fmt` | `Format` trait, `Formatter`, format specs, and checked template printing |
 | `std::fs` | `Path`/`PathView`, files, directories, metadata, and directory iteration |
 | `std::hash` | `Hash` and `Hasher` traits and the non-cryptographic hashers `Wyhash`, `SipHash13`, `SipHash24`, `XxHash64`, `Fnv1a32`, and `Fnv1a64` |
-| `std::io` | `Reader`/`Writer` traits, fixed and buffered adapters, file readers/writers, bounded `readToEnd`, `debugPrint` |
+| `std::io` | `Reader`/`Writer` traits, fixed and buffered adapters, file readers/writers, bounded `readToEnd`, `io::debug` |
 | `std::iter` | `DoubleEndedIterator`, ranges, lazy adapters (`map`, `filter`, `filterMap`, `take`, `skip`, `stepBy`, `takeWhile`, `skipWhile`, `enumerate`, `zip`, `chain`, `copied`, `rev`), and consumers such as `fold`, `find`, `any`, `min`, and `forEach` |
 | `std::math` | Checked arithmetic traits (`CheckedAdd`, `CheckedMul`, ...); `BinaryFloat` for IEEE-754 bit access and classification; `isPowerOfTwo` and `alignForward` on `usize` |
 | `std::mem` | `Allocator` trait, `Block`/`Layout`, page, fixed-buffer, arena, general-purpose, and pool allocators, typed owners |
@@ -92,7 +92,7 @@ hardware support. See
 
 ## Formatting
 
-`io::debugPrint` and the `print` method that `using std::fmt::template;` adds
+`io::debug` and the `print` method that `using std::fmt::template;` adds
 to every `io::Writer` take a template and an array of `&fmt::Format` values.
 The template is plain text with placeholders; each placeholder formats the
 next value from the array.
@@ -139,7 +139,7 @@ ordinary library code, and a template is an ordinary character array. A
 malformed template or an unsupported part fails with
 `fmt::Error::InvalidTemplate`, and too few or too many values with
 `MissingArgument` or `ExtraArgument`; all three convert to exit status 22 in
-`main`. Output written before the failure stays written. `debugPrint` buffers
+`main`. Output written before the failure stays written. `io::debug` buffers
 512 bytes before it writes, so a failure within its first 512 bytes of output
 writes nothing. Implementing `fmt::Format` for a type of your own is shown in
 [Printing Your Own Types](../docs/learn/generics-and-traits.md#printing-your-own-types).

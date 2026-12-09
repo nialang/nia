@@ -116,10 +116,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let port = parsePort("8080").?;
     match parsePort("99999") {
         !_ => {},
-        .TooLarge(value)! => io::debugPrint("{} is too large\n", [value]).?,
-        .Syntax(_)! => io::debugPrint("not a number\n", []).?,
+        .TooLarge(value)! => io::debug("{} is too large\n", [value]).?,
+        .Syntax(_)! => io::debug("not a number\n", []).?,
     }
-    io::debugPrint("port {}\n", [port]).?;
+    io::debug("port {}\n", [port]).?;
     !()
 }
 ```
@@ -359,7 +359,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let mut bytes: std::ArrayList[u8] = .init();
     defer bytes.deinit(allocator).?;
     bytes.push(allocator, 1).?;
-    io::debugPrint("{} {}\n", [greetingText(), bytes.len()]).?;
+    io::debug("{} {}\n", [greetingText(), bytes.len()]).?;
     !()
 }
 ```

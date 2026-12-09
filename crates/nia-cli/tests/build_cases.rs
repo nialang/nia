@@ -114,7 +114,7 @@ using process::{Init, ExitCode};
 
 pub fun main(init: Init) ExitCode!() {
     _ = init;
-    io::debugPrint(&"program-output\n", &[]).?;
+    io::debug(&"program-output\n", &[]).?;
     !()
 }
 "#,
@@ -487,7 +487,7 @@ using std::process;
 
 pub fun main(init: process::Init) process::ExitCode!() {
     for argument in init.args().skipProgram() {
-        io::debugPrint("[{}]\n", [argument]).?;
+        io::debug("[{}]\n", [argument]).?;
     }
     !()
 }

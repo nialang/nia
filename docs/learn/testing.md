@@ -161,13 +161,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
     ];
     let mut report = \result: test::CaseResult -> {
         if result.error() is ?failure {
-            _ = io::debugPrint("FAIL {}: {}\n", [result.name(), failure]);
+            _ = io::debug("FAIL {}: {}\n", [result.name(), failure]);
         }
     };
     let summary = test::Runner::init(cases).runWith(report);
     let passed = summary.passed();
     let failed = summary.failed();
-    io::debugPrint("{} passed, {} failed\n", [passed, failed]).?;
+    io::debug("{} passed, {} failed\n", [passed, failed]).?;
     if not summary.isSuccessful() {
         return process::ExitCode(1)!;
     }
@@ -261,11 +261,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let cases = [test::Case::init("rolls back when growth fails", rollsBackWhenGrowthFails)];
     let mut report = \result: test::CaseResult -> {
         if result.error() is ?failure {
-            _ = io::debugPrint("FAIL {}: {}\n", [result.name(), failure]);
+            _ = io::debug("FAIL {}: {}\n", [result.name(), failure]);
         }
     };
     let summary = test::Runner::init(cases).runWith(report);
-    io::debugPrint("{} passed, {} failed\n", [summary.passed(), summary.failed()]).?;
+    io::debug("{} passed, {} failed\n", [summary.passed(), summary.failed()]).?;
     if not summary.isSuccessful() {
         return process::ExitCode(1)!;
     }
