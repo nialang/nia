@@ -44,7 +44,7 @@ pub(crate) fn collect_used_modules(
         // needs them, never because the re-exporting module was processed.
         if item.vis != Visibility::Private {
             for path in &mut using_paths {
-                if path.processing() == UsedModulePathProcessing::IfProvidesExtensions {
+                if path.processing() == UsedModulePathProcessing::IfImportHasEffects {
                     *path = path.with_processing(UsedModulePathProcessing::Never);
                 }
             }
@@ -1018,7 +1018,7 @@ pub(crate) enum UsedModulePathProcessing {
     Never,
     Always,
     IfSelectedItem,
-    IfProvidesExtensions,
+    IfImportHasEffects,
     IfProvidesTraitMethod {
         target_type_name: Option<SymbolId>,
         associated_name: Option<SymbolId>,
@@ -1175,7 +1175,7 @@ fn collect_selector_modules(
             paths.push(used_root.path_with_processing_mode(
                 &[],
                 false,
-                UsedModulePathProcessing::IfProvidesExtensions,
+                UsedModulePathProcessing::IfImportHasEffects,
             ));
         }
         UsingSelector::Wildcard { .. } => {
@@ -1202,7 +1202,7 @@ fn collect_selector_modules_from_path(
             paths.push(host_path.with_appended_segments_with_processing_mode(
                 &[],
                 false,
-                UsedModulePathProcessing::IfProvidesExtensions,
+                UsedModulePathProcessing::IfImportHasEffects,
             ));
         }
         UsingSelector::Wildcard { .. } => {

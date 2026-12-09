@@ -197,3 +197,47 @@ fn a_c_library_definition_of_a_support_routine_takes_precedence() {
     let status = Command::new(&program).status_timeout("run C program");
     assert_eq!(status.code(), Some(0));
 }
+
+// An `extern fun` definition is a C symbol whatever its visibility or module:
+// one that only C code calls, in a child module, is still in the objects.
+#[test]
+fn extern_definitions_only_c_code_calls_are_emitted() {
+    let root = temp_dir("c_interop_extern_definitions_only_c_calls");
+    std::fs::write(root.join("root.nia"), "module callbacks;\n").expect("write Nia root");
+    std::fs::write(
+        root.join("callbacks.nia"),
+        "extern fun nia_double(value: i32) i32 {\n    value * 2\n}\n",
+    )
+    .expect("write Nia child module");
+    let objects = root.join("objects");
+    let output = support::nia_command()
+        .args(["--target", "x86_64-unknown-linux", "emit", "--obj"])
+        .arg(root.join("root.nia"))
+        .args(["--runtime", "bare", "--out-dir"])
+        .arg(&objects)
+        .output_timeout_for_build("emit Nia objects");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let inputs = std::fs::read_dir(&objects)
+        .expect("read emitted objects")
+        .map(|entry| entry.expect("object entry").path())
+        .collect::<Vec<_>>();
+    std::fs::write(
+        root.join("main.c"),
+        "int nia_double(int);\nint main(void) { return nia_double(21) == 42 ? 0 : 1; }\n",
+    )
+    .expect("write C program");
+    let program = root.join("program");
+    let status = Command::new("cc")
+        .arg(root.join("main.c"))
+        .args(&inputs)
+        .arg("-o")
+        .arg(&program)
+        .status_timeout("link a C program calling a Nia callback");
+    assert!(status.success(), "cc failed: {status}");
+    let status = Command::new(&program).status_timeout("run C program");
+    assert_eq!(status.code(), Some(0));
+}

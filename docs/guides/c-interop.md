@@ -342,10 +342,10 @@ int32_t nia_clamp(int32_t value, int32_t low, int32_t high);
 process entry. Only `extern` definitions are visible to the C code; ordinary
 Nia functions such as `clamp` stay internal.
 
-A Nia executable exports its `pub extern fun` definitions even when Nia never
-calls them, so linked C code can call back into the program (`nia_square` in
-the complete example); the exact rule is in
-[Executable Exports](../reference/abi.md#executable-exports).
+A program keeps its `extern fun` definitions even when Nia never calls them,
+so linked C code can call back into the program (`nia_square` in the complete
+example); the exact rule is in
+[External Definitions](../reference/abi.md#external-definitions).
 
 ## C And Nia Type Mapping
 

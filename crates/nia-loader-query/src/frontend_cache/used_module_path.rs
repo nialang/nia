@@ -95,7 +95,7 @@ fn write_used_module_path_processing(encoded: &mut Vec<u8>, processing: &UsedMod
         UsedModulePathProcessing::Never => encoded.push(0),
         UsedModulePathProcessing::Always => encoded.push(1),
         UsedModulePathProcessing::IfSelectedItem => encoded.push(2),
-        UsedModulePathProcessing::IfProvidesExtensions => encoded.push(3),
+        UsedModulePathProcessing::IfImportHasEffects => encoded.push(3),
         UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name,
             associated_name,
@@ -114,7 +114,7 @@ fn read_used_module_path_processing(
         0 => Some(UsedModulePathProcessing::Never),
         1 => Some(UsedModulePathProcessing::Always),
         2 => Some(UsedModulePathProcessing::IfSelectedItem),
-        3 => Some(UsedModulePathProcessing::IfProvidesExtensions),
+        3 => Some(UsedModulePathProcessing::IfImportHasEffects),
         6 => Some(UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name: read_optional_symbol(cursor)?,
             associated_name: read_optional_symbol(cursor)?,
@@ -156,7 +156,7 @@ pub(super) fn collect_used_module_path_symbols(
         UsedModulePathProcessing::Never
         | UsedModulePathProcessing::Always
         | UsedModulePathProcessing::IfSelectedItem
-        | UsedModulePathProcessing::IfProvidesExtensions => {}
+        | UsedModulePathProcessing::IfImportHasEffects => {}
         UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name,
             associated_name,

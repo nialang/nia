@@ -1461,6 +1461,7 @@ fn encode_provider_summary_payload(
         write_symbols(&mut encoded, &provider.associated_methods);
         write_symbols(&mut encoded, &provider.associated_values);
     }
+    encoded.push(u8::from(summary.defines_external_symbols()));
     Ok(encoded)
 }
 
@@ -1488,8 +1489,13 @@ fn decode_provider_summary_payload(
             associated_values: read_symbols(&mut cursor)?,
         });
     }
+    let defines_external_symbols = match read_u8(&mut cursor)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
     (usize::try_from(cursor.position()).ok()? == payload.len()).then_some(())?;
-    let summary = ProviderSummary::from_providers(providers);
+    let summary = ProviderSummary::new(providers, defines_external_symbols);
     install_symbol_dictionary(&dictionary, provider_summary_symbols(&summary), symbols)?;
     Some(summary)
 }

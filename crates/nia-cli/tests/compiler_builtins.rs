@@ -179,9 +179,10 @@ pub fun build(b: &mut build::Build) build::Error!() {
     );
 }
 
-// A program may define a support routine itself, as a C library may. A
-// `pub extern fun` is present even though only generated code calls it, and
-// it takes precedence over the program's support routine in every pipeline.
+// A program may define a support routine itself, as a C library may. The
+// definition is present though only generated code calls it, private or not,
+// and it takes precedence over the program's support routine in every
+// pipeline.
 #[test]
 fn a_program_definition_of_a_support_routine_takes_precedence() {
     let root = test_dir("program_defined_support_routine");
@@ -204,12 +205,12 @@ fun copyBytes(dest: &mut u8, source: &u8, len: usize) () {
     }
 }
 
-pub extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
     copyBytes(dest, source, len);
     dest
 }
 
-pub extern fun memmove(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+extern fun memmove(dest: &mut u8, source: &u8, len: usize) &mut u8 {
     if (dest as usize) <= (source as usize) {
         copyBytes(dest, source, len);
     } else {
@@ -266,4 +267,93 @@ pub fun main(init: process::Init) process::ExitCode!() {
         let run = Command::new(&exe).status_timeout("run a program defining memcpy");
         assert_eq!(run.code(), Some(0), "{options:?}");
     }
+}
+
+// A dependency's module can provide a support routine. Importing the module is
+// what makes its external symbols part of the program, even when no path names
+// it, so that import is not reported unused.
+#[test]
+fn an_imported_module_provides_support_routines_without_being_named() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = test_dir("imported_support_routine_provider");
+    let library = root.join("memlib");
+    let app = root.join("app");
+    fs::create_dir_all(library.join("lib")).expect("create library directory");
+    fs::create_dir_all(app.join("src")).expect("create program directory");
+    fs::write(
+        library.join("nia.toml"),
+        "[package]\nname = \"memlib\"\nnamespace = \"test\"\nversion = \"0.1.0\"\n\
+         protocol-epoch = 4\n\n[library]\npath = \"lib/root.nia\"\n",
+    )
+    .expect("write library manifest");
+    fs::write(
+        library.join("lib/root.nia"),
+        r#"// Fills instead of copying, so a program can tell this memcpy ran.
+extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+    _ = source;
+    let mut index: usize = 0;
+    while index < len {
+        (((dest as usize) + index) as &mut u8).* = 9;
+        index += 1;
+    }
+    dest
+}
+"#,
+    )
+    .expect("write library source");
+    fs::write(
+        app.join("nia.toml"),
+        "[package]\nname = \"app\"\nnamespace = \"test\"\nversion = \"0.1.0\"\n\
+         protocol-epoch = 4\n\n[[executable]]\nname = \"app\"\npath = \"src/main.nia\"\n\n\
+         [dependencies]\nmemlib = { path = \"../memlib\" }\n",
+    )
+    .expect("write program manifest");
+    let main = app.join("src/main.nia");
+    fs::write(
+        &main,
+        r#"using std::process;
+using memlib;
+
+struct Block {
+    bytes: [u8; 4096],
+}
+
+@[inlineNever]
+fun copyBlock(to: &mut Block, from: &Block) () {
+    to.* = from.*;
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let source = Block { bytes: [7; 4096] };
+    let mut target = Block { bytes: [0; 4096] };
+    copyBlock(&mut target, &source);
+    if target.bytes[4095] != 9 {
+        return process::ExitCode(1)!;
+    }
+    !()
+}
+"#,
+    )
+    .expect("write program source");
+
+    let output = support::nia_command()
+        .args(["build", "run-app", "--root"])
+        .arg(&app)
+        .output_timeout_for_build("run a program whose memcpy an imported module provides");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = support::nia_command()
+        .arg("check")
+        .arg(&main)
+        .arg("-M")
+        .arg(format!("memlib={}", library.join("lib/root.nia").display()))
+        .output_timeout_for_build("check a program importing a support routine provider");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("W0201"), "{stderr}");
 }

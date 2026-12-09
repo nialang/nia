@@ -192,6 +192,11 @@ it is worth knowing their modules:
 | text parsing: `parse[T]`, `parseRadix[T]` on `&[char]` and `&[u8]` | `using std::parse;` |
 | writer `print` | `using std::fmt::template;` |
 
+An import has one more effect that needs no name: a module's `extern fun`
+definitions join the program when it is imported, since C code or the compiler
+may call them by their symbol (see
+[External Definitions](../reference/abi.md#external-definitions)).
+
 A module's own imports stay private: importing `std::io` does not bring in the
 modules `std::io` itself uses. A method declared in the type's own module, such
 as `Rect::area` above or `ArrayList::push`, is part of the type and needs no

@@ -10,8 +10,8 @@ pub(crate) struct ModuleSourceIdQuery(pub(crate) nia_imports::ModuleId);
 use crate::facade_facts::ModuleFacadeFacts;
 use crate::provider_facts::{ProviderDemandsQuery, ProviderFactEvent};
 use crate::provider_loading::{
-    add_public_reexport_source_module, module_defines_extensions, process_provider_request,
-    process_reexport_provider_request,
+    add_public_reexport_source_module, module_defines_extensions, module_has_import_effects,
+    process_provider_request, process_reexport_provider_request,
 };
 use crate::queries::{
     ModuleDeclarationsQuery, module_declarations_query, module_facade_facts_query,
@@ -947,7 +947,7 @@ fn process_trait_provider_imports(
         if matches!(
             path.processing(),
             UsedModulePathProcessing::IfSelectedItem
-                | UsedModulePathProcessing::IfProvidesExtensions
+                | UsedModulePathProcessing::IfImportHasEffects
                 | UsedModulePathProcessing::IfProvidesTraitMethod { .. }
         ) {
             continue;
@@ -1049,7 +1049,7 @@ fn add_semantic_used_module_path(
 ) -> TraversalResult<()> {
     if matches!(
         path.processing(),
-        UsedModulePathProcessing::IfProvidesExtensions
+        UsedModulePathProcessing::IfImportHasEffects
             | UsedModulePathProcessing::IfProvidesTraitMethod { .. }
     ) {
         return add_used_module_path(db, graph, current_module, path, fact_memo);
@@ -1612,7 +1612,7 @@ fn ordered_used_module_paths(paths: &[UsedModulePath]) -> Vec<UsedModulePath> {
     ordered.sort_unstable_by_key(|path| match path.processing() {
         UsedModulePathProcessing::Never | UsedModulePathProcessing::Always => 0_u8,
         UsedModulePathProcessing::IfSelectedItem => 1,
-        UsedModulePathProcessing::IfProvidesExtensions => 2,
+        UsedModulePathProcessing::IfImportHasEffects => 2,
         UsedModulePathProcessing::IfProvidesTraitMethod { .. } => 3,
     });
     ordered
@@ -1656,7 +1656,7 @@ fn reexport_source_processing(
 ) -> Option<UsedModulePathProcessing> {
     match processing {
         UsedModulePathProcessing::Never
-        | UsedModulePathProcessing::IfProvidesExtensions
+        | UsedModulePathProcessing::IfImportHasEffects
         | UsedModulePathProcessing::IfProvidesTraitMethod { .. } => Some(processing.clone()),
         UsedModulePathProcessing::Always | UsedModulePathProcessing::IfSelectedItem => None,
     }
@@ -1681,8 +1681,8 @@ pub(crate) fn add_visible_declared_module_path_following(
             UsedModulePathProcessing::IfSelectedItem => {
                 mark_process_used_paths_and_process(db, graph, current, fact_memo)?;
             }
-            UsedModulePathProcessing::IfProvidesExtensions
-                if module_defines_extensions(graph, current, fact_memo)? =>
+            UsedModulePathProcessing::IfImportHasEffects
+                if module_has_import_effects(graph, current, fact_memo)? =>
             {
                 mark_process_used_paths_and_process(db, graph, current, fact_memo)?;
             }
@@ -1782,9 +1782,9 @@ pub(crate) fn add_visible_declared_module_path_following(
         {
             mark_process_used_paths_and_process(db, graph, current, fact_memo)?;
         }
-        if processing == UsedModulePathProcessing::IfProvidesExtensions
+        if processing == UsedModulePathProcessing::IfImportHasEffects
             && is_terminal
-            && module_defines_extensions(graph, current, fact_memo)?
+            && module_has_import_effects(graph, current, fact_memo)?
         {
             mark_process_used_paths_and_process(db, graph, current, fact_memo)?;
         }

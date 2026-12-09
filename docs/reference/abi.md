@@ -354,13 +354,20 @@ Arguments beyond the fixed parameters of a variadic declaration receive C's
 default argument promotions: integers narrower than 32 bits widen to 32 bits
 with the extension of their own signedness, and `f32` widens to `f64`.
 
-### Executable Exports
+### External Definitions
 
-An executable's C interface is every top-level `pub extern fun` definition in
-a module of the package that contains its root module. Those functions are
-always present in the executable, even when no Nia code calls them, so linked
-foreign code can call them by name. Other functions, including non-`pub`
-`extern` definitions, are present only when the program uses them.
+Every `extern fun` definition in a module of the program is present in what
+the program is compiled into, even when no Nia code calls it, because callers
+Nia cannot see may use it by name: C or assembly linked into the same image, a
+linker script, or the calls generated code makes to
+[support routines](#compiler-support-routines). `pub` plays no part: it
+controls which Nia modules can name the function, not whether it exists. Any
+other function is present only when the program uses it.
+
+A program's modules are those it loads: the root module, the children it
+declares, and the modules its `using` declarations import. Importing a module
+that has `extern fun` definitions brings them into the program even when no
+path names the module, so such an import is never reported as unused.
 
 A freestanding executable links the toolchain runtime, which exports the
 platform entry symbol (`_start`, or `main` on macOS); defining the same
@@ -429,11 +436,12 @@ duplicate definition. The routines are never exported:
 
 Nia code may call a support routine through a bodyless `extern fun`
 declaration, as C code linked into the image may. A program may also define
-one itself, with the routine's C semantics, as a `pub extern fun`, which is
-present whether or not Nia code calls it (see
-[Executable Exports](#executable-exports)); that definition then takes
-precedence like any other. As in C, the definition must not itself copy or
-fill enough memory that the compiler calls the routine being defined.
+one itself as an `extern fun` with the routine's C semantics, in any of its
+modules (see [External Definitions](#external-definitions)); that definition
+takes precedence like any other. It must have the signature generated code
+calls the routine with on the target; a definition whose signature lowers
+differently is an error. As in C, the definition must not itself copy or fill
+enough memory that the compiler calls the routine being defined.
 
 ### Trap Reports
 

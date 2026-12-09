@@ -867,7 +867,8 @@ extern static mut shared_counter: usize;
 ```
 
 - A bodyless `extern fun` declares a foreign function; with a body it defines a
-  C-callable function. Both use the source name as the symbol name.
+  C-callable function. Both use the source name as the symbol name. A
+  definition is part of the program even when no Nia code calls it.
 - `@[linkName("symbol")]` renames the symbol a bodyless `extern fun` or an
   `extern static` refers to. `@[exportName("symbol")]` renames the symbol an
   `extern fun` definition exports. Neither applies to other items; there is no
@@ -880,7 +881,7 @@ extern static mut shared_counter: usize;
 
 There are no `extern { ... }` blocks and no ABI strings. Which types may cross
 the boundary, symbol names, argument promotion for variadic calls, and which
-`extern fun` definitions an executable exports are specified in the
+modules' `extern fun` definitions a program contains are specified in the
 [ABI reference](abi.md#the-c-abi-boundary); the
 [C interop guide](../guides/c-interop.md) shows the patterns.
 

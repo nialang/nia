@@ -1842,15 +1842,21 @@ fn executable_root_defs(
     parse_ok: &[ModuleId],
 ) -> QueryResult<(Vec<GlobalDefId>, Vec<GlobalDefId>)> {
     let (mut functions, mut globals) = entry_root_defs(db, entry, runtime_root_modules, parse_ok)?;
+    functions.extend(extern_definitions(
+        db,
+        entry,
+        runtime_root_modules,
+        parse_ok,
+    )?);
     if *db.get(CompilerRootScopeQuery)? == crate::RootScope::Tree {
         let (tree_functions, tree_globals) = tree_root_defs(db, parse_ok)?;
         functions.extend(tree_functions);
         globals.extend(tree_globals);
-        functions.sort_unstable();
-        functions.dedup();
-        globals.sort_unstable();
-        globals.dedup();
     }
+    functions.sort_unstable();
+    functions.dedup();
+    globals.sort_unstable();
+    globals.dedup();
     Ok((functions, globals))
 }
 
@@ -1985,51 +1991,65 @@ fn entry_root_defs(
                     })?;
                 functions.push(definition);
             }
-            functions.extend(exported_extern_definitions(db, entry, parse_ok)?);
             Ok((functions, Vec::new()))
         }
     }
 }
 
-/// The C interface an executable exports: every top-level `pub extern fn`
-/// definition of the entry package. Foreign code linked into the executable
-/// may call them by name, so they are roots even when no Nia code does.
-fn exported_extern_definitions(
+/// Every `extern fun` definition of the program's modules, whatever its
+/// visibility. Each defines a C symbol that callers Nia cannot see may use:
+/// C or assembly linked into the same image, a linker script, or the calls
+/// code generation makes to support routines such as `memcpy`. So each is a
+/// root even when no Nia code calls it. A program's modules are those
+/// semantic analysis selected; the toolchain runtime's package is excluded,
+/// since its roots are the entry point and exports its target requires.
+fn extern_definitions(
     db: &QueryDb<CompilerContext>,
     entry: ModuleId,
+    runtime_root_modules: &[ModuleId],
     parse_ok: &[ModuleId],
 ) -> QueryResult<Vec<GlobalDefId>> {
     let graph = db.get(ModuleGraphQuery)?;
-    let package_root = graph.current_package_root(entry);
     let mut functions = Vec::new();
     for module_id in parse_ok.iter().copied() {
-        if graph.current_package_root(module_id) != package_root {
-            continue;
-        }
-        let defs = module_defs_semantic(db, module_id)?;
-        let signatures = db.get(SignatureItemSignaturesQuery(
-            module_id,
-            nia_item_tree::SignatureItemSet::Functions,
-        ))?;
-        for (def_id, signature) in &signatures.semantic.functions {
-            let Some(definition) = defs.defs.get(*def_id) else {
-                continue;
-            };
-            if definition.kind == DefKind::Function
-                && definition.parent.is_none()
-                && definition.visibility == nia_ids::Visibility::Public
-                && signature.is_extern
-                && signature.has_body
-            {
-                functions.push(GlobalDefId {
-                    module_id,
-                    def_id: *def_id,
-                });
-            }
+        if !runtime_root_modules.contains(&module_id)
+            && graph
+                .get(module_id)
+                .is_some_and(|node| module_id == entry || node.semantic_selected)
+        {
+            functions.extend(module_extern_definitions(db, module_id)?);
         }
     }
-    functions.sort_unstable();
     Ok(functions)
+}
+
+/// The `extern fun` definitions of one module: top-level functions with a
+/// body that define a C symbol.
+pub(super) fn module_extern_definitions(
+    db: &QueryDb<CompilerContext>,
+    module_id: ModuleId,
+) -> QueryResult<Vec<GlobalDefId>> {
+    let defs = module_defs_semantic(db, module_id)?;
+    let signatures = db.get(SignatureItemSignaturesQuery(
+        module_id,
+        nia_item_tree::SignatureItemSet::Functions,
+    ))?;
+    Ok(signatures
+        .semantic
+        .functions
+        .iter()
+        .filter(|(def_id, signature)| {
+            signature.is_extern
+                && signature.has_body
+                && defs.defs.get(**def_id).is_some_and(|definition| {
+                    definition.kind == DefKind::Function && definition.parent.is_none()
+                })
+        })
+        .map(|(def_id, _)| GlobalDefId {
+            module_id,
+            def_id: *def_id,
+        })
+        .collect())
 }
 
 /// Every runtime body of the program's own module tree: functions and

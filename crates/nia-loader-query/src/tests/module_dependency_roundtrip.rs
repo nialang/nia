@@ -48,7 +48,7 @@ fn module_dependencies_cache_round_trips_all_stable_fields() {
         UsedModulePath::ParentRelative {
             segments: vec![sym("three")],
             include_declared_children: true,
-            processing: UsedModulePathProcessing::IfProvidesExtensions,
+            processing: UsedModulePathProcessing::IfImportHasEffects,
         },
         UsedModulePath::Local {
             segments: vec![sym("four")],

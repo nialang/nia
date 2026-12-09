@@ -25,7 +25,7 @@ fn facade_facts_cache_round_trips_all_path_processing_modes() {
         UsedModulePathProcessing::Never,
         UsedModulePathProcessing::Always,
         UsedModulePathProcessing::IfSelectedItem,
-        UsedModulePathProcessing::IfProvidesExtensions,
+        UsedModulePathProcessing::IfImportHasEffects,
         UsedModulePathProcessing::IfProvidesTraitMethod {
             target_type_name: None,
             associated_name: Some(sym("first")),

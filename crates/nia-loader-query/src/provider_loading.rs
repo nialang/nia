@@ -60,7 +60,7 @@ pub(crate) fn process_provider_request(
         UsedModulePathProcessing::Never
         | UsedModulePathProcessing::Always
         | UsedModulePathProcessing::IfSelectedItem
-        | UsedModulePathProcessing::IfProvidesExtensions => Ok(()),
+        | UsedModulePathProcessing::IfImportHasEffects => Ok(()),
     }
 }
 
@@ -88,7 +88,7 @@ fn direct_provider_module_matches_request(
         UsedModulePathProcessing::Never
         | UsedModulePathProcessing::Always
         | UsedModulePathProcessing::IfSelectedItem
-        | UsedModulePathProcessing::IfProvidesExtensions => Ok(false),
+        | UsedModulePathProcessing::IfImportHasEffects => Ok(false),
     }
 }
 
@@ -448,6 +448,22 @@ pub(crate) fn module_defines_extensions(
         return Ok(false);
     };
     Ok(fact_memo.provider_summary(&node.path)?.has_providers())
+}
+
+/// Reports whether importing the module has an effect beyond the names it
+/// declares: extension methods become callable, and the external symbols it
+/// defines join the program. Either makes `using module;` select it, even
+/// when no path names it.
+pub(crate) fn module_has_import_effects(
+    graph: &ModuleGraph,
+    module_id: nia_imports::ModuleId,
+    fact_memo: &mut ModuleGraphFactMemo<'_>,
+) -> TraversalResult<bool> {
+    let Some(node) = graph.get(module_id).cloned() else {
+        return Ok(false);
+    };
+    let summary = fact_memo.provider_summary(&node.path)?;
+    Ok(summary.has_providers() || summary.defines_external_symbols())
 }
 
 #[cfg(test)]

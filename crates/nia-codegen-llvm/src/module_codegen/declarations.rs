@@ -9,7 +9,7 @@ use nia_ids::{GlobalDefId, InternedTyId, ModuleId};
 use nia_llvm::{
     Attribute, AttributeLoc,
     module::{Linkage, Visibility},
-    types::StructType,
+    types::{FunctionType, StructType},
     values::{FunctionValue, GlobalValue},
 };
 use nia_span::Span;
@@ -788,6 +788,56 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         Ok(())
     }
 
+    // A definition of a support routine's name replaces Nia's routine for
+    // the calls code generation makes, which assume its signature on the
+    // target; any other signature would miscompile those calls silently.
+    fn check_support_routine_definition(
+        &self,
+        symbol: &str,
+        ty: FunctionType<'ctx>,
+        def_id: GlobalDefId,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let source = self
+            .program
+            .module(def_id.module_id)
+            .map(|module| module.source_identity.normalized_path().to_owned())
+            .unwrap_or_default();
+        let Some(contract) =
+            crate::compiler_builtins::support_routine_contract(self.context, self.target, symbol)?
+        else {
+            return Ok(());
+        };
+        match contract {
+            crate::compiler_builtins::SupportRoutineContract::Function(expected)
+                if expected == ty =>
+            {
+                Ok(())
+            }
+            crate::compiler_builtins::SupportRoutineContract::Function(expected) => {
+                Err(Diagnostic::user_error(
+                    nia_diagnostic::codes::LLVM_CODEGEN,
+                    format!("definition of support routine `{symbol}` has the wrong signature"),
+                )
+                .primary(span, format!("lowers to `{}`", ty.print_to_string()))
+                .note(format!(
+                    "generated code calls `{symbol}` as `{}` on this target",
+                    expected.print_to_string()
+                ))
+                .help("give the definition the routine's C signature")
+                .in_source(source)
+                .finish())
+            }
+            crate::compiler_builtins::SupportRoutineContract::Data => Err(Diagnostic::user_error(
+                nia_diagnostic::codes::LLVM_CODEGEN,
+                format!("support symbol `{symbol}` is data on this target"),
+            )
+            .primary(span, "a function cannot define it")
+            .in_source(source)
+            .finish()),
+        }
+    }
+
     pub(super) fn declare_functions(&mut self) -> Result<(), Diagnostic> {
         for &def_id in &self.declarations.functions {
             let function = self.program.function(def_id).ok_or_else(|| {
@@ -805,6 +855,11 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 .function_definitions()
                 .iter()
                 .any(|&index| self.source.functions[index].def_id == function.def_id);
+            if is_definition
+                && let nia_backend_ir::BackendLinkage::ExternExport { symbol } = &function.linkage
+            {
+                self.check_support_routine_definition(symbol, ty, function.def_id, function.span)?;
+            }
             let linkage = if is_definition
                 && matches!(&function.linkage, nia_backend_ir::BackendLinkage::Nia)
             {

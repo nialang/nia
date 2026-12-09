@@ -34,7 +34,7 @@ use nia_llvm::{
     module::{Linkage, Visibility},
     pipeline::{PipelineLevel, optimize_module},
     target::TargetMachine,
-    types::BasicTypeEnum,
+    types::{BasicTypeEnum, FunctionType},
     values::{BasicMetadataValueEnum, BasicValueEnum, IntValue, PointerValue},
 };
 use nia_ty::{PrimitiveTy, TyKind};
@@ -605,7 +605,8 @@ pub(crate) fn emit_object(
     target
         .configure_module(&module)
         .map_err(|error| error.diagnostic())?;
-    emit_definitions(&context, &module, symbols, artifact_target)?;
+    emit_routines(&context, &module, symbols, artifact_target)?;
+    yield_to_other_definitions(&module, symbols, artifact_target)?;
     module.verify().map_err(diagnostic_from_llvm_error)?;
     optimize_module(&module, target, level).map_err(diagnostic_from_llvm_error)?;
     target
@@ -613,9 +614,49 @@ pub(crate) fn emit_object(
         .map_err(diagnostic_from_llvm_error)
 }
 
-// Defines `symbols` for `target` with the linkage that lets every other
-// definition of their names win; see the module documentation.
-fn emit_definitions<'ctx>(
+/// What a program's own definition of a support routine must be.
+pub(crate) enum SupportRoutineContract<'ctx> {
+    /// A function with this signature, the one code generation calls.
+    Function(FunctionType<'ctx>),
+    /// A data symbol, which no function can define.
+    Data,
+}
+
+/// The contract for `symbol` when it names a support routine that code for
+/// `target` may call, or `None`. A program may define the routine itself,
+/// and its definition then replaces Nia's for every call code generation
+/// makes, so it must have the signature of Nia's own definition.
+pub(crate) fn support_routine_contract<'ctx>(
+    context: &'ctx Context,
+    target: nia_target::TargetConfig,
+    symbol: &str,
+) -> Result<Option<SupportRoutineContract<'ctx>>, Diagnostic> {
+    let callable = CompilerBuiltinSymbols::callable(target);
+    if !callable
+        .external_definitions()
+        .any(|routine| routine == symbol)
+    {
+        return Ok(None);
+    }
+    let module = context
+        .create_module("support_routine_contract")
+        .map_err(diagnostic_from_llvm_error)?;
+    emit_routines(context, &module, callable, target)?;
+    Ok(Some(
+        match module
+            .get_function(symbol)
+            .map_err(diagnostic_from_llvm_error)?
+        {
+            Some(function) => SupportRoutineContract::Function(
+                function.get_type().map_err(diagnostic_from_llvm_error)?,
+            ),
+            None => SupportRoutineContract::Data,
+        },
+    ))
+}
+
+// Defines `symbols` for `target` under their platform names.
+fn emit_routines<'ctx>(
     context: &'ctx Context,
     module: &nia_llvm::module::Module<'ctx>,
     symbols: CompilerBuiltinSymbols,
@@ -679,6 +720,16 @@ fn emit_definitions<'ctx>(
     if symbols.f64_from_i128 {
         emit_i128_to_float(context, module, PrimitiveTy::F64, true, windows_i128_abi)?;
     }
+    Ok(())
+}
+
+// Gives the definitions of `symbols` the linkage that lets every other
+// definition of their names win; see the module documentation.
+fn yield_to_other_definitions(
+    module: &nia_llvm::module::Module<'_>,
+    symbols: CompilerBuiltinSymbols,
+    target: nia_target::TargetConfig,
+) -> Result<(), Diagnostic> {
     for symbol in symbols.external_definitions() {
         let global = match module
             .get_function(symbol)
@@ -1786,6 +1837,17 @@ mod tests {
     use nia_ty::TypeStore;
 
     use super::*;
+
+    // The support object's definitions, as `emit_object` gives them.
+    fn emit_definitions<'ctx>(
+        context: &'ctx Context,
+        module: &nia_llvm::module::Module<'ctx>,
+        symbols: CompilerBuiltinSymbols,
+        target: nia_target::TargetConfig,
+    ) -> Result<(), Diagnostic> {
+        emit_routines(context, module, symbols, target)?;
+        yield_to_other_definitions(module, symbols, target)
+    }
 
     #[test]
     fn support_routines_are_optimized_at_every_level() {

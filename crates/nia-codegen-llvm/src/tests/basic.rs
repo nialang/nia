@@ -987,11 +987,11 @@ fn nia_definitions_of_support_routine_names_are_ordinary_definitions() {
     std::fs::write(
         &main,
         r#"
-pub extern fun __udivti3(lhs: u128, rhs: u128) u128 {
+extern fun __udivti3(lhs: u128, rhs: u128) u128 {
     _ = rhs;
     lhs
 }
-pub extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
+extern fun memcpy(dest: &mut u8, source: &u8, len: usize) &mut u8 {
     _ = source;
     _ = len;
     dest
@@ -1022,6 +1022,48 @@ fun main() i32 { 0 }
             .iter()
             .any(|input| input.object.unit == CodegenUnitId::CompilerBuiltins),
         "the program still has its support routines"
+    );
+}
+
+// A definition of a support routine's name replaces Nia's routine for the
+// calls generated code makes, so it must have the routine's signature on the
+// target; one that does not is rejected where it is defined.
+#[test]
+fn support_routine_definitions_must_have_the_routine_signature() {
+    let root = temp_dir("support_routine_definitions_must_have_the_routine_signature");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+extern fun memcpy(dest: &mut u8, source: &u8, len: u32) &mut u8 {
+    _ = source;
+    _ = len;
+    dest
+}
+
+fun main() i32 { 0 }
+"#,
+    )
+    .expect("write source defining memcpy with a narrow length");
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_native_objects(
+        &codegen.backend_lowering,
+        &codegen.type_store,
+        LlvmCodegenOptions::default(),
+    );
+    assert!(
+        output.diagnostics.iter().any(|diagnostic| {
+            diagnostic.category() == nia_diagnostic::DiagnosticCategory::User
+                && diagnostic.summary
+                    == "definition of support routine `memcpy` has the wrong signature"
+                && diagnostic
+                    .notes
+                    .iter()
+                    .any(|note| note.contains("`ptr (ptr, ptr, i64)`"))
+        }),
+        "{:?}",
+        output.diagnostics
     );
 }
 

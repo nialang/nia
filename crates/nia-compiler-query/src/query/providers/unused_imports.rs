@@ -5,9 +5,11 @@
 //! still be needed: a `using` of a module makes the extension methods it
 //! declares or publishes callable, which only the checked calls reveal. An
 //! import is therefore unused when no path names it and no extension method
-//! a checked body calls needs it. This holds only where every body of the
-//! module was checked, so the warning belongs to `nia check`, whose root
-//! scope is the whole tree, and never to an entry-scoped build.
+//! a checked body calls needs it. An import of a module that defines external
+//! symbols is never unused either: it makes those definitions part of the
+//! program. This holds only where every body of the module was checked, so
+//! the warning belongs to `nia check`, whose root scope is the whole tree, and
+//! never to an entry-scoped build.
 use super::*;
 use nia_loader_contract::UsingImportFact;
 use nia_symbol_table::SymbolTable;
@@ -99,6 +101,11 @@ fn unused_imports<'a>(
     let mut removed = vec![false; imports.len()];
     for (index, import) in imports.iter().enumerate() {
         if import.referenced {
+            continue;
+        }
+        if let Some(module) = import.module
+            && !super::executable_reachability::module_extern_definitions(db, module)?.is_empty()
+        {
             continue;
         }
         // Every needed module this import makes visible must stay visible

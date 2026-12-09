@@ -3,7 +3,9 @@
 //!
 //! A [`ProviderSummary`] lists a module's `extend` blocks from its active item
 //! tree: the target type, the optional trait, and the declared method and
-//! associated-value names. Type references are classified syntactically only;
+//! associated-value names. It also records whether the module defines external
+//! symbols, which, like extension methods, take effect when the module is
+//! imported even if no path names them. Type references are classified syntactically only;
 //! local alias chains are followed, while unresolved imports and structural
 //! targets remain conservative for trait-provider discovery, which skips
 //! modules that cannot satisfy a semantic provider demand while still visiting
@@ -25,9 +27,10 @@ use nia_item_tree::{ActiveModuleItemTree, ItemTreeNodeKind};
 use nia_symbol::{SymbolId, SymbolMap, SymbolSet, ToSymbolId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-/// Module-local summary of extension providers.
+/// Module-local summary of what importing a module provides beyond its names.
 pub struct ProviderSummary {
     providers: Vec<Provider>,
+    defines_external_symbols: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +74,12 @@ pub struct ProviderTarget {
 }
 
 impl ProviderSummary {
-    /// Creates a summary from already collected providers.
-    pub fn from_providers(providers: Vec<Provider>) -> Self {
-        Self { providers }
+    /// Creates a summary from already collected facts.
+    pub fn new(providers: Vec<Provider>, defines_external_symbols: bool) -> Self {
+        Self {
+            providers,
+            defines_external_symbols,
+        }
     }
 
     /// Returns providers in source order.
@@ -156,12 +162,22 @@ impl ProviderSummary {
                 })
             })
             .collect();
-        Self { providers }
+        Self {
+            providers,
+            defines_external_symbols: defines_external_symbols(item_tree),
+        }
     }
 
     /// Reports whether the module contains any extension providers.
     pub fn has_providers(&self) -> bool {
         !self.providers.is_empty()
+    }
+
+    /// Reports whether the module defines an external symbol: an `extern fun`
+    /// with a body. Its callers may be outside Nia, so the definition belongs
+    /// to every program that imports the module.
+    pub fn defines_external_symbols(&self) -> bool {
+        self.defines_external_symbols
     }
 
     /// Returns sorted method names declared by providers.
@@ -555,6 +571,15 @@ fn module_name_bindings(item_tree: &ActiveModuleItemTree) -> SymbolMap<SymbolId>
         }
     }
     bindings
+}
+
+fn defines_external_symbols(item_tree: &ActiveModuleItemTree) -> bool {
+    item_tree.items.iter().any(|item| {
+        matches!(
+            &item.kind,
+            ItemTreeNodeKind::Function(function) if function.is_extern && function.body.is_some()
+        )
+    })
 }
 
 fn local_nominal_type_names(item_tree: &ActiveModuleItemTree) -> SymbolSet {
