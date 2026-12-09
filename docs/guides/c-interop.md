@@ -237,8 +237,32 @@ fun example() {
 }
 ```
 
-`@[linkName("...")]` renames the referenced symbol. Nia cannot export data to
-C; export a function that returns a pointer instead.
+`@[linkName("...")]` renames the referenced symbol.
+
+With an initializer, `extern static` defines data that C code can use, under
+the source name or `@[exportName("...")]`. A definition without `mut` is
+read-only for C as well. `@[section("...")]` places a definition, data or
+function, in a named section, where a linker script can collect it:
+
+```nia
+@[exportName("nia_version")]
+extern static version: u32 = 3;
+
+extern fun reset() {}
+extern fun tick() {}
+
+@[section(".vectors")]
+extern static vectors: [&extern fun(); 2] = [reset, tick];
+```
+
+```c
+#include <stdint.h>
+extern const uint32_t nia_version;
+extern void (*const vectors[2])(void);
+```
+
+Like `extern fun` definitions, these are part of the program even when Nia
+code never reads them.
 
 ## Linking A C Library
 
@@ -342,8 +366,8 @@ int32_t nia_clamp(int32_t value, int32_t low, int32_t high);
 process entry. Only `extern` definitions are visible to the C code; ordinary
 Nia functions such as `clamp` stay internal.
 
-A program keeps its `extern fun` definitions even when Nia never calls them,
-so linked C code can call back into the program (`nia_square` in the complete
+A program keeps its `extern` definitions even when Nia never uses them, so
+linked C code can call back into the program (`nia_square` in the complete
 example); the exact rule is in
 [External Definitions](../reference/abi.md#external-definitions).
 
@@ -411,6 +435,7 @@ Attribute placement is reported as `E0203` and declaration syntax as `E0101`:
 | --- | --- |
 | `` `@[exportName]` requires an extern function definition `` | use `linkName` on a declaration |
 | `` `@[linkName]` is only valid on an external function declaration `` | use `exportName` on a definition |
+| `` `@[section]` requires an `extern` static definition `` | give the `extern static` an initializer |
 | ``expected `struct`, `union`, `fun`, or `static` after `extern` `` | write `pub extern fun`, not `extern pub fun` |
 
 Type mismatches at call sites are ordinary type errors:

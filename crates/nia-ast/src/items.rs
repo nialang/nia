@@ -611,6 +611,12 @@ impl BindingItem {
             }
         )
     }
+
+    /// Reports whether this binding defines an external symbol: an
+    /// `extern static` with an initializer.
+    pub fn defines_external_symbol(&self) -> bool {
+        self.is_extern() && self.value.is_some()
+    }
 }
 
 #[cfg(test)]

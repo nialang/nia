@@ -670,7 +670,7 @@ fn lto_linker_visible_symbols(index: &ProgramIndex) -> Vec<String> {
         };
         symbols.extend(module.functions.iter().filter_map(|function| {
             match (&function.linkage, function.function_body.is_some()) {
-                (nia_backend_ir::BackendLinkage::ExternExport { symbol }, true) => {
+                (nia_backend_ir::BackendLinkage::ExternExport { symbol, .. }, true) => {
                     Some(symbol.clone())
                 }
                 _ => None,
@@ -678,7 +678,7 @@ fn lto_linker_visible_symbols(index: &ProgramIndex) -> Vec<String> {
         }));
         symbols.extend(module.function_instances.iter().filter_map(|function| {
             match (&function.linkage, function.function_body.is_some()) {
-                (nia_backend_ir::BackendLinkage::ExternExport { symbol }, true) => {
+                (nia_backend_ir::BackendLinkage::ExternExport { symbol, .. }, true) => {
                     Some(symbol.clone())
                 }
                 _ => None,
@@ -686,7 +686,7 @@ fn lto_linker_visible_symbols(index: &ProgramIndex) -> Vec<String> {
         }));
         symbols.extend(module.globals.iter().filter_map(|global| {
             match (&global.linkage, global.init.is_some()) {
-                (nia_backend_ir::BackendLinkage::ExternExport { symbol }, true) => {
+                (nia_backend_ir::BackendLinkage::ExternExport { symbol, .. }, true) => {
                     Some(symbol.clone())
                 }
                 _ => None,

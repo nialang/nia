@@ -50,11 +50,35 @@ struct FunctionInstanceRef<'a> {
 type AggregateInstanceKey = (GlobalDefId, Vec<InternedTyId>, Vec<ConstGenericArg>);
 type AggregateFieldsLookup = RefCell<HashMap<AggregateInstanceKey, Option<Vec<InternedTyId>>>>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ExternalSymbolState {
-    kind: &'static str,
-    /// Span of the first definition, when the symbol has one.
-    definition: Option<nia_span::Span>,
+    kind: ExternalSymbolKind,
+    /// Where the symbol is first declared or defined.
+    first: SourceSite,
+    /// Where the symbol is first defined, when it is.
+    definition: Option<SourceSite>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExternalSymbolKind {
+    Function,
+    Static,
+}
+
+impl ExternalSymbolKind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Static => "static",
+        }
+    }
+}
+
+/// A span with the normalized path of the source file it indexes.
+#[derive(Clone)]
+struct SourceSite {
+    source: String,
+    span: nia_span::Span,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -396,6 +420,10 @@ fn validate_external_symbol_collisions(
         let Some(module) = index.module(*module_id) else {
             continue;
         };
+        let site = |span| SourceSite {
+            source: module.source_identity.normalized_path().to_owned(),
+            span,
+        };
         for function in &module.functions {
             if function.linkage.is_extern()
                 && let Some(symbol) = function.linkage.external_symbol()
@@ -405,9 +433,9 @@ fn validate_external_symbol_collisions(
                     &mut external,
                     diagnostics,
                     symbol,
-                    "extern function",
+                    ExternalSymbolKind::Function,
                     matches!(function.linkage, BackendLinkage::ExternExport { .. }),
-                    function.span,
+                    site(function.span),
                 );
             }
         }
@@ -420,9 +448,9 @@ fn validate_external_symbol_collisions(
                     &mut external,
                     diagnostics,
                     symbol,
-                    "extern global",
-                    false,
-                    global.span,
+                    ExternalSymbolKind::Static,
+                    matches!(global.linkage, BackendLinkage::ExternExport { .. }),
+                    site(global.span),
                 );
             }
         }
@@ -434,9 +462,9 @@ fn record_external_symbol(
     external: &mut HashMap<String, ExternalSymbolState>,
     diagnostics: &mut Vec<Diagnostic>,
     symbol: &str,
-    kind: &'static str,
+    kind: ExternalSymbolKind,
     is_definition: bool,
-    span: nia_span::Span,
+    site: SourceSite,
 ) {
     if symbol.is_empty() || symbol.contains('\0') {
         return;
@@ -444,46 +472,62 @@ fn record_external_symbol(
     if let Some(generated_kind) = generated.get(symbol) {
         diagnostics.push(Diagnostic::internal_error_at(
             nia_diagnostic::codes::INVALID_BACKEND_IR,
-            span,
+            site.span,
             format!(
-                "backend IR external symbol collision: {kind} reuses `{symbol}` already owned by {generated_kind}"
+                "backend IR external symbol collision: extern {} reuses `{symbol}` already owned by {generated_kind}",
+                kind.noun()
             ),
         ));
     }
-    if let Some(previous) = external.get_mut(symbol) {
-        if previous.kind != kind {
-            diagnostics.push(Diagnostic::internal_error_at(
-                nia_diagnostic::codes::INVALID_BACKEND_IR,
-                span,
-                format!(
-                    "backend IR external symbol collision: {kind} reuses `{symbol}` already declared by {}",
-                    previous.kind
-                ),
-            ));
-        } else if is_definition && let Some(first) = previous.definition {
-            // Two sources exporting one name is a program error, whether
-            // both are user code or one is the runtime's entry symbol.
-            diagnostics.push(
-                Diagnostic::user_error(
-                    nia_diagnostic::codes::LLVM_CODEGEN,
-                    format!("external symbol `{symbol}` is defined more than once"),
-                )
-                .primary(span, format!("`{symbol}` is defined again here"))
-                .related(first, "the first definition")
-                .help("rename one of the definitions with `@[exportName]`")
-                .finish(),
-            );
-        } else if is_definition {
-            previous.definition = Some(span);
-        }
-    } else {
+    let Some(previous) = external.get_mut(symbol) else {
         external.insert(
             symbol.to_string(),
             ExternalSymbolState {
                 kind,
-                definition: is_definition.then_some(span),
+                first: site.clone(),
+                definition: is_definition.then_some(site),
             },
         );
+        return;
+    };
+    if previous.kind != kind {
+        // One linker symbol is either code or data; C has no way to use
+        // it as both.
+        diagnostics.push(
+            Diagnostic::user_error(
+                nia_diagnostic::codes::LLVM_CODEGEN,
+                format!(
+                    "external symbol `{symbol}` names both a {} and a {}",
+                    previous.kind.noun(),
+                    kind.noun()
+                ),
+            )
+            .primary(site.span, format!("`{symbol}` is a {} here", kind.noun()))
+            .in_source(site.source)
+            .related_at(
+                previous.first.source.clone(),
+                previous.first.span,
+                format!("`{symbol}` is a {} here", previous.kind.noun()),
+            )
+            .help("name one of them differently with `@[exportName]` or `@[linkName]`")
+            .finish(),
+        );
+    } else if is_definition && let Some(first) = &previous.definition {
+        // Two sources exporting one name is a program error, whether both
+        // are user code or one is the runtime's entry symbol.
+        diagnostics.push(
+            Diagnostic::user_error(
+                nia_diagnostic::codes::LLVM_CODEGEN,
+                format!("external symbol `{symbol}` is defined more than once"),
+            )
+            .primary(site.span, format!("`{symbol}` is defined again here"))
+            .in_source(site.source)
+            .related_at(first.source.clone(), first.span, "the first definition")
+            .help("rename one of the definitions with `@[exportName]`")
+            .finish(),
+        );
+    } else if is_definition {
+        previous.definition = Some(site);
     }
 }
 
@@ -1717,22 +1761,22 @@ impl BackendValidator<'_> {
                     nominal_stack,
                 );
             }
+            // Arrays are stored in place in a struct or a static, as in C;
+            // only passing one by value has no C counterpart.
             TyKind::Array { len, elem } => {
-                if context != ExternAbiTypeContext::StructField {
-                    self.extern_abi_error(span, format!("{description} cannot use array by value"));
-                } else {
+                if matches!(
+                    context,
+                    ExternAbiTypeContext::StructField | ExternAbiTypeContext::Global
+                ) {
                     if matches!(len, ArrayLenTy::Infer | ArrayLenTy::GenericParam(_)) {
                         self.extern_abi_error(
                             span,
-                            "extern struct field cannot use an unresolved array length",
+                            format!("{description} cannot use an unresolved array length"),
                         );
                     }
-                    self.validate_extern_abi_type(
-                        elem,
-                        ExternAbiTypeContext::StructField,
-                        span,
-                        nominal_stack,
-                    );
+                    self.validate_extern_abi_type(elem, context, span, nominal_stack);
+                } else {
+                    self.extern_abi_error(span, format!("{description} cannot use array by value"));
                 }
             }
             TyKind::Range { .. } => {
@@ -1914,11 +1958,11 @@ impl BackendValidator<'_> {
                     "backend IR imported global cannot have an initializer",
                 ));
             }
-            BackendLinkage::ExternExport { .. } => {
+            BackendLinkage::ExternExport { .. } if global.init.is_none() => {
                 self.diagnostics.push(Diagnostic::internal_error_at(
                     nia_diagnostic::codes::INVALID_BACKEND_IR,
                     global.span,
-                    "backend IR global cannot use extern-export linkage",
+                    "backend IR exported global requires an initializer",
                 ));
             }
             _ => {}

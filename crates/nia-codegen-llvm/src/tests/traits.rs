@@ -701,7 +701,7 @@ fun main() i32 {{
         has_internal_diagnostic(
             &output.diagnostics,
             codes::INVALID_BACKEND_IR,
-            &format!("extern global reuses `{vtable_symbol}` already owned by trait-object vtable"),
+            &format!("extern static reuses `{vtable_symbol}` already owned by trait-object vtable"),
         ),
         "{:?}",
         output.diagnostics

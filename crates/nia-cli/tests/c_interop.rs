@@ -200,6 +200,69 @@ fn a_c_library_definition_of_a_support_routine_takes_precedence() {
 
 // An `extern fun` definition is a C symbol whatever its visibility or module:
 // one that only C code calls, in a child module, is still in the objects.
+// Storage defined by `extern static` belongs to the program even when only
+// C code reads it, and `@[section]` places it where the linker collects it.
+#[test]
+fn extern_static_definitions_are_c_data_in_their_sections() {
+    let root = temp_dir("c_interop_extern_static_definitions");
+    std::fs::write(root.join("root.nia"), "module data;\n").expect("write Nia root");
+    std::fs::write(
+        root.join("data.nia"),
+        r#"extern fun answer() i32 { 42 }
+
+@[section("nia_vectors")]
+extern static vectors: [&extern fun() i32; 1] = [answer];
+
+@[exportName("nia_counter")]
+extern static mut counter: i32 = 40;
+
+extern static nia_table: [i32; 3] = [1, 2, 3];
+"#,
+    )
+    .expect("write Nia child module");
+    let objects = root.join("objects");
+    let output = support::nia_command()
+        .args(["--target", "x86_64-unknown-linux", "emit", "--obj"])
+        .arg(root.join("root.nia"))
+        .args(["--runtime", "bare", "--out-dir"])
+        .arg(&objects)
+        .output_timeout_for_build("emit Nia objects");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let inputs = std::fs::read_dir(&objects)
+        .expect("read emitted objects")
+        .map(|entry| entry.expect("object entry").path())
+        .collect::<Vec<_>>();
+    std::fs::write(
+        root.join("main.c"),
+        r#"extern int nia_counter;
+extern const int nia_table[3];
+extern int (*const vectors[1])(void);
+extern int (*const __start_nia_vectors[])(void);
+int main(void) {
+    nia_counter += nia_table[2];
+    if (nia_counter != 43) return 1;
+    if (__start_nia_vectors != vectors) return 2;
+    return __start_nia_vectors[0]() == 42 ? 0 : 3;
+}
+"#,
+    )
+    .expect("write C program");
+    let program = root.join("program");
+    let status = Command::new("cc")
+        .arg(root.join("main.c"))
+        .args(&inputs)
+        .arg("-o")
+        .arg(&program)
+        .status_timeout("link a C program reading Nia statics");
+    assert!(status.success(), "cc failed: {status}");
+    let status = Command::new(&program).status_timeout("run C program");
+    assert_eq!(status.code(), Some(0));
+}
+
 #[test]
 fn extern_definitions_only_c_code_calls_are_emitted() {
     let root = temp_dir("c_interop_extern_definitions_only_c_calls");

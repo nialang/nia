@@ -352,6 +352,8 @@ pub struct FunctionSignature {
     pub is_extern: bool,
     /// Explicit external symbol name from `linkName` or `exportName`.
     pub external_name: Option<String>,
+    /// Object-file section from `@[section]`, for an `extern fun` definition.
+    pub section: Option<String>,
     /// Whether const evaluation is permitted.
     pub is_const: bool,
     /// Whether variadic arguments are accepted.
@@ -899,10 +901,18 @@ pub struct GlobalSignature {
     pub explicit_type: Option<InternedTyId>,
     /// Whether mutation is permitted.
     pub is_mutable: bool,
-    /// Whether storage is externally defined.
+    /// Whether the static has an external C symbol.
     pub is_extern: bool,
-    /// Explicit external symbol name from `linkName`.
+    /// Whether the static defines its storage. Every other static does,
+    /// zero-initialized when it has no initializer; an `extern static` does
+    /// only with an initializer, and otherwise refers to storage defined
+    /// elsewhere.
+    pub is_definition: bool,
+    /// Explicit external symbol name from `linkName` or `exportName`.
     pub external_name: Option<String>,
+    /// Object-file section from `@[section]`, for an `extern static`
+    /// definition.
+    pub section: Option<String>,
     /// Source span.
     pub span: Span,
 }

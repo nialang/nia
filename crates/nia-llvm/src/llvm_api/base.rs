@@ -1160,19 +1160,24 @@ impl<'ctx> ScalableVectorType<'ctx> {
     }
 }
 
+// Renders a type as LLVM IR text.
+fn print_type_to_string(raw: LLVMTypeRef) -> String {
+    // SAFETY: LLVM returns an owned, NUL-terminated message for a valid type
+    // handle; it is copied before being disposed.
+    unsafe {
+        let message = llvm_sys::core::LLVMPrintTypeToString(raw);
+        let text = std::ffi::CStr::from_ptr(message)
+            .to_string_lossy()
+            .into_owned();
+        llvm_sys::core::LLVMDisposeMessage(message);
+        text
+    }
+}
+
 impl<'ctx> FunctionType<'ctx> {
     /// Renders the signature as LLVM IR text, such as `ptr (ptr, ptr, i64)`.
     pub fn print_to_string(self) -> String {
-        // SAFETY: LLVM returns an owned, NUL-terminated message for a valid
-        // type handle; it is copied before being disposed.
-        unsafe {
-            let message = llvm_sys::core::LLVMPrintTypeToString(self.raw);
-            let text = std::ffi::CStr::from_ptr(message)
-                .to_string_lossy()
-                .into_owned();
-            llvm_sys::core::LLVMDisposeMessage(message);
-            text
-        }
+        print_type_to_string(self.raw)
     }
 
     /// Returns `None` for void signatures or the typed return value type.
@@ -1230,6 +1235,11 @@ pub enum BasicTypeEnum<'ctx> {
 }
 
 impl<'ctx> BasicTypeEnum<'ctx> {
+    /// Renders the type as LLVM IR text, such as `[4 x ptr]`.
+    pub fn print_to_string(self) -> String {
+        print_type_to_string(self.as_type_ref())
+    }
+
     pub(super) fn new(raw: LLVMTypeRef) -> LlvmResult<Self> {
         // LLVM type inspection requires a live handle. Check before calling
         // `LLVMGetTypeKind`; otherwise an upstream null return would cross the
@@ -2443,6 +2453,11 @@ impl<'ctx> GlobalValue<'ctx> {
     /// Views this global as its pointer value.
     pub fn as_pointer_value(self) -> PointerValue<'ctx> {
         PointerValue::new(self.raw)
+    }
+
+    /// Returns the type of the storage the global defines.
+    pub fn value_type(self) -> LlvmResult<BasicTypeEnum<'ctx>> {
+        BasicTypeEnum::new(unsafe { LLVMGlobalGetValueType(self.raw) })
     }
 
     /// Sets the global's initializer.

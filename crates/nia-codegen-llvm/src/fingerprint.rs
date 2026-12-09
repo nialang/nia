@@ -619,9 +619,16 @@ impl<'a> Encoder<'a> {
                 self.tag(1);
                 self.builder.write_str(symbol);
             }
-            BackendLinkage::ExternExport { symbol } => {
+            BackendLinkage::ExternExport { symbol, section } => {
                 self.tag(2);
                 self.builder.write_str(symbol);
+                match section {
+                    Some(section) => {
+                        self.tag(1);
+                        self.builder.write_str(section);
+                    }
+                    None => self.tag(0),
+                }
             }
         }
     }
@@ -2515,6 +2522,18 @@ mod tests {
             }),
             fingerprint(BackendLinkage::ExternExport {
                 symbol: "shared".into(),
+                section: None,
+            })
+        );
+        // The section a definition is placed in is part of its object.
+        assert_ne!(
+            fingerprint(BackendLinkage::ExternExport {
+                symbol: "shared".into(),
+                section: None,
+            }),
+            fingerprint(BackendLinkage::ExternExport {
+                symbol: "shared".into(),
+                section: Some(".vectors".into()),
             })
         );
     }

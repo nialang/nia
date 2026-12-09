@@ -804,21 +804,19 @@ impl AbiChecker<'_> {
                     );
                 }
             }
+            // An array is laid out in place, as in C, wherever it is stored:
+            // in a struct or as a static's storage. Only passing it by value
+            // has no C counterpart.
             Some(TyKind::Array { len, elem }) => {
-                if context == ExternTyContext::StructField {
+                if matches!(context, ExternTyContext::StructField | ExternTyContext::Global) {
                     if matches!(len, ArrayLenTy::Infer | ArrayLenTy::GenericParam(_)) {
                         self.diagnostics.push(Diagnostic::user_error_at(
                             codes::STATIC_CHECK,
                             span,
-                            "extern struct field cannot use an unresolved array length",
+                            format!("{context_desc} cannot use an unresolved array length"),
                         ));
                     }
-                    self.check_extern_ty_inner(
-                        span,
-                        *elem,
-                        ExternTyContext::StructField,
-                        nominal_stack,
-                    );
+                    self.check_extern_ty_inner(span, *elem, context, nominal_stack);
                 } else {
                     self.diagnostics.push(Diagnostic::user_error_at(
                         codes::STATIC_CHECK,
@@ -1407,6 +1405,7 @@ extern struct Header[N: usize] {
                 return_type: append.test_intern(TyKind::Tuple(Vec::new())),
                 is_extern: true,
                 external_name: None,
+                section: None,
                 is_const: false,
                 is_variadic: false,
                 attributes: Vec::new(),

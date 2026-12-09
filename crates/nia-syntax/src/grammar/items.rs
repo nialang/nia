@@ -1034,11 +1034,9 @@ fn binding_decl_with(
             anchor = Some(types::type_until(p, &[TokenKind::Eq, TokenKind::Semicolon])?.span);
             has_type = true;
         }
+        // An `extern static` with an initializer defines the symbol; without
+        // one it refers to storage defined elsewhere.
         if p.eat(TokenKind::Eq).is_some() {
-            if is_extern {
-                p.error_here("extern binding cannot have an initializer");
-                return None;
-            }
             anchor = Some(exprs::expr_until(p, &[TokenKind::Semicolon])?.span);
             has_value = true;
         }

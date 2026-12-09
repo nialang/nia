@@ -618,8 +618,8 @@ pub(crate) fn emit_object(
 pub(crate) enum SupportRoutineContract<'ctx> {
     /// A function with this signature, the one code generation calls.
     Function(FunctionType<'ctx>),
-    /// A data symbol, which no function can define.
-    Data,
+    /// A data symbol of this type, such as MSVC's `_fltused`.
+    Data(BasicTypeEnum<'ctx>),
 }
 
 /// The contract for `symbol` when it names a support routine that code for
@@ -650,7 +650,18 @@ pub(crate) fn support_routine_contract<'ctx>(
             Some(function) => SupportRoutineContract::Function(
                 function.get_type().map_err(diagnostic_from_llvm_error)?,
             ),
-            None => SupportRoutineContract::Data,
+            None => SupportRoutineContract::Data(
+                module
+                    .get_global(symbol)
+                    .map_err(diagnostic_from_llvm_error)?
+                    .ok_or_else(|| {
+                        diagnostic_from_llvm_error(LlvmError::ice(format!(
+                            "support routine `{symbol}` was not defined"
+                        )))
+                    })?
+                    .value_type()
+                    .map_err(diagnostic_from_llvm_error)?,
+            ),
         },
     ))
 }

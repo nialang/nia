@@ -483,6 +483,7 @@ fn validates_variadic_function_declarations_before_llvm() {
         linkage: if function_body.is_some() {
             BackendLinkage::ExternExport {
                 symbol: name.to_string(),
+                section: None,
             }
         } else {
             BackendLinkage::ExternImport {
@@ -666,6 +667,7 @@ fn validates_external_linkage_contract_before_llvm() {
                 "local_template",
                 BackendLinkage::ExternExport {
                     symbol: "forged_external_name".into(),
+                    section: None,
                 },
                 vec![sym("T")],
             ),

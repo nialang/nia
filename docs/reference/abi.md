@@ -172,7 +172,8 @@ align = align(T)
 Arrays of zero-sized elements have size 0.
 
 Crosses the C boundary: not by value. Arrays are allowed as `extern struct`
-fields; pass a pointer to the first element (`array.ptr()`) as a parameter.
+fields and as the type of an `extern static`, where C stores them the same way;
+pass a pointer to the first element (`array.ptr()`) as a parameter.
 
 ## Slices
 
@@ -318,7 +319,7 @@ the boundary and rejects anything without a C representation:
 | ordinary or empty `struct` by value | rejected | `extern struct` or pointer |
 | union by value, including `extern union` | rejected | pointer to `extern union` |
 | enum by value | rejected | backing integer |
-| array by value (outside a struct field) | rejected | pointer to first element |
+| array by value (outside a struct field or `extern static`) | rejected | pointer to first element |
 | slice, trait object, callable view | rejected | pointer plus length or context |
 | optional, error union, range | rejected | explicit `extern struct` |
 | SIMD vector by value | rejected | pointer |
@@ -356,18 +357,33 @@ with the extension of their own signedness, and `f32` widens to `f64`.
 
 ### External Definitions
 
-Every `extern fun` definition in a module of the program is present in what
-the program is compiled into, even when no Nia code calls it, because callers
-Nia cannot see may use it by name: C or assembly linked into the same image, a
-linker script, or the calls generated code makes to
+An external definition is an `extern fun` with a body or an `extern static`
+with an initializer. Every external definition in a module of the program is
+present in what the program is compiled into, even when no Nia code uses it,
+because users Nia cannot see may use it by name: C or assembly linked into the
+same image, a linker script, or the calls generated code makes to
 [support routines](#compiler-support-routines). `pub` plays no part: it
-controls which Nia modules can name the function, not whether it exists. Any
-other function is present only when the program uses it.
+controls which Nia modules can name the item, not whether it exists. Any other
+function or static is present only when the program uses it.
 
 A program's modules are those it loads: the root module, the children it
 declares, and the modules its `using` declarations import. Importing a module
-that has `extern fun` definitions brings them into the program even when no
-path names the module, so such an import is never reported as unused.
+that has external definitions brings them into the program even when no path
+names the module, so such an import is never reported as unused.
+
+One external symbol is either code or data, defined at most once in the
+program. Its declarations may appear in several modules, and a module may both
+define a symbol and declare it under another Nia name with
+`@[linkName("...")]`; all of them then refer to the one definition. Within a
+module, every declaration of one symbol must lower to the same C type.
+
+`@[section("name")]` on an external definition places it in the named section
+of the object file instead of the default one, for a linker script or the
+linker's `__start_`/`__stop_` symbols to collect, as with a table of interrupt
+vectors. The name is passed to the object file unchanged. On Mach-O targets a
+section is named `segment,section`, such as `__DATA,__vectors`, each part at
+most 16 bytes; any other form is an error. Placing a definition in a section
+does not change whether it is present: every external definition already is.
 
 A freestanding executable links the toolchain runtime, which exports the
 platform entry symbol (`_start`, or `main` on macOS); defining the same
@@ -382,10 +398,12 @@ their type. Struct initializers are written in source order and stored in
 physical order; padding is not addressable. A zero-sized static needs no
 storage.
 
-`extern static` and `extern static mut` declare data defined elsewhere, under
-the source name or `@[linkName("...")]`. Their type must be written and must
-be C-compatible. Nia cannot export a static: `@[exportName]` applies only to
-function definitions.
+`extern static` and `extern static mut` without an initializer declare data
+defined elsewhere, under the source name or `@[linkName("...")]`. With an
+initializer they define it, under the source name or
+`@[exportName("...")]`, initialized like any static. Their type must be written
+and must be C-compatible. A definition without `mut` is read-only data, which C
+code must not write either.
 
 ## Symbols
 
@@ -393,8 +411,8 @@ function definitions.
 | --- | --- |
 | function, method, global | internal Nia name |
 | generic function or method instance | internal Nia name including the type arguments |
-| bodyless `extern fun`, `extern static` | the source name, or `@[linkName("...")]` |
-| `extern fun` definition | the source name, or `@[exportName("...")]` |
+| bodyless `extern fun`, `extern static` without an initializer | the source name, or `@[linkName("...")]` |
+| `extern fun` with a body, `extern static` with an initializer | the source name, or `@[exportName("...")]` |
 
 Internal Nia names are deterministic for a given compiler version and contain
 no version, layout, or calling-convention information. Their format is not part
@@ -440,7 +458,9 @@ one itself as an `extern fun` with the routine's C semantics, in any of its
 modules (see [External Definitions](#external-definitions)); that definition
 takes precedence like any other. It must have the signature generated code
 calls the routine with on the target; a definition whose signature lowers
-differently is an error. As in C, the definition must not itself copy or fill
+differently is an error. `_fltused` is data, not a routine: a program defines
+it with an `extern static` of type `i32`, and defining it with a function, or
+a routine with a static, is an error. As in C, the definition must not itself copy or fill
 enough memory that the compiler calls the routine being defined.
 
 ### Trap Reports

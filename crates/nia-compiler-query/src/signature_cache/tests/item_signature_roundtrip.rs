@@ -80,6 +80,7 @@ fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
         return_type: primitive,
         is_extern: true,
         external_name: Some("external_transform".into()),
+        section: Some(".text.transform".into()),
         is_const: true,
         is_variadic: false,
         attributes: vec![
@@ -235,7 +236,9 @@ fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
                 explicit_type: Some(primitive),
                 is_mutable: true,
                 is_extern: true,
+                is_definition: true,
                 external_name: Some("external_state".into()),
+                section: Some(".data.state".into()),
                 span,
             },
         )]),

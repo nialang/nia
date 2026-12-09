@@ -986,12 +986,14 @@ fn rejects_external_collisions_with_compiler_owned_symbols() {
     duplicate_definition_a.function_body = Some(body.clone());
     duplicate_definition_a.linkage = BackendLinkage::ExternExport {
         symbol: "duplicate_definition".into(),
+        section: None,
     };
     let mut duplicate_definition_b =
         extern_function(11, "duplicate_definition_b", "duplicate_definition");
     duplicate_definition_b.function_body = Some(body);
     duplicate_definition_b.linkage = BackendLinkage::ExternExport {
         symbol: "duplicate_definition".into(),
+        section: None,
     };
     let program = single_module_program(
         module_id,
@@ -1039,8 +1041,7 @@ fn rejects_external_collisions_with_compiler_owned_symbols() {
     assert!(output.modules.is_empty());
     for expected in [
         format!("extern function reuses `{owned_global_symbol}` already owned by global"),
-        format!("extern global reuses `{owned_function_symbol}` already owned by function"),
-        "extern global reuses `foreign_shared` already declared by extern function".to_string(),
+        format!("extern static reuses `{owned_function_symbol}` already owned by function"),
     ] {
         assert!(
             has_internal_diagnostic(&output.diagnostics, codes::INVALID_BACKEND_IR, &expected),
@@ -1054,10 +1055,21 @@ fn rejects_external_collisions_with_compiler_owned_symbols() {
             .iter()
             .filter(|diagnostic| diagnostic.summary.contains("external symbol collision"))
             .count(),
-        3,
+        2,
         "{:?}",
         output.diagnostics
     );
+    // One external name used as code and as data is the program's mistake.
+    let mixed = output
+        .diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.summary
+                == "external symbol `foreign_shared` names both a function and a static"
+        })
+        .expect("mixed function and static diagnostic");
+    assert_eq!(mixed.category(), DiagnosticCategory::User);
+    assert_eq!(mixed.related.len(), 1);
     // Two definitions of one exported name are the program's mistake, not
     // invalid backend IR: the error is a user diagnostic naming both sites.
     let duplicate = output

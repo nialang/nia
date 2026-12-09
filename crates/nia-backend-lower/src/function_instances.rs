@@ -673,7 +673,10 @@ impl<'a> ModuleLowerer<'a> {
                     .clone()
                     .unwrap_or_else(|| self.symbol_name(signature.name));
                 if signature.signature.has_body {
-                    BackendLinkage::ExternExport { symbol }
+                    BackendLinkage::ExternExport {
+                        symbol,
+                        section: signature.signature.section.clone(),
+                    }
                 } else {
                     BackendLinkage::ExternImport { symbol }
                 }

@@ -752,7 +752,9 @@ impl<'a> SignatureCollector<'a> {
                     explicit_type,
                     is_mutable: binding.is_mutable(),
                     is_extern: false,
+                    is_definition: true,
                     external_name: None,
+                    section: None,
                     span: stmt.span,
                 },
             );
@@ -770,16 +772,23 @@ impl<'a> SignatureCollector<'a> {
             return;
         };
         self.validate_global_attributes(&item.attributes);
+        let is_definition = !binding.is_extern() || binding.value.is_some();
         signatures.globals.insert(
             def_id,
             GlobalSignature {
                 explicit_type: binding.ty.as_ref().map(|ty| self.ty_for_type(ty)),
                 is_mutable: binding.is_mutable(),
                 is_extern: binding.is_extern(),
+                is_definition,
                 external_name: self.external_name_attribute(
                     &item.attributes,
                     binding.is_extern(),
-                    false,
+                    is_definition,
+                    "static",
+                ),
+                section: self.section_attribute(
+                    &item.attributes,
+                    binding.defines_external_symbol(),
                     "static",
                 ),
                 span: item.span,
@@ -793,7 +802,10 @@ impl<'a> SignatureCollector<'a> {
                 continue;
             };
             match meta.path.as_slice() {
-                [name] if *name == known::LINK_NAME || *name == known::EXPORT_NAME => {}
+                [name]
+                    if *name == known::LINK_NAME
+                        || *name == known::EXPORT_NAME
+                        || *name == known::SECTION => {}
                 [name] if *name == known::NO_MANGLE => {
                     self.diagnostics.push(Diagnostic::user_error_at(
                         codes::ITEM_SIGNATURE,
@@ -965,6 +977,7 @@ impl<'a> SignatureCollector<'a> {
             return_type,
             is_extern: function.is_extern,
             external_name: None,
+            section: None,
             is_const: function.is_const,
             is_variadic: function.is_variadic,
             attributes: Vec::new(),
@@ -1007,6 +1020,11 @@ impl<'a> SignatureCollector<'a> {
             source_attributes,
             function.is_extern,
             function.body.is_some(),
+            "function",
+        );
+        signature.section = self.section_attribute(
+            source_attributes,
+            function.is_extern && function.body.is_some(),
             "function",
         );
         signature
@@ -1236,7 +1254,10 @@ impl<'a> SignatureCollector<'a> {
                         out.push(FunctionAttribute::CpuFeatures(features));
                     }
                 }
-                [name] if *name == known::LINK_NAME || *name == known::EXPORT_NAME => {}
+                [name]
+                    if *name == known::LINK_NAME
+                        || *name == known::EXPORT_NAME
+                        || *name == known::SECTION => {}
                 [name] if *name == known::NO_MANGLE => {
                     self.diagnostics.push(
                         Diagnostic::user_error(
@@ -1301,6 +1322,13 @@ impl<'a> SignatureCollector<'a> {
     ) -> Option<String> {
         let mut name = None;
         let mut seen = false;
+        // A function defines its symbol with a body, a static with an
+        // initializer.
+        let (definition_part, definition_noun) = if kind == "static" {
+            ("an initializer", "initializer")
+        } else {
+            ("a body", "body")
+        };
         for attribute in attributes {
             let AttributeKind::Meta(meta) = &attribute.kind else {
                 continue;
@@ -1351,8 +1379,13 @@ impl<'a> SignatureCollector<'a> {
                         codes::ITEM_SIGNATURE,
                         format!("`@[linkName]` is only valid on an external {kind} declaration"),
                     )
-                    .primary(attribute.span, "this declaration has a body".to_string())
-                    .help("use `@[exportName]` for a definition with a body")
+                    .primary(
+                        attribute.span,
+                        format!("this declaration has {definition_part}"),
+                    )
+                    .help(format!(
+                        "use `@[exportName]` for a definition with {definition_part}"
+                    ))
                     .finish(),
                 );
             } else if !is_link && !has_body {
@@ -1361,12 +1394,15 @@ impl<'a> SignatureCollector<'a> {
                         codes::ITEM_SIGNATURE,
                         format!("`@[exportName]` requires an extern {kind} definition"),
                     )
-                    .primary(attribute.span, "this declaration has no body".to_string())
-                    .help("add a body to define this symbol, or use `@[linkName]` for an import")
+                    .primary(attribute.span, format!("this declaration has no {definition_noun}"))
+                    .help(format!(
+                        "add {definition_part} to define this symbol, or use `@[linkName]` for an import"
+                    ))
                     .finish(),
                 );
             }
-            if let Some(value) = self.parse_external_name(attribute, meta.args.as_slice())
+            if let Some(value) =
+                self.parse_name_attribute(attribute, meta.args.as_slice(), "external symbol")
                 && !duplicate
             {
                 name = Some(value);
@@ -1375,10 +1411,70 @@ impl<'a> SignatureCollector<'a> {
         name
     }
 
-    fn parse_external_name(
+    /// The object-file section an `@[section("name")]` attribute places an
+    /// external definition in. Only a definition of an external symbol has
+    /// code or storage of its own to place.
+    fn section_attribute(
+        &mut self,
+        attributes: &[Attribute],
+        defines_external_symbol: bool,
+        kind: &'static str,
+    ) -> Option<String> {
+        let mut section = None;
+        let mut seen = false;
+        for attribute in attributes {
+            let AttributeKind::Meta(meta) = &attribute.kind else {
+                continue;
+            };
+            if meta.path.as_slice() != [known::SECTION] {
+                continue;
+            }
+            if seen {
+                self.diagnostics.push(
+                    Diagnostic::user_error(
+                        codes::ITEM_SIGNATURE,
+                        format!("duplicate `@[section]` attribute on {kind}"),
+                    )
+                    .primary(attribute.span, "duplicate `@[section]` attribute")
+                    .help(format!("keep only one `@[section]` on this {kind}"))
+                    .finish(),
+                );
+            }
+            if !defines_external_symbol {
+                self.diagnostics.push(
+                    Diagnostic::user_error(
+                        codes::ITEM_SIGNATURE,
+                        format!("`@[section]` requires an `extern` {kind} definition"),
+                    )
+                    .primary(
+                        attribute.span,
+                        format!("this {kind} does not define an external symbol"),
+                    )
+                    .help(if kind == "function" {
+                        "only an `extern fun` with a body is placed in a section"
+                    } else {
+                        "only an `extern static` with an initializer is placed in a section"
+                    })
+                    .finish(),
+                );
+            }
+            let value = self.parse_name_attribute(attribute, meta.args.as_slice(), "section");
+            if !seen {
+                section = value;
+            }
+            seen = true;
+        }
+        section
+    }
+
+    /// The name an attribute such as `@[exportName("s")]` or
+    /// `@[section("s")]` gives: one non-empty string literal without NUL
+    /// bytes. `what` names the kind of name in diagnostics.
+    fn parse_name_attribute(
         &mut self,
         attribute: &Attribute,
         args: &[nia_ast::Expr],
+        what: &'static str,
     ) -> Option<String> {
         match args {
             [arg] => match &arg.kind {
@@ -1393,9 +1489,9 @@ impl<'a> SignatureCollector<'a> {
                         self.diagnostics.push(
                             Diagnostic::user_error(
                                 codes::ITEM_SIGNATURE,
-                                "external symbol name must be non-empty and contain no NUL bytes",
+                                format!("{what} name must be non-empty and contain no NUL bytes"),
                             )
-                            .primary(arg.span, "invalid external symbol name")
+                            .primary(arg.span, format!("invalid {what} name"))
                             .help("use a non-empty string without NUL bytes")
                             .finish(),
                         );
@@ -1408,9 +1504,9 @@ impl<'a> SignatureCollector<'a> {
                     self.diagnostics.push(
                         Diagnostic::user_error(
                             codes::ITEM_SIGNATURE,
-                            "external symbol attribute expects one string literal",
+                            format!("{what} attribute expects one string literal"),
                         )
-                        .primary(arg.span, "external symbol name is not a string literal")
+                        .primary(arg.span, format!("{what} name is not a string literal"))
                         .help("pass exactly one string literal to this attribute")
                         .finish(),
                     );
@@ -1421,11 +1517,11 @@ impl<'a> SignatureCollector<'a> {
                 self.diagnostics.push(
                     Diagnostic::user_error(
                         codes::ITEM_SIGNATURE,
-                        "external symbol attribute expects exactly one string literal",
+                        format!("{what} attribute expects exactly one string literal"),
                     )
                     .primary(
                         attribute.span,
-                        "external symbol attribute arguments are invalid",
+                        format!("{what} attribute arguments are invalid"),
                     )
                     .help("pass exactly one string literal to this attribute")
                     .finish(),

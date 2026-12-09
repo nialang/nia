@@ -217,6 +217,99 @@ extern fun nul();
     );
 }
 
+// An `extern static` with an initializer defines its symbol, so it takes
+// `@[exportName]` like an `extern fun` with a body, and both definitions
+// take `@[section]`.
+#[test]
+fn extern_static_definitions_take_export_names_and_sections() {
+    let signatures = signatures_ok(
+        r#"
+@[exportName("app_counter")]
+@[section(".data.app")]
+extern static mut counter: u32 = 5;
+extern static errno: i32;
+@[section(".text.boot")]
+extern fun boot() {}
+"#,
+    );
+    let defined = signatures
+        .globals
+        .values()
+        .find(|signature| signature.external_name.as_deref() == Some("app_counter"))
+        .expect("defined extern static");
+    assert!(defined.is_extern && defined.is_definition && defined.is_mutable);
+    assert_eq!(defined.section.as_deref(), Some(".data.app"));
+    let declared = signatures
+        .globals
+        .values()
+        .find(|signature| signature.external_name.is_none())
+        .expect("declared extern static");
+    assert!(declared.is_extern && !declared.is_definition);
+    assert_eq!(declared.section, None);
+    assert!(
+        signatures
+            .functions
+            .values()
+            .any(|signature| signature.section.as_deref() == Some(".text.boot"))
+    );
+}
+
+// Only a definition of an external symbol has code or storage of its own to
+// place, and a definition is never named with `@[linkName]`.
+#[test]
+fn section_attributes_require_extern_definitions() {
+    let signatures = signatures(
+        r#"
+@[section(".a")]
+static plain: u32 = 1;
+@[section(".b")]
+extern static imported: u32;
+@[section(".c")]
+fun local() {}
+@[section(".d")]
+extern fun foreign();
+@[section(".e")]
+@[section(".f")]
+extern static twice: u32 = 1;
+@[section("")]
+extern static empty: u32 = 1;
+@[linkName("defined")]
+extern static named: u32 = 1;
+"#,
+    );
+    let diagnostics = signatures
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.summary.as_str())
+        .collect::<Vec<_>>();
+    for (expected, count) in [
+        ("`@[section]` requires an `extern` static definition", 2),
+        ("`@[section]` requires an `extern` function definition", 2),
+        ("duplicate `@[section]` attribute on static", 1),
+        ("section name must be non-empty and contain no NUL bytes", 1),
+        (
+            "`@[linkName]` is only valid on an external static declaration",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|message| **message == expected)
+                .count(),
+            count,
+            "{expected}: {diagnostics:?}"
+        );
+    }
+    assert_eq!(diagnostics.len(), 7, "{diagnostics:?}");
+    let twice = signatures
+        .globals
+        .values()
+        .find(|signature| signature.section.as_deref() == Some(".e"))
+        .expect("the first section is kept");
+    assert!(twice.is_definition);
+}
+
 #[test]
 fn collects_item_signatures_without_checking_bodies() {
     let module_ids = ModuleIdAllocator::new().expect("create module ID allocator");

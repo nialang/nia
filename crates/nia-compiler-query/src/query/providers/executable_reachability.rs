@@ -1842,12 +1842,9 @@ fn executable_root_defs(
     parse_ok: &[ModuleId],
 ) -> QueryResult<(Vec<GlobalDefId>, Vec<GlobalDefId>)> {
     let (mut functions, mut globals) = entry_root_defs(db, entry, runtime_root_modules, parse_ok)?;
-    functions.extend(extern_definitions(
-        db,
-        entry,
-        runtime_root_modules,
-        parse_ok,
-    )?);
+    let externs = extern_definitions(db, entry, runtime_root_modules, parse_ok)?;
+    functions.extend(externs.functions);
+    globals.extend(externs.globals);
     if *db.get(CompilerRootScopeQuery)? == crate::RootScope::Tree {
         let (tree_functions, tree_globals) = tree_root_defs(db, parse_ok)?;
         functions.extend(tree_functions);
@@ -2008,48 +2005,79 @@ fn extern_definitions(
     entry: ModuleId,
     runtime_root_modules: &[ModuleId],
     parse_ok: &[ModuleId],
-) -> QueryResult<Vec<GlobalDefId>> {
+) -> QueryResult<ExternDefinitions> {
     let graph = db.get(ModuleGraphQuery)?;
-    let mut functions = Vec::new();
+    let mut definitions = ExternDefinitions::default();
     for module_id in parse_ok.iter().copied() {
         if !runtime_root_modules.contains(&module_id)
             && graph
                 .get(module_id)
                 .is_some_and(|node| module_id == entry || node.semantic_selected)
         {
-            functions.extend(module_extern_definitions(db, module_id)?);
+            let module = module_extern_definitions(db, module_id)?;
+            definitions.functions.extend(module.functions);
+            definitions.globals.extend(module.globals);
         }
     }
-    Ok(functions)
+    Ok(definitions)
 }
 
-/// The `extern fun` definitions of one module: top-level functions with a
-/// body that define a C symbol.
+/// Definitions of external symbols: `extern fun` items with a body and
+/// `extern static` items with an initializer.
+#[derive(Default)]
+pub(super) struct ExternDefinitions {
+    pub(super) functions: Vec<GlobalDefId>,
+    pub(super) globals: Vec<GlobalDefId>,
+}
+
+impl ExternDefinitions {
+    /// Reports whether no external symbol is defined.
+    pub(super) fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.globals.is_empty()
+    }
+}
+
+/// The external symbols one module defines with its top-level `extern fun`
+/// and `extern static` definitions.
 pub(super) fn module_extern_definitions(
     db: &QueryDb<CompilerContext>,
     module_id: ModuleId,
-) -> QueryResult<Vec<GlobalDefId>> {
+) -> QueryResult<ExternDefinitions> {
     let defs = module_defs_semantic(db, module_id)?;
-    let signatures = db.get(SignatureItemSignaturesQuery(
+    let top_level = |def_id: DefId, kind: DefKind| {
+        defs.defs
+            .get(def_id)
+            .is_some_and(|definition| definition.kind == kind && definition.parent.is_none())
+    };
+    let global_def_id = |def_id: DefId| GlobalDefId { module_id, def_id };
+    let functions = db.get(SignatureItemSignaturesQuery(
         module_id,
         nia_item_tree::SignatureItemSet::Functions,
     ))?;
-    Ok(signatures
-        .semantic
-        .functions
-        .iter()
-        .filter(|(def_id, signature)| {
-            signature.is_extern
-                && signature.has_body
-                && defs.defs.get(**def_id).is_some_and(|definition| {
-                    definition.kind == DefKind::Function && definition.parent.is_none()
-                })
-        })
-        .map(|(def_id, _)| GlobalDefId {
-            module_id,
-            def_id: *def_id,
-        })
-        .collect())
+    let values = db.get(SignatureItemSignaturesQuery(
+        module_id,
+        nia_item_tree::SignatureItemSet::Values,
+    ))?;
+    Ok(ExternDefinitions {
+        functions: functions
+            .semantic
+            .functions
+            .iter()
+            .filter(|&(&def_id, signature)| {
+                signature.is_extern && signature.has_body && top_level(def_id, DefKind::Function)
+            })
+            .map(|(&def_id, _)| global_def_id(def_id))
+            .collect(),
+        globals: values
+            .semantic
+            .globals
+            .iter()
+            .filter(|&(&def_id, signature)| {
+                signature.is_extern && signature.is_definition && top_level(def_id, DefKind::Global)
+            })
+            .map(|(&def_id, _)| global_def_id(def_id))
+            .collect(),
+    })
 }
 
 /// Every runtime body of the program's own module tree: functions and

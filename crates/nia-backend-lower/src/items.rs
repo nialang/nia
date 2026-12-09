@@ -244,16 +244,7 @@ impl<'a> ModuleLowerer<'a> {
         Some(BackendGlobal {
             def_id: global_def_id,
             name: binding.name,
-            linkage: if signature.is_extern {
-                BackendLinkage::ExternImport {
-                    symbol: signature
-                        .external_name
-                        .clone()
-                        .unwrap_or_else(|| self.symbol_name(binding.name)),
-                }
-            } else {
-                BackendLinkage::Nia
-            },
+            linkage: self.global_linkage(signature, binding.name),
             ty,
             is_let: !signature.is_mutable,
             init,
@@ -285,21 +276,38 @@ impl<'a> ModuleLowerer<'a> {
         Some(BackendGlobal {
             def_id: global_def_id,
             name: def.name,
-            linkage: if let Some(signature) = signature.filter(|signature| signature.is_extern) {
-                BackendLinkage::ExternImport {
-                    symbol: signature
-                        .external_name
-                        .clone()
-                        .unwrap_or_else(|| self.symbol_name(def.name)),
-                }
-            } else {
-                BackendLinkage::Nia
-            },
+            linkage: signature.map_or(BackendLinkage::Nia, |signature| {
+                self.global_linkage(signature, def.name)
+            }),
             ty,
             is_let: signature.is_none_or(|signature| !signature.is_mutable),
             init,
             span: def.span,
         })
+    }
+
+    // An `extern static` with an initializer defines its symbol; without one
+    // it refers to storage another object defines.
+    fn global_linkage(
+        &self,
+        signature: &nia_item_signatures::GlobalSignature,
+        name: nia_symbol::SymbolId,
+    ) -> BackendLinkage {
+        if !signature.is_extern {
+            return BackendLinkage::Nia;
+        }
+        let symbol = signature
+            .external_name
+            .clone()
+            .unwrap_or_else(|| self.symbol_name(name));
+        if signature.is_definition {
+            BackendLinkage::ExternExport {
+                symbol,
+                section: signature.section.clone(),
+            }
+        } else {
+            BackendLinkage::ExternImport { symbol }
+        }
     }
 
     pub(crate) fn optimize_static_init(
@@ -407,7 +415,10 @@ impl<'a> ModuleLowerer<'a> {
                     .clone()
                     .unwrap_or_else(|| self.symbol_name(function.name));
                 if signature.has_body {
-                    BackendLinkage::ExternExport { symbol }
+                    BackendLinkage::ExternExport {
+                        symbol,
+                        section: signature.section.clone(),
+                    }
                 } else {
                     BackendLinkage::ExternImport { symbol }
                 }

@@ -137,6 +137,213 @@ fun main() i32 {
     assert_eq!(thin.linker_visible_symbols, ["nia_test_add"]);
 }
 
+// An `extern static` with an initializer defines C-visible storage, and
+// `@[section]` places a definition in a named section: a vector table of
+// function addresses is the typical use.
+#[test]
+fn defines_extern_statics_and_places_definitions_in_sections() {
+    let root = temp_dir("defines_extern_statics_and_places_definitions_in_sections");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+extern fun reset() {}
+extern fun tick() {}
+
+@[section(".vectors")]
+extern static vectors: [&extern fun(); 2] = [reset, tick];
+
+@[exportName("app_counter")]
+extern static mut counter: u32 = 5;
+
+@[section(".text.boot")]
+extern fun boot() {}
+
+fun main() i32 {
+    counter = counter + 1;
+    0
+}
+"#,
+    )
+    .expect("write test source");
+
+    let codegen =
+        codegen_program_for_target(main.to_string_lossy().into_owned(), "x86_64-unknown-linux");
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let ir = &output.modules[0].ir;
+    assert!(
+        ir.contains("@vectors = constant [2 x ptr] [ptr @reset, ptr @tick], section \".vectors\""),
+        "{ir}"
+    );
+    assert!(ir.contains("@app_counter = global i32 5"), "{ir}");
+    assert!(
+        ir.contains("define void @boot() section \".text.boot\""),
+        "{ir}"
+    );
+    assert_not_contains_mangled_symbol(ir, '@', "counter");
+
+    let thin = emit_thin_lto_modules(
+        &codegen.backend_lowering,
+        &codegen.type_store,
+        LlvmCodegenOptions::default(),
+    );
+    assert!(thin.diagnostics.is_empty(), "{:?}", thin.diagnostics);
+    for symbol in ["app_counter", "vectors", "boot"] {
+        assert!(
+            thin.linker_visible_symbols
+                .iter()
+                .any(|visible| visible == symbol),
+            "{symbol}: {:?}",
+            thin.linker_visible_symbols
+        );
+    }
+}
+
+// Declarations of a symbol the same module defines refer to that definition:
+// one LLVM value per external symbol, never a renamed copy.
+#[test]
+fn declarations_of_a_defined_symbol_share_its_definition() {
+    let root = temp_dir("declarations_of_a_defined_symbol_share_its_definition");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+extern static mut state: u32 = 1;
+@[linkName("state")]
+extern static stateView: u32;
+
+extern fun answer() i32 { 42 }
+@[linkName("answer")]
+extern fun answerAlias() i32;
+
+fun main() i32 {
+    state = 2;
+    answerAlias() + stateView as i32
+}
+"#,
+    )
+    .expect("write test source");
+
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let ir = &output.modules[0].ir;
+    // The mutable definition decides: the storage is not constant.
+    assert!(ir.contains("@state = global i32 1"), "{ir}");
+    assert!(ir.contains("define i32 @answer()"), "{ir}");
+    assert!(ir.contains("call i32 @answer()"), "{ir}");
+    assert!(
+        !ir.contains("@state.1") && !ir.contains("@answer.1"),
+        "{ir}"
+    );
+}
+
+// Declarations sharing a symbol in one module share one LLVM value, so they
+// must lower to the same type.
+#[test]
+fn rejects_conflicting_types_for_one_external_symbol() {
+    let root = temp_dir("rejects_conflicting_types_for_one_external_symbol");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+extern static wide: u64 = 1;
+@[linkName("wide")]
+extern static narrow: u32;
+
+fun main() i32 { narrow as i32 }
+"#,
+    )
+    .expect("write test source");
+
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
+    let conflict = output
+        .diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.summary == "external symbol `wide` is declared with conflicting types"
+        })
+        .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+    assert_eq!(
+        conflict.category(),
+        nia_diagnostic::DiagnosticCategory::User
+    );
+    assert_eq!(conflict.related.len(), 1, "{conflict:?}");
+}
+
+// A Mach-O section is named `segment,section`; LLVM aborts on any other form,
+// so code generation rejects it first.
+#[test]
+fn mach_o_sections_name_a_segment() {
+    let root = temp_dir("mach_o_sections_name_a_segment");
+    let main = root.join("main.nia");
+    let mach_o = LlvmCodegenOptions {
+        target: nia_target::TargetConfig::parse("aarch64-apple-macos").expect("maintained target"),
+        ..LlvmCodegenOptions::default()
+    };
+    std::fs::write(
+        &main,
+        r#"
+@[section("__DATA,__vectors")]
+extern static good: u32 = 1;
+
+fun main() i32 { 0 }
+"#,
+    )
+    .expect("write test source");
+    let codegen =
+        codegen_program_for_target(main.to_string_lossy().into_owned(), "aarch64-apple-macos");
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir_with_options(&codegen.backend_lowering, &codegen.type_store, mach_o);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(
+        output.modules[0]
+            .ir
+            .contains("section \"__DATA,__vectors\""),
+        "{}",
+        output.modules[0].ir
+    );
+
+    for section in [
+        ".vectors",
+        "__DATA,",
+        "__DATA,__vectors,regular",
+        "__DATA,__a_very_long_name",
+    ] {
+        std::fs::write(
+            &main,
+            format!(
+                "@[section(\"{section}\")]\nextern static bad: u32 = 1;\n\nfun main() i32 {{ 0 }}\n"
+            ),
+        )
+        .expect("write test source");
+        let codegen =
+            codegen_program_for_target(main.to_string_lossy().into_owned(), "aarch64-apple-macos");
+        assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+        let output =
+            emit_llvm_ir_with_options(&codegen.backend_lowering, &codegen.type_store, mach_o);
+        assert!(
+            output.diagnostics.iter().any(|diagnostic| {
+                diagnostic.category() == nia_diagnostic::DiagnosticCategory::User
+                    && diagnostic.summary
+                        == format!("section `{section}` is not a Mach-O section name")
+            }),
+            "{section}: {:?} {:?}",
+            output.diagnostics,
+            output
+                .modules
+                .iter()
+                .map(|module| module.ir.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 #[test]
 fn emits_extern_struct_return_calls_in_c_abi_registers() {
     let root = temp_dir("emits_extern_struct_return_calls_in_c_abi_registers");

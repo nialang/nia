@@ -9,11 +9,12 @@ use nia_ids::{GlobalDefId, InternedTyId, ModuleId};
 use nia_llvm::{
     Attribute, AttributeLoc,
     module::{Linkage, Visibility},
-    types::{FunctionType, StructType},
+    types::{BasicTypeEnum, FunctionType, StructType},
     values::{FunctionValue, GlobalValue},
 };
 use nia_span::Span;
 use nia_ty::{ConstGenericArg, FunctionPointerAbi, TyKind};
+use std::collections::HashSet;
 
 enum AdapterFunction<'a> {
     Function(&'a BackendFunction),
@@ -798,11 +799,7 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         def_id: GlobalDefId,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let source = self
-            .program
-            .module(def_id.module_id)
-            .map(|module| module.source_identity.normalized_path().to_owned())
-            .unwrap_or_default();
+        let source = self.definition_source(def_id);
         let Some(contract) =
             crate::compiler_builtins::support_routine_contract(self.context, self.target, symbol)?
         else {
@@ -828,14 +825,154 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 .in_source(source)
                 .finish())
             }
-            crate::compiler_builtins::SupportRoutineContract::Data => Err(Diagnostic::user_error(
-                nia_diagnostic::codes::LLVM_CODEGEN,
-                format!("support symbol `{symbol}` is data on this target"),
-            )
-            .primary(span, "a function cannot define it")
-            .in_source(source)
-            .finish()),
+            crate::compiler_builtins::SupportRoutineContract::Data(_) => {
+                Err(Diagnostic::user_error(
+                    nia_diagnostic::codes::LLVM_CODEGEN,
+                    format!("support symbol `{symbol}` is data on this target"),
+                )
+                .primary(span, "a function cannot define it")
+                .help("define it with an `extern static` of the symbol's type")
+                .in_source(source)
+                .finish())
+            }
         }
+    }
+
+    // A static defining a support symbol replaces Nia's definition, so it
+    // must be the data symbol code generation expects, with its type.
+    fn check_support_data_definition(
+        &self,
+        symbol: &str,
+        ty: BasicTypeEnum<'ctx>,
+        def_id: GlobalDefId,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let source = self.definition_source(def_id);
+        let Some(contract) =
+            crate::compiler_builtins::support_routine_contract(self.context, self.target, symbol)?
+        else {
+            return Ok(());
+        };
+        match contract {
+            crate::compiler_builtins::SupportRoutineContract::Data(expected) if expected == ty => {
+                Ok(())
+            }
+            crate::compiler_builtins::SupportRoutineContract::Data(expected) => {
+                Err(Diagnostic::user_error(
+                    nia_diagnostic::codes::LLVM_CODEGEN,
+                    format!("definition of support symbol `{symbol}` has the wrong type"),
+                )
+                .primary(span, format!("lowers to `{}`", ty.print_to_string()))
+                .note(format!(
+                    "code for this target expects `{symbol}` to be `{}`",
+                    expected.print_to_string()
+                ))
+                .in_source(source)
+                .finish())
+            }
+            crate::compiler_builtins::SupportRoutineContract::Function(_) => {
+                Err(Diagnostic::user_error(
+                    nia_diagnostic::codes::LLVM_CODEGEN,
+                    format!("support routine `{symbol}` is a function on this target"),
+                )
+                .primary(span, "a static cannot define it")
+                .help("define it with an `extern fun` of the routine's signature")
+                .in_source(source)
+                .finish())
+            }
+        }
+    }
+
+    // Declarations of one external symbol in a module share one LLVM value,
+    // so they must lower to the same type.
+    fn conflicting_symbol_types(
+        &self,
+        symbol: &str,
+        existing: GlobalValue<'ctx>,
+        existing_ty: &str,
+        ty: &str,
+        def_id: GlobalDefId,
+        span: Span,
+    ) -> Diagnostic {
+        let previous = self
+            .functions
+            .iter()
+            .filter(|(_, value)| value.as_global_value() == existing)
+            .map(|(def_id, _)| *def_id)
+            .chain(
+                self.globals
+                    .iter()
+                    .filter(|(_, value)| **value == existing)
+                    .map(|(def_id, _)| *def_id),
+            )
+            .min()
+            .and_then(|def_id| {
+                self.program
+                    .function(def_id)
+                    .map(|function| (def_id, function.span))
+                    .or_else(|| {
+                        self.program
+                            .global(def_id)
+                            .map(|global| (def_id, global.span))
+                    })
+            });
+        let mut diagnostic = Diagnostic::user_error(
+            nia_diagnostic::codes::LLVM_CODEGEN,
+            format!("external symbol `{symbol}` is declared with conflicting types"),
+        )
+        .primary(span, format!("lowers to `{ty}`"))
+        .in_source(self.definition_source(def_id));
+        if let Some((previous, previous_span)) = previous {
+            diagnostic = diagnostic.related_at(
+                self.definition_source(previous),
+                previous_span,
+                format!("`{symbol}` lowers to `{existing_ty}` here"),
+            );
+        } else {
+            diagnostic = diagnostic.note(format!("`{symbol}` already lowers to `{existing_ty}`"));
+        }
+        diagnostic
+            .help("declare every use of the symbol with the same C type")
+            .finish()
+    }
+
+    // The normalized source path of the module that defines `def_id`.
+    fn definition_source(&self, def_id: GlobalDefId) -> String {
+        self.program
+            .module(def_id.module_id)
+            .map(|module| module.source_identity.normalized_path().to_owned())
+            .unwrap_or_default()
+    }
+
+    // Places an external definition in the section `@[section]` named. A
+    // Mach-O section is named `segment,section`, each part at most 16
+    // bytes; other formats take any name.
+    fn place_in_section(
+        &self,
+        value: GlobalValue<'ctx>,
+        linkage: &nia_backend_ir::BackendLinkage,
+        def_id: GlobalDefId,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(section) = linkage.section() else {
+            return Ok(());
+        };
+        if self.target.object_format() == nia_target::ObjectFormat::MachO
+            && !is_mach_o_section_name(section)
+        {
+            return Err(Diagnostic::user_error(
+                nia_diagnostic::codes::LLVM_CODEGEN,
+                format!("section `{section}` is not a Mach-O section name"),
+            )
+            .primary(span, "placed in this section")
+            .note("a Mach-O section is named `segment,section`, each part 1 to 16 bytes")
+            .help("name the section as `__SEGMENT,__section`, such as `__DATA,__vectors`")
+            .in_source(self.definition_source(def_id))
+            .finish());
+        }
+        value
+            .set_section(Some(section))
+            .map_err(Self::diagnostic_from_llvm_error)
     }
 
     pub(super) fn declare_functions(&mut self) -> Result<(), Diagnostic> {
@@ -856,7 +993,8 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 .iter()
                 .any(|&index| self.source.functions[index].def_id == function.def_id);
             if is_definition
-                && let nia_backend_ir::BackendLinkage::ExternExport { symbol } = &function.linkage
+                && let nia_backend_ir::BackendLinkage::ExternExport { symbol, .. } =
+                    &function.linkage
             {
                 self.check_support_routine_definition(symbol, ty, function.def_id, function.span)?;
             }
@@ -867,13 +1005,45 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
             } else {
                 Some(Linkage::External)
             };
-            let value = self
-                .module
-                .add_function(&self.function_symbol_name(function)?, ty, linkage)
-                .map_err(Self::diagnostic_from_llvm_error)?;
+            let symbol = self.function_symbol_name(function)?;
+            let existing = if function.linkage.is_extern() {
+                self.module
+                    .get_function(&symbol)
+                    .map_err(Self::diagnostic_from_llvm_error)?
+            } else {
+                None
+            };
+            let value = if let Some(existing) = existing {
+                let existing_ty = existing
+                    .get_type()
+                    .map_err(Self::diagnostic_from_llvm_error)?;
+                if existing_ty != ty {
+                    return Err(self.conflicting_symbol_types(
+                        &symbol,
+                        existing.as_global_value(),
+                        &existing_ty.print_to_string(),
+                        &ty.print_to_string(),
+                        function.def_id,
+                        function.span,
+                    ));
+                }
+                existing
+            } else {
+                self.module
+                    .add_function(&symbol, ty, linkage)
+                    .map_err(Self::diagnostic_from_llvm_error)?
+            };
             value
                 .as_global_value()
                 .set_visibility(symbol_visibility(&function.linkage));
+            if is_definition {
+                self.place_in_section(
+                    value.as_global_value(),
+                    &function.linkage,
+                    function.def_id,
+                    function.span,
+                )?;
+            }
             self.declare_function_attributes(value, &function.attributes)?;
             if function.linkage.is_extern() {
                 self.apply_c_declaration_attributes(
@@ -1065,6 +1235,9 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
     }
 
     pub(super) fn declare_globals(&mut self) -> Result<(), Diagnostic> {
+        // External symbols whose definition is in this module: the
+        // definition, not a declaration, decides whether storage is constant.
+        let mut defined_symbols = HashSet::new();
         for &def_id in &self.declarations.globals {
             let global = self.program.global(def_id).ok_or_else(|| {
                 self.error(
@@ -1073,21 +1246,59 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 )
             })?;
             let ty = self.llvm_basic_type_in(global.ty, global.span)?;
-            let value = self
-                .module
-                .add_global(ty, None, &self.global_symbol_name(global)?)
-                .map_err(Self::diagnostic_from_llvm_error)?;
+            let symbol = self.global_symbol_name(global)?;
             let is_definition = self
                 .partition
                 .global_definitions()
                 .iter()
                 .any(|&index| self.source.globals[index].def_id == global.def_id);
+            let existing = if global.linkage.is_extern() {
+                self.module
+                    .get_global(&symbol)
+                    .map_err(Self::diagnostic_from_llvm_error)?
+            } else {
+                None
+            };
+            let value = if let Some(existing) = existing {
+                let existing_ty = existing
+                    .value_type()
+                    .map_err(Self::diagnostic_from_llvm_error)?;
+                if existing_ty != ty {
+                    return Err(self.conflicting_symbol_types(
+                        &symbol,
+                        existing,
+                        &existing_ty.print_to_string(),
+                        &ty.print_to_string(),
+                        global.def_id,
+                        global.span,
+                    ));
+                }
+                existing
+            } else {
+                self.module
+                    .add_global(ty, None, &symbol)
+                    .map_err(Self::diagnostic_from_llvm_error)?
+            };
             if !is_definition || global.linkage.is_extern() {
                 value.set_linkage(Linkage::External);
             }
             value.set_visibility(symbol_visibility(&global.linkage));
-            if global.is_let {
-                value.set_constant(true);
+            if is_definition {
+                if matches!(
+                    global.linkage,
+                    nia_backend_ir::BackendLinkage::ExternExport { .. }
+                ) {
+                    self.check_support_data_definition(&symbol, ty, global.def_id, global.span)?;
+                }
+                self.place_in_section(value, &global.linkage, global.def_id, global.span)?;
+                defined_symbols.insert(symbol.clone());
+                value.set_constant(global.is_let);
+            } else if existing.is_none() {
+                value.set_constant(global.is_let);
+            } else if !global.is_let && !defined_symbols.contains(&symbol) {
+                // Declarations of one symbol share its storage; it is
+                // constant only if every declaration says so.
+                value.set_constant(false);
             }
             self.globals.insert(global.def_id, value);
         }
@@ -1437,6 +1648,17 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         self.trait_object_adapters.borrow_mut().insert(key, adapter);
         Ok(adapter)
     }
+}
+
+/// Reports whether `section` is a Mach-O section name, `segment,section`
+/// with each part 1 to 16 bytes. LLVM aborts on a malformed one, and Nia
+/// accepts no section type or attributes after the two parts.
+fn is_mach_o_section_name(section: &str) -> bool {
+    section.split_once(',').is_some_and(|(segment, section)| {
+        (1..=16).contains(&segment.len())
+            && (1..=16).contains(&section.len())
+            && !section.contains(',')
+    })
 }
 
 /// Visibility of a symbol the backend declares or defines. Only `extern`

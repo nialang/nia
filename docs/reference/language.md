@@ -862,26 +862,33 @@ pub extern fun nia_add(a: i32, b: i32) i32 { // defined here, callable from C
     a + b
 }
 
-extern static errno: i32;
+extern static errno: i32;                    // declared, defined elsewhere
 extern static mut shared_counter: usize;
+extern static mut nia_ticks: u64 = 0;        // defined here, visible to C
 ```
 
 - A bodyless `extern fun` declares a foreign function; with a body it defines a
   C-callable function. Both use the source name as the symbol name. A
   definition is part of the program even when no Nia code calls it.
-- `@[linkName("symbol")]` renames the symbol a bodyless `extern fun` or an
-  `extern static` refers to. `@[exportName("symbol")]` renames the symbol an
-  `extern fun` definition exports. Neither applies to other items; there is no
-  attribute that gives an ordinary function a C symbol name.
+- `extern static` without an initializer declares foreign storage; with one it
+  defines C-visible storage, initialized like any static. Both require a type
+  and use the source name as the symbol name. A definition is part of the
+  program even when no Nia code reads it. A static without `mut` is read-only
+  storage, for C code as well.
+- `@[linkName("symbol")]` renames the symbol a declaration (a bodyless
+  `extern fun` or an `extern static` without an initializer) refers to.
+  `@[exportName("symbol")]` renames the symbol a definition exports. Neither
+  applies to other items; there is no attribute that gives an ordinary
+  function a C symbol name.
+- `@[section("name")]` places an `extern fun` or `extern static` definition in
+  the named section of the object file, for a linker script to collect.
 - `...` makes a declaration variadic. Only bodyless `extern fun` declarations
   can be variadic.
-- `extern static` declares a foreign global and requires a type; it has no
-  initializer.
 - `extern fun` cannot be `const` or generic.
 
 There are no `extern { ... }` blocks and no ABI strings. Which types may cross
 the boundary, symbol names, argument promotion for variadic calls, and which
-modules' `extern fun` definitions a program contains are specified in the
+modules' `extern` definitions a program contains are specified in the
 [ABI reference](abi.md#the-c-abi-boundary); the
 [C interop guide](../guides/c-interop.md) shows the patterns.
 
@@ -1048,8 +1055,8 @@ fun bump() i32 {
 ```
 
 The type may be inferred from the initializer. A static without an initializer
-needs a type and is zero-initialized (`extern static` instead refers to foreign
-storage). Initializers must be static data: literals, arithmetic on constants,
+needs a type and is zero-initialized (an `extern static` without one instead
+refers to foreign storage). Initializers must be static data: literals, arithmetic on constants,
 aggregates of static data, addresses of statics, of functions, and of
 temporaries, and named `const` values. They cannot run code, so
 `static bad = { 1 + 2 };` is an error, and they cannot read another static's
@@ -1149,8 +1156,9 @@ attributes select only whole items and statements.
 | `@[if condition]` | items, statements | keeps the code only when the condition holds for the target |
 | `@[debug]`, `@[release]` | items, statements | keeps the code only in that build profile |
 | `@[test]` | items, statements | keeps the code only in test compilations |
-| `@[linkName("s")]` | bodyless `extern fun`, `extern static` | symbol referenced |
-| `@[exportName("s")]` | `extern fun` with a body | symbol exported |
+| `@[linkName("s")]` | bodyless `extern fun`, `extern static` without an initializer | symbol referenced |
+| `@[exportName("s")]` | `extern fun` with a body, `extern static` with an initializer | symbol exported |
+| `@[section("s")]` | `extern fun` with a body, `extern static` with an initializer | object-file section |
 | `@[trackCaller]` | non-`extern` functions and trait methods | caller location tracking |
 | `@[inlineNever]` | functions and methods with a body | never inlined into callers |
 | `@[inlineAlways]` | functions and methods with a body | inlined into every direct caller, at every level |

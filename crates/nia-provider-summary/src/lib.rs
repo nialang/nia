@@ -174,8 +174,9 @@ impl ProviderSummary {
     }
 
     /// Reports whether the module defines an external symbol: an `extern fun`
-    /// with a body. Its callers may be outside Nia, so the definition belongs
-    /// to every program that imports the module.
+    /// with a body or an `extern static` with an initializer. Its users may be
+    /// outside Nia, so the definition belongs to every program that imports
+    /// the module.
     pub fn defines_external_symbols(&self) -> bool {
         self.defines_external_symbols
     }
@@ -574,11 +575,10 @@ fn module_name_bindings(item_tree: &ActiveModuleItemTree) -> SymbolMap<SymbolId>
 }
 
 fn defines_external_symbols(item_tree: &ActiveModuleItemTree) -> bool {
-    item_tree.items.iter().any(|item| {
-        matches!(
-            &item.kind,
-            ItemTreeNodeKind::Function(function) if function.is_extern && function.body.is_some()
-        )
+    item_tree.items.iter().any(|item| match &item.kind {
+        ItemTreeNodeKind::Function(function) => function.is_extern && function.body.is_some(),
+        ItemTreeNodeKind::Binding(binding) => binding.defines_external_symbol(),
+        _ => false,
     })
 }
 

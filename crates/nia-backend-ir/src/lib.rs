@@ -1663,8 +1663,12 @@ pub enum BackendLinkage {
     Nia,
     /// C ABI declaration resolved from an external symbol.
     ExternImport { symbol: String },
-    /// C ABI definition published under an external symbol.
-    ExternExport { symbol: String },
+    /// C ABI definition published under an external symbol, placed in
+    /// `section` of the object file when one is named.
+    ExternExport {
+        symbol: String,
+        section: Option<String>,
+    },
 }
 
 impl BackendLinkage {
@@ -1677,13 +1681,21 @@ impl BackendLinkage {
     pub fn external_symbol(&self) -> Option<&str> {
         match self {
             Self::Nia => None,
-            Self::ExternImport { symbol } | Self::ExternExport { symbol } => Some(symbol),
+            Self::ExternImport { symbol } | Self::ExternExport { symbol, .. } => Some(symbol),
         }
     }
 
     /// Reports whether storage or code is supplied by another object.
     pub const fn is_import(&self) -> bool {
         matches!(self, Self::ExternImport { .. })
+    }
+
+    /// Returns the object-file section an external definition names.
+    pub fn section(&self) -> Option<&str> {
+        match self {
+            Self::ExternExport { section, .. } => section.as_deref(),
+            Self::Nia | Self::ExternImport { .. } => None,
+        }
     }
 }
 

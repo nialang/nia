@@ -1067,6 +1067,60 @@ fun main() i32 { 0 }
     );
 }
 
+// A data support symbol, such as MSVC's `_fltused`, is defined by an
+// `extern static` of the type generated code expects; a static cannot define
+// a routine, nor a function a data symbol.
+#[test]
+fn support_symbol_definitions_must_match_their_kind_and_type() {
+    let root = temp_dir("support_symbol_definitions_must_match_their_kind_and_type");
+    let main = root.join("main.nia");
+    let windows = LlvmCodegenOptions {
+        target: nia_target::TargetConfig::parse("x86_64-pc-windows-msvc")
+            .expect("maintained target"),
+        ..LlvmCodegenOptions::default()
+    };
+    for (source, expected) in [
+        ("extern static _fltused: i32 = 1;", None),
+        (
+            "extern static _fltused: u8 = 1;",
+            Some("definition of support symbol `_fltused` has the wrong type"),
+        ),
+        (
+            "extern fun _fltused() {}",
+            Some("support symbol `_fltused` is data on this target"),
+        ),
+        (
+            "extern static memcpy: usize = 0;",
+            Some("support routine `memcpy` is a function on this target"),
+        ),
+    ] {
+        std::fs::write(&main, format!("{source}\n\nfun main() i32 {{ 0 }}\n"))
+            .expect("write source defining a support symbol");
+        let codegen = codegen_program_for_target(
+            main.to_string_lossy().into_owned(),
+            "x86_64-pc-windows-msvc",
+        );
+        assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+        let output =
+            emit_llvm_ir_with_options(&codegen.backend_lowering, &codegen.type_store, windows);
+        match expected {
+            None => assert!(
+                output.diagnostics.is_empty(),
+                "{source}: {:?}",
+                output.diagnostics
+            ),
+            Some(expected) => assert!(
+                output.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.category() == nia_diagnostic::DiagnosticCategory::User
+                        && diagnostic.summary == expected
+                }),
+                "{source}: {:?}",
+                output.diagnostics
+            ),
+        }
+    }
+}
+
 #[test]
 fn emits_compiler_builtins_for_wide_float_casts() {
     let root = temp_dir("emits_compiler_builtins_for_wide_float_casts");
