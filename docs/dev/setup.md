@@ -130,8 +130,29 @@ cargo build --release -p nia-cli
 tools/nia-dev check examples/hello.nia --runtime freestanding
 ```
 
-`tools/nia-dev` is a Bash script; on Windows run the binary directly with
-`--resource-root lib`.
+`tools/nia-dev` is a Bash script; link it into a directory on `PATH`, such as
+`~/.local/bin/nia`, to run it as `nia`.
+
+On Windows, `tools/nia-dev.ps1` sets up the same pairing without a wrapper. It
+lays out an installed toolchain made of links under
+`%LOCALAPPDATA%\Programs\nia-dev`, a `bin\nia.exe` symbolic link to the
+release build for the Rust toolchain's host, such as
+`target\x86_64-pc-windows-msvc\release\nia.exe` or
+`target\aarch64-pc-windows-msvc\release\nia.exe`, and a `lib` junction to this
+checkout's `lib`, and adds its `bin`
+to the user `PATH`. Every shell, editor, and build script then starts the
+latest build as `nia`. Symbolic links need Developer Mode or an elevated
+shell; pass `-CargoProfile debug` to link the debug build, or `-Prefix` to
+choose another directory:
+
+```powershell
+cargo build --release -p nia-cli --no-default-features --features llvm-static --target x86_64-pc-windows-msvc
+powershell -ExecutionPolicy Bypass -File tools\nia-dev.ps1
+```
+
+On an ARM64 toolchain, build with `--target aarch64-pc-windows-msvc`. A running
+`nia` process, such as the language server, locks `nia.exe`; stop it
+before rebuilding.
 
 ## Release Builds
 
