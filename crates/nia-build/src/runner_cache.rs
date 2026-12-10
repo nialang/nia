@@ -629,6 +629,7 @@ mod tests {
                 declared: Vec::new(),
             },
             build_script,
+            manifest_package: None,
             manifest_artifacts: Vec::new(),
             manifest_library: None,
             build_dir: package_root.join("build/out"),

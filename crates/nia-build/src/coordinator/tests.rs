@@ -53,6 +53,7 @@ fn test_invocation() -> BuildInvocation {
     BuildInvocation {
         toolchain,
         build_script: package_root.join("build.nia"),
+        manifest_package: None,
         manifest_artifacts: Vec::new(),
         manifest_library: None,
         cache_dir: package_root.join("build/cache"),

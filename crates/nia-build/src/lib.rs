@@ -407,6 +407,8 @@ pub struct BuildInvocation {
     pub package_graph_report: nia_package_metadata::PackageGraphReport,
     /// Physical path to the package's `build.nia` source.
     pub build_script: PathBuf,
+    /// Package identity explicitly declared by `nia.toml`, if present.
+    pub manifest_package: Option<nia_package_metadata::PackageId>,
     /// Executables and test suites the root manifest declares, which the
     /// runner declares before it runs `build.nia`.
     pub manifest_artifacts: Vec<nia_package_metadata::ManifestArtifact>,
@@ -3212,6 +3214,7 @@ pub fn resolve_build_invocation(request: BuildRequest) -> Result<BuildInvocation
     let manifest_library = manifest
         .as_ref()
         .and_then(|manifest| manifest.library_path.clone());
+    let manifest_package = manifest.as_ref().map(|manifest| manifest.package.clone());
     let manifest_artifacts = manifest.map_or_else(Vec::new, |manifest| manifest.artifacts);
 
     let build_dir = normalize_host_path(layout.out_dir());
@@ -3233,6 +3236,7 @@ pub fn resolve_build_invocation(request: BuildRequest) -> Result<BuildInvocation
         package_source_fingerprint: package_graph.fingerprint(),
         package_graph_report,
         build_script,
+        manifest_package,
         manifest_artifacts,
         manifest_library,
         step: if request.list {

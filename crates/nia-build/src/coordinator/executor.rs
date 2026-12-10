@@ -1594,24 +1594,17 @@ impl DriverActionExecutor {
             action: action.key.clone(),
             error: Box::new(DriverError::Runtime(error)),
         })?;
-        Ok(compiler_inputs::check_request(entry, module, mode)
+        let request = compiler_inputs::check_request(entry, module, mode)
             .with_module_map(module_map)
             .with_profile(self.invocation.profile)
             .with_timings(self.invocation.timings)
-            .with_runtime(runtime)
-            .with_current_package(
-                self.invocation
-                    .package_graph_report
-                    .resolved
-                    .first()
-                    .map(|node| node.manifest.package.clone())
-                    .unwrap_or_else(|| nia_package_metadata::PackageId {
-                        namespace: String::new(),
-                        name: String::new(),
-                        version: nia_package_metadata::PackageVersion::parse("0.0.0")
-                            .expect("fallback version"),
-                    }),
-            ))
+            .with_runtime(runtime);
+        // Implicit build metadata uses the directory name for display. Only
+        // declared identities may replace the compiler's logical source root.
+        Ok(match &self.invocation.manifest_package {
+            Some(package) => request.with_current_package(package.clone()),
+            None => request,
+        })
     }
 
     fn artifact(

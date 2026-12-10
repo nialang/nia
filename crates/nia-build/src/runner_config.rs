@@ -317,6 +317,7 @@ mod tests {
                 declared: Vec::new(),
             },
             build_script: PathBuf::from("/workspace/package/build.nia"),
+            manifest_package: None,
             manifest_artifacts: Vec::new(),
             manifest_library: None,
             build_dir: PathBuf::from("/workspace/package/build/out"),
