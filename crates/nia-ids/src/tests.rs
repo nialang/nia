@@ -84,6 +84,7 @@ fn builtin_function_const_capabilities_are_explicit() {
                 | BuiltinFunction::CharFromU32
                 | BuiltinFunction::SliceLen
                 | BuiltinFunction::CallerLocation
+                | BuiltinFunction::CurrentPackage
                 | BuiltinFunction::Splat
                 | BuiltinFunction::Extract
                 | BuiltinFunction::Insert
