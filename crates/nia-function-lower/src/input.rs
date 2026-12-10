@@ -353,6 +353,7 @@ impl BodyInputValidator<'_, '_> {
             | TypedExprKind::FunctionInstance { .. }
             | TypedExprKind::BuiltinValue(_)
             | TypedExprKind::CallerLocation(_)
+            | TypedExprKind::CurrentPackage { .. }
             | TypedExprKind::Trap
             | TypedExprKind::MemoryIntrinsic(_)
             | TypedExprKind::Discard(_)

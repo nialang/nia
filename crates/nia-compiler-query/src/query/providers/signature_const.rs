@@ -188,6 +188,7 @@ fn with_signature_const_input<T>(
             program_fieldless_enum: Some(&program_fieldless_enum),
             trait_impls_for_module: Some(&trait_impls_for_module),
             visible_extensions: Some(&visible_extensions_for_module),
+            package_for_module: None,
         },
     };
     let output = f(input, &module)?;

@@ -694,6 +694,7 @@ impl<'a> ModuleLowerer<'a> {
             | FunctionExprKind::FunctionInstance { .. }
             | FunctionExprKind::EnumVariantTag(_)
             | FunctionExprKind::CallerLocation(_)
+            | FunctionExprKind::CurrentPackage { .. }
             | FunctionExprKind::BuiltinValue(_) => {}
             FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
                 for relocation in relocations {
@@ -1378,6 +1379,7 @@ fn substitute_inline_locals(
         | FunctionExprKind::FunctionInstance { .. }
         | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. }
         | FunctionExprKind::BuiltinValue(_) => {}
         FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
             for relocation in relocations {
@@ -1483,6 +1485,7 @@ fn small_pure_inline_expr_cost_with_local(
         | FunctionExprKind::FunctionInstance { .. }
         | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. }
         | FunctionExprKind::BuiltinValue(_) => 1,
         FunctionExprKind::EnumVariant { fields, .. } => {
             1 + fields

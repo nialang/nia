@@ -689,6 +689,8 @@ builtin_functions! {
     WrappingMul = 34, "wrappingMul", const_capable: true, intrinsic: WrappingMul;
     /// Shifts an integer left, discarding the bits shifted out.
     TruncatingShl = 35, "truncatingShl", const_capable: true, intrinsic: TruncatingShl;
+    /// Returns the calling module's package identity from its `nia.toml`.
+    CurrentPackage = 36, "currentPackage", const_capable: true;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -489,6 +489,15 @@ pub enum FunctionExprKind {
     BuiltinValue(FunctionBuiltinValue),
     /// Compiler-resolved source position, forwarded by tracked functions.
     CallerLocation(nia_source::SourceLocation),
+    /// Calling module's package identity from its `nia.toml`.
+    CurrentPackage {
+        /// Package namespace string.
+        namespace: String,
+        /// Package name string.
+        name: String,
+        /// Package version string.
+        version: String,
+    },
     /// Deliberate trap expression.
     Trap,
     /// Constructs a range whose bound presence and types follow its `RangeTyKind`.

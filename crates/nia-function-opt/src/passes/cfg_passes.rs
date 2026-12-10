@@ -114,6 +114,7 @@ pub(crate) fn switch_constant_value(expr: &FunctionExpr) -> Option<SwitchConstan
         | FunctionExprKind::EnumPayloadField { .. }
         | FunctionExprKind::BuiltinValue(_)
         | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. }
         | FunctionExprKind::Discard(_)
         | FunctionExprKind::Range(_)
         | FunctionExprKind::RangeBound { .. }

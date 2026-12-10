@@ -575,6 +575,7 @@ fn propagate_cross_function_constants_in_expr(
         | FunctionExprKind::FunctionInstance { .. }
         | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. }
         | FunctionExprKind::BuiltinValue(_) => {}
         FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
             for relocation in relocations {

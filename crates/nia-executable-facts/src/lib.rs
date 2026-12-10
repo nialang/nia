@@ -904,7 +904,10 @@ fn collect_typed_expr_refs(
                 collect_typed_expr_refs(module, field, refs);
             }
         }
-        TypedExprKind::BuiltinValue(_) | TypedExprKind::CallerLocation(_) | TypedExprKind::Trap => {
+        TypedExprKind::BuiltinValue(_)
+        | TypedExprKind::CallerLocation(_)
+        | TypedExprKind::CurrentPackage { .. }
+        | TypedExprKind::Trap => {
         }
     }
 }

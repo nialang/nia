@@ -311,6 +311,7 @@ impl BackendAssociatedConstEvaluator {
                 program_fieldless_enum: Some(&enum_provider),
                 trait_impls_for_module: Some(&trait_impls_provider),
                 visible_extensions: Some(&extensions_provider),
+                package_for_module: None,
             },
         };
         Some(evaluate(input, module))

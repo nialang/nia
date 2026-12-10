@@ -308,6 +308,16 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                     .module
                     .materialize_source_location(location, expr.span)?,
             })),
+            FunctionExprKind::CurrentPackage {
+                namespace,
+                name,
+                version,
+            } => {
+                let pointer = self
+                    .module
+                    .materialize_current_package(namespace, name, version, expr.span)?;
+                Ok(stored(pointer))
+            }
             _ => Ok(None),
         }
     }

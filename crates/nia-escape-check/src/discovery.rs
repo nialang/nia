@@ -275,6 +275,7 @@ fn visit_expr<'a>(expr: &'a TypedExpr, visit: &mut impl FnMut(&'a TypedExpr)) {
         | TypedExprKind::FunctionInstance { .. }
         | TypedExprKind::BuiltinValue(_)
         | TypedExprKind::CallerLocation(_)
+        | TypedExprKind::CurrentPackage { .. }
         | TypedExprKind::Trap => {}
         TypedExprKind::ClosureFunctionPointer { closure, .. } => visit_expr(closure, visit),
     }

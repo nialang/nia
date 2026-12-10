@@ -486,6 +486,7 @@ fn collect_function_refs_from_expr(
             FunctionBuiltinValue::Usize(_) | FunctionBuiltinValue::Int(_),
         )
         | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. }
         | FunctionExprKind::Trap => {}
         // The value of a layout query is the layout of its operand, which
         // must therefore be laid out, as `W[u8]` for `size[W[T]]()` in an

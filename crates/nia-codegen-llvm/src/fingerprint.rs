@@ -903,6 +903,16 @@ impl<'a> Encoder<'a> {
                 self.u32(location.line);
                 self.u32(location.column);
             }
+            FunctionExprKind::CurrentPackage {
+                namespace,
+                name,
+                version,
+            } => {
+                self.tag(52);
+                self.builder.write_str(namespace);
+                self.builder.write_str(name);
+                self.builder.write_str(version);
+            }
             FunctionExprKind::Local(local) => {
                 self.tag(9);
                 self.local(*local);

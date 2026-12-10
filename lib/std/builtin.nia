@@ -80,3 +80,4 @@ pub using place::{
 pub using primitive::charFromU32;
 pub using simd::{bitmask, extract, insert, lookup16, shuffle, splat};
 pub using source::callerLocation;
+pub using package::currentPackage;

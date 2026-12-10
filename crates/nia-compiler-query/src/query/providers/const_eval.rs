@@ -383,6 +383,22 @@ pub(super) fn with_const_input_and_program_facts<T>(
         )
         .map(|extensions| extensions.methods.clone())
     };
+    let program_package_for_module = |requested_module_id| {
+        let graph = capture_query_failure(&query_failure, db.context().loader_facts().module_graph())?;
+        let runtime = db.context().loader_facts().runtime();
+        if graph.current_package_root(requested_module_id) == graph.std_package_root() {
+            let pkg = nia_package_metadata::PackageId::toolchain("std");
+            return Some((pkg.namespace, pkg.name, pkg.version.as_str().to_owned()));
+        }
+        if graph.current_package_root(requested_module_id) == graph.runtime_package_root()
+            && let nia_toolchain::RuntimeSpec::Source(r) = &runtime
+        {
+            let pkg = r.package().id();
+            return Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()));
+        }
+        let pkg = db.context().current_package()?;
+        Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()))
+    };
     let values = value_resolution_semantic(db, module_id)?;
     let locals = local_resolution_semantic(db, module_id)?;
     let semantic_uses = db.get(SemanticUseTableQuery(module_id))?;
@@ -426,6 +442,7 @@ pub(super) fn with_const_input_and_program_facts<T>(
             program_fieldless_enum: Some(&program_fieldless_enum),
             trait_impls_for_module: Some(&trait_impls_for_module),
             visible_extensions: Some(&visible_extensions_for_module),
+            package_for_module: Some(&program_package_for_module),
         },
     };
     let output = f(input, &module)?;

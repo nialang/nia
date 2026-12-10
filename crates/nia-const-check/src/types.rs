@@ -605,6 +605,8 @@ pub struct ConstProgramContext<'a> {
         Option<&'a dyn Fn(ModuleId) -> Option<Vec<ProgramTraitImplSignature>>>,
     /// Lazily loads visible extension methods for another module.
     pub visible_extensions: Option<&'a dyn Fn(ModuleId) -> Option<Arc<VisibleExtensionMethods>>>,
+    /// Resolves the package identity (namespace, name, version) for a module.
+    pub package_for_module: Option<&'a dyn Fn(ModuleId) -> Option<(String, String, String)>>,
 }
 
 impl fmt::Debug for ConstProgramContext<'_> {
@@ -629,6 +631,10 @@ impl fmt::Debug for ConstProgramContext<'_> {
                 "trait_impls_for_module",
                 &self.trait_impls_for_module.is_some(),
             )
+            .field(
+                "package_for_module",
+                &self.package_for_module.is_some(),
+            )
             .finish()
     }
 }
@@ -651,6 +657,7 @@ impl<'a> ConstProgramContext<'a> {
             program_fieldless_enum: None,
             trait_impls_for_module: None,
             visible_extensions: None,
+            package_for_module: None,
         }
     }
 }

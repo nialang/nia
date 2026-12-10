@@ -193,7 +193,8 @@ impl<'a> LocalUseCollector<'a> {
             | FunctionExprKind::ClosureFunctionPointer { .. }
             | FunctionExprKind::EnumVariantTag(_)
             | FunctionExprKind::BuiltinValue(_)
-            | FunctionExprKind::CallerLocation(_) => {}
+            | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. } => {}
             FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
                 for relocation in relocations {
                     self.collect_expr(&relocation.pointee);

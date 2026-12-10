@@ -286,6 +286,7 @@ pub mod known {
     known_symbol!(MAX, "MAX");
 
     known_symbol!(CALLER_LOCATION, "callerLocation");
+    known_symbol!(CURRENT_PACKAGE, "currentPackage");
 
     known_symbol!(ERROR, "error");
     known_symbol!(TRAP, "trap");
@@ -615,6 +616,7 @@ impl ToSymbolId for nia_ids::BuiltinFunction {
             Self::CharFromU32 => known::CHAR_FROM_U32,
             Self::SliceLen => known::SLICE_LEN,
             Self::CallerLocation => known::CALLER_LOCATION,
+            Self::CurrentPackage => known::CURRENT_PACKAGE,
         }
     }
 }

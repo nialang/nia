@@ -857,7 +857,7 @@ impl BackendValidator<'_> {
             } => {
                 self.validate_enum_payload_field(expr.ty, value, *variant, *field, expr.span);
             }
-            FunctionExprKind::CallerLocation(_) => {}
+            FunctionExprKind::CallerLocation(_) | FunctionExprKind::CurrentPackage { .. } => {}
         }
     }
 }

@@ -95,6 +95,8 @@ const SOURCE_FILE_GLOBAL_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.llvm.source-file-global");
 const SOURCE_LOCATION_GLOBAL_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.llvm.source-location-global");
+const PACKAGE_GLOBAL_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.llvm.package-global");
 
 fn source_global_symbol(
     name: &str,
@@ -371,6 +373,90 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         self.source_locations
             .borrow_mut()
             .insert(location.clone(), global);
+        Ok(global.as_pointer_value())
+    }
+
+    /// Materializes a `Package { namespace: &[u8], name: &[u8], version: &[u8] }`
+    /// constant for `std::package::currentPackage()`.
+    pub(super) fn materialize_current_package(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: &str,
+        span: Span,
+    ) -> Result<PointerValue<'ctx>, Diagnostic> {
+        let make_str_global = |text: &str| -> Result<GlobalValue<'ctx>, Diagnostic> {
+            let initializer = self
+                .context
+                .const_string(text.as_bytes(), true)
+                .map_err(Self::diagnostic_from_llvm_error)?;
+            let initializer_value: BasicValueEnum<'ctx> = initializer.into();
+            let str_ty = initializer_value
+                .get_type()
+                .map_err(Self::diagnostic_from_llvm_error)?;
+            let symbol = source_global_symbol(
+                "package_str",
+                PACKAGE_GLOBAL_DOMAIN,
+                |fingerprint| fingerprint.write_str(text),
+            )
+            .map_err(Diagnostic::from)?;
+            let global = self
+                .module
+                .add_global(str_ty, None, &symbol)
+                .map_err(Self::diagnostic_from_llvm_error)?;
+            global.set_linkage(Linkage::Internal);
+            global.set_constant(true);
+            global
+                .set_initializer(&initializer)
+                .map_err(Self::diagnostic_from_llvm_error)?;
+            Ok(global)
+        };
+
+        let usize_ty = self.usize_llvm_type(span)?;
+        let slice_ty = self.slice_type(span)?;
+
+        let make_slice = |text: &str| -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+            let global = make_str_global(text)?;
+            let len = u64::try_from(text.len())
+                .map_err(|_| self.error(span, "package string is too long for LLVM"))?;
+            Ok(slice_ty
+                .const_named_struct(&[
+                    global.as_pointer_value().into(),
+                    usize_ty.const_int(len, false)?.into(),
+                ])
+                .map_err(Self::diagnostic_from_llvm_error)?
+                .into())
+        };
+
+        let ns_slice = make_slice(namespace)?;
+        let name_slice = make_slice(name)?;
+        let ver_slice = make_slice(version)?;
+
+        let pkg_ty = self
+            .context
+            .struct_type(
+                &[slice_ty.into(), slice_ty.into(), slice_ty.into()],
+                false,
+            )
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        let initializer = pkg_ty
+            .const_named_struct(&[ns_slice, name_slice, ver_slice])
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        let symbol = source_global_symbol("package", PACKAGE_GLOBAL_DOMAIN, |fp| {
+            fp.write_str(namespace);
+            fp.write_str(name);
+            fp.write_str(version);
+        })
+        .map_err(Diagnostic::from)?;
+        let global = self
+            .module
+            .add_global(pkg_ty.into(), None, &symbol)
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        global.set_linkage(Linkage::Internal);
+        global.set_constant(true);
+        global
+            .set_initializer(&initializer)
+            .map_err(Self::diagnostic_from_llvm_error)?;
         Ok(global.as_pointer_value())
     }
 

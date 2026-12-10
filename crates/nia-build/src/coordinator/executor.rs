@@ -1598,7 +1598,20 @@ impl DriverActionExecutor {
             .with_module_map(module_map)
             .with_profile(self.invocation.profile)
             .with_timings(self.invocation.timings)
-            .with_runtime(runtime))
+            .with_runtime(runtime)
+            .with_current_package(
+                self.invocation
+                    .package_graph_report
+                    .resolved
+                    .first()
+                    .map(|node| node.manifest.package.clone())
+                    .unwrap_or_else(|| nia_package_metadata::PackageId {
+                        namespace: String::new(),
+                        name: String::new(),
+                        version: nia_package_metadata::PackageVersion::parse("0.0.0")
+                            .expect("fallback version"),
+                    }),
+            ))
     }
 
     fn artifact(

@@ -2049,6 +2049,27 @@ impl Analyzer<'_> {
                     .unwrap_or_else(|| self.source_location_at(span))?;
                 self.const_source_location_value(span, location).map(Some)
             }
+            BuiltinFunction::CurrentPackage => {
+                if !type_args.is_empty() || !args.is_empty() {
+                    return Err(ConstError {
+                        span,
+                        message: "builtin `currentPackage` does not take arguments".to_string(),
+                    });
+                }
+                let module_id = self.current_execution_module_id();
+                let (namespace, name, version) = self
+                    .input
+                    .program
+                    .package_for_module
+                    .and_then(|f| f(module_id))
+                    .ok_or_else(|| ConstError {
+                        span,
+                        message: "package identity is unavailable while evaluating `currentPackage`"
+                            .to_string(),
+                    })?;
+                self.const_package_value(span, &namespace, &name, &version)
+                    .map(Some)
+            }
             BuiltinFunction::ConstError => {
                 if !type_args.is_empty() || args.len() != 1 {
                     return Err(ConstError {
@@ -2527,6 +2548,50 @@ impl Analyzer<'_> {
                 field("column")?,
                 ConstValue::Int(IntConst::unsigned(u128::from(location.column))),
             ),
+        ])))
+    }
+
+    fn const_package_value(
+        &self,
+        span: Span,
+        namespace: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<ConstValue, ConstError> {
+        let field = |s| {
+            self.input
+                .symbols
+                .intern(s)
+                .map_err(|collision| ConstError {
+                    span,
+                    message: collision.to_string(),
+                })
+        };
+        // Each string needs a distinct ConstAllocationOrigin so promoted
+        // allocations get unique identities. Use synthetic spans with the
+        // same end but different starts (0, 1, 2) so they cannot collide
+        // with real source spans while remaining within the same call site.
+        let make_origin = |index: usize| {
+            ConstAllocationOrigin::new(
+                Some(self.current_execution_module_id()),
+                Span { start: span.start.wrapping_add(index), end: span.end },
+            )
+        };
+        let byte_slice = |text: &str, index: usize| {
+            ConstValue::Pointer(ConstPointerValue::Frozen {
+                origin: make_origin(index),
+                is_readonly: true,
+                pointee: Box::new(ConstValue::Array(
+                    text.bytes()
+                        .map(|byte| ConstValue::Int(IntConst::unsigned(u128::from(byte))))
+                        .collect(),
+                )),
+            })
+        };
+        Ok(ConstValue::Struct(BTreeMap::from([
+            (field("namespace")?, byte_slice(namespace, 0)),
+            (field("name")?, byte_slice(name, 1)),
+            (field("version")?, byte_slice(version, 2)),
         ])))
     }
 }

@@ -240,6 +240,15 @@ impl<'a> ModuleLowerer<'a> {
                 FunctionExprKind::CallerLocation(location) => {
                     FunctionExprKind::CallerLocation(location)
                 }
+                FunctionExprKind::CurrentPackage {
+                    namespace,
+                    name,
+                    version,
+                } => FunctionExprKind::CurrentPackage {
+                    namespace,
+                    name,
+                    version,
+                },
                 FunctionExprKind::Local(local) => FunctionExprKind::Local(local),
                 FunctionExprKind::ConstGeneric(arg) => {
                     let arg = self.instantiate_const_generic_arg(&arg, substitutions);

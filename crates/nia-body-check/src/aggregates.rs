@@ -1782,6 +1782,7 @@ impl<'a> BodyChecker<'a> {
                 program_fieldless_enum: Some(&program_fieldless_enum),
                 trait_impls_for_module: Some(&trait_impls_for_module),
                 visible_extensions: self.program.visible_extensions,
+                package_for_module: None,
             },
             typed_values: self.const_eval.typed_values,
             array_lengths: self.const_eval.array_lengths,

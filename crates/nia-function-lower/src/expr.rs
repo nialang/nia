@@ -459,6 +459,15 @@ impl FunctionLowerer<'_> {
             TypedExprKind::CallerLocation(location) => {
                 FunctionExprKind::CallerLocation(location.clone())
             }
+            TypedExprKind::CurrentPackage {
+                namespace,
+                name,
+                version,
+            } => FunctionExprKind::CurrentPackage {
+                namespace: namespace.clone(),
+                name: name.clone(),
+                version: version.clone(),
+            },
             TypedExprKind::Trap => FunctionExprKind::Trap,
         };
         FunctionExpr {

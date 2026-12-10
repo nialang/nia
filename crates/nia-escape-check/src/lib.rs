@@ -1019,6 +1019,7 @@ impl<'a> Analyzer<'a> {
             | TypedExprKind::FunctionInstance { .. }
             | TypedExprKind::BuiltinValue(_)
             | TypedExprKind::CallerLocation(_)
+            | TypedExprKind::CurrentPackage { .. }
             | TypedExprKind::Trap => ValueProvenance::default(),
             TypedExprKind::ClosureFunctionPointer { closure, .. } => {
                 self.analyze_expr(closure, env);

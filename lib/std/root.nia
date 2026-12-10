@@ -32,6 +32,7 @@ pub module math;
 pub module mem;
 pub module os;
 pub module option;
+pub module package;
 pub module parse;
 pub module process;
 pub module result;

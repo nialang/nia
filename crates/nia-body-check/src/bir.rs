@@ -1909,6 +1909,25 @@ impl<'a> BodyChecker<'a> {
             (nia_ids::BuiltinFunction::CallerLocation, []) => {
                 TypedExprKind::CallerLocation(self.source_location(expr.span.start))
             }
+            (nia_ids::BuiltinFunction::CurrentPackage, []) => {
+                let module_id = self.defs.module_id;
+                let (namespace, name, version) = self
+                    .program
+                    .package_for_module
+                    .and_then(|f| f(module_id))
+                    .unwrap_or_else(|| {
+                        (
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        )
+                    });
+                TypedExprKind::CurrentPackage {
+                    namespace,
+                    name,
+                    version,
+                }
+            }
             (nia_ids::BuiltinFunction::Trap, []) => TypedExprKind::Trap,
             (nia_ids::BuiltinFunction::SizeOf | nia_ids::BuiltinFunction::AlignOf, []) => {
                 self.lower_builtin_value_expr(expr)

@@ -202,6 +202,8 @@ pub struct BodyProgramContext<'a> {
     pub module_extension_methods_named: Option<ModuleExtensionMethodsNamed<'a>>,
     /// Checks member access after its defining scope has been established.
     pub member_visibility_allows: Option<&'a dyn Fn(Visibility, ModuleId) -> bool>,
+    /// Resolves the package identity (namespace, name, version) for a module.
+    pub package_for_module: Option<&'a dyn Fn(ModuleId) -> Option<(String, String, String)>>,
 }
 
 impl BodyProgramContext<'_> {
@@ -222,6 +224,7 @@ impl BodyProgramContext<'_> {
             extension_methods_named: None,
             module_extension_methods_named: None,
             member_visibility_allows: None,
+            package_for_module: None,
         }
     }
 }
@@ -232,6 +235,10 @@ impl fmt::Debug for BodyProgramContext<'_> {
             .field("defs", &self.defs.is_some())
             .field("module_source_path", &self.module_source_path.is_some())
             .field("module_path", &self.module_path.is_some())
+            .field(
+                "package_for_module",
+                &self.package_for_module.is_some(),
+            )
             .field("module_source_text", &self.module_source_text.is_some())
             .field("type_normalizations", &self.type_normalizations.is_some())
             .field(

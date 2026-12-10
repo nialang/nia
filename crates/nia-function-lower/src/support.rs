@@ -1209,6 +1209,7 @@ impl FunctionLowerer<'_> {
                 | TypedExprKind::FunctionInstance { .. }
                 | TypedExprKind::BuiltinValue(_)
                 | TypedExprKind::CallerLocation(_)
+                | TypedExprKind::CurrentPackage { .. }
                 | TypedExprKind::Trap => {}
                 TypedExprKind::ClosureFunctionPointer { closure, .. } => {
                     visit_expr(closure, max_id)

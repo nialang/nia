@@ -798,6 +798,22 @@ fn const_inputs_for_body_check(
         .loader_facts()
         .module_source_text(module_id)?
         .unwrap_or_else(|| Arc::from(""));
+    let program_package_for_module = |requested_module_id: ModuleId| {
+        let graph = capture_query_failure(&query_failure, db.context().loader_facts().module_graph())?;
+        let runtime = db.context().loader_facts().runtime();
+        if graph.current_package_root(requested_module_id) == graph.std_package_root() {
+            let pkg = nia_package_metadata::PackageId::toolchain("std");
+            return Some((pkg.namespace, pkg.name, pkg.version.as_str().to_owned()));
+        }
+        if graph.current_package_root(requested_module_id) == graph.runtime_package_root()
+            && let nia_toolchain::RuntimeSpec::Source(r) = &runtime
+        {
+            let pkg = r.package().id();
+            return Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()));
+        }
+        let pkg = db.context().current_package()?;
+        Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()))
+    };
     let const_input = nia_const_check::ConstInput {
         type_store: &db.context().type_store,
         module: &module.module,
@@ -827,6 +843,7 @@ fn const_inputs_for_body_check(
             program_fieldless_enum: Some(&program_fieldless_enum),
             trait_impls_for_module: Some(&trait_impls_for_module),
             visible_extensions: Some(&visible_extensions_for_module),
+            package_for_module: Some(&program_package_for_module),
         },
     };
     let mut array_lengths = time_module_provider(
@@ -1830,6 +1847,22 @@ fn body_check_with_inputs(
     };
     let target = db.get(CompilerTargetQuery)?;
     let cpu_features = *db.get(CompilerCpuFeaturesQuery)?;
+    let program_package_for_module = |requested_module_id: ModuleId| {
+        let graph = capture_query_failure(&query_failure, db.context().loader_facts().module_graph())?;
+        let runtime = db.context().loader_facts().runtime();
+        if graph.current_package_root(requested_module_id) == graph.std_package_root() {
+            let pkg = nia_package_metadata::PackageId::toolchain("std");
+            return Some((pkg.namespace, pkg.name, pkg.version.as_str().to_owned()));
+        }
+        if graph.current_package_root(requested_module_id) == graph.runtime_package_root()
+            && let nia_toolchain::RuntimeSpec::Source(r) = &runtime
+        {
+            let pkg = r.package().id();
+            return Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()));
+        }
+        let pkg = db.context().current_package()?;
+        Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()))
+    };
     // Body checking runs after const analysis, so it reads types with their
     // const expressions resolved: an alias whose target computes a length is
     // expanded with that computation bound to the alias's arguments.
@@ -1887,6 +1920,7 @@ fn body_check_with_inputs(
                     extension_methods_named: Some(&program_extension_methods_named),
                     module_extension_methods_named: Some(&module_extension_methods_named),
                     member_visibility_allows: Some(&member_visibility_allows),
+                    package_for_module: Some(&program_package_for_module),
                 },
                 program_signatures,
                 function_scope: nia_body_check::FunctionCheckScope::ProgramSignatures,

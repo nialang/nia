@@ -345,6 +345,29 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
+            BuiltinFunction::CurrentPackage => {
+                self.record_builtin_function_call(call_span, value_node, builtin, None);
+                self.reject_builtin_type_arg(builtin_span, name, type_args);
+                if !args.is_empty() {
+                    self.diagnostics.push(Diagnostic::user_error_at(
+                        codes::TYPE_CHECK,
+                        call_span,
+                        "builtin `currentPackage` does not take value arguments",
+                    ));
+                    for arg in args {
+                        self.check_expr(arg);
+                    }
+                }
+                match declared_return_type {
+                    Some(return_type) => return_type,
+                    None => {
+                        self.record_internal(Ice::new(
+                            "builtin `currentPackage` call is missing its declared return type",
+                        ));
+                        self.error()
+                    }
+                }
+            }
         }
     }
 

@@ -146,7 +146,8 @@ where
         | FunctionExprKind::ClosureFunctionPointer { .. }
         | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::BuiltinValue(_)
-        | FunctionExprKind::CallerLocation(_) => false,
+        | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. } => false,
         FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
             let mut changed = false;
             for relocation in relocations {

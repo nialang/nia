@@ -49,7 +49,8 @@ pub(crate) fn is_pure_discardable_expr(expr: &FunctionExpr) -> bool {
         | FunctionExprKind::ClosureFunctionPointer { .. }
         | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::BuiltinValue(_)
-        | FunctionExprKind::CallerLocation(_) => true,
+        | FunctionExprKind::CallerLocation(_)
+        | FunctionExprKind::CurrentPackage { .. } => true,
         FunctionExprKind::UnionStorageLiteral { relocations, .. } => relocations
             .iter()
             .all(|relocation| is_pure_discardable_expr(&relocation.pointee)),

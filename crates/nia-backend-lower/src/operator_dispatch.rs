@@ -235,6 +235,15 @@ impl<'a> ModuleLowerer<'a> {
                 FunctionExprKind::CallerLocation(location) => {
                     FunctionExprKind::CallerLocation(location)
                 }
+                FunctionExprKind::CurrentPackage {
+                    namespace,
+                    name,
+                    version,
+                } => FunctionExprKind::CurrentPackage {
+                    namespace,
+                    name,
+                    version,
+                },
                 FunctionExprKind::ConstGeneric(arg) => FunctionExprKind::ConstGeneric(arg),
                 FunctionExprKind::AssociatedConstProjection(projection) => {
                     FunctionExprKind::AssociatedConstProjection(projection)

@@ -599,6 +599,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 allocation, array, ..
             } => self.emit_static_array_pointer(expr.span, *allocation, array),
             FunctionExprKind::CallerLocation(_)
+            | FunctionExprKind::CurrentPackage { .. }
             | FunctionExprKind::Null
             | FunctionExprKind::CharFromU32 { .. }
             | FunctionExprKind::ArrayLiteral { .. }
