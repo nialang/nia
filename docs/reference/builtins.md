@@ -390,6 +390,13 @@ type is `std::SourceLocation`, with `file()`, `line()`, and `column()`
 accessors. Its interaction with `@[trackCaller]` is described in the
 [language reference](language.md#caller-location).
 
+## Package Identity
+
+`const fun currentPackage() Package` returns the calling module's package
+identity. `Package` exposes `namespace()`, `name()`, and `version()` as UTF-8
+byte slices. `std::package` re-exports the builtin and its result type and
+formats a `Package` as `namespace:name@version`.
+
 ## Target Constants
 
 `std::builtin::target` declares the target facts as constants:

@@ -9,8 +9,7 @@ use nia_test_support::{CommandExt, TestWorkload, test_dir};
 
 /// Creates a minimal package directory containing a `nia.toml` with the
 /// given namespace, name, and version, and a `main.nia` that calls
-/// `currentPackage()` and exits with a non-zero code when any field
-/// differs from what `nia.toml` declared.
+/// `currentPackage()` through both public paths and prints the results.
 fn write_package(root: &std::path::Path, namespace: &str, name: &str, version: &str) {
     let toml = format!(
         "[package]\nnamespace = \"{namespace}\"\nname = \"{name}\"\nversion = \"{version}\"\n\n[[executable]]\nname = \"{name}\"\npath = \"src/main.nia\"\n"
@@ -18,23 +17,23 @@ fn write_package(root: &std::path::Path, namespace: &str, name: &str, version: &
     fs::create_dir_all(root.join("src")).expect("create src");
     fs::write(root.join("nia.toml"), toml).expect("write nia.toml");
 
-    let source = format!(
-        r#"using std::fmt::template;
+    let source = r#"using std::builtin;
+using std::fmt::template;
 using std::io;
 using std::package;
 using std::process;
 
-pub fun main(init: process::Init) process::ExitCode!() {{
+pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    const pkg = package::currentPackage();
+    const pkg: package::Package = builtin::currentPackage();
     let mut buffer: [u8; 128] = [0; 128];
     let mut stdout = io::FileWriter::stdout(buffer);
-    stdout.print("{{}}:{{}}@{{}}\n", [pkg.namespace(), pkg.name(), pkg.version()]).?;
+    stdout.print("{}:{}@{}\n", [pkg.namespace(), pkg.name(), pkg.version()]).?;
+    stdout.print("{}\n", [package::currentPackage()]).?;
     stdout.flush().?;
     !()
-}}
-"#
-    );
+}
+"#;
     fs::write(root.join("src/main.nia"), source).expect("write main.nia");
 }
 
@@ -64,7 +63,7 @@ fn assert_identity(root: &std::path::Path, exe_name: &str, expected: &str) {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        expected,
+        format!("{expected}\n{expected}\n"),
         "printed identity differs from nia.toml"
     );
 }
@@ -75,7 +74,7 @@ fn current_package_fields_match_nia_toml() {
     let root = test_dir("std_package_current");
     write_package(&root, "nia", "mypkg", "1.2.3");
     let exe_name = format!("mypkg{}", std::env::consts::EXE_SUFFIX);
-    assert_identity(&root, &exe_name, "nia:mypkg@1.2.3\n");
+    assert_identity(&root, &exe_name, "nia:mypkg@1.2.3");
 }
 
 #[test]
@@ -84,5 +83,5 @@ fn current_package_different_identity() {
     let root = test_dir("std_package_identity");
     write_package(&root, "acme", "widget", "0.4.0");
     let exe_name = format!("widget{}", std::env::consts::EXE_SUFFIX);
-    assert_identity(&root, &exe_name, "acme:widget@0.4.0\n");
+    assert_identity(&root, &exe_name, "acme:widget@0.4.0");
 }

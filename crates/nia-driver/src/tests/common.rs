@@ -352,7 +352,8 @@ fn function_expr_contains_builtin_eq(expr: &FunctionExpr) -> bool {
         | FunctionExprKind::CallerLocation(_)
         | FunctionExprKind::ClosureFunctionPointer { .. }
         | FunctionExprKind::EnumVariantTag(_)
-        | FunctionExprKind::BuiltinValue(_) => false,
+        | FunctionExprKind::BuiltinValue(_)
+        | FunctionExprKind::CurrentPackage { .. } => false,
         FunctionExprKind::UnionStorageLiteral { relocations, .. } => relocations
             .iter()
             .any(|relocation| function_expr_contains_builtin_eq(&relocation.pointee)),

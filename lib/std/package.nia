@@ -1,53 +1,14 @@
-// Compile-time access to the calling module's package identity.
-//
-// `currentPackage()` returns a `Package` value whose fields are taken
-// directly from the `nia.toml` of the package that contains the call site.
-// Because the value is a compile-time constant it can be used in `const`
-// contexts, as a default field initialiser, and anywhere else a `const`
-// expression is expected.
+// Package identity and its standard text representation.
 
+pub using root::builtin::package::{Package, currentPackage};
 using root::fmt;
-
-/// The identity of a Nia package as declared in its `nia.toml`.
-pub struct Package {
-    /// The namespace field from `[package]`.
-    namespace: &[u8],
-    /// The name field from `[package]`.
-    name: &[u8],
-    /// The version string from `[package]`.
-    version: &[u8],
-}
-
-extend Package {
-    /// The package namespace as a UTF-8 byte slice.
-    pub fun namespace(&self) &[u8] {
-        self.namespace
-    }
-
-    /// The package name as a UTF-8 byte slice.
-    pub fun name(&self) &[u8] {
-        self.name
-    }
-
-    /// The package version string as a UTF-8 byte slice.
-    pub fun version(&self) &[u8] {
-        self.version
-    }
-}
 
 extend Package : fmt::Format {
     fun format(&self, formatter: &mut fmt::Formatter) fmt::Error!() {
-        formatter.writeBytes(self.namespace).?;
+        formatter.writeBytes(self.namespace()).?;
         formatter.writeByte(b':').?;
-        formatter.writeBytes(self.name).?;
+        formatter.writeBytes(self.name()).?;
         formatter.writeByte(b'@').?;
-        formatter.writeBytes(self.version)
+        formatter.writeBytes(self.version())
     }
 }
-
-/// Returns the calling module's package identity from its `nia.toml`.
-///
-/// The result is a compile-time constant. Calling this function at the
-/// top level of a package produces the identity of that package itself.
-@[builtin("currentPackage")]
-pub const fun currentPackage() Package;

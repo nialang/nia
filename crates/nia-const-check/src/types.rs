@@ -562,6 +562,9 @@ pub struct ConstModuleInput<'a> {
     pub source_path: &'a SourcePath,
 }
 
+/// Looks up the namespace, name, and version of the package that owns a module.
+pub type PackageForModule<'a> = &'a dyn Fn(ModuleId) -> Option<(String, String, String)>;
+
 #[derive(Clone, Copy)]
 /// Lazy cross-module queries available during const analysis.
 ///
@@ -606,7 +609,7 @@ pub struct ConstProgramContext<'a> {
     /// Lazily loads visible extension methods for another module.
     pub visible_extensions: Option<&'a dyn Fn(ModuleId) -> Option<Arc<VisibleExtensionMethods>>>,
     /// Resolves the package identity (namespace, name, version) for a module.
-    pub package_for_module: Option<&'a dyn Fn(ModuleId) -> Option<(String, String, String)>>,
+    pub package_for_module: Option<PackageForModule<'a>>,
 }
 
 impl fmt::Debug for ConstProgramContext<'_> {

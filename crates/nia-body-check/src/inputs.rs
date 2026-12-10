@@ -203,7 +203,7 @@ pub struct BodyProgramContext<'a> {
     /// Checks member access after its defining scope has been established.
     pub member_visibility_allows: Option<&'a dyn Fn(Visibility, ModuleId) -> bool>,
     /// Resolves the package identity (namespace, name, version) for a module.
-    pub package_for_module: Option<&'a dyn Fn(ModuleId) -> Option<(String, String, String)>>,
+    pub package_for_module: Option<nia_const_check::PackageForModule<'a>>,
 }
 
 impl BodyProgramContext<'_> {

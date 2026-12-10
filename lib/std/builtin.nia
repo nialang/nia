@@ -14,9 +14,11 @@ pub module layout;
 pub module marker;
 pub module mem;
 pub module ops;
+pub(root) module package;
 pub module place;
 pub module primitive;
 pub module simd;
+pub(root) module source;
 pub module target;
 
 using root::builtin::arith;
@@ -29,11 +31,12 @@ using root::builtin::layout;
 using root::builtin::marker;
 using root::builtin::mem;
 using root::builtin::ops;
+using root::builtin::package;
 using root::builtin::place;
 using root::builtin::primitive;
 using root::builtin::simd;
+using root::builtin::source;
 using root::builtin::target;
-using root::source;
 
 pub using arith::{saturatingAdd, saturatingSub, truncatingShl, wrappingAdd, wrappingMul, wrappingSub};
 pub using atomic::{
@@ -79,5 +82,5 @@ pub using place::{
 };
 pub using primitive::charFromU32;
 pub using simd::{bitmask, extract, insert, lookup16, shuffle, splat};
-pub using source::callerLocation;
-pub using package::currentPackage;
+pub using source::{SourceLocation, callerLocation};
+pub using package::{Package, currentPackage};

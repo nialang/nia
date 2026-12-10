@@ -1,0 +1,26 @@
+/// Logical UTF-8 source coordinates, independent of host paths.
+pub struct SourceLocation {
+    file: &[u8],
+    line: u32,
+    column: u32,
+}
+
+extend SourceLocation {
+    pub fun file(&self) &[u8] {
+        self.file
+    }
+
+    pub fun line(&self) u32 {
+        self.line
+    }
+
+    pub fun column(&self) u32 {
+        self.column
+    }
+}
+
+/// Returns this expression's lexical location, or the outermost tracked call
+/// site when evaluated in a `@[trackCaller]` function. Lines and columns are
+/// one-based; columns count Unicode scalar values.
+@[builtin("callerLocation")]
+pub const fun callerLocation() SourceLocation;

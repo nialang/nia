@@ -1,0 +1,27 @@
+/// The identity of a Nia package as declared in its `nia.toml`.
+pub struct Package {
+    namespace: &[u8],
+    name: &[u8],
+    version: &[u8],
+}
+
+extend Package {
+    /// The package namespace as a UTF-8 byte slice.
+    pub fun namespace(&self) &[u8] {
+        self.namespace
+    }
+
+    /// The package name as a UTF-8 byte slice.
+    pub fun name(&self) &[u8] {
+        self.name
+    }
+
+    /// The package version string as a UTF-8 byte slice.
+    pub fun version(&self) &[u8] {
+        self.version
+    }
+}
+
+/// Returns the calling module's package identity from its `nia.toml`.
+@[builtin("currentPackage")]
+pub const fun currentPackage() Package;
