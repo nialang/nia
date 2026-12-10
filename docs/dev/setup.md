@@ -130,18 +130,19 @@ cargo build --release -p nia-cli
 tools/nia-dev check examples/hello.nia --runtime freestanding
 ```
 
-`tools/nia-dev` is a Bash script; link it into a directory on `PATH`, such as
-`~/.local/bin/nia`, to run it as `nia`.
+`tools/nia-dev` and `tools/nia-lsp-dev` are Bash scripts; link them into a
+directory on `PATH`, such as `~/.local/bin/nia` and `~/.local/bin/nia-lsp`, to
+run the compiler and language server by the names editors start.
 
 On Windows, `tools/nia-dev.ps1` sets up the same pairing without a wrapper. It
 lays out an installed toolchain made of links under
-`%LOCALAPPDATA%\Programs\nia-dev`, a `bin\nia.exe` symbolic link to the
-release build for the Rust toolchain's host, such as
-`target\x86_64-pc-windows-msvc\release\nia.exe` or
-`target\aarch64-pc-windows-msvc\release\nia.exe`, and a `lib` junction to this
+`%LOCALAPPDATA%\Programs\nia-dev`, `bin\nia.exe` and `bin\nia-lsp.exe`
+symbolic links to the release build for the Rust toolchain's host, such as
+`target\x86_64-pc-windows-msvc\release\`, and a `lib` junction to this
 checkout's `lib`, and adds its `bin`
 to the user `PATH`. Every shell, editor, and build script then starts the
-latest build as `nia`. Symbolic links need Developer Mode or an elevated
+latest build as `nia` and `nia-lsp`, which is the name an editor integration
+starts. Symbolic links need Developer Mode or an elevated
 shell; pass `-CargoProfile debug` to link the debug build, or `-Prefix` to
 choose another directory:
 

@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Puts the compiler built from this checkout on PATH as `nia`, the Windows
-# counterpart of linking `tools/nia-dev` into a bin directory.
+# Puts the compiler and language server built from this checkout on PATH as
+# `nia` and `nia-lsp`, the Windows counterpart of linking `tools/nia-dev` and
+# `tools/nia-lsp-dev` into a bin directory.
 #
 # Windows has no shebang, and a `nia.cmd` wrapper is not a program other
 # processes can start by name, so this lays out an installed toolchain made
 # of links instead:
 #
-#   <Prefix>\bin\nia.exe  symbolic link to target\<rustc host>\<CargoProfile>\nia.exe
-#   <Prefix>\lib          junction to this checkout's lib
+#   <Prefix>\bin\nia.exe      symbolic link to target\<rustc host>\<CargoProfile>\nia.exe
+#   <Prefix>\bin\nia-lsp.exe  symbolic link to target\<rustc host>\<CargoProfile>\nia-lsp.exe
+#   <Prefix>\lib              junction to this checkout's lib
 #
-# An installed compiler finds its resources at `<exe dir>\..\lib`, so `nia`
-# pairs the latest build with this checkout's sources and needs no wrapper.
+# An installed toolchain finds its resources at `<exe dir>\..\lib`, so the
+# links pair the latest build with this checkout's sources and need no
+# wrapper. Editor integrations start `nia-lsp` by name, so it is linked too.
 # The script also adds `<Prefix>\bin` to the user PATH. Rerun it to switch
 # the profile or the prefix; it replaces only links it finds there.
 
@@ -34,14 +37,13 @@ $triple = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
 if (-not $triple) {
     throw 'could not read the host target from `rustc -vV`'
 }
-$binary = Join-Path $repoRoot "target\$triple\$CargoProfile\nia.exe"
+$buildDirectory = Join-Path $repoRoot "target\$triple\$CargoProfile"
 $resources = Join-Path $repoRoot 'lib'
 if (-not (Test-Path -LiteralPath (Join-Path $resources 'toolchain.meta') -PathType Leaf)) {
     throw "development resources are missing: $resources"
 }
 
 $bin = Join-Path $Prefix 'bin'
-$exeLink = Join-Path $bin 'nia.exe'
 $libLink = Join-Path $Prefix 'lib'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 
@@ -62,13 +64,18 @@ function Remove-Link([string]$Path) {
     }
 }
 
-Remove-Link $exeLink
 Remove-Link $libLink
-# `mklink` creates a file symbolic link without elevation when Developer Mode
-# is on; PowerShell 5's New-Item -ItemType SymbolicLink always asks for it.
-cmd /c mklink "$exeLink" "$binary" | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "could not link $exeLink; turn on Developer Mode or run as administrator"
+$executables = @('nia.exe', 'nia-lsp.exe')
+foreach ($executable in $executables) {
+    $link = Join-Path $bin $executable
+    Remove-Link $link
+    # `mklink` creates a file symbolic link without elevation when Developer
+    # Mode is on; PowerShell 5's New-Item -ItemType SymbolicLink always asks
+    # for it.
+    cmd /c mklink "$link" (Join-Path $buildDirectory $executable) | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "could not link $link; turn on Developer Mode or run as administrator"
+    }
 }
 cmd /c mklink /J "$libLink" "$resources" | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -82,9 +89,11 @@ if ($entries -notcontains $bin) {
     Write-Host "added $bin to the user PATH; restart terminals and editors to pick it up"
 }
 
-Write-Host "nia -> $binary"
+foreach ($executable in $executables) {
+    Write-Host "$executable -> $(Join-Path $buildDirectory $executable)"
+}
 Write-Host "lib -> $resources"
-if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
-    $flag = if ($CargoProfile -eq 'release') { ' --release' } else { '' }
-    Write-Warning "the compiler is not built yet; run: cargo build$flag -p nia-cli --target $triple"
+$missing = @($executables | Where-Object { -not (Test-Path -LiteralPath (Join-Path $buildDirectory $_) -PathType Leaf) })
+if ($missing) {
+    Write-Warning "not built yet: $($missing -join ', '); build with tools\release\build.ps1"
 }

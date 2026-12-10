@@ -191,13 +191,13 @@ four-space indentation.
 Release archives contain `nia-lsp` beside `nia` in `bin`. A server in a
 toolchain's `bin` finds the toolchain's `lib` resources on its own.
 
-To build the server from a checkout, run `cargo build --locked -p nia-lsp`
-from the repository root. On Windows, build from an x64 Developer PowerShell
-with LLVM configured as described in
-[Development Setup](../docs/dev/setup.md#windows-msvc), and add
-`--no-default-features --features llvm-static --target x86_64-pc-windows-msvc`.
-Start a checkout build with `--resource-root` pointing at the checkout's `lib`
-directory.
+To build the server from a checkout, run `tools/release/build.sh`, or
+`tools\release\build.ps1` on Windows, which build the server and the compiler
+together against the same static LLVM prefix (see
+[Release Build](../tools/release/README.md)). The development launchers
+`tools/nia-dev` and `tools/nia-lsp-dev` run those builds with `--resource-root`
+pointing at the checkout's `lib` directory, and `tools/nia-dev.ps1` links both
+builds into a `bin` directory on `PATH`.
 
 ### VS Code
 

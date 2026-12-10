@@ -9,7 +9,7 @@ resource_root="${repo_root}/lib"
 
 if [[ ! -x "${binary}" ]]; then
     printf 'development compiler is missing: %s\n' "${binary}" >&2
-    printf 'run: cargo build --release -p nia-cli\n' >&2
+    printf 'run: tools/release/build.sh\n' >&2
     exit 1
 fi
 if [[ ! -f "${resource_root}/toolchain.meta" ]]; then
