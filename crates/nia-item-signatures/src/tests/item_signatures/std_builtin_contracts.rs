@@ -372,7 +372,7 @@ fn std_builtin_source_files() -> Vec<PathBuf> {
         })
         .filter(|path| path.extension().is_some_and(|extension| extension == "nia"))
         .collect::<Vec<_>>();
-    files.push(std_root.join("source.nia"));
+    files.push(std_root.join("builtin.nia"));
     files.sort();
     files
 }

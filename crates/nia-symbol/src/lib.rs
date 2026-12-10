@@ -459,6 +459,7 @@ pub mod known {
         (MIN, "MIN"),
         (MAX, "MAX"),
         (CALLER_LOCATION, "callerLocation"),
+        (CURRENT_PACKAGE, "currentPackage"),
         (ERROR, "error"),
         (TRAP, "trap"),
         (SIZE, "size"),
