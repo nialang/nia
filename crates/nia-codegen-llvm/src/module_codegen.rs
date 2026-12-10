@@ -662,6 +662,12 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         )?;
         time_codegen_module_stage(
             self.timings,
+            "retain_external_definitions",
+            &self.source.name,
+            || self.retain_external_definitions(),
+        )?;
+        time_codegen_module_stage(
+            self.timings,
             "emit_function_bodies",
             &self.source.name,
             || self.emit_function_bodies(),

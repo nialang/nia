@@ -1228,6 +1228,9 @@ impl LinkOptions {
         }
         // Position-independent code never needs a writable text segment.
         args.extend(["-z", "text"].map(str::to_string));
+        // Objects give every function and data object a section of its own;
+        // keep only those the entry and the retained definitions reach.
+        args.push("--gc-sections".to_string());
         for path in self.default_library_paths_for_linker(target, linker) {
             args.push("-L".to_string());
             args.push(path);
@@ -1273,6 +1276,11 @@ impl LinkOptions {
         args.push("/TIMESTAMP:0".to_string());
         args.push(format!("/ENTRY:{}", self.effective_entry(target)));
         args.push("/SUBSYSTEM:CONSOLE".to_string());
+        // Keep only the sections the entry and the retained definitions reach.
+        // lld-link would also fold identical functions without `/DEBUG`; Nia
+        // keeps distinct functions at distinct addresses on every format.
+        args.push("/OPT:REF".to_string());
+        args.push("/OPT:NOICF".to_string());
         args.extend(
             inputs
                 .as_slice()
@@ -1332,6 +1340,9 @@ impl LinkOptions {
             "-e".to_string(),
             self.effective_entry(target).to_string(),
             "-pie".to_string(),
+            // Keep only the code and data the entry and the retained
+            // definitions reach.
+            "-dead_strip".to_string(),
         ];
         args.extend(
             inputs

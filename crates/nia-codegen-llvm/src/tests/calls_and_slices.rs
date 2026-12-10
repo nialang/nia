@@ -183,6 +183,17 @@ fun main() i32 {
         "{ir}"
     );
     assert_not_contains_mangled_symbol(ir, '@', "counter");
+    // Every external definition is a root of the linker's section collection;
+    // nothing else is.
+    let used = ir
+        .lines()
+        .find(|line| line.starts_with("@llvm.used = appending global"))
+        .unwrap_or_else(|| panic!("no llvm.used:\n{ir}"));
+    for symbol in ["reset", "tick", "boot", "vectors", "app_counter"] {
+        assert!(used.contains(&format!("ptr @{symbol}")), "{used}");
+    }
+    assert_eq!(used.matches("ptr @").count(), 5, "{used}");
+    assert!(used.ends_with("section \"llvm.metadata\""), "{used}");
 
     let thin = emit_thin_lto_modules(
         &codegen.backend_lowering,

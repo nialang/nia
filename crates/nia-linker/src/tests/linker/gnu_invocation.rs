@@ -25,6 +25,7 @@ fn default_gnu_invocation_is_a_static_pie() {
             "--no-dynamic-linker",
             "-z",
             "text",
+            "--gc-sections",
             "-o",
             "main",
         ])
@@ -44,7 +45,15 @@ fn static_form_links_at_a_fixed_address() {
     assert_eq!(
         invocation.args,
         args(&[
-            "-e", "_start", "main.o", "-static", "-z", "text", "-o", "main"
+            "-e",
+            "_start",
+            "main.o",
+            "-static",
+            "-z",
+            "text",
+            "--gc-sections",
+            "-o",
+            "main"
         ])
     );
 }
@@ -156,6 +165,7 @@ fn invocation_passes_exact_static_archive_paths_in_declaration_order() {
             "--no-dynamic-linker",
             "-z",
             "text",
+            "--gc-sections",
             "-o",
             "main",
         ])
@@ -187,6 +197,7 @@ fn dynamic_gnu_invocation_accepts_structured_options() {
             "-pie",
             "-z",
             "text",
+            "--gc-sections",
             "-L",
             "/lib",
             "-rpath",
@@ -258,6 +269,7 @@ fn dynamic_gnu_invocation_can_mix_static_and_dynamic_libraries() {
             "-pie",
             "-z",
             "text",
+            "--gc-sections",
             "-Bstatic",
             "-l",
             "compiler_runtime",

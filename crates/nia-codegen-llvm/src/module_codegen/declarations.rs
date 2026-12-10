@@ -975,6 +975,75 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
             .map_err(Self::diagnostic_from_llvm_error)
     }
 
+    // Keeps the external definitions of this unit in the linked image even
+    // when nothing the linker sees references them: users Nia cannot see,
+    // such as a linker script, may use them by name. Objects give each
+    // function and data object a section of its own and the linker drops the
+    // unreferenced ones; `llvm.used` marks these as roots of that collection,
+    // as SHF_GNU_RETAIN sections on ELF, `/INCLUDE` directives on COFF, and
+    // no-dead-strip symbols on Mach-O. It also keeps them through LTO.
+    pub(super) fn retain_external_definitions(&self) -> Result<(), Diagnostic> {
+        let mut retained = Vec::new();
+        for &index in self.partition.function_definitions() {
+            let function = &self.source.functions[index];
+            if matches!(
+                function.linkage,
+                nia_backend_ir::BackendLinkage::ExternExport { .. }
+            ) && function.function_body.is_some()
+            {
+                let value = self.functions.get(&function.def_id).ok_or_else(|| {
+                    self.error(function.span, "missing external function definition")
+                })?;
+                if !retained.contains(&value.as_global_value()) {
+                    retained.push(value.as_global_value());
+                }
+            }
+        }
+        for &index in self.partition.global_definitions() {
+            let global = &self.source.globals[index];
+            if matches!(
+                global.linkage,
+                nia_backend_ir::BackendLinkage::ExternExport { .. }
+            ) && global.init.is_some()
+            {
+                let value = self
+                    .globals
+                    .get(&global.def_id)
+                    .ok_or_else(|| self.error(global.span, "missing external static definition"))?;
+                // Declarations of one symbol share its LLVM value.
+                if !retained.contains(value) {
+                    retained.push(*value);
+                }
+            }
+        }
+        if retained.is_empty() {
+            return Ok(());
+        }
+        let ptr_ty = self.context.ptr_type(Default::default());
+        let pointers = retained
+            .iter()
+            .map(|value| value.as_pointer_value())
+            .collect::<Vec<_>>();
+        let len = u32::try_from(pointers.len())
+            .map_err(|_| self.error(Span::default(), "too many external definitions for LLVM"))?;
+        let array_ty = ptr_ty
+            .array_type(len)
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        let used = self
+            .module
+            .add_global(array_ty.into(), None, "llvm.used")
+            .map_err(Self::diagnostic_from_llvm_error)?;
+        used.set_initializer(
+            &ptr_ty
+                .const_array(&pointers)
+                .map_err(Self::diagnostic_from_llvm_error)?,
+        )
+        .map_err(Self::diagnostic_from_llvm_error)?;
+        used.set_linkage(Linkage::Appending);
+        used.set_section(Some("llvm.metadata"))
+            .map_err(Self::diagnostic_from_llvm_error)
+    }
+
     pub(super) fn declare_functions(&mut self) -> Result<(), Diagnostic> {
         for &def_id in &self.declarations.functions {
             let function = self.program.function(def_id).ok_or_else(|| {

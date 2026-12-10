@@ -364,7 +364,10 @@ because users Nia cannot see may use it by name: C or assembly linked into the
 same image, a linker script, or the calls generated code makes to
 [support routines](#compiler-support-routines). `pub` plays no part: it
 controls which Nia modules can name the item, not whether it exists. Any other
-function or static is present only when the program uses it.
+function or static is present only when the program uses it. Objects mark
+external definitions as retained, so a link that drops unreferenced sections
+keeps them: as `SHF_GNU_RETAIN` sections on ELF, `/INCLUDE` directives on
+COFF, and no-dead-strip symbols on Mach-O.
 
 A program's modules are those it loads: the root module, the children it
 declares, and the modules its `using` declarations import. Importing a module
@@ -428,6 +431,14 @@ exactly its `extern` items.
 Objects use the platform's position-independent code model on Linux and macOS,
 so Nia objects link into position-independent executables and shared objects
 without text relocations.
+
+Objects give every function and every data object a section of its own, and an
+executable keeps only the sections that its entry symbol and its
+[external definitions](#external-definitions) reach: Nia links with
+`--gc-sections` on ELF, `/OPT:REF` on COFF, and `-dead_strip` on Mach-O.
+Code and data that the program compiles but never reaches, such as a function
+whose only call the optimizer removed, are not in the executable. The link
+does not fold identical functions into one.
 
 ### Compiler Support Routines
 

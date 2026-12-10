@@ -54,7 +54,8 @@ pub mod coff {
 /// Native target discovery, configuration, and object emission.
 pub mod target {
     pub use crate::llvm_api::{
-        TargetCodeModel, TargetData, TargetMachine, TargetMachineIdentity, TargetRelocationModel,
+        OBJECT_SECTION_LAYOUT, TargetCodeModel, TargetData, TargetMachine, TargetMachineIdentity,
+        TargetRelocationModel,
     };
 }
 

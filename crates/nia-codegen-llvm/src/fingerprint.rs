@@ -2286,6 +2286,7 @@ pub(super) fn write_target_identity(
         nia_llvm::target::TargetCodeModel::Small => 1,
         nia_llvm::target::TargetCodeModel::Large => 2,
     });
+    builder.write_str(nia_llvm::target::OBJECT_SECTION_LAYOUT);
 }
 
 const fn llvm_sys_version() -> u64 {

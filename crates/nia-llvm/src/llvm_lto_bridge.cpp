@@ -13,6 +13,7 @@
 #include "llvm/Bitcode/BitcodeWriterPass.h"
 #include "llvm/LTO/LTO.h"
 #include "llvm/LTO/LTOBackend.h"
+#include "llvm/Pass.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/CBindingWrapping.h"
 #include "llvm/Support/Caching.h"
@@ -27,6 +28,7 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
 #include "llvm/Transforms/Utils/Mem2Reg.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <algorithm>
 #include <array>
@@ -510,6 +512,51 @@ private:
   uint32_t CacheProtocolEpoch;
 };
 
+// Full LTO splits the combined module into partitions that it compiles in
+// parallel, and the split leaves `llvm.used` with its entries in a single
+// partition; every other partition only declares it. A retained global
+// defined elsewhere then loses what `llvm.used` gives it in its own object:
+// `SHF_GNU_RETAIN` on its ELF section, or no-dead-strip on its Mach-O
+// symbol, and the linker drops it. (COFF's `/INCLUDE` directives work from
+// any object.) This pass gives each partition the entries for the globals
+// it defines, from the names the combined module retained. It runs in
+// `doInitialization` because the AsmPrinter collects the module's used
+// globals in its own.
+class RetainUsedInPartition final : public ModulePass {
+public:
+  static char ID;
+
+  explicit RetainUsedInPartition(
+      std::shared_ptr<const std::vector<std::string>> Names)
+      : ModulePass(ID), Names(std::move(Names)) {}
+
+  StringRef getPassName() const override {
+    return "Retain used globals in a full LTO partition";
+  }
+
+  bool doInitialization(Module &M) override {
+    SmallVector<GlobalValue *, 8> Present;
+    collectUsedGlobalVariables(M, Present, /*CompilerUsed=*/false);
+    SmallVector<GlobalValue *, 8> Missing;
+    for (const std::string &Name : *Names) {
+      GlobalValue *Value = M.getNamedValue(Name);
+      if (Value && !Value->isDeclaration() && !is_contained(Present, Value))
+        Missing.push_back(Value);
+    }
+    if (Missing.empty())
+      return false;
+    appendToUsed(M, Missing);
+    return true;
+  }
+
+  bool runOnModule(Module &) override { return false; }
+
+private:
+  std::shared_ptr<const std::vector<std::string>> Names;
+};
+
+char RetainUsedInPartition::ID = 0;
+
 class FullResultStream final : public CachedFileStream {
 public:
   static std::unique_ptr<FullResultStream>
@@ -635,7 +682,16 @@ std::string runModulePipeline(LLVMModuleRef RawModule,
 
 } // namespace
 
+void niaUseObjectSections(TargetOptions &Options) {
+  Options.FunctionSections = true;
+  Options.DataSections = true;
+}
+
 extern "C" {
+
+void nia_llvm_target_machine_use_object_sections(LLVMTargetMachineRef RawTarget) {
+  niaUseObjectSections(reinterpret_cast<TargetMachine *>(RawTarget)->Options);
+}
 
 OwnedBuffer *nia_llvm_optimize_module(LLVMModuleRef RawModule,
                                      LLVMTargetMachineRef RawTarget,
@@ -808,6 +864,7 @@ ThinResult *nia_llvm_run_thin_lto(const ThinInput *Inputs, size_t InputCount,
   if (!configureTargetModels(Config, InputConfig->RelocationModel,
                              InputConfig->CodeModel, Result->Error))
     return Result.release();
+  niaUseObjectSections(Config.Options);
   Config.PTO.LoopVectorization = Config.OptLevel > 1;
   Config.PTO.SLPVectorization = Config.OptLevel > 1;
 
@@ -1049,8 +1106,25 @@ FullResult *nia_llvm_run_full_lto(const ThinInput *Inputs, size_t InputCount,
   if (!configureTargetModels(Config, InputConfig->RelocationModel,
                              InputConfig->CodeModel, Result->Error))
     return Result.release();
+  niaUseObjectSections(Config.Options);
   Config.PTO.LoopVectorization = Config.OptLevel > 1;
   Config.PTO.SLPVectorization = Config.OptLevel > 1;
+  // The combined module's retained globals, read once it is optimized and
+  // before code generation splits it, then used by every partition; see
+  // RetainUsedInPartition. LLVM calls PreCodeGenModuleHook per partition, so
+  // only PostOptModuleHook sees the combined module.
+  auto Retained = std::make_shared<std::vector<std::string>>();
+  Config.PostOptModuleHook = [Retained](unsigned, const Module &M) {
+    SmallVector<GlobalValue *, 8> Used;
+    collectUsedGlobalVariables(M, Used, /*CompilerUsed=*/false);
+    for (const GlobalValue *Value : Used)
+      if (Value->hasName())
+        Retained->push_back(Value->getName().str());
+    return true;
+  };
+  Config.PreCodeGenPassesHook = [Retained](legacy::PassManager &Passes) {
+    Passes.add(new RetainUsedInPartition(Retained));
+  };
 
   std::mutex ResultMutex;
   bool HasDiagnosticError = false;

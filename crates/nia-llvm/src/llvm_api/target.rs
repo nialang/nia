@@ -23,6 +23,16 @@ use super::{
     AsTypeRef, BasicType, LlvmError, LlvmResult, Module, OptimizationLevel, StructType, to_c_string,
 };
 
+/// Names the section layout of every native object Nia emits: each function
+/// and each data object in a section of its own, so the linker can drop what
+/// the program never references. Object cache keys include it; change it
+/// whenever the layout changes. The bridge's `niaUseObjectSections` sets it.
+pub const OBJECT_SECTION_LAYOUT: &str = "function-sections+data-sections";
+
+unsafe extern "C" {
+    fn nia_llvm_target_machine_use_object_sections(machine: LLVMTargetMachineRef);
+}
+
 #[derive(Debug)]
 /// Owned LLVM target machine used to configure modules and emit objects.
 pub struct TargetMachine {
@@ -213,6 +223,8 @@ impl TargetMachine {
                 "LLVM failed to create target machine for triple `{triple}`"
             )));
         }
+        // SAFETY: `machine` is a live target machine that nothing else uses yet.
+        unsafe { nia_llvm_target_machine_use_object_sections(machine) };
         Ok(Self { raw: machine })
     }
 
