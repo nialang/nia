@@ -27,6 +27,7 @@ pub module fs;
 pub module hash;
 pub module io;
 pub module iter;
+pub module log;
 pub module math;
 pub module mem;
 pub module os;

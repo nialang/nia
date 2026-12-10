@@ -22,4 +22,4 @@ using root::fmt::traits;
 pub using traits::{Error, FormatWriter, Format};
 pub using spec::{FormatAlignment, FormatPresentation, FormatSpec};
 pub using formatter::Formatter;
-pub using template::printChecked;
+pub using template::{Message, printChecked};

@@ -36,6 +36,7 @@ are also re-exported at the root, such as `std::String`, `std::ArrayList`,
 | `std::hash` | `Hash` and `Hasher` traits and the non-cryptographic hashers `Wyhash`, `SipHash13`, `SipHash24`, `XxHash64`, `Fnv1a32`, and `Fnv1a64` |
 | `std::io` | `Reader`/`Writer` traits, fixed and buffered adapters, file readers/writers, bounded `readToEnd`, `io::debug` |
 | `std::iter` | `DoubleEndedIterator`, ranges, lazy adapters (`map`, `filter`, `filterMap`, `take`, `skip`, `stepBy`, `takeWhile`, `skipWhile`, `enumerate`, `zip`, `chain`, `copied`, `rev`), and consumers such as `fold`, `find`, `any`, `min`, and `forEach` |
+| `std::log` | Leveled records with caller locations, explicit sinks, threshold filtering, and a writer adapter |
 | `std::math` | Checked arithmetic traits (`CheckedAdd`, `CheckedMul`, ...); `BinaryFloat` for IEEE-754 bit access and classification; `isPowerOfTwo` and `alignForward` on `usize` |
 | `std::mem` | `Allocator` trait, `Block`/`Layout`, page, fixed-buffer, arena, general-purpose, and pool allocators, typed owners |
 | `std::option` | Operations on optional values (`?T`), and equality of optionals |
@@ -144,6 +145,20 @@ malformed template or an unsupported part fails with
 512 bytes before it writes, so a failure within its first 512 bytes of output
 writes nothing. Implementing `fmt::Format` for a type of your own is shown in
 [Printing Your Own Types](../docs/learn/generics-and-traits.md#printing-your-own-types).
+
+## Logging
+
+`using std::log;` brings the logging methods into scope. Pass a `&mut S`
+with `S: log::Sink` to code that logs. The caller chooses the destination,
+such as a `log::WriterSink` over an `io::Writer`, and can set a threshold
+with `sink.atLeast(.Warn)`. A call such as `sink.warn("skipped {}", [name])`
+checks the level before constructing a record. Its arguments follow ordinary
+call evaluation rules.
+
+`WriterSink` renders the location, level, and message, then flushes the writer.
+Check `status()` for its first formatting, write, or flush error. A custom
+sink can consume the borrowed record during `emit` and return its own status
+through an API it defines.
 
 ## Numeric Parsing
 

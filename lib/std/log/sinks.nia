@@ -1,0 +1,104 @@
+using root::fmt;
+using root::io;
+using root::log::record::{Level, Record};
+using root::log::sink::Sink;
+using root::result;
+
+// A sink that rejects every level.
+pub struct DiscardingSink {}
+
+extend DiscardingSink {
+    pub fun init() DiscardingSink {
+        .{}
+    }
+}
+
+extend DiscardingSink : Sink {
+    fun enabled(&self, level: Level) bool {
+        _ = level;
+        false
+    }
+
+    fun emit(&mut self, record: &Record) () {
+        _ = record;
+    }
+}
+
+// Passes on to a sink it borrows the records that a threshold allows: those
+// as severe as the threshold or more.
+pub struct LevelFilter[S] {
+    sink: &mut S,
+    threshold: Level,
+}
+
+extend[S] LevelFilter[S]
+where S: Sink
+{
+    pub fun init(sink: &mut S, threshold: Level) LevelFilter[S] {
+        .{ sink, threshold }
+    }
+
+    pub fun threshold(&self) Level {
+        self.threshold
+    }
+
+    pub fun setThreshold(&mut self, threshold: Level) () {
+        self.threshold = threshold;
+    }
+}
+
+extend[S] LevelFilter[S] : Sink
+where S: Sink
+{
+    fun enabled(&self, level: Level) bool {
+        self.threshold.allows(level) and self.sink.enabled(level)
+    }
+
+    fun emit(&mut self, record: &Record) () {
+        self.sink.emit(record);
+    }
+}
+
+// Writes `file:line:column: level: message` followed by a newline to a
+// borrowed writer, then flushes it. A failed write or format can leave
+// partial output. The sink keeps the first failure for `status`.
+pub struct WriterSink[W] {
+    writer: &mut W,
+    failure: ?fmt::Error,
+}
+
+extend[W] WriterSink[W]
+where W: io::Writer
+{
+    pub fun init(writer: &mut W) WriterSink[W] {
+        .{ writer, failure: null }
+    }
+
+    // The first failure to write a record, or success if there was none.
+    pub fun status(&self) fmt::Error!() {
+        match self.failure {
+            ?failure => failure!,
+            null => !(),
+        }
+    }
+
+    fun writeLine(&mut self, record: &Record) fmt::Error!() {
+        self.writer
+            .print("{}: {}: {}\n", [record.location(), record.level(), record.message()])
+            .?;
+        self.writer.flush().mapError(\cause: [W as io::Writer]::Error -> {
+            _ = cause;
+            fmt::Error::Write
+        })
+    }
+}
+
+extend[W] WriterSink[W] : Sink
+where W: io::Writer
+{
+    fun emit(&mut self, record: &Record) () {
+        if self.writeLine(record) is failure! and self.failure is null {
+            self.failure = ?failure;
+        }
+    }
+}

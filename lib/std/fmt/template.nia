@@ -225,6 +225,12 @@ fun printTemplate[W](
 where W: io::Writer
 {
     let mut formatter = Formatter::init(writer);
+    fillTemplate(formatter, template, args)
+}
+
+// Writes `template` to `formatter`, each placeholder replaced by the next
+// argument formatted by its specification.
+fun fillTemplate(formatter: &mut Formatter, template: &[char], args: &[&Format]) Error!() {
     let mut index: usize = 0;
     let mut argIndex: usize = 0;
     while index < template.len() {
@@ -292,5 +298,33 @@ where W: io::Writer
         args: &[&Format],
     ) Error!() {
         printChecked(self, template, args)
+    }
+}
+
+// A template with the arguments that fill it, which formats as the filled-in
+// text. It passes a whole message where one formatted value is expected, such
+// as an argument of another template or a field of a log record.
+pub struct Message {
+    template: &[char],
+    args: &[&Format],
+}
+
+extend Message {
+    pub fun init(template: &[char], args: &[&Format]) Message {
+        .{ template, args }
+    }
+
+    pub fun template(&self) &[char] {
+        self.template
+    }
+
+    pub fun args(&self) &[&Format] {
+        self.args
+    }
+}
+
+extend Message : Format {
+    fun format(&self, formatter: &mut Formatter) Error!() {
+        fillTemplate(formatter, self.template, self.args)
     }
 }

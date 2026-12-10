@@ -1,0 +1,25 @@
+// Leveled log records, sent to a sink that the caller passes in.
+//
+// There is no global logger. Code that logs takes a sink the way code that
+// allocates takes an allocator: a parameter, usually generic over
+// `log::Sink`, so the caller decides where records go and what they cost.
+// `using std::log;` adds `error`, `warn`, `info`, `debug`, `trace`, and `log`
+// to every sink. Each emitted record carries the caller's location. The
+// sink can render the message or read its template and arguments directly.
+//
+// Logging does not fail at the call. A sink keeps its own failures, and its
+// owner checks them once, as `WriterSink::status` reports the first record
+// it could not write.
+
+pub(root) module record;
+pub(root) module sink;
+pub(root) module sinks;
+
+using root::log::record;
+using root::log::sink;
+using root::log::sinks;
+
+pub using record::{Level, Record};
+pub using sink::Sink;
+pub using sink;
+pub using sinks::{DiscardingSink, LevelFilter, WriterSink};
