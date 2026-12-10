@@ -235,10 +235,7 @@ impl fmt::Debug for BodyProgramContext<'_> {
             .field("defs", &self.defs.is_some())
             .field("module_source_path", &self.module_source_path.is_some())
             .field("module_path", &self.module_path.is_some())
-            .field(
-                "package_for_module",
-                &self.package_for_module.is_some(),
-            )
+            .field("package_for_module", &self.package_for_module.is_some())
             .field("module_source_text", &self.module_source_text.is_some())
             .field("type_normalizations", &self.type_normalizations.is_some())
             .field(

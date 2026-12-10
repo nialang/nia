@@ -907,8 +907,7 @@ fn collect_typed_expr_refs(
         TypedExprKind::BuiltinValue(_)
         | TypedExprKind::CallerLocation(_)
         | TypedExprKind::CurrentPackage { .. }
-        | TypedExprKind::Trap => {
-        }
+        | TypedExprKind::Trap => {}
     }
 }
 

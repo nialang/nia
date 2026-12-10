@@ -1915,13 +1915,7 @@ impl<'a> BodyChecker<'a> {
                     .program
                     .package_for_module
                     .and_then(|f| f(module_id))
-                    .unwrap_or_else(|| {
-                        (
-                            String::new(),
-                            String::new(),
-                            String::new(),
-                        )
-                    });
+                    .unwrap_or_else(|| (String::new(), String::new(), String::new()));
                 TypedExprKind::CurrentPackage {
                     namespace,
                     name,

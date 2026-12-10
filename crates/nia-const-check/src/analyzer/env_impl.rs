@@ -2064,8 +2064,9 @@ impl Analyzer<'_> {
                     .and_then(|f| f(module_id))
                     .ok_or_else(|| ConstError {
                         span,
-                        message: "package identity is unavailable while evaluating `currentPackage`"
-                            .to_string(),
+                        message:
+                            "package identity is unavailable while evaluating `currentPackage`"
+                                .to_string(),
                     })?;
                 self.const_package_value(span, &namespace, &name, &version)
                     .map(Some)
@@ -2574,7 +2575,10 @@ impl Analyzer<'_> {
         let make_origin = |index: usize| {
             ConstAllocationOrigin::new(
                 Some(self.current_execution_module_id()),
-                Span { start: span.start.wrapping_add(index), end: span.end },
+                Span {
+                    start: span.start.wrapping_add(index),
+                    end: span.end,
+                },
             )
         };
         let byte_slice = |text: &str, index: usize| {

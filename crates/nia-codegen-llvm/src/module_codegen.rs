@@ -95,8 +95,7 @@ const SOURCE_FILE_GLOBAL_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.llvm.source-file-global");
 const SOURCE_LOCATION_GLOBAL_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.llvm.source-location-global");
-const PACKAGE_GLOBAL_DOMAIN: FingerprintDomain =
-    FingerprintDomain::new("nia.llvm.package-global");
+const PACKAGE_GLOBAL_DOMAIN: FingerprintDomain = FingerprintDomain::new("nia.llvm.package-global");
 
 fn source_global_symbol(
     name: &str,
@@ -394,12 +393,11 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
             let str_ty = initializer_value
                 .get_type()
                 .map_err(Self::diagnostic_from_llvm_error)?;
-            let symbol = source_global_symbol(
-                "package_str",
-                PACKAGE_GLOBAL_DOMAIN,
-                |fingerprint| fingerprint.write_str(text),
-            )
-            .map_err(Diagnostic::from)?;
+            let symbol =
+                source_global_symbol("package_str", PACKAGE_GLOBAL_DOMAIN, |fingerprint| {
+                    fingerprint.write_str(text)
+                })
+                .map_err(Diagnostic::from)?;
             let global = self
                 .module
                 .add_global(str_ty, None, &symbol)
@@ -434,10 +432,7 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
 
         let pkg_ty = self
             .context
-            .struct_type(
-                &[slice_ty.into(), slice_ty.into(), slice_ty.into()],
-                false,
-            )
+            .struct_type(&[slice_ty.into(), slice_ty.into(), slice_ty.into()], false)
             .map_err(Self::diagnostic_from_llvm_error)?;
         let initializer = pkg_ty
             .const_named_struct(&[ns_slice, name_slice, ver_slice])

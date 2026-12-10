@@ -415,7 +415,7 @@ impl CompilerBuiltinCollector {
             | FunctionExprKind::EnumVariantTag(_)
             | FunctionExprKind::BuiltinValue(_)
             | FunctionExprKind::CallerLocation(_)
-        | FunctionExprKind::CurrentPackage { .. }
+            | FunctionExprKind::CurrentPackage { .. }
             | FunctionExprKind::Trap => {}
             FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
                 for relocation in relocations {

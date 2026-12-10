@@ -631,10 +631,7 @@ impl fmt::Debug for ConstProgramContext<'_> {
                 "trait_impls_for_module",
                 &self.trait_impls_for_module.is_some(),
             )
-            .field(
-                "package_for_module",
-                &self.package_for_module.is_some(),
-            )
+            .field("package_for_module", &self.package_for_module.is_some())
             .finish()
     }
 }

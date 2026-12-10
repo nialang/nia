@@ -668,7 +668,7 @@ impl<'a> FunctionIrValidator<'a> {
             | FunctionExprKind::EnumVariantTag(_)
             | FunctionExprKind::BuiltinValue(_)
             | FunctionExprKind::CallerLocation(_)
-        | FunctionExprKind::CurrentPackage { .. }
+            | FunctionExprKind::CurrentPackage { .. }
             | FunctionExprKind::Trap => {}
         }
         Ok(())

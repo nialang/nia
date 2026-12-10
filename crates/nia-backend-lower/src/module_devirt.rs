@@ -275,7 +275,7 @@ impl<'a> ModuleLowerer<'a> {
             | FunctionExprKind::FunctionInstance { .. }
             | FunctionExprKind::EnumVariantTag(_)
             | FunctionExprKind::CallerLocation(_)
-        | FunctionExprKind::CurrentPackage { .. }
+            | FunctionExprKind::CurrentPackage { .. }
             | FunctionExprKind::BuiltinValue(_) => {}
             FunctionExprKind::UnionStorageLiteral { relocations, .. } => {
                 for relocation in relocations {

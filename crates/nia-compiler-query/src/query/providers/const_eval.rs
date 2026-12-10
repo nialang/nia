@@ -384,7 +384,8 @@ pub(super) fn with_const_input_and_program_facts<T>(
         .map(|extensions| extensions.methods.clone())
     };
     let program_package_for_module = |requested_module_id| {
-        let graph = capture_query_failure(&query_failure, db.context().loader_facts().module_graph())?;
+        let graph =
+            capture_query_failure(&query_failure, db.context().loader_facts().module_graph())?;
         let runtime = db.context().loader_facts().runtime();
         if graph.current_package_root(requested_module_id) == graph.std_package_root() {
             let pkg = nia_package_metadata::PackageId::toolchain("std");
@@ -394,10 +395,18 @@ pub(super) fn with_const_input_and_program_facts<T>(
             && let nia_toolchain::RuntimeSpec::Source(r) = &runtime
         {
             let pkg = r.package().id();
-            return Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()));
+            return Some((
+                pkg.namespace.clone(),
+                pkg.name.clone(),
+                pkg.version.as_str().to_owned(),
+            ));
         }
         let pkg = db.context().current_package()?;
-        Some((pkg.namespace.clone(), pkg.name.clone(), pkg.version.as_str().to_owned()))
+        Some((
+            pkg.namespace.clone(),
+            pkg.name.clone(),
+            pkg.version.as_str().to_owned(),
+        ))
     };
     let values = value_resolution_semantic(db, module_id)?;
     let locals = local_resolution_semantic(db, module_id)?;
