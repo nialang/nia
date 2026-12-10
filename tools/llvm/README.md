@@ -2,9 +2,12 @@
 
 `build-static.sh` (Linux and macOS) and `build-static.ps1` (Windows) build the
 static LLVM prefix that a release links. The prefix holds static LLVM
-libraries and LLD; the release archive bundles its `ld.lld`. Source and build
-trees stay under `target/` by default, so LLVM is not part of the repository
-or the release archives.
+libraries and LLD; the release archive bundles its `ld.lld`. The scripts
+install into `LLVM_SYS_231_PREFIX`, the variable through which `llvm-sys` and
+the release build find the LLVM to link, so building LLVM and building Nia
+always agree on one prefix. Source, build, and install trees default to
+directories under `target/`, so LLVM is not part of the repository or the
+release archives.
 
 Both scripts check out the `llvmorg-23.1.2` tag from `llvm-project` and reject
 an existing source tree at another tag; override `LLVM_RELEASE_TAG` only when
@@ -13,11 +16,10 @@ terminal, and performance-monitoring libraries, so a static `llvm-sys` link
 does not inherit distribution-specific `-lz`, `-lzstd`, or `-lxml2`
 requirements.
 
-Select the resulting prefix with `LLVM_SYS_231_PREFIX`. Release builds
-consume it through [`tools/release/build.sh`](../release/README.md), which
-uses a static-only `llvm-sys` configuration and fails when the prefix does not
-provide static archives. Development builds may keep using a distribution
-LLVM installation.
+Release builds consume the prefix through
+[`tools/release/build.sh`](../release/README.md), which uses a static-only
+`llvm-sys` configuration and fails when the prefix does not provide static
+archives. Development builds may keep using a distribution LLVM installation.
 
 ## Variables
 
@@ -27,7 +29,7 @@ LLVM installation.
 | `LLVM_REPOSITORY` | `https://github.com/llvm/llvm-project.git` | the repository cloned when the source tree is missing |
 | `LLVM_SOURCE_ROOT` | `target/llvm-source` | the LLVM source checkout |
 | `LLVM_BUILD_ROOT` | `target/llvm-static/build` | the CMake build tree |
-| `LLVM_INSTALL_ROOT` | `target/llvm-static/install` | the installed prefix, which `tools/release/build.sh` uses when `LLVM_SYS_231_PREFIX` is unset |
+| `LLVM_SYS_231_PREFIX` | `target/llvm-static/install` | the installed prefix, which the release build links |
 | `LLVM_ENABLE_PROJECTS` | `lld` | the CMake semicolon list of LLVM projects to build |
 | `LLVM_TARGETS_TO_BUILD` | `X86;AArch64` | the LLVM targets (`build-static.sh` only; the PowerShell script always builds both) |
 | `LLVM_BUILD_JOBS` | the host CPU count | build parallelism |
@@ -38,6 +40,13 @@ Default paths are relative to the repository root. For example:
 ```sh
 LLVM_TARGETS_TO_BUILD=X86 LLVM_BUILD_JOBS=8 tools/llvm/build-static.sh
 ```
+
+On a development machine, keep the three trees outside `target/`: `cargo
+clean` deletes `target/`, and the LLVM build tree with it. Set
+`LLVM_SYS_231_PREFIX`, `LLVM_SOURCE_ROOT`, `LLVM_BUILD_ROOT`, and, when the
+prefix also provides Clang, `LLVM_ENABLE_PROJECTS` once in the shell profile
+or user environment. Updating LLVM is then the bare command, and it rebuilds
+incrementally.
 
 A validation workflow that needs the matching Clang driver, such as the C ABI
 and interoperability tests, may set `LLVM_ENABLE_PROJECTS='clang;lld'`; the
@@ -62,13 +71,22 @@ CMake and Ninja applications on `PATH` take precedence over their Visual Studio
 C++ workload copies. Prefer native ARM64 releases on ARM64; an x64 CMake/Ninja
 can run under Windows emulation while the selected MSVC compiler and produced
 LLVM/LLD remain native ARM64. Ninja is passed explicitly to CMake so another
-installation is not selected accidentally. Python 3 and Git must also be available:
+installation is not selected accidentally. Python 3 and Git must also be
+available.
+
+Set the trees once at user scope, next to the `LLVM_SYS_231_PREFIX` from
+[Development Setup](../../docs/dev/setup.md#windows-msvc), and restart the
+shell:
 
 ```powershell
-$env:LLVM_SOURCE_ROOT = 'D:\Downloads\llvm-project'
-$env:LLVM_BUILD_ROOT = 'D:\Tools\llvm-build'
-$env:LLVM_INSTALL_ROOT = 'D:\Tools\llvm'
-$env:LLVM_ENABLE_PROJECTS = 'clang;lld'
+[Environment]::SetEnvironmentVariable('LLVM_SOURCE_ROOT', 'D:\Downloads\llvm-project', 'User')
+[Environment]::SetEnvironmentVariable('LLVM_BUILD_ROOT', 'D:\Tools\llvm-build', 'User')
+[Environment]::SetEnvironmentVariable('LLVM_ENABLE_PROJECTS', 'clang;lld', 'User')
+```
+
+Then build or update the prefix without arguments:
+
+```powershell
 .\tools\llvm\build-static.ps1
 ```
 

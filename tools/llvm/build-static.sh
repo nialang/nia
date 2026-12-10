@@ -10,7 +10,7 @@ llvm_repository="${LLVM_REPOSITORY:-https://github.com/llvm/llvm-project.git}"
 llvm_release_tag="${LLVM_RELEASE_TAG:-llvmorg-23.1.2}"
 llvm_source_root="${LLVM_SOURCE_ROOT:-${repo_root}/target/llvm-source}"
 llvm_build_root="${LLVM_BUILD_ROOT:-${repo_root}/target/llvm-static/build}"
-llvm_install_root="${LLVM_INSTALL_ROOT:-${repo_root}/target/llvm-static/install}"
+llvm_install_root="${LLVM_SYS_231_PREFIX:-${repo_root}/target/llvm-static/install}"
 # Every architecture in the maintained target matrix (see nia-target).
 llvm_targets="${LLVM_TARGETS_TO_BUILD:-X86;AArch64}"
 llvm_projects="${LLVM_ENABLE_PROJECTS:-lld}"

@@ -43,7 +43,6 @@ jobs:
       CARGO_TERM_COLOR: always
       LLVM_SOURCE_ROOT: ${{ github.workspace }}\target\llvm-source
       LLVM_BUILD_ROOT: ${{ github.workspace }}\target\llvm-static\build
-      LLVM_INSTALL_ROOT: ${{ github.workspace }}\target\llvm-static\install
       LLVM_SYS_231_PREFIX: ${{ github.workspace }}\target\llvm-static\install
       LLVM_TARGETS_TO_BUILD: X86;AArch64
       LLVM_ENABLE_PROJECTS: lld
@@ -180,7 +179,6 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "15.0"
       LLVM_SOURCE_ROOT: ${{ github.workspace }}/target/llvm-source
       LLVM_BUILD_ROOT: ${{ github.workspace }}/target/llvm-static/build
-      LLVM_INSTALL_ROOT: ${{ github.workspace }}/target/llvm-static/install
       LLVM_SYS_231_PREFIX: ${{ github.workspace }}/target/llvm-static/install
       LLVM_TARGETS_TO_BUILD: X86;AArch64
       LLVM_ENABLE_PROJECTS: clang;lld

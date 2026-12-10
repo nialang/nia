@@ -112,7 +112,6 @@ jobs:
       LLVM_SYS_231_PREFIX: ${{ github.workspace }}/nia-source/target/llvm-static/install
       LLVM_SOURCE_ROOT: ${{ github.workspace }}/nia-source/target/llvm-source
       LLVM_BUILD_ROOT: ${{ github.workspace }}/nia-source/target/llvm-static/build
-      LLVM_INSTALL_ROOT: ${{ github.workspace }}/nia-source/target/llvm-static/install
       NEOVIM_VERSION: v0.11.5
     steps:
       - name: Check out release tooling

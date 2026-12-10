@@ -1,7 +1,7 @@
 param(
     [string] $SourceRoot = $(if ($env:LLVM_SOURCE_ROOT) { $env:LLVM_SOURCE_ROOT } else { Join-Path $PSScriptRoot '..\..\target\llvm-source' }),
     [string] $BuildRoot = $(if ($env:LLVM_BUILD_ROOT) { $env:LLVM_BUILD_ROOT } else { Join-Path $PSScriptRoot '..\..\target\llvm-static\build' }),
-    [string] $InstallRoot = $(if ($env:LLVM_INSTALL_ROOT) { $env:LLVM_INSTALL_ROOT } else { Join-Path $PSScriptRoot '..\..\target\llvm-static\install' })
+    [string] $InstallRoot = $(if ($env:LLVM_SYS_231_PREFIX) { $env:LLVM_SYS_231_PREFIX } else { Join-Path $PSScriptRoot '..\..\target\llvm-static\install' })
 )
 
 $ErrorActionPreference = 'Stop'
