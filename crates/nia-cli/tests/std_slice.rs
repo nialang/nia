@@ -490,3 +490,69 @@ fun main() () {
         "{stderr}"
     );
 }
+
+#[test]
+fn emit_exe_std_slice_eq_array_and_slice() {
+    let root = temp_dir("emit_exe_std_slice_eq_array_and_slice");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+
+    // &[T] == &[T]
+    let a: &[u8] = &b"hello"[..];
+    let b: &[u8] = &b"hello"[..];
+    if a != b {
+        return process::ExitCode(1)!;
+    }
+
+    // &[T] != &[T] (different content)
+    let c: &[u8] = &b"world"[..];
+    if a == c {
+        return process::ExitCode(2)!;
+    }
+
+    // &[T] != &[T] (different length)
+    let d: &[u8] = &b"hell"[..];
+    if a == d {
+        return process::ExitCode(3)!;
+    }
+
+    // &[T] == [T; N]
+    if a != b"hello" {
+        return process::ExitCode(4)!;
+    }
+
+    // &[T] != [T; N] (mismatch)
+    if a == b"nope!" {
+        return process::ExitCode(5)!;
+    }
+
+    !()
+}
+"#,
+    )
+    .expect("write slice-eq test source");
+
+    let output = support::nia_command()
+        .arg("emit")
+        .arg("--exe")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("run nia emit --exe slice-eq");
+
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let status = Command::new(&exe).status_timeout("run slice-eq executable");
+    assert_eq!(status.code(), Some(0));
+}

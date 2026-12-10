@@ -1,9 +1,13 @@
-// Equality of tuples and arrays, element by element.
+// Equality of slices, arrays, and tuples, element by element.
 //
 // Tuple and array types have no declaring module, so no other package may
 // implement a trait for them; the implementations live here. Elements compare
 // in order, and the first unequal pair decides. Tuples are covered up to
 // eight elements.
+//
+// Slice-to-slice and slice-to-array equality live here for the same reason:
+// slices borrow from any owner and are not declared in any user crate, so
+// only std may implement traits for them.
 
 extend[T, N: usize] [T; N] : Eq[[T; N]]
 where T: Eq[T]
@@ -150,6 +154,46 @@ where A: Eq[A], B: Eq[B], C: Eq[C], D: Eq[D], E: Eq[E], F: Eq[F], G: Eq[G], H: E
     }
 
     fun ne(self, rhs: (A, B, C, D, E, F, G, H)) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[T] &[T] : Eq[&[T]]
+where T: Eq[T]
+{
+    fun eq(self, rhs: &[T]) bool {
+        if self.len() != rhs.len() {
+            return false;
+        }
+        for index in 0..self.len() {
+            if self[index] != rhs[index] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fun ne(self, rhs: &[T]) bool {
+        not self.eq(rhs)
+    }
+}
+
+extend[T, N: usize] &[T] : Eq[[T; N]]
+where T: Eq[T]
+{
+    fun eq(self, rhs: [T; N]) bool {
+        if self.len() != N {
+            return false;
+        }
+        for index in 0..N {
+            if self[index] != rhs[index] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fun ne(self, rhs: [T; N]) bool {
         not self.eq(rhs)
     }
 }
