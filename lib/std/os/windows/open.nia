@@ -34,9 +34,9 @@ const slash: u16 = 47;
 const dot: u16 = 46;
 const shareAll: u32 = fileShareRead | fileShareWrite | fileShareDelete;
 
-// The access, disposition, and create options of an `NtCreateFile` call. Every
-// handle is opened for synchronous I/O, which keeps a file position, as Win32
-// handles do.
+/// The access, disposition, and create options of an `NtCreateFile` call. Every
+/// handle is opened for synchronous I/O, which keeps a file position, as Win32
+/// handles do.
 pub(root) struct Request {
     access: u32,
     disposition: u32,
@@ -49,26 +49,26 @@ extend Request {
     }
 }
 
-// Opens `name`, a UTF-8 path relative to the directory `dir`, or `dir` itself
-// when `name` is empty or `.`. Components may be separated by `/` or `\`; `.`
-// components are skipped, and `..` is rejected rather than resolved.
+/// Opens `name`, a UTF-8 path relative to the directory `dir`, or `dir` itself
+/// when `name` is empty or `.`. Components may be separated by `/` or `\`; `.`
+/// components are skipped, and `..` is rejected rather than resolved.
 pub(root) fun openIn(dir: usize, name: &u8, request: Request) Errno!usize {
     let mut storage: [u16; maxPathUnits];
     let units = relativeName(name, &mut storage[..]).?;
     openName(dir, &storage[0..units], request)
 }
 
-// Opens `path` as Win32 resolves it: absolute, or relative to the current
-// directory.
+/// Opens `path` as Win32 resolves it: absolute, or relative to the current
+/// directory.
 pub(root) fun openPath(path: &u8, request: Request) Errno!usize {
     let mut storage: [u16; maxPathUnits];
     let units = ntPath(path, &mut storage[..]).?;
     openName(0, &storage[0..units], request)
 }
 
-// Whether `path`, opened in a directory, may resolve outside it: when a link
-// it names is followed, or when it has more than one component, since links
-// in leading components are always followed.
+/// Whether `path`, opened in a directory, may resolve outside it: when a link
+/// it names is followed, or when it has more than one component, since links
+/// in leading components are always followed.
 pub(root) fun mayLeave(path: &u8, followSymlinks: bool) bool {
     if followSymlinks {
         return true;
@@ -83,8 +83,8 @@ pub(root) fun mayLeave(path: &u8, followSymlinks: bool) bool {
     false
 }
 
-// The error a failed Native API call reports. Win32 reports a directory
-// opened as a file as access denied; it is reported as POSIX does.
+/// The error a failed Native API call reports. Win32 reports a directory
+/// opened as a file as access denied; it is reported as POSIX does.
 pub(root) fun statusError(status: i32) Errno {
     if status as u32 == statusFileIsADirectory {
         return .IsDir;
@@ -131,8 +131,8 @@ fun openName(rootDirectory: usize, name: &[u16], request: Request) Errno!usize {
     !handle
 }
 
-// Writes the components of the relative `name` to `storage`, joined by `\`,
-// and returns their length in units.
+/// Writes the components of the relative `name` to `storage`, joined by `\`,
+/// and returns their length in units.
 fun relativeName(name: &u8, storage: &mut [u16]) Errno!usize {
     if name[0] == 0 {
         return !0;
@@ -167,11 +167,11 @@ fun relativeName(name: &u8, storage: &mut [u16]) Errno!usize {
     !written
 }
 
-// Writes the NT path of the Win32 path `path` to `storage` and returns its
-// length in units: the full path, under `\??\`, the directory of the
-// session's drive letters and devices. A UNC path `\\server\share` becomes
-// `\??\UNC\server\share`, and a path that already names that directory as
-// `\\?\` or a device as `\\.\` keeps its rest.
+/// Writes the NT path of the Win32 path `path` to `storage` and returns its
+/// length in units: the full path, under `\??\`, the directory of the
+/// session's drive letters and devices. A UNC path `\\server\share` becomes
+/// `\??\UNC\server\share`, and a path that already names that directory as
+/// `\\?\` or a device as `\\.\` keeps its rest.
 fun ntPath(path: &u8, storage: &mut [u16]) Errno!usize {
     let mut wide: [u16; maxPathUnits];
     let source = utf8ToWide(path, &mut wide[..]).?;
@@ -209,6 +209,6 @@ fun ntPath(path: &u8, storage: &mut [u16]) Errno!usize {
     !units
 }
 
-// `\??\` and `\??\UNC\`.
+/// `\??\` and `\??\UNC\`.
 static namespacePrefix: [u16; 4] = [92, 63, 63, 92];
 static uncPrefix: [u16; 8] = [92, 63, 63, 92, 85, 78, 67, 92];

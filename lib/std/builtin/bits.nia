@@ -1,13 +1,13 @@
 // Bit-counting compiler intrinsics.
 
-// Counts trailing zero bits.
+/// Counts trailing zero bits.
 @[builtin("ctz")]
 pub const fun ctz[T](value: T) T;
 
-// Counts leading zero bits.
+/// Counts leading zero bits.
 @[builtin("clz")]
 pub const fun clz[T](value: T) T;
 
-// Counts one bits.
+/// Counts one bits.
 @[builtin("popcount")]
 pub const fun popcount[T](value: T) T;

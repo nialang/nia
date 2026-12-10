@@ -1,6 +1,7 @@
 // A program split into modules: child files next to the root, a facade that
 // re-exports a curated API, selected and renamed imports, and enum variants
 // brought into scope by name.
+
 pub module api;
 pub module colors;
 pub module config;

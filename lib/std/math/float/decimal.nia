@@ -11,10 +11,10 @@ using root::math::float::decimal::big_uint::BigUInt;
 
 pub(root) using big_uint::digitCapacity;
 
-// ASCII digits followed by an implicit run of zeros, scaled by 10^exponent10.
-// The same representation holds exact values and rounded output candidates.
-// Only the first `len` digits are meaningful; the rest of the buffer is never
-// read, so constructors leave it uninitialized.
+/// ASCII digits followed by an implicit run of zeros, scaled by 10^exponent10.
+/// The same representation holds exact values and rounded output candidates.
+/// Only the first `len` digits are meaningful; the rest of the buffer is never
+/// read, so constructors leave it uninitialized.
 pub(root) struct Decimal {
     digits: [u8; digitCapacity],
     len: usize,
@@ -36,10 +36,10 @@ extend Decimal {
     pub(root) fun asSlice(&self) &[u8] { &self.digits[..self.len] }
     pub(root) fun isZero(&self) bool { self.len == 1 and self.digits[0] == b'0' }
 
-    // Digits before the decimal point; negative when zeros follow the point.
+    /// Digits before the decimal point; negative when zeros follow the point.
     pub(root) fun point(&self) i64 { self.len as i64 + self.exponent10 as i64 }
 
-    // The exponent of the first digit in scientific notation.
+    /// The exponent of the first digit in scientific notation.
     pub(root) fun exponent(&self) i32 { (self.point() - 1) as i32 }
 
     pub(root) fun compare(&self, exact: &Decimal) cmp::Ordering {
@@ -47,7 +47,7 @@ extend Decimal {
     }
 }
 
-// significand * 2^exponent2, written out in full.
+/// significand * 2^exponent2, written out in full.
 pub(root) fun fromBinary(significand: u64, exponent2: i32) Decimal {
     let mut value = BigUInt::fromU64(significand);
     let mut result: Decimal;
@@ -94,9 +94,9 @@ where F: BinaryFormat
     fromBinary(binary.significand, binary.exponent2)
 }
 
-// The midpoint between a value and its upper neighbour. After the largest
-// finite value the neighbour is the next power of two, so the same midpoint
-// decides whether a decimal at the halfway tie overflows.
+/// The midpoint between a value and its upper neighbour. After the largest
+/// finite value the neighbour is the next power of two, so the same midpoint
+/// decides whether a decimal at the halfway tie overflows.
 pub(root) fun midpoint[F](lowerBits: u64) Decimal
 where F: BinaryFormat
 {
@@ -104,10 +104,10 @@ where F: BinaryFormat
     fromBinary(binary.significand * 2 + 1, binary.exponent2 - 1)
 }
 
-// The decimals that round to one binary value: everything between the
-// midpoints to its neighbours, including the midpoints when the value's
-// significand is even (ties to even). Conversion works with nonnegative
-// magnitudes, where zero has no lower neighbour; its interval starts at zero.
+/// The decimals that round to one binary value: everything between the
+/// midpoints to its neighbours, including the midpoints when the value's
+/// significand is even (ties to even). Conversion works with nonnegative
+/// magnitudes, where zero has no lower neighbour; its interval starts at zero.
 pub(root) struct Interval {
     lower: Decimal,
     upper: Decimal,
@@ -125,9 +125,9 @@ where F: BinaryFormat
 }
 
 extend Interval {
-    // Where a decimal lies relative to the interval: `.Less` below it,
-    // `.Equal` inside, `.Greater` above. `compare` orders that decimal against
-    // a boundary.
+    /// Where a decimal lies relative to the interval: `.Less` below it,
+    /// `.Equal` inside, `.Greater` above. `compare` orders that decimal against
+    /// a boundary.
     pub(root) fun locate(&self, compare: &Fun(&Decimal) cmp::Ordering) cmp::Ordering {
         let belowLower = match compare(self.lower) {
             .Less => true,
@@ -152,8 +152,8 @@ extend Interval {
     }
 }
 
-// Orders a decimal, given as its significant digits and the order of its
-// decimal point, against `exact`. Digits missing from either side are zeros.
+/// Orders a decimal, given as its significant digits and the order of its
+/// decimal point, against `exact`. Digits missing from either side are zeros.
 pub(root) fun compareDigits[I](digits: I, order: i128, zero: bool, exact: &Decimal) cmp::Ordering
 where I: Iterator[Item = u8]
 {

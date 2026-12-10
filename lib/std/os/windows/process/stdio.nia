@@ -11,8 +11,8 @@ using root::os::windows::error::{lastError, errno};
 using root::os::windows::mem::{mapPages, unmapPages};
 using root::os::windows::fd;
 
-// Each prepared stream owns its child duplicate and optional parent pipe end.
-// takeParent transfers only that end; close releases everything still owned.
+/// Each prepared stream owns its child duplicate and optional parent pipe end.
+/// takeParent transfers only that end; close releases everything still owned.
 pub(root) struct PreparedStream { child: usize, parent: usize, childOwned: bool }
 
 extend PreparedStream {
@@ -92,7 +92,7 @@ fun pipeStream(input: bool) Errno!PreparedStream {
     !.{ child, parent, childOwned: true }
 }
 
-// The caller keeps the handle slice alive through CreateProcessW and close.
+/// The caller keeps the handle slice alive through CreateProcessW and close.
 pub(root) struct HandleList { address: usize, size: usize }
 
 extend HandleList {

@@ -5,6 +5,7 @@
 // Contract and probe sequence checked against LLVM compiler-rt:
 // https://codebrowser.dev/llvm/compiler-rt/lib/builtins/aarch64/chkstk.S.html
 // https://learn.microsoft.com/en-us/cpp/build/arm64-windows-abi-conventions
+
 @[naked]
 pub extern fun __chkstk() () {
     std::builtin::asm(.{

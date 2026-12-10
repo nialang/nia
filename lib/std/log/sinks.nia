@@ -4,7 +4,7 @@ using root::log::record::{Level, Record};
 using root::log::sink::Sink;
 using root::result;
 
-// A sink that rejects every level.
+/// A sink that rejects every level.
 pub struct DiscardingSink {}
 
 extend DiscardingSink {
@@ -24,8 +24,8 @@ extend DiscardingSink : Sink {
     }
 }
 
-// Passes on to a sink it borrows the records that a threshold allows: those
-// as severe as the threshold or more.
+/// Passes on to a sink it borrows the records that a threshold allows: those
+/// as severe as the threshold or more.
 pub struct LevelFilter[S] {
     sink: &mut S,
     threshold: Level,
@@ -59,9 +59,9 @@ where S: Sink
     }
 }
 
-// Writes `file:line:column: level: message` followed by a newline to a
-// borrowed writer, then flushes it. A failed write or format can leave
-// partial output. The sink keeps the first failure for `status`.
+/// Writes `file:line:column: level: message` followed by a newline to a
+/// borrowed writer, then flushes it. A failed write or format can leave
+/// partial output. The sink keeps the first failure for `status`.
 pub struct WriterSink[W] {
     writer: &mut W,
     failure: ?fmt::Error,
@@ -74,7 +74,7 @@ where W: io::Writer
         .{ writer, failure: null }
     }
 
-    // The first failure to write a record, or success if there was none.
+    /// The first failure to write a record, or success if there was none.
     pub fun status(&self) fmt::Error!() {
         match self.failure {
             ?failure => failure!,

@@ -25,13 +25,13 @@ test states the property it checks, so a failure says what broke:
 using std::process;
 using std::test;
 
-// Integer addition gives the expected sum.
+/// Integer addition gives the expected sum.
 fun addsNumbers() test::Error!() {
     test::expectEqual(2 + 2, 4).?;
     !()
 }
 
-// A literal's length counts characters, and indexing reads one of them.
+/// A literal's length counts characters, and indexing reads one of them.
 fun measuresText() test::Error!() {
     let text = "nia";
     test::expect(text.len() == 3).?;
@@ -87,7 +87,7 @@ fun parseLength(text: &[u8]) ParseError!usize {
     !text.len()
 }
 
-// A short input parses, and an empty one fails with `Empty`.
+/// A short input parses, and an empty one fails with `Empty`.
 fun rejectsEmptyInput() test::Error!() {
     test::expectEqual(parseLength(b"ab").?, 2).?;
     test::expectEqual(test::expectError(parseLength(b"")).?, .Empty).?;
@@ -141,13 +141,13 @@ fun countWords(text: &[char]) usize {
     count
 }
 
-// Words separated by single spaces are counted.
+/// Words separated by single spaces are counted.
 fun countsWords() test::Error!() {
     test::expectEqual(countWords("one two three"), 3).?;
     !()
 }
 
-// Leading, repeated, and trailing spaces start no word.
+/// Leading, repeated, and trailing spaces start no word.
 fun ignoresExtraSpaces() test::Error!() {
     test::expectEqual(countWords("  a  b "), 2).?;
     !()
@@ -215,7 +215,7 @@ using std::process;
 using std::result;
 using std::test;
 
-// Appends every value or none of them: a failure restores the list's length.
+/// Appends every value or none of them: a failure restores the list's length.
 fun appendAll(
     list: &mut std::ArrayList[i32],
     allocator: &mut mem::Allocator,
@@ -233,8 +233,8 @@ fun appendAll(
     !()
 }
 
-// A growth failure partway through leaves the list as it was and leaks
-// nothing.
+/// A growth failure partway through leaves the list as it was and leaks
+/// nothing.
 fun rollsBackWhenGrowthFails() test::Error!() {
     let mut page: mem::PageAllocator = .init();
     let mut allocator = test::FailingAllocator::init(page);
@@ -322,7 +322,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 using hello;
 using std::test;
 
-// Words separated by single spaces are counted.
+/// Words separated by single spaces are counted.
 pub fun countsWords() test::Error!() {
     test::expectEqual(hello::wordCount("one two three"), 3).?;
     !()
@@ -351,7 +351,7 @@ pub fun wordCount(text: &[char]) usize {
     countWords(text)
 }
 
-// Only in test builds: exposes the private helper to the suites.
+/// Only in test builds: exposes the private helper to the suites.
 @[test]
 pub fun testCountWords(text: &[char]) usize {
     countWords(text)

@@ -2,24 +2,24 @@
 
 pub(root) module decimal;
 
-// The layout facts that generic decimal conversion needs. Only the standard
-// library implements it, so parsing and formatting accept exactly the IEEE
-// formats they are verified for. Raw bits travel as u64 inside the library;
-// the public interface below keeps each format's own width.
+/// The layout facts that generic decimal conversion needs. Only the standard
+/// library implements it, so parsing and formatting accept exactly the IEEE
+/// formats they are verified for. Raw bits travel as u64 inside the library;
+/// the public interface below keeps each format's own width.
 pub(root) trait BinaryFormat : Sized {
     const fractionBits: u32;
     const exponentBits: u32;
-    // Significant digits that always suffice for a shortest round trip.
+    /// Significant digits that always suffice for a shortest round trip.
     const shortestDigits: usize;
-    // Decimal orders below this round to zero; above the maximum they overflow.
+    /// Decimal orders below this round to zero; above the maximum they overflow.
     const minDecimalOrder: i32;
     const maxDecimalOrder: i32;
 
     fun rawBits(self) u64;
     fun fromRawBits(bits: u64) Self;
 
-    // A parser fast-path candidate. Exact interval checks accept or reject
-    // it, so this conversion never decides the rounded result.
+    /// A parser fast-path candidate. Exact interval checks accept or reject
+    /// it, so this conversion never decides the rounded result.
     fun fromApproximation(value: f64) Self;
 
     fun fractionMask() u64 {
@@ -34,8 +34,8 @@ pub(root) trait BinaryFormat : Sized {
         1u64 << ([Self as BinaryFormat]::fractionBits + [Self as BinaryFormat]::exponentBits)
     }
 
-    // All exponent bits set marks infinity and NaN, so the largest finite
-    // value lies just below the exponent mask.
+    /// All exponent bits set marks infinity and NaN, so the largest finite
+    /// value lies just below the exponent mask.
     fun maxFiniteBits() u64 {
         [Self]::exponentMask() - 1
     }
@@ -45,15 +45,15 @@ pub(root) trait BinaryFormat : Sized {
     }
 }
 
-// A binary32 or binary64 value. Classification and bit access need no import;
-// name the trait to write code that is generic over both widths.
+/// A binary32 or binary64 value. Classification and bit access need no import;
+/// name the trait to write code that is generic over both widths.
 pub trait BinaryFloat : BinaryFormat {
-    // u32 for f32 and u64 for f64.
+    /// u32 for f32 and u64 for f64.
     type Bits;
 
     fun toBits(self) [Self as BinaryFloat]::Bits;
 
-    // Preserves every bit, including the sign of zero and NaN payloads.
+    /// Preserves every bit, including the sign of zero and NaN payloads.
     fun fromBits(bits: [Self as BinaryFloat]::Bits) Self;
 
     fun signBit(self) bool {

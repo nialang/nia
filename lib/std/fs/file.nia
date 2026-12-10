@@ -40,9 +40,9 @@ pub fun getCwd(buffer: &mut [u8]) Error!&[u8] {
     !(os::getCwd(buffer).?)
 }
 
-// The metadata of the file at `path`, absolute or relative to the current
-// directory. Unlike `Dir::metadata`, the path and any link it follows may
-// lead anywhere.
+/// The metadata of the file at `path`, absolute or relative to the current
+/// directory. Unlike `Dir::metadata`, the path and any link it follows may
+/// lead anywhere.
 pub fun metadata(path: PathView, options: MetadataOptions) OperationError!Metadata {
     let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
     let native = path.encode(&mut storage[..]).withOperation(.Metadata).?;
@@ -103,8 +103,8 @@ fun parentSplit(bytes: &[u8], trimTrailingSeparators: bool) ParentSplit {
     .{ end, separator: null }
 }
 
-// The directory holding the final component of `bytes`, `.` when it has no
-// separator, and that component's name, each lowered into its own storage.
+/// The directory holding the final component of `bytes`, `.` when it has no
+/// separator, and that component's name, each lowered into its own storage.
 fun lowerParentAndName(
     bytes: &[u8],
     trimTrailingSeparators: bool,
@@ -135,8 +135,8 @@ extend Dir {
         !.fromOwnedDescriptor(handle)
     }
 
-    // Opens the directory at `path`, absolute or relative to the current
-    // directory. Unlike `openDir`, the path may lead anywhere.
+    /// Opens the directory at `path`, absolute or relative to the current
+    /// directory. Unlike `openDir`, the path may lead anywhere.
     pub fun open(path: PathView, options: OpenDirOptions) OperationError!Dir {
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
         let native = path.encode(&mut storage[..]).withOperation(.OpenDir).?;
@@ -216,21 +216,21 @@ extend Dir {
         self.nativeMetadata(native, options)
     }
 
-    // Writes the target of the symbolic link at `path` to `buffer` and returns
-    // it, as the link stores it: a relative target is relative to the link's
-    // directory. On Windows a junction counts as a link and its target is
-    // converted to UTF-8. Fails with `Invalid` when the file is not a link and
-    // with `TooLong` when the target does not fit in `buffer`.
+    /// Writes the target of the symbolic link at `path` to `buffer` and returns
+    /// it, as the link stores it: a relative target is relative to the link's
+    /// directory. On Windows a junction counts as a link and its target is
+    /// converted to UTF-8. Fails with `Invalid` when the file is not a link and
+    /// with `TooLong` when the target does not fit in `buffer`.
     pub fun readLink(&self, path: RelativePathView, buffer: &mut [u8]) OperationError!&[u8] {
         let mut storage: [u8; os::maxPathBytes] = [0; os::maxPathBytes];
         let native = path.encode(&mut storage[..]).withOperation(.ReadLink).?;
         self.readNativeLink(native, buffer)
     }
 
-    // Lists the directory from its beginning. `buffer` receives entries in
-    // batches, so a few KiB take few system calls; it must hold the longest
-    // entry the platform can return, about 600 bytes on Windows, or listing
-    // fails with `Invalid`.
+    /// Lists the directory from its beginning. `buffer` receives entries in
+    /// batches, so a few KiB take few system calls; it must hold the longest
+    /// entry the platform can return, about 600 bytes on Windows, or listing
+    /// fails with `Invalid`.
     pub fun entries(&mut self, buffer: &mut [u8]) Error!DirIterator {
         if buffer.len() == 0 {
             .Invalid!

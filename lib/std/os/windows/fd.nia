@@ -162,8 +162,8 @@ pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
 }
 
 
-// Opens `path` as Win32 resolves it, absolute or relative to the current
-// directory, like POSIX `open`.
+/// Opens `path` as Win32 resolves it, absolute or relative to the current
+/// directory, like POSIX `open`.
 pub fun openPath(
     path: &u8,
     mode: OpenMode,
@@ -208,10 +208,10 @@ pub fun openAtBeneath(
     rejectLink(handle, directory, follows)
 }
 
-// Opens `path` beneath `dir` to create or truncate it, which must never
-// happen outside `dir`, so nothing is checked after the fact: the parent is
-// opened beneath `dir` first, which changes nothing, and a final link is
-// refused rather than followed, as on macOS.
+/// Opens `path` beneath `dir` to create or truncate it, which must never
+/// happen outside `dir`, so nothing is checked after the fact: the parent is
+/// opened beneath `dir` first, which changes nothing, and a final link is
+/// refused rather than followed, as on macOS.
 fun openChanging(
     dir: FileDescriptor,
     path: &u8,
@@ -238,8 +238,8 @@ fun openChanging(
     }
 }
 
-// Writes the directory part of `path` to `storage`, `.` when it has none, and
-// returns where its final component starts.
+/// Writes the directory part of `path` to `storage`, `.` when it has none, and
+/// returns where its final component starts.
 fun splitFinal(path: &u8, storage: &mut [u8]) Errno!usize {
     let mut length: usize = 0;
     let mut nameStart: usize = 0;
@@ -264,9 +264,9 @@ fun splitFinal(path: &u8, storage: &mut [u8]) Errno!usize {
     !nameStart
 }
 
-// Opens `name` in `parent` by `request`, which does not follow links. A link
-// opened itself is refused once open, which an open that only creates leaves
-// unchanged; one that truncates checks first, as it would truncate the link.
+/// Opens `name` in `parent` by `request`, which does not follow links. A link
+/// opened itself is refused once open, which an open that only creates leaves
+/// unchanged; one that truncates checks first, as it would truncate the link.
 fun openFinal(
     parent: FileDescriptor,
     name: &u8,
@@ -281,7 +281,7 @@ fun openFinal(
     rejectLink(handle, directory, false)
 }
 
-// Whether `name` in `parent` is a link; false when there is no such entry.
+/// Whether `name` in `parent` is a link; false when there is no such entry.
 fun isLinkIn(parent: FileDescriptor, name: &u8) Errno!bool {
     let handle = match openIn(parent.handle, name, entryRequest(0, 0)) {
         !handle => handle,
@@ -292,9 +292,9 @@ fun isLinkIn(parent: FileDescriptor, name: &u8) Errno!bool {
     isLinkHandle(handle).cleanupAfter(entry.close())
 }
 
-// The request that opens a file or directory as the portable flags ask. A
-// handle can always read attributes, as Win32 handles can, so its metadata can
-// be queried.
+/// The request that opens a file or directory as the portable flags ask. A
+/// handle can always read attributes, as Win32 handles can, so its metadata can
+/// be queried.
 fun openRequest(
     mode: OpenMode,
     directory: bool,
@@ -335,8 +335,8 @@ fun openRequest(
     !Request::init(access | fileReadAttributes, disposition, options)
 }
 
-// Takes the handle an open returned, rejecting a link that was opened itself
-// because links were not followed.
+/// Takes the handle an open returned, rejecting a link that was opened itself
+/// because links were not followed.
 fun rejectLink(handle: usize, directory: bool, followSymlinks: bool) Errno!FileDescriptor {
     let file = FileDescriptor::init(handle);
     if followSymlinks {
@@ -356,16 +356,16 @@ fun rejectLink(handle: usize, directory: bool, followSymlinks: bool) Errno!FileD
     linkError(directory)!
 }
 
-// The error an open that does not follow links reports for one: as with
-// `O_NOFOLLOW`, a link fails a file open, and it is not a directory.
+/// The error an open that does not follow links reports for one: as with
+/// `O_NOFOLLOW`, a link fails a file open, and it is not a directory.
 fun linkError(directory: bool) Errno {
     if directory { .NotDir } else { .SymlinkLoop }
 }
 
-// The final component of a `*AtBeneath` mutation names one entry of a parent
-// already opened beneath the capability root. A separator would walk further,
-// following any link on the way, `name:stream` names an alternate data stream,
-// and `..` would leave the parent.
+/// The final component of a `*AtBeneath` mutation names one entry of a parent
+/// already opened beneath the capability root. A separator would walk further,
+/// following any link on the way, `name:stream` names an alternate data stream,
+/// and `..` would leave the parent.
 pub(root) fun checkEntryName(name: &u8) Errno!() {
     if name[0] == 0 { return .Invalid!; }
     if name[0] == b'.' and (name[1] == 0 or (name[1] == b'.' and name[2] == 0)) {
@@ -380,9 +380,9 @@ pub(root) fun checkEntryName(name: &u8) Errno!() {
     !()
 }
 
-// The directory a `*AtBeneath` mutation names its entry in: the capability
-// root itself for `.`, else a directory opened beneath it, which `close`
-// closes.
+/// The directory a `*AtBeneath` mutation names its entry in: the capability
+/// root itself for `.`, else a directory opened beneath it, which `close`
+/// closes.
 pub(root) struct Parent {
     dir: FileDescriptor,
     owned: bool,
@@ -404,8 +404,8 @@ pub(root) fun openParent(dir: FileDescriptor, parent: &u8) Errno!Parent {
     !.{ dir: opened, owned: true }
 }
 
-// The request that opens the entry an operation acts on, the link itself when
-// the entry is one: a directory, a non-directory, or either for `kind` 0.
+/// The request that opens the entry an operation acts on, the link itself when
+/// the entry is one: a directory, a non-directory, or either for `kind` 0.
 fun entryRequest(access: u32, kind: u32) Request {
     let options = kind | fileOpenForBackupIntent | fileOpenReparsePoint;
     .init(access | fileReadAttributes, fileOpen, options)
@@ -442,10 +442,10 @@ fun deleteIn(parent: FileDescriptor, name: &u8, directory: bool) Errno!() {
     markDeleted(entry.handle).cleanupAfter(entry.close())
 }
 
-// Deletes the file `handle` names when the handle closes. POSIX semantics
-// remove the name at once, even while other handles keep the file open, as
-// `unlink` does; file systems without them, such as FAT, take the classic
-// request, which removes the name when the last handle closes.
+/// Deletes the file `handle` names when the handle closes. POSIX semantics
+/// remove the name at once, even while other handles keep the file open, as
+/// `unlink` does; file systems without them, such as FAT, take the classic
+/// request, which removes the name when the last handle closes.
 fun markDeleted(handle: usize) Errno!() {
     let posix: FileDispositionInfoEx = .{
         flags: fileDispositionFlagDelete | fileDispositionFlagPosixSemantics,
@@ -503,12 +503,12 @@ fun renameIn(
     moveTo(entry.handle, newParent, newName).cleanupAfter(entry.close())
 }
 
-// `FILE_RENAME_INFORMATION` with a name of up to `maxPathUnits` units, in
-// words so that the structure is aligned.
+/// `FILE_RENAME_INFORMATION` with a name of up to `maxPathUnits` units, in
+/// words so that the structure is aligned.
 const renameInfoWords: usize = (fileRenameInformationNameOffset + maxPathUnits * 2 + 7) / 8;
 
-// Gives the file `handle` names the name `name` in the directory `parent`,
-// replacing a file of that name, as POSIX `rename` does.
+/// Gives the file `handle` names the name `name` in the directory `parent`,
+/// replacing a file of that name, as POSIX `rename` does.
 fun moveTo(handle: usize, parent: FileDescriptor, name: &u8) Errno!() {
     let mut storage: [u64; renameInfoWords];
     let start = &mut storage[0] as usize;

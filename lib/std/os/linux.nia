@@ -26,8 +26,8 @@ pub using types;
 
 pub using memory::MappedPages;
 
-// The descriptor holds the listing position; `started` records whether this
-// reader has rewound it.
+/// The descriptor holds the listing position; `started` records whether this
+/// reader has rewound it.
 pub struct DirectoryReader {
     started: bool,
 }
@@ -39,8 +39,8 @@ pub fun closeDirectoryReader(reader: &mut DirectoryReader) Errno!() {
     !()
 }
 
-// A listing starts at the directory's beginning, wherever an earlier one
-// stopped.
+/// A listing starts at the directory's beginning, wherever an earlier one
+/// stopped.
 pub fun readDirEntries(reader: &mut DirectoryReader, handle: FileDescriptor, buffer: &mut [u8]) Errno!usize {
     if not reader.started {
         _ = handle.seek(0, .Start).?;
@@ -168,9 +168,9 @@ pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
     stat::metadataPath(path, followSymlinks)
 }
 
-// The metadata of the entry `name` listed in `dir`. A single name cannot
-// leave `dir` unless a link is followed, so only following needs the
-// confined lookup.
+/// The metadata of the entry `name` listed in `dir`. A single name cannot
+/// leave `dir` unless a link is followed, so only following needs the
+/// confined lookup.
 pub fun entryMetadata(dir: FileDescriptor, name: &u8, followSymlinks: bool) Errno!FileMetadata {
     if followSymlinks {
         stat::metadataAtBeneath(dir, name, true)

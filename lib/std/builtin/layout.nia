@@ -1,15 +1,15 @@
 // Type-layout compiler intrinsics.
 
-// Returns the ABI size of `T` in bytes.
+/// Returns the ABI size of `T` in bytes.
 @[builtin("size")]
 pub const fun size[T]() usize
 where T: Sized;
 
-// Returns the ABI alignment of `T` in bytes.
+/// Returns the ABI alignment of `T` in bytes.
 @[builtin("align")]
 pub const fun align[T]() usize
 where T: Sized;
 
-// Returns the byte offset of a struct or union field.
+/// Returns the byte offset of a struct or union field.
 @[builtin("offset")]
 pub const fun offset[T](field: &[char]) usize;

@@ -12,9 +12,9 @@ using root::ascii::CodeUnit;
 using root::parse::float::syntax;
 using super::core::{Error, From};
 
-// Correct rounding picks the smallest magnitude whose rounding interval does
-// not lie below the input. The approximation starts the walk one or a few
-// steps from it, so only that many intervals are written out exactly.
+/// Correct rounding picks the smallest magnitude whose rounding interval does
+/// not lie below the input. The approximation starts the walk one or a few
+/// steps from it, so only that many intervals are written out exactly.
 fun roundedBits[F, U](input: &[U], parsed: syntax::Parsed) u64
 where F: BinaryFormat, U: CodeUnit
 {
@@ -36,9 +36,9 @@ where F: BinaryFormat, U: CodeUnit
     }
 }
 
-// Powers of ten up to 10^22 are exact in f64. Larger magnitudes multiply
-// exact factors of 10^22, so each step adds at most half an ulp of error
-// instead of the error that repeated squaring compounds.
+/// Powers of ten up to 10^22 are exact in f64. Larger magnitudes multiply
+/// exact factors of 10^22, so each step adds at most half an ulp of error
+/// instead of the error that repeated squaring compounds.
 const exactPowers: [f64; 23] = [
     1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
     1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
@@ -59,9 +59,9 @@ fun scaleByPowerOfTen(value: f64, exponent: i32) f64 {
     result
 }
 
-// The leading nineteen digits, which fit in u64, scaled by their power of ten.
-// Only its closeness matters: it may underflow to zero or overflow to
-// infinity, and the exact walk corrects any error.
+/// The leading nineteen digits, which fit in u64, scaled by their power of ten.
+/// Only its closeness matters: it may underflow to zero or overflow to
+/// infinity, and the exact walk corrects any error.
 fun approximateMagnitude[U](input: &[U], parsed: syntax::Parsed) f64
 where U: CodeUnit
 {

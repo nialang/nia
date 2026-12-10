@@ -69,7 +69,7 @@ extend LayoutBuilder {
 
     pub fun layout(&self) Layout { self.layout }
 
-    // The returned offset is relative to the beginning of the final block.
+    /// The returned offset is relative to the beginning of the final block.
     pub fun append(&mut self, next: Layout) Error!usize {
         let appended = checkedAppend(self.layout, next).okOr(Error::OutOfMemory).?;
         self.layout = appended.layout;

@@ -21,8 +21,8 @@ pub(root) fun reportBuildError(error: Error) Error!() {
     stderr.flush().withBuildContext(Operation::Report, Subject::Diagnostic)
 }
 
-// A step uses the file of an artifact whose emit step is not declared yet:
-// names the artifact and the call that declares the emit step.
+/// A step uses the file of an artifact whose emit step is not declared yet:
+/// names the artifact and the call that declares the emit step.
 pub(root) fun reportMissingEmitStep(
     kind: &[char],
     name: &[char],

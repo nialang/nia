@@ -6,9 +6,9 @@ using root::iter;
 using root::slice;
 using root::math::float::decimal::{Decimal, Interval};
 
-// The index of the last nonzero digit. A nonzero digit follows position i
-// exactly when this index is greater than i, so rounding at any precision
-// learns about the discarded tail without rescanning it.
+/// The index of the last nonzero digit. A nonzero digit follows position i
+/// exactly when this index is greater than i, so rounding at any precision
+/// learns about the discarded tail without rescanning it.
 fun lastNonZero(exact: &Decimal) usize {
     match exact.asSlice().iter().rev().position(\byte -> byte.* != b'0') {
         ?fromEnd => exact.len() - 1 - fromEnd,
@@ -20,9 +20,9 @@ fun hasNonZeroAfter(exact: &Decimal, index: usize) bool {
     lastNonZero(exact) > index
 }
 
-// The first `precision` digits of `exact`, rounded to nearest, ties to even,
-// without trailing zeros. `tailNonZero` reports a nonzero digit after the
-// first discarded one.
+/// The first `precision` digits of `exact`, rounded to nearest, ties to even,
+/// without trailing zeros. `tailNonZero` reports a nonzero digit after the
+/// first discarded one.
 fun rounded(exact: &Decimal, precision: usize, tailNonZero: bool) Decimal {
     let len = cmp::min(exact.len(), precision);
     let mut result: Decimal;
@@ -64,8 +64,8 @@ fun unitAt(exponent10: i32) Decimal {
     unit
 }
 
-// The fewest digits that round back to the value `interval` describes.
-// `maxPrecision` digits always suffice for the format.
+/// The fewest digits that round back to the value `interval` describes.
+/// `maxPrecision` digits always suffice for the format.
 pub(super) fun shortest(exact: &Decimal, interval: &Interval, maxPrecision: usize) Decimal {
     let last = lastNonZero(exact);
     for precision in 1usize..maxPrecision {
@@ -77,7 +77,7 @@ pub(super) fun shortest(exact: &Decimal, interval: &Interval, maxPrecision: usiz
     rounded(exact, maxPrecision, last > maxPrecision)
 }
 
-// `exact` rounded to `precision` digits after the decimal point.
+/// `exact` rounded to `precision` digits after the decimal point.
 pub(super) fun fixedPrecision(exact: &Decimal, precision: usize) Decimal {
     let fractionDigits = -(exact.exponent10() as i64);
     if precision as i64 >= fractionDigits {

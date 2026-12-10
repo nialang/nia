@@ -1,16 +1,17 @@
 // Darwin platform boundary. `bindings` exposes the available native ABI;
 // operations without an implementation still return Unsupported explicitly.
+
 pub module bindings;
 using root::os::macos::bindings;
 using root::error;
 using root::math;
 using root::option;
 
-// Keep parity with Darwin's PATH_MAX-sized syscall buffers. The shorter
-// fcntl(F_GETPATH) buffer below is only used for capability containment.
+/// Keep parity with Darwin's PATH_MAX-sized syscall buffers. The shorter
+/// fcntl(F_GETPATH) buffer below is only used for capability containment.
 pub const maxPathBytes: usize = 4096;
 const fdPathBytes: usize = 1024;
-// `AT_FDCWD`: the directory `*at` calls resolve a relative path against.
+/// `AT_FDCWD`: the directory `*at` calls resolve a relative path against.
 const atFdCwd: i32 = -2;
 
 pub enum Errno: i32 {
@@ -76,9 +77,9 @@ extend DirectoryEntry {
     pub fun init(kind: FileKind, name: &[u8]) DirectoryEntry { .{ kind, name } }
     pub fun kind(&self) FileKind { self.kind }
     pub fun name(&self) &[u8] { self.name }
-    // A listing records no metadata beyond the kind.
+    /// A listing records no metadata beyond the kind.
     pub fun listedMetadata(&self) ?FileMetadata { null }
-    // The listing carries no hidden flag; a leading `.` is a convention.
+    /// The listing carries no hidden flag; a leading `.` is a convention.
     pub fun isHidden(&self) bool { false }
 }
 extend ProcessId {
@@ -204,7 +205,7 @@ pub fun dirEntryAt(reader: &mut DirectoryReader, handle: FileDescriptor, buffer:
     .Invalid!
 }
 const direntTypeOffset: usize = 20;
-// The kind a `d_type` value names, null for `DT_UNKNOWN`.
+/// The kind a `d_type` value names, null for `DT_UNKNOWN`.
 fun direntKind(value: u8) ?FileKind {
     match value {
         1 => ?.NamedPipe,
@@ -217,9 +218,9 @@ fun direntKind(value: u8) ?FileKind {
         _ => null,
     }
 }
-// The metadata of the entry `name` listed in `dir`. A single name cannot
-// leave `dir` unless a link is followed, so only following needs the
-// confined lookup.
+/// The metadata of the entry `name` listed in `dir`. A single name cannot
+/// leave `dir` unless a link is followed, so only following needs the
+/// confined lookup.
 pub fun entryMetadata(dir: FileDescriptor, name: &u8, followSymlinks: bool) Errno!FileMetadata {
     if followSymlinks { metadataAtBeneath(dir, name, true) } else { metadataAtDirent(dir, name) }
 }
@@ -262,7 +263,7 @@ pub fun unmapPages(ptr: &mut u8, len: usize) Errno!() {
     if len == 0 { return .Invalid!; }
     checkZero(bindings::munmap(ptr, pageAlignedLen(len).?))
 }
-// Nanoseconds on `CLOCK_UPTIME_RAW`, which stops while the system sleeps.
+/// Nanoseconds on `CLOCK_UPTIME_RAW`, which stops while the system sleeps.
 pub fun monotonicNanos() u64 {
     bindings::clock_gettime_nsec_np(8)
 }
@@ -278,7 +279,7 @@ pub fun random(bytes: &mut [u8]) Errno!() {
     }
     !()
 }
-// Opens `path`, absolute or relative to the current directory.
+/// Opens `path`, absolute or relative to the current directory.
 pub fun openPath(
     path: &u8,
     mode: OpenMode,
@@ -382,9 +383,9 @@ pub fun renameAtBeneath(oldDir: FileDescriptor, oldParent: &u8, oldName: &u8, ne
     let operation = checkZero(result);
     operation.cleanupAfter(oldHandle.close()).cleanupAfter(newHandle.close())
 }
-// Writes the target of the symbolic link `name` in `parent`, beneath `dir`, to
-// `buffer` and returns its length. Fails with `Invalid` when the file is not a
-// link and with `TooLong` when the target does not fit.
+/// Writes the target of the symbolic link `name` in `parent`, beneath `dir`, to
+/// `buffer` and returns its length. Fails with `Invalid` when the file is not a
+/// link and with `TooLong` when the target does not fit.
 pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
     let parentHandle = openAtBeneath(dir, parent, .ReadOnly, true, false, false, false, 0, false).?;
     let ret = bindings::readlinkat(parentHandle.fd, name, buffer.ptrMut(), buffer.len());
@@ -784,7 +785,7 @@ fun finalComponentStart(storage: &[u8], length: usize) usize {
     0
 }
 
-// The metadata of `path`, absolute or relative to the current directory.
+/// The metadata of `path`, absolute or relative to the current directory.
 pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
     let flags = if followSymlinks { 0 } else { bindings::atSymlinkNoFollow };
     let mut stat: bindings::DarwinStat;

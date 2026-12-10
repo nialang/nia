@@ -111,9 +111,9 @@ extend PlanEncoder {
         self.writeU32(value as u32)
     }
 
-    // Every protocol count is bounded before it is narrowed to u32. Keeping
-    // the addition checked also prevents a forged in-memory build from
-    // wrapping an aggregate count before writeCount can reject it.
+    /// Every protocol count is bounded before it is narrowed to u32. Keeping
+    /// the addition checked also prevents a forged in-memory build from
+    /// wrapping an aggregate count before writeCount can reject it.
     fun addCount(left: usize, right: usize) Error!usize {
         let value = match left.checkedAdd(right) {
             ?value => value,
@@ -223,7 +223,7 @@ extend PlanEncoder {
         })
     }
 
-    // Object and static-archive artifacts are always ordinary compilations.
+    /// Object and static-archive artifacts are always ordinary compilations.
     fun writeCompilationMode(&mut self, test: bool) Error!() {
         self.writeU8(if test { 1 } else { 0 })
     }

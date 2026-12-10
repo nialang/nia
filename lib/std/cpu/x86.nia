@@ -1,9 +1,9 @@
 using root::{atomic, builtin};
 using root::builtin::target::CpuFeature;
 
-// The high bit distinguishes an initialized empty set from an uninitialized
-// cache. A single relaxed atomic publishes the entire immutable answer; no
-// other memory is published alongside it.
+/// The high bit distinguishes an initialized empty set from an uninitialized
+/// cache. A single relaxed atomic publishes the entire immutable answer; no
+/// other memory is published alongside it.
 const INITIALIZED: u32 = 0x80000000;
 static mut cached: u32 = 0;
 
@@ -72,10 +72,10 @@ fun detect() u32 {
     decode(leaf1.c, leaf1.d, leaf7.b, extended, state)
 }
 
-// Kept separate from instruction execution so OS-state and missing-leaf
-// combinations can be tested without depending on the host processor. The
-// arguments are CPUID leaf 1 ECX and EDX, leaf 7 EBX, leaf 0x80000001 ECX,
-// and XCR0.
+/// Kept separate from instruction execution so OS-state and missing-leaf
+/// combinations can be tested without depending on the host processor. The
+/// arguments are CPUID leaf 1 ECX and EDX, leaf 7 EBX, leaf 0x80000001 ECX,
+/// and XCR0.
 fun decode(c: u32, d: u32, b7: u32, extended: u32, state: u32) u32 {
     let mut features = select(&[
         (d, 26, .Sse2), (c, 0, .Sse3), (c, 9, .Ssse3), (c, 19, .Sse4_1),
@@ -104,7 +104,7 @@ fun decode(c: u32, d: u32, b7: u32, extended: u32, state: u32) u32 {
     features
 }
 
-// The features whose `(register, bit index, feature)` entry has its bit set.
+/// The features whose `(register, bit index, feature)` entry has its bit set.
 fun select(entries: &[(u32, u32, CpuFeature)]) u32 {
     let mut features = 0u32;
     for &(register, index, feature) in entries {

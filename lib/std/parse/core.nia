@@ -55,14 +55,14 @@ where Unit: Sized
     }
 }
 
-// Whether `unit` is the ASCII character `expected`.
+/// Whether `unit` is the ASCII character `expected`.
 pub(root) fun isChar[U](unit: U, expected: char) bool
 where U: CodeUnit
 {
     unit.asciiCode() == expected as u32
 }
 
-// Whether `input` spells `text`, unit for unit.
+/// Whether `input` spells `text`, unit for unit.
 fun spells[U](input: &[U], text: &[char]) bool
 where U: CodeUnit
 {

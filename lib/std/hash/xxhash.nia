@@ -22,8 +22,8 @@ pub struct XxHash64 {
     buffer: BlockBuffer[32],
 }
 
-// `value` rotated left by `amount`, which is between 1 and 63. XXH64's
-// additions and multiplications below are modulo 2^64.
+/// `value` rotated left by `amount`, which is between 1 and 63. XXH64's
+/// additions and multiplications below are modulo 2^64.
 fun rotateLeft(value: u64, amount: u64) u64 {
     builtin::truncatingShl(value, amount) | (value >> (64 - amount))
 }

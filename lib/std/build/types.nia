@@ -5,9 +5,9 @@ using root::process;
 using root::string;
 using root::build::error;
 
-// Protocol-visible kinds have explicit tags. The final `_` keeps unknown
-// persisted tags representable so the encoder can reject them explicitly
-// instead of interpreting them as another action contract.
+/// Protocol-visible kinds have explicit tags. The final `_` keeps unknown
+/// persisted tags representable so the encoder can reject them explicitly
+/// instead of interpreting them as another action contract.
 pub enum StepKind: i32 {
     Aggregate = 1,
     CheckExecutable = 2,
@@ -41,17 +41,17 @@ pub enum OptimizationMode: i32 {
     _
 }
 
-// Runtime support linked into an executable artifact. Object and static
-// archive artifacts remain runtime-neutral and do not expose this option.
+/// Runtime support linked into an executable artifact. Object and static
+/// archive artifacts remain runtime-neutral and do not expose this option.
 pub enum Runtime: i32 {
     Bare = 0,
     Freestanding = 1,
     _
 }
 
-// Output-changing artifact configuration is retained by the artifact record
-// and serialized into every compiler action. These are Nia build semantics,
-// not invocation-global compiler flags.
+/// Output-changing artifact configuration is retained by the artifact record
+/// and serialized into every compiler action. These are Nia build semantics,
+/// not invocation-global compiler flags.
 pub enum Linkage: i32 {
     Static = 0,
     StaticPie = 1,
@@ -79,12 +79,12 @@ pub enum LtoMode: i32 {
     _
 }
 
-// The oldest processor an artifact may run on; code built for a level faults
-// with an illegal instruction on an older one. An artifact that selects none
-// and is built for the invocation's artifact target follows `nia build --cpu`,
-// then the root manifest's profile; any other artifact uses the baseline.
-// There is no `native` level here: a build script is committed source and
-// cannot name the machine that runs it, so `native` is only `--cpu native`.
+/// The oldest processor an artifact may run on; code built for a level faults
+/// with an illegal instruction on an older one. An artifact that selects none
+/// and is built for the invocation's artifact target follows `nia build --cpu`,
+/// then the root manifest's profile; any other artifact uses the baseline.
+/// There is no `native` level here: a build script is committed source and
+/// cannot name the machine that runs it, so `native` is only `--cpu native`.
 pub enum CpuLevel: i32 {
     Baseline = 0,
     X86_64V2 = 1,
@@ -120,17 +120,17 @@ pub(root) enum ModuleSourceRoot: i32 {
     _
 }
 
-// A build-root path is a lexical path below `build/out/`; package, cache, and
-// toolchain files use the unified `build/` state root.
+/// A build-root path is a lexical path below `build/out/`; package, cache, and
+/// toolchain files use the unified `build/` state root.
 pub struct BuildPathView {
     path: &[char],
 }
 
-// A target is identified by its canonical name, such as
-// `aarch64-apple-macos`; architecture, vendor, OS and environment are its
-// `-`-separated components. The toolchain derives byte order and pointer width
-// and supplies the complete maintained matrix; `Build::target` resolves a name
-// against it.
+/// A target is identified by its canonical name, such as
+/// `aarch64-apple-macos`; architecture, vendor, OS and environment are its
+/// `-`-separated components. The toolchain derives byte order and pointer width
+/// and supplies the complete maintained matrix; `Build::target` resolves a name
+/// against it.
 pub struct TargetView {
     name: &[char],
     endian: &[char],
@@ -143,8 +143,8 @@ pub(root) struct TargetStorage {
     pointerWidth: u32,
 }
 
-// Handles are process-local capabilities owned by one `Build`. Serialized plans
-// and persistent identities use the records they refer to rather than handles.
+/// Handles are process-local capabilities owned by one `Build`. Serialized plans
+/// and persistent identities use the records they refer to rather than handles.
 pub struct StepHandle {
     ownerId: usize,
     index: usize,
@@ -205,8 +205,8 @@ pub struct ExecutableStep {
     target: ExecutableHandle,
 }
 
-// Checks a module tree that is not compiled on its own, such as the
-// package's library, for the target at `targetIndex`.
+/// Checks a module tree that is not compiled on its own, such as the
+/// package's library, for the target at `targetIndex`.
 pub struct ModuleStep {
     target: ModuleHandle,
     targetIndex: usize,
@@ -264,9 +264,9 @@ pub struct CommandArgument {
     package: PackageHandle,
 }
 
-// Conservative actions reserve the complete ready-action capacity. Cpu and Io
-// are explicit scheduling declarations; neither disables nested compiler or
-// LLVM resource accounting.
+/// Conservative actions reserve the complete ready-action capacity. Cpu and Io
+/// are explicit scheduling declarations; neither disables nested compiler or
+/// LLVM resource accounting.
 pub enum ActionResourceClass: i32 {
     Conservative = 1,
     Cpu = 2,
@@ -280,9 +280,9 @@ pub enum CommandEnvironmentPolicy: i32 {
     _
 }
 
-// DeclaredInputs is an assertion by the build script that every semantic file
-// input and output is represented by a typed `CommandArgument`. It is accepted
-// only with a cleared environment and at least one declared output.
+/// DeclaredInputs is an assertion by the build script that every semantic file
+/// input and output is represented by a typed `CommandArgument`. It is accepted
+/// only with a cleared environment and at least one declared output.
 pub enum CommandCachePolicy: i32 {
     Uncacheable = 1,
     DeclaredInputs = 2,
@@ -364,9 +364,9 @@ pub struct StepDependency {
     dependency: StepHandle,
 }
 
-// Module paths are package-rooted by default. `fromBuild` records generated
-// roots and imports, whose exact producer is recorded in each consuming
-// compiler step's dependency closure.
+/// Module paths are package-rooted by default. `fromBuild` records generated
+/// roots and imports, whose exact producer is recorded in each consuming
+/// compiler step's dependency closure.
 pub struct ModuleOptions {
     name: &[char],
     sourceRoot: ModuleSourceRoot,
@@ -401,9 +401,9 @@ pub struct OwnedModuleImport {
     path: fs::Path,
 }
 
-// Artifact descriptors borrow their name and module handles for one call. The
-// `Build` retains owned copies. A descriptor without a target builds for the
-// invocation artifact target; records keep the resolved maintained target.
+/// Artifact descriptors borrow their name and module handles for one call. The
+/// `Build` retains owned copies. A descriptor without a target builds for the
+/// invocation artifact target; records keep the resolved maintained target.
 pub struct ExecutableOptions {
     name: &[char],
     rootModule: ModuleHandle,
@@ -435,8 +435,8 @@ pub struct ExecutableTarget {
     cpu: ?CpuLevel,
     defines: collections::ArrayList[string::String],
     systemLibraries: collections::ArrayList[OwnedSystemLibrary],
-    // A test executable is compiled with `@[test]` source and the root
-    // package's development dependencies; only `addTestSuite` sets it.
+    /// A test executable is compiled with `@[test]` source and the root
+    /// package's development dependencies; only `addTestSuite` sets it.
     test: bool,
 }
 
@@ -506,17 +506,17 @@ pub struct BuildPaths {
     toolchainResourceRoot: fs::Path,
 }
 
-// BuildInitAttempt retains every partially initialized owner until finish can
-// either transfer the complete Build or cleanly publish the initialization
-// error. A cleanup failure leaves the attempt retryable.
+/// BuildInitAttempt retains every partially initialized owner until finish can
+/// either transfer the complete Build or cleanly publish the initialization
+/// error. A cleanup failure leaves the attempt retryable.
 pub struct BuildInitAttempt {
     build: Build,
     primary: ?error::Error,
     active: bool,
 }
 
-// `Build` owns the mutable declaration graph. Validation covers the complete
-// graph, including unselected components, before the plan draft is published.
+/// `Build` owns the mutable declaration graph. Validation covers the complete
+/// graph, including unselected components, before the plan draft is published.
 pub struct Build {
     ownerId: usize,
     allocator: &mut mem::Allocator,
@@ -530,11 +530,11 @@ pub struct Build {
     hasRequestedStep: bool,
     defaultStep: ?StepHandle,
     selectedStep: ?StepHandle,
-    // `--list` selects no step, so a package without a default can be listed.
+    /// `--list` selects no step, so a package without a default can be listed.
     listSteps: bool,
-    // The `test` step, declared with the first suite.
+    /// The `test` step, declared with the first suite.
     testStep: ?StepHandle,
-    // The `all` step, declared with the first manifest artifact.
+    /// The `all` step, declared with the first manifest artifact.
     allStep: ?StepHandle,
     planValidated: bool,
     steps: collections::ArrayList[Step],

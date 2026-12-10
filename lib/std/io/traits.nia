@@ -12,8 +12,8 @@ pub trait Writer {
 
     fun shortWrite(&self) Error;
 
-    // A write reports at most the number of bytes available in the source
-    // slice; larger reports are converted to the standard I/O error.
+    /// A write reports at most the number of bytes available in the source
+    /// slice; larger reports are converted to the standard I/O error.
     fun invalidWrite(&self) Error {
         self.shortWrite()
     }
@@ -58,8 +58,8 @@ pub trait Reader {
 
     fun endOfStream(&self) Error;
 
-    // A read reports at most the number of bytes available in the destination
-    // slice; larger reports are converted to the standard I/O error.
+    /// A read reports at most the number of bytes available in the destination
+    /// slice; larger reports are converted to the standard I/O error.
     fun invalidRead(&self) Error {
         self.endOfStream()
     }

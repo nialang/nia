@@ -244,7 +244,7 @@ lanes to clear. A typical use classifies bytes by their low four bits:
 ```nia
 using std::builtin;
 
-// Lanes holding an ASCII digit `'0'..='9'` become 1; all others become 0.
+/// Lanes holding an ASCII digit `'0'..='9'` become 1; all others become 0.
 fun digitLanes(bytes: u8x16) u8x16 {
     // Entry `n` is 1 when a byte with high four bits 3 and low four bits `n`
     // is a digit.

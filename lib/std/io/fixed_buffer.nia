@@ -54,9 +54,9 @@ extend FixedBufferWriter : Writer {
         !count
     }
 
-    // Writes every byte or none: bytes that do not all fit leave the buffer
-    // as it was and report `NoSpace`, so a failed write never leaves part of
-    // a value behind.
+    /// Writes every byte or none: bytes that do not all fit leave the buffer
+    /// as it was and report `NoSpace`, so a failed write never leaves part of
+    /// a value behind.
     pub fun writeAll(&mut self, bytes: &[u8]) BufferError!() {
         if bytes.len() > self.buffer.len() - self.len {
             return .NoSpace!;
@@ -142,7 +142,7 @@ extend DiscardingWriter : Writer {
 }
 
 extend DiscardingWriter {
-    // Counts `written` more bytes, saturating at `usize::MAX`.
+    /// Counts `written` more bytes, saturating at `usize::MAX`.
     fun count(&mut self, written: usize) () {
         self.len = match self.len.checkedAdd(written) {
             ?value => value,

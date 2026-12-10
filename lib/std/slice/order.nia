@@ -3,8 +3,8 @@
 using root::cmp;
 using root::iter;
 
-// Compare borrowed values without requiring callers to move keys out of a
-// slice. Built-in Ord operations supply the natural ordering convenience API.
+/// Compare borrowed values without requiring callers to move keys out of a
+/// slice. Built-in Ord operations supply the natural ordering convenience API.
 fun ordCompare[T](left: &T, right: &T) cmp::Ordering
 where T: Sized + Ord[T]
 {
@@ -97,9 +97,9 @@ where T: Sized
     low
 }
 
-// Stable in-place merge sort. The rotation-based merge needs no allocator and
-// keeps equal elements in their original order. Its worst-case running time is
-// O(n log^2 n); this avoids hidden allocation and fallible-cleanup ownership.
+/// Stable in-place merge sort. The rotation-based merge needs no allocator and
+/// keeps equal elements in their original order. Its worst-case running time is
+/// O(n log^2 n); this avoids hidden allocation and fallible-cleanup ownership.
 fun stableSortRange[T](
     items: &mut [T],
     start: usize,

@@ -24,18 +24,18 @@ using root::os::windows::bindings::{
 using root::os::windows::types::{Errno, FileDescriptor};
 using root::os::windows::error::lastError;
 
-// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`: the console interprets ANSI escape
-// sequences.
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`: the console interprets ANSI escape
+/// sequences.
 const virtualTerminalProcessing: u32 = 0x4;
-// UTF-16 units converted per `WriteConsoleW` call.
+/// UTF-16 units converted per `WriteConsoleW` call.
 const wideCapacity: usize = 1024;
 const replacement: u32 = 0xfffd;
 
 pub struct StdOutput {
     file: FileDescriptor,
-    // The console's mode, when the handle is a console.
+    /// The console's mode, when the handle is a console.
     console: ?u32,
-    // The first bytes of a UTF-8 sequence that the last write ended in.
+    /// The first bytes of a UTF-8 sequence that the last write ended in.
     pending: [u8; 4],
     pendingLen: usize,
 }
@@ -60,8 +60,8 @@ extend StdOutput {
         self.file
     }
 
-    // Asks a console to interpret ANSI escape sequences. Other handles pass
-    // them through unchanged, for whatever reads them to interpret.
+    /// Asks a console to interpret ANSI escape sequences. Other handles pass
+    /// them through unchanged, for whatever reads them to interpret.
     pub fun enableAnsiEscapes(&mut self) Errno!() {
         if self.console is ?mode and (mode & virtualTerminalProcessing) == 0 {
             if SetConsoleMode(self.file.raw(), mode | virtualTerminalProcessing) == 0 {
@@ -72,9 +72,9 @@ extend StdOutput {
         !()
     }
 
-    // Writes a prefix of `bytes` and returns its length. On a console, that
-    // prefix may end with the start of a UTF-8 sequence, which the next write
-    // completes.
+    /// Writes a prefix of `bytes` and returns its length. On a console, that
+    /// prefix may end with the start of a UTF-8 sequence, which the next write
+    /// completes.
     pub fun writeSome(&mut self, bytes: &[u8]) Errno!usize {
         if self.console.isNull() {
             return self.file.writeSome(bytes);
@@ -140,8 +140,8 @@ extend StdOutput {
     }
 }
 
-// The length of the UTF-8 sequence `first` starts, 1 for a byte that starts
-// none.
+/// The length of the UTF-8 sequence `first` starts, 1 for a byte that starts
+/// none.
 fun sequenceWidth(first: u8) usize {
     if (first & 0xe0) == 0xc0 {
         2
@@ -154,8 +154,8 @@ fun sequenceWidth(first: u8) usize {
     }
 }
 
-// Whether `bytes` could begin a well-formed sequence that more bytes would
-// complete: a leading byte and continuation bytes only.
+/// Whether `bytes` could begin a well-formed sequence that more bytes would
+/// complete: a leading byte and continuation bytes only.
 fun isSequencePrefix(bytes: &[u8]) bool {
     if sequenceWidth(bytes[0]) == 1 {
         return false;
@@ -168,8 +168,8 @@ fun isSequencePrefix(bytes: &[u8]) bool {
     true
 }
 
-// The scalar `bytes` starts with and the bytes it takes; U+FFFD and one byte
-// when it is ill-formed.
+/// The scalar `bytes` starts with and the bytes it takes; U+FFFD and one byte
+/// when it is ill-formed.
 fun decode(bytes: &[u8]) (u32, usize) {
     match unicode::decodeUtf8First(bytes) {
         !decoded => (decoded.scalar().codepoint(), decoded.byteLen()),
@@ -177,7 +177,7 @@ fun decode(bytes: &[u8]) (u32, usize) {
     }
 }
 
-// Appends `code` to `wide` at `at` as UTF-16 and returns the new end.
+/// Appends `code` to `wide` at `at` as UTF-16 and returns the new end.
 fun encode(code: u32, wide: &mut [u16], at: usize) usize {
     if code < 0x10000 {
         wide[at] = code as u16;

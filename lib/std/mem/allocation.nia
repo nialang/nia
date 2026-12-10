@@ -6,9 +6,9 @@ using root::mem::error::Error;
 using types::Block;
 using super::layout::Layout;
 
-// The value pointer may be an aligned interior address, and an allocator may
-// attach real storage to a zero-sized value. Keep the returned Block layout and
-// release range instead of reconstructing either from the typed value layout.
+/// The value pointer may be an aligned interior address, and an allocator may
+/// attach real storage to a zero-sized value. Keep the returned Block layout and
+/// release range instead of reconstructing either from the typed value layout.
 pub struct Allocated[T]
 where T: Sized
 {

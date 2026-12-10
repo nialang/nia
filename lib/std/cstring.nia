@@ -108,9 +108,9 @@ extend CStringView {
         .{ ptr, len }
     }
 
-    // Startup arguments arrive with a guaranteed NUL terminator. This internal
-    // boundary records that length; external data should use `fromBytes` for
-    // bounded validation.
+    /// Startup arguments arrive with a guaranteed NUL terminator. This internal
+    /// boundary records that length; external data should use `fromBytes` for
+    /// bounded validation.
     pub(root) fun fromTerminatedPtr(ptr: &u8) CStringView {
         let mut len: usize = 0;
         while ptr[len] != 0 {

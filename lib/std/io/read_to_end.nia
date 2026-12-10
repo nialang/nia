@@ -20,7 +20,7 @@ pub enum ReadToEndError[E] {
     LimitExceeded,
 }
 
-// The smallest growth step, so short inputs take one allocation.
+/// The smallest growth step, so short inputs take one allocation.
 const MIN_GROWTH: usize = 4096;
 
 pub fun readToEnd[R](
@@ -58,8 +58,8 @@ where R: Reader
     }
 }
 
-// Reads one byte once the output holds `maxBytes`: the input ends there only
-// when no byte follows.
+/// Reads one byte once the output holds `maxBytes`: the input ends there only
+/// when no byte follows.
 fun probePastLimit[R](reader: &mut R) ReadToEndError[[R as Reader]::Error]!()
 where R: Reader
 {

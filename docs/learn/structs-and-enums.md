@@ -70,23 +70,23 @@ struct Point {
 }
 
 extend Point {
-    // No receiver: an associated function, called as `Point::init(...)`.
+    /// No receiver: an associated function, called as `Point::init(...)`.
     fun init(x: i32, y: i32) Point {
         Point { x, y }
     }
 
-    // `&self`: reads the receiver through a read-only pointer.
+    /// `&self`: reads the receiver through a read-only pointer.
     fun lengthSquared(&self) i32 {
         self.x * self.x + self.y * self.y
     }
 
-    // `&mut self`: may modify the receiver.
+    /// `&mut self`: may modify the receiver.
     fun translate(&mut self, dx: i32, dy: i32) () {
         self.x += dx;
         self.y += dy;
     }
 
-    // `self`: takes the receiver by value, a copy.
+    /// `self`: takes the receiver by value, a copy.
     fun swapped(self) Self {
         Self { x: self.y, y: self.x }
     }

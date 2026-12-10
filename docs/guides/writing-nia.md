@@ -23,13 +23,13 @@ using std::iter;    // filter, count, map, fold, ...
 using std::option;  // okOr, map, isNull, ...
 using std::slice;   // equals, startsWith, get, copyFrom, ...
 
-// The words of at least `min` letters. The closure captures `min`
-// explicitly.
+/// The words of at least `min` letters. The closure captures `min`
+/// explicitly.
 fun countLong(words: &[&[char]], min: usize) usize {
     words.iter().filter(\[min] word -> word.len() >= min).count()
 }
 
-// The first letter of `answer`; `null` when it is empty.
+/// The first letter of `answer`; `null` when it is empty.
 fun initial(answer: &[char]) ?char {
     answer.get(0).map(\letter -> letter.*)
 }
@@ -65,11 +65,11 @@ using std::parse;
 using std::process;
 using std::result;
 
-// Why a port could not be read.
+/// Why a port could not be read.
 enum PortError {
-    // The text is not a number; keeps the parser's reason.
+    /// The text is not a number; keeps the parser's reason.
     Syntax(parse::Error),
-    // The number is above 65535.
+    /// The number is above 65535.
     TooLarge(u32),
 }
 
@@ -166,7 +166,7 @@ turned into an error with `okOr`:
 using std::iter;
 using std::option;
 
-// The first even value, doubled; `null` when there is none.
+/// The first even value, doubled; `null` when there is none.
 fun firstEvenDoubled(values: &[i32]) ?i32 {
     let first = values.iter().find(\value -> value.* % 2 == 0).?;
     ?(first.* * 2)
@@ -213,7 +213,7 @@ and consumers such as `fold`, `count`, `find`, `position`, `any`, `all`,
 ```nia
 using std::iter;
 
-// The sum of the squares of the values above `floor`.
+/// The sum of the squares of the values above `floor`.
 fun squaresAbove(values: &[i32], floor: i32) i32 {
     values
         .iter()
@@ -223,7 +223,7 @@ fun squaresAbove(values: &[i32], floor: i32) i32 {
         .fold(0, \sum, square -> sum + square)
 }
 
-// The position of the first negative value.
+/// The position of the first negative value.
 fun firstNegative(values: &[i32]) ?usize {
     values.iter().position(\value -> value.* < 0)
 }
@@ -238,7 +238,7 @@ condition that the adapters would have to thread through.
 callers write `for x in view`:
 
 ```nia
-// The numbers from `next` down to one.
+/// The numbers from `next` down to one.
 struct Countdown {
     next: u32,
 }
@@ -255,7 +255,7 @@ extend Countdown : Iterator {
     }
 }
 
-// A view of a launch sequence, which counts down from its start.
+/// A view of a launch sequence, which counts down from its start.
 struct Launch {
     start: u32,
 }
@@ -293,14 +293,14 @@ adapter does, owns it: the callback is a generic parameter bounded by a `Fun`
 type, taken by value:
 
 ```nia
-// Calls `visit` for every value; the callback is borrowed for the call.
+/// Calls `visit` for every value; the callback is borrowed for the call.
 fun eachDoubled(values: &[i32], visit: &Fun(i32) ()) () {
     for &value in values {
         visit(value * 2);
     }
 }
 
-// Keeps a callback to call later; the callback is owned.
+/// Keeps a callback to call later; the callback is owned.
 struct Retry[F]
 where F: Fun() bool
 {
@@ -311,7 +311,7 @@ where F: Fun() bool
 extend[F] Retry[F]
 where F: Fun() bool
 {
-    // Whether one of `limit` attempts succeeded.
+    /// Whether one of `limit` attempts succeeded.
     fun run(&self) bool {
         for _ in 0..self.limit {
             if self.attempt() {
@@ -354,7 +354,7 @@ using std::process;
 
 static greeting = "hello";
 
-// The greeting, which outlives every call.
+/// The greeting, which outlives every call.
 fun greetingText() &[char] {
     greeting
 }
@@ -398,7 +398,7 @@ type, a step, or a policy, write the shared part once:
 ```nia
 using std::io;
 
-// The settings of a report; `init` holds the defaults.
+/// The settings of a report; `init` holds the defaults.
 struct ReportOptions {
     width: usize,
     header: bool,
@@ -416,7 +416,7 @@ extend ReportOptions {
     }
 }
 
-// Writes `rows` to any writer: a file, a buffer, or a counter.
+/// Writes `rows` to any writer: a file, a buffer, or a counter.
 fun writeReport[W](
     output: &mut W,
     rows: &[&[u8]],
@@ -464,7 +464,7 @@ as written. Wrapped chains, conditions, and literals continue one level deeper.
   a comment that names it.
 
 ```nia
-// The text a configuration reader expects, one member per line.
+/// The text a configuration reader expects, one member per line.
 static config = b"{"
     b"\"name\":\"api\","
     b"\"port\":8080"
@@ -485,12 +485,16 @@ fun accepts(name: &[u8], port: u16, limit: u16) bool {
 
 - **Start each file with what it is for**, then a blank line, then the
   `using` block.
-- **Say what each item is or returns**, in a sentence that starts with the
-  thing: "The first even value, doubled", "Writes `rows` to any writer".
+- **Say what each item is or returns in a `///` comment**, in a sentence
+  that starts with the thing: "The first even value, doubled", "Writes `rows`
+  to any writer". Fields and enum variants take one too. The language server
+  shows `///` comments in hovers, completions, and signature help; a `//`
+  comment above an item is not shown.
 - **Explain why, not what.** The code says what it does; a comment says
   what it relies on, what it rules out, or why the obvious way is wrong.
-- **Name the phases of a long function**, as a heading for the lines that
-  follow.
+  Inside a body, such a note is a `//` comment.
+- **Name the phases of a long function** with a `//` comment, as a heading
+  for the lines that follow.
 - **Say what each test pins down**, not how it is written.
 
 ## Tests
@@ -509,12 +513,12 @@ style that keeps suites readable:
 using std::process;
 using std::test;
 
-// Whether `text` reads as a yes.
+/// Whether `text` reads as a yes.
 fun isYes(text: &[char]) bool {
     text.len() != 0 and (text[0] == 'y' or text[0] == 'Y')
 }
 
-// Every spelling of yes is accepted, and nothing else.
+/// Every spelling of yes is accepted, and nothing else.
 fun acceptsYes() test::Error!() {
     // (answer, whether it is a yes)
     let cases: [(&[char], bool); 4] = [
@@ -565,5 +569,5 @@ differences.
 | `for x in array` | `for &x in &array[..]`. Arrays are not iterable; slices yield `&T`. |
 | Wrapping overflow, `x << n` dropping bits | Overflow and bits shifted out trap in every profile; use `wrappingAdd`, `truncatingShl`, or `checkedAdd`. |
 | `impl`, `fn`, `->` | `extend`, `fun`, and the return type after `)`. |
-| `/* comment */` | `// comment`. There are no block comments. |
+| `/* comment */`, `/** doc */`, `//!` | `// comment`, and `/// doc` before an item. There are no block or inner doc comments. |
 | `MAX_ITEMS`, `snake_case()` | `maxItems`, `camelCase()`; types and variants are `PascalCase`, files `snake_case`. |

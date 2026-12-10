@@ -73,9 +73,9 @@ pub(root) fun parseArguments(
     count
 }
 
-// Unit and entry counts of a Windows environment block, excluding the final
-// terminator. Each unit encodes to at most three UTF-8 bytes, so `units * 3`
-// bytes hold every entry and its NUL.
+/// Unit and entry counts of a Windows environment block, excluding the final
+/// terminator. Each unit encodes to at most three UTF-8 bytes, so `units * 3`
+/// bytes hold every entry and its NUL.
 pub(root) struct EnvironmentShape { units: usize, entries: usize }
 
 pub(root) fun measureEnvironment(environment: &u16) EnvironmentShape {

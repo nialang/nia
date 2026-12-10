@@ -16,8 +16,8 @@ enum Piece {
     Exponent(i32),
 }
 
-// Fixed layout: integer digits/zeros, dot, then leading zeros/digits/trailing
-// zeros (at most six pieces). Scientific layout uses at most five pieces.
+/// Fixed layout: integer digits/zeros, dot, then leading zeros/digits/trailing
+/// zeros (at most six pieces). Scientific layout uses at most five pieces.
 const layoutCapacity: usize = 6;
 
 struct Layout {
@@ -124,8 +124,8 @@ fun writeSign(formatter: &mut Formatter, negative: bool, signPlus: bool) Error!(
     }
 }
 
-// Shortest output takes whichever of fixed and scientific notation is
-// shorter; an explicit precision always uses fixed notation.
+/// Shortest output takes whichever of fixed and scientific notation is
+/// shorter; an explicit precision always uses fixed notation.
 pub(super) fun write(formatter: &mut Formatter, candidate: &Decimal, negative: bool, spec: FormatSpec) Error!() {
     let fixed = fixedLayout(candidate, spec.precision(), spec.alternate()).?;
     let layout = if spec.precision().isPresent() {

@@ -92,7 +92,7 @@ struct LargeHeader {
     next: ?&mut LargeHeader,
 }
 
-// A freed large backing block kept for reuse; the record lives at its base.
+/// A freed large backing block kept for reuse; the record lives at its base.
 struct CachedBlock {
     backing: Block,
     next: ?&mut CachedBlock,
@@ -123,10 +123,10 @@ extend GeneralPurposeAllocator {
         }
     }
 
-    // Returns retained free memory to the child: empty small pages, cached
-    // large blocks, and pending rollback storage. Every release is attempted
-    // and the first error is returned; memory whose release failed stays
-    // retained, so a retry revisits only it.
+    /// Returns retained free memory to the child: empty small pages, cached
+    /// large blocks, and pending rollback storage. Every release is attempted
+    /// and the first error is returned; memory whose release failed stays
+    /// retained, so a retry revisits only it.
     pub fun trim(&mut self) Error!() {
         let mut cleanup: error::CleanupAccumulator[Error] = .init();
         let mut current = self.smallPages;
@@ -777,7 +777,7 @@ extend GeneralPurposeAllocator {
         cleanup.finish()
     }
 
-    // Takes the whole large-block cache, leaving it empty.
+    /// Takes the whole large-block cache, leaving it empty.
     fun detachCachedLarge(&mut self) ?&mut CachedBlock {
         let cached = self.cachedLarge;
         self.cachedLarge = null;
@@ -786,8 +786,8 @@ extend GeneralPurposeAllocator {
         cached
     }
 
-    // Releases a detached cache list; blocks whose release fails go back on
-    // the cache.
+    /// Releases a detached cache list; blocks whose release fails go back on
+    /// the cache.
     fun releaseCachedList(
         &mut self,
         cached: ?&mut CachedBlock,
@@ -816,9 +816,9 @@ extend GeneralPurposeAllocator {
         self.cachedLargeBytes = saturatingAdd(self.cachedLargeBytes, item.backing.size());
     }
 
-    // Keeps a freed large backing block for reuse, evicting the least recently
-    // freed blocks to make room: a recent free is the likeliest to be asked
-    // for again.
+    /// Keeps a freed large backing block for reuse, evicting the least recently
+    /// freed blocks to make room: a recent free is the likeliest to be asked
+    /// for again.
     fun cacheLarge(&mut self, backing: Block) bool {
         let size = backing.size();
         if size > maxCachedLargeBlockSize
@@ -840,8 +840,8 @@ extend GeneralPurposeAllocator {
         true
     }
 
-    // Releases the least recently cached block; false if there is none or its
-    // release fails, in which case it stays cached.
+    /// Releases the least recently cached block; false if there is none or its
+    /// release fails, in which case it stays cached.
     fun evictOldestCachedLarge(&mut self) bool {
         let mut previous: ?&mut CachedBlock = null;
         let mut current = self.cachedLarge;
@@ -871,8 +871,8 @@ extend GeneralPurposeAllocator {
         }
     }
 
-    // The smallest cached block that holds `size` bytes at `align`, unless
-    // that would leave more than half of it unused.
+    /// The smallest cached block that holds `size` bytes at `align`, unless
+    /// that would leave more than half of it unused.
     fun takeCachedLarge(&mut self, size: usize, align: usize) ?Block {
         let mut best: ?&mut CachedBlock = null;
         let mut bestPrevious: ?&mut CachedBlock = null;

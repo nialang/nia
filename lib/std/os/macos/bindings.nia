@@ -1,5 +1,6 @@
 // Public POSIX symbols exported by Darwin's libSystem. Private implementation
 // entry points such as `__error` and `__getdirentries64` remain package-only.
+
 pub extern fun read(fd: i32, buffer: &mut u8, length: usize) i64;
 pub extern fun write(fd: i32, buffer: &u8, length: usize) i64;
 pub extern fun close(fd: i32) i32;
@@ -31,16 +32,16 @@ pub extern fun fstatat(fd: i32, path: &u8, stat: &mut DarwinStat, flags: i32) i3
 @[if arch == "x86_64"]
 @[linkName("fstatat$INODE64")]
 pub extern fun fstatat(fd: i32, path: &u8, stat: &mut DarwinStat, flags: i32) i32;
-// Darwin's 64-bit inode directory ABI is the private __getdirentries64
-// entry point used by Zig and libc; the public getdirentries is explicitly
-// unavailable when 64-bit inodes are enabled.
+/// Darwin's 64-bit inode directory ABI is the private __getdirentries64
+/// entry point used by Zig and libc; the public getdirentries is explicitly
+/// unavailable when 64-bit inodes are enabled.
 @[linkName("__getdirentries64")]
 pub(root) extern fun getdirentries64(fd: i32, buffer: &mut u8, length: usize, base: &mut i64) i64;
 pub extern fun getcwd(buffer: &mut u8, length: usize) &mut u8;
 pub extern fun mmap(address: usize, length: usize, protection: i32, flags: i32, fd: i32, offset: i64) &mut u8;
 pub extern fun munmap(address: &mut u8, length: usize) i32;
 pub extern fun getentropy(buffer: &mut u8, length: usize) i32;
-// Returns 0 only for an unknown clock.
+/// Returns 0 only for an unknown clock.
 pub extern fun clock_gettime_nsec_np(clock: u32) u64;
 pub(root) extern fun __error() &mut i32;
 pub extern fun exit(code: i32) ();
@@ -66,9 +67,9 @@ pub extern struct DarwinTimespec {
     nanos: i64,
 }
 
-// This is the 64-bit-inode Darwin stat layout used by arm64 and by the
-// x86_64 `$INODE64` entry points. Keep it as a C-layout type: the facade reads
-// fields only after the target-specific libSystem call has filled it.
+/// This is the 64-bit-inode Darwin stat layout used by arm64 and by the
+/// x86_64 `$INODE64` entry points. Keep it as a C-layout type: the facade reads
+/// fields only after the target-specific libSystem call has filled it.
 pub extern struct DarwinStat {
     device: i32,
     mode: u16,

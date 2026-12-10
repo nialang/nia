@@ -3,7 +3,7 @@ using root::os::windows::bindings::{
     QueryPerformanceFrequency,
 };
 
-// Nanoseconds on the performance counter.
+/// Nanoseconds on the performance counter.
 pub fun monotonicNanos() u64 {
     let mut count: i64 = 0;
     let mut frequency: i64 = 0;

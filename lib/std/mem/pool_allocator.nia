@@ -66,8 +66,8 @@ where T: Sized
 extend[T] PoolAllocator[T]
 where T: Sized
 {
-    // Create a pool with a fixed number of T-sized slots per backing page.
-    // Requests whose size and alignment fit T share these slots.
+    /// Create a pool with a fixed number of T-sized slots per backing page.
+    /// Requests whose size and alignment fit T share these slots.
     pub fun init(child: &mut Allocator, slotsPerPage: usize) Error!PoolAllocator[T] {
         if slotsPerPage == 0 {
             return .Invalid!;
@@ -118,8 +118,8 @@ where T: Sized
         }
     }
 
-    // Usable capacity is reported in T-sized payload bytes; page metadata and
-    // alignment padding are excluded. `used` counts requested live bytes.
+    /// Usable capacity is reported in T-sized payload bytes; page metadata and
+    /// alignment padding are excluded. `used` counts requested live bytes.
     pub fun capacity(&self) usize {
         self.listBytes(self.pages, false)
     }
@@ -128,7 +128,7 @@ where T: Sized
         self.listBytes(self.pages, true)
     }
 
-    // Number of live non-empty allocations; zero-sized blocks consume no slot.
+    /// Number of live non-empty allocations; zero-sized blocks consume no slot.
     pub fun allocationCount(&self) usize {
         let mut total: usize = 0;
         let mut current = self.pages;
@@ -142,20 +142,20 @@ where T: Sized
         }
     }
 
-    // True only after every backing page and pending child release is gone.
+    /// True only after every backing page and pending child release is gone.
     pub fun isEmpty(&self) bool {
         self.pages.isNull() and self.availablePages.isNull() and self.pendingFree.isNull()
     }
 
-    // Release all backing pages. If live slots remain, they are reported as a
-    // leak after cleanup. A failed release retains its owner for retry and
-    // blocks on retained pages may still be freed; allocation stays disabled
-    // until cleanup succeeds.
+    /// Release all backing pages. If live slots remain, they are reported as a
+    /// leak after cleanup. A failed release retains its owner for retry and
+    /// blocks on retained pages may still be freed; allocation stays disabled
+    /// until cleanup succeeds.
     pub fun deinit(&mut self) Error!() {
         self.deinitBacking(true)
     }
 
-    // Release backing pages without reporting live slots as a leak.
+    /// Release backing pages without reporting live slots as a leak.
     pub fun deinitWithoutLeakCheck(&mut self) Error!() {
         self.deinitLeak = false;
         self.deinitBacking(false)

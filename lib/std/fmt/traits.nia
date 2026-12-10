@@ -21,9 +21,9 @@ pub trait FormatWriter {
 pub trait Format {
     fun format(&self, formatter: &mut Formatter) Error!();
 
-    // The default preserves plain Display for lightweight implementations.
-    // A type must override this method to advertise support for other spec
-    // fields; unsupported requests fail rather than silently losing options.
+    /// The default preserves plain Display for lightweight implementations.
+    /// A type must override this method to advertise support for other spec
+    /// fields; unsupported requests fail rather than silently losing options.
     fun formatSpec(&self, formatter: &mut Formatter, spec: FormatSpec) Error!() {
         spec.validate().?;
         if spec.presentation() == FormatPresentation::Display

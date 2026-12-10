@@ -396,7 +396,7 @@ struct Pair {
 }
 
 extend Pair {
-    // Attempts both releases; the first failure is reported.
+    /// Attempts both releases; the first failure is reported.
     fun close(&mut self) CloseError!() {
         let mut cleanup: error::CleanupAccumulator[CloseError] = .init();
         cleanup.attempt(self.left.close());
@@ -517,7 +517,7 @@ struct Percent {
 }
 
 extend Percent {
-    // A percentage. Callers never pass more than 100.
+    /// A percentage. Callers never pass more than 100.
     @[trackCaller]
     fun init(value: u8) Percent {
         trap::assert(value <= 100);

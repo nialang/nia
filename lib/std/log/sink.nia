@@ -3,21 +3,21 @@ using root::log::record::{Level, Record};
 using root::log::sinks::LevelFilter;
 using root::source::callerLocation;
 
-// Where log records go.
-//
-// A sink decides which levels it accepts and what it does with each record.
-// `emit` cannot fail: a sink keeps its own failures for its owner to check,
-// so that logging never changes the error type of the code that logs.
+/// Where log records go.
+///
+/// A sink decides which levels it accepts and what it does with each record.
+/// `emit` cannot fail: a sink keeps its own failures for its owner to check,
+/// so that logging never changes the error type of the code that logs.
 pub trait Sink {
-    // Whether the sink accepts records at `level`. The logging methods
-    // query this before constructing a record.
+    /// Whether the sink accepts records at `level`. The logging methods
+    /// query this before constructing a record.
     fun enabled(&self, level: Level) bool {
         _ = level;
         true
     }
 
-    // Writes a record whose level the caller has checked with `enabled`.
-    // The record and its message are borrowed for this call.
+    /// Writes a record whose level the caller has checked with `enabled`.
+    /// The record and its message are borrowed for this call.
     fun emit(&mut self, record: &Record) ();
 }
 
@@ -26,9 +26,9 @@ pub trait Sink {
 extend[S] S
 where S: Sink
 {
-    // Emits a record if the sink accepts `level`. The template is filled
-    // by the sink when it needs the message. Call arguments are evaluated
-    // before this method runs.
+    /// Emits a record if the sink accepts `level`. The template is filled
+    /// by the sink when it needs the message. Call arguments are evaluated
+    /// before this method runs.
     @[trackCaller]
     pub fun log(&mut self, level: Level, template: &[char], args: &[&fmt::Format]) () {
         if self.enabled(level) {
@@ -62,8 +62,8 @@ where S: Sink
         self.log(.Trace, template, args)
     }
 
-    // A sink that passes on to this one the records at least as severe as
-    // `threshold`.
+    /// A sink that passes on to this one the records at least as severe as
+    /// `threshold`.
     pub fun atLeast(&mut self, threshold: Level) LevelFilter[S] {
         .init(self, threshold)
     }

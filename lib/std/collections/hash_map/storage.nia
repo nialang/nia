@@ -44,8 +44,8 @@ where K: Sized, V: Sized
     }
 }
 
-// Offsets are produced by `storagePlan` and stay within the one allocated
-// block. The block alignment is the maximum alignment of every typed view.
+/// Offsets are produced by `storagePlan` and stay within the one allocated
+/// block. The block alignment is the maximum alignment of every typed view.
 fun storageItems[T](block: mem::Block, offset: usize, len: usize) &mut [T]
 where T: Sized
 {
@@ -190,8 +190,8 @@ where K: Sized, V: Sized, C: HashMapContext[K]
         !()
     }
 
-    // A failed release leaves the one combined ctrl/key/value owner attached
-    // so a caller can retry deinit without losing or double-freeing storage.
+    /// A failed release leaves the one combined ctrl/key/value owner attached
+    /// so a caller can retry deinit without losing or double-freeing storage.
     fun freeAllocations(&mut self, allocator: &mut mem::Allocator) mem::Error!() {
         if self.storageBlock is ?block {
             allocator.free(block).?;

@@ -3,20 +3,20 @@ using std::builtin::target;
 using std::os::FileHandle;
 using std::os;
 
-// Reports a failed runtime check on standard error, then traps.
-//
-// Native support ABI called by the checks the compiler generates; see "Trap
-// Reports" in the ABI reference. `info` packs the cause (bits 0-7), the lane
-// width (bits 8-11), whether the lane type is signed (bit 12), whether the
-// left operand is signed (bit 13), the lane count (bits 16-30, 0 for a
-// scalar) and whether the right operand is signed (bit 31). Operands arrive
-// zero- or sign-extended to 128 bits as low and high halves; `lane` is the
-// first failing lane of a vector operation.
-//
-// It never returns; the C ABI has no `never`, so the compiler marks its calls
-// `noreturn`. The report is claimed through `std::trap::claimReport`, so a
-// failure while another is being reported, on any thread, traps without a
-// report, and so does the trap that ends a `std::trap` report.
+/// Reports a failed runtime check on standard error, then traps.
+///
+/// Native support ABI called by the checks the compiler generates; see "Trap
+/// Reports" in the ABI reference. `info` packs the cause (bits 0-7), the lane
+/// width (bits 8-11), whether the lane type is signed (bit 12), whether the
+/// left operand is signed (bit 13), the lane count (bits 16-30, 0 for a
+/// scalar) and whether the right operand is signed (bit 31). Operands arrive
+/// zero- or sign-extended to 128 bits as low and high halves; `lane` is the
+/// first failing lane of a vector operation.
+///
+/// It never returns; the C ABI has no `never`, so the compiler marks its calls
+/// `noreturn`. The report is claimed through `std::trap::claimReport`, so a
+/// failure while another is being reported, on any thread, traps without a
+/// report, and so does the trap that ends a `std::trap` report.
 @[inlineNever]
 extern fun __nia_trap(
     location: &SourceLocation,
@@ -40,8 +40,8 @@ extern fun __nia_trap(
     builtin::trap()
 }
 
-// What the failed check tested. The enum is open: a cause this runtime does
-// not know still reports, as a plain trap.
+/// What the failed check tested. The enum is open: a cause this runtime does
+/// not know still reports, as a plain trap.
 enum Cause: u8 {
     Add = 1,
     Sub,
@@ -62,8 +62,8 @@ enum Cause: u8 {
     _,
 }
 
-// The width of a checked integer type. The enum is open: an unknown width
-// reports as `integer`.
+/// The width of a checked integer type. The enum is open: an unknown width
+/// reports as `integer`.
 enum Width: u8 {
     W8,
     W16,
@@ -75,7 +75,7 @@ enum Width: u8 {
     _,
 }
 
-// The lane type of a checked operation.
+/// The lane type of a checked operation.
 struct Element {
     width: Width,
     signed: bool,
@@ -94,7 +94,7 @@ extend Element {
     }
 }
 
-// An operand widened to 128 bits, with the signedness of its type.
+/// An operand widened to 128 bits, with the signedness of its type.
 struct Operand {
     bits: u128,
     signed: bool,
@@ -174,8 +174,8 @@ extend Check {
         }
     }
 
-    // `integer overflow: 250 + 10 does not fit in u8`, naming the lane of a
-    // vector operation.
+    /// `integer overflow: 250 + 10 does not fit in u8`, naming the lane of a
+    /// vector operation.
     fun overflow(&self, line: &mut Line, operator: &[u8]) () {
         self.heading(line, &b"integer overflow");
         line.pushOperand(self.lhs);
@@ -185,7 +185,7 @@ extend Check {
         line.pushElement(self.element);
     }
 
-    // `index 5 is out of bounds for length 3`: a position, then its bound.
+    /// `index 5 is out of bounds for length 3`: a position, then its bound.
     fun bound(&self, line: &mut Line, before: &[u8], between: &[u8]) () {
         line.push(before);
         line.pushOperand(self.lhs);
@@ -193,7 +193,7 @@ extend Check {
         line.pushOperand(self.rhs);
     }
 
-    // `shift amount out of range: 1 << 40, where u32 allows 0..32`.
+    /// `shift amount out of range: 1 << 40, where u32 allows 0..32`.
     fun shiftAmount(&self, line: &mut Line, operator: &[u8]) () {
         self.heading(line, &b"shift amount out of range");
         line.pushOperand(self.lhs);
@@ -205,7 +205,7 @@ extend Check {
         line.pushUnsigned(self.element.bits() as u128);
     }
 
-    // A zero divisor, or a signed `MIN / -1` whose quotient overflows.
+    /// A zero divisor, or a signed `MIN / -1` whose quotient overflows.
     fun division(&self, line: &mut Line, byZero: &[u8], operator: &[u8]) () {
         if not self.rhs.isZero() {
             return self.overflow(line, operator);
@@ -229,8 +229,8 @@ extend Check {
     }
 }
 
-// One report line in fixed storage: reporting must not allocate. Text past
-// the end is dropped.
+/// One report line in fixed storage: reporting must not allocate. Text past
+/// the end is dropped.
 struct Line {
     bytes: [u8; 512],
     len: usize,

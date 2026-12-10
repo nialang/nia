@@ -34,9 +34,9 @@ using types::{
 };
 
 extend Build {
-    // These values describe the current package invocation and its resolved
-    // toolchain. `targets` is the toolchain's maintained target matrix;
-    // `hostTarget` and `artifactTarget` index it.
+    /// These values describe the current package invocation and its resolved
+    /// toolchain. `targets` is the toolchain's maintained target matrix;
+    /// `hostTarget` and `artifactTarget` index it.
     pub fun init(
         allocator: &mut mem::Allocator,
         packageRoot: fs::PathView,
@@ -158,8 +158,8 @@ extend Build {
         !()
     }
 
-    // Each record is attached before its names are copied, so a failed copy
-    // leaves a residual owner that `deinit` releases.
+    /// Each record is attached before its names are copied, so a failed copy
+    /// leaves a residual owner that `deinit` releases.
     fun initializeTargets(&mut self, targets: &[TargetView]) Error!() {
         if self.hostTarget >= targets.len() {
             return .Invalid { operation: .Validate, subject: .HostTarget }!;

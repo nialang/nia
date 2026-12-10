@@ -40,8 +40,8 @@ using types::{
 };
 
 extend Build {
-    // The host target runs tools during this build; the artifact target is the
-    // invocation-selected default for emitted products.
+    /// The host target runs tools during this build; the artifact target is the
+    /// invocation-selected default for emitted products.
     pub fun hostTarget(&self) TargetView {
         self.targets.asSlice()[self.hostTarget].view()
     }
@@ -68,8 +68,8 @@ extend Build {
         null
     }
 
-    // An artifact without a target uses the invocation artifact target. A
-    // selected view must name a member of this build's target matrix.
+    /// An artifact without a target uses the invocation artifact target. A
+    /// selected view must name a member of this build's target matrix.
     fun resolveArtifactTarget(&self, target: ?TargetView, subject: Subject) Error!usize {
         match target {
             null => !self.artifactTarget,

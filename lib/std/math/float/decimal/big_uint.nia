@@ -9,7 +9,7 @@ pub(root) const digitCapacity: usize = 800;
 const decimalChunkBase: u32 = 1000000000;
 const decimalChunkDigits: usize = 9;
 const chunkCapacity: usize = (digitCapacity + decimalChunkDigits - 1) / decimalChunkDigits;
-// 5^13 is the largest power of five that fits in one u32 multiplier.
+/// 5^13 is the largest power of five that fits in one u32 multiplier.
 const powerOfFiveChunk: u32 = 1220703125;
 const powerOfFiveChunkExponent: i32 = 13;
 
@@ -88,8 +88,8 @@ extend BigUInt {
         remainder as u32
     }
 
-    // Writes the decimal digits, most significant first, and returns their
-    // count. The value is consumed: it is zero afterwards.
+    /// Writes the decimal digits, most significant first, and returns their
+    /// count. The value is consumed: it is zero afterwards.
     pub(super) fun drainDecimal(&mut self, out: &mut [u8]) usize {
         if self.used == 0 {
             out[0] = b'0';

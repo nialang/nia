@@ -15,7 +15,7 @@ pub struct ProbeCursor {
     capacity: usize,
 }
 
-// One bit per slot of a group, lowest first.
+/// One bit per slot of a group, lowest first.
 pub struct ProbeGroup {
     matchMask: u8,
     emptyMask: u8,
@@ -71,8 +71,8 @@ extend ProbeCursor {
     }
 }
 
-// Probe capacities are powers of two. This computes `(value + offset) %
-// capacity` without forming an overflowing host-width sum before masking.
+/// Probe capacities are powers of two. This computes `(value + offset) %
+/// capacity` without forming an overflowing host-width sum before masking.
 fun addMod(value: usize, offset: usize, capacity: usize) usize {
     let mask = capacity - 1;
     let left = value & mask;

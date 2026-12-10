@@ -19,8 +19,8 @@ extend[N: usize] BlockBuffer[N] {
 
     pub fun pending(&self) &[u8] { &self.bytes[0..self.len] }
 
-    // The callback runs synchronously and is never retained. It consumes each
-    // full block before the buffer advances; pending() always contains < N bytes.
+    /// The callback runs synchronously and is never retained. It consumes each
+    /// full block before the buffer advances; pending() always contains < N bytes.
     pub fun update[Process](&mut self, bytes: &[u8], process: Process) ()
     where Process: Fun(&[u8]) ()
     {

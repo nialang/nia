@@ -91,9 +91,9 @@ extend Build {
         self.addStepRecord(name, .CheckExecutable, .{ executable: .init(target) })
     }
 
-    // Checks every function of the module tree rooted at `target`, for the
-    // artifact target, without compiling it: the step for a library, which
-    // no artifact of its own compiles.
+    /// Checks every function of the module tree rooted at `target`, for the
+    /// artifact target, without compiling it: the step for a library, which
+    /// no artifact of its own compiles.
     pub fun addCheckModuleStep(&mut self, name: &[char], target: ModuleHandle) Error!StepHandle {
         validateModuleHandleValue(self.ownerId, self.modules.len(), target).?;
         self.addStepRecord(name, .CheckModule, .{ moduleTree: .init(target, self.artifactTarget) })
@@ -156,8 +156,8 @@ extend Build {
         !()
     }
 
-    // The emit step of an executable, object, or static archive. A step that
-    // uses the artifact's file depends on it, so it must be declared first.
+    /// The emit step of an executable, object, or static archive. A step that
+    /// uses the artifact's file depends on it, so it must be declared first.
     fun executableEmitStep(&self, target: ExecutableHandle) Error!StepHandle {
         findEmitStepRecord(self.ownerId, self.steps.asSlice(), target)
             .okOr(.MissingEmitStep(.Executable(target.index())))
@@ -207,11 +207,11 @@ extend Build {
         self.addRunStepRecord(name, options, .TestExecutable, producer)
     }
 
-    // A suite is one host executable whose root module may import any number of
-    // test modules. The executable and test action are registered together;
-    // source organization remains an ordinary Nia module concern. The suite's
-    // step has the suite's name, and the `test` step depends on every suite;
-    // the first suite declares it, so a script cannot declare its own `test`.
+    /// A suite is one host executable whose root module may import any number of
+    /// test modules. The executable and test action are registered together;
+    /// source organization remains an ordinary Nia module concern. The suite's
+    /// step has the suite's name, and the `test` step depends on every suite;
+    /// the first suite declares it, so a script cannot declare its own `test`.
     pub fun addTestSuite(&mut self, name: &[char], rootModule: ModuleHandle) Error!StepHandle {
         self.addTestSuiteWithRuntime(name, rootModule, .Freestanding)
     }

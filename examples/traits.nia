@@ -17,7 +17,7 @@ extend[T] Pair[T] {
 trait Shape {
     fun area(&self) i32;
 
-    // A default method; implementations may leave it out.
+    /// A default method; implementations may leave it out.
     fun isLarge(&self) bool {
         self.area() > 100
     }
@@ -67,7 +67,7 @@ where T: Add[T, Output = T] + Sized
     sum
 }
 
-// Static dispatch: one instance per shape type.
+/// Static dispatch: one instance per shape type.
 fun countLarge[S](shapes: &[S]) i32
 where S: Shape + Sized
 {
@@ -80,7 +80,7 @@ where S: Shape + Sized
     count
 }
 
-// Dynamic dispatch: `&Shape` points at any implementation.
+/// Dynamic dispatch: `&Shape` points at any implementation.
 fun largestArea(shapes: &[&Shape]) i32 {
     let mut largest = 0;
     for &shape in shapes {

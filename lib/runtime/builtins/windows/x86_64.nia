@@ -1,6 +1,7 @@
 // LLVM's Win64 lowering calls this for stack frames that cross guard pages.
 // RAX contains the requested frame size. The probe walks towards the new
 // stack pointer without changing RSP and preserves Win64 argument registers.
+
 @[naked]
 pub extern fun __chkstk() () {
     std::builtin::asm(.{

@@ -135,15 +135,15 @@ pub(root) struct SpawnStorage {
     outcome: ?SpawnOutcome,
 }
 
-// SpawnAttempt owns both default-allocator staging and the pending spawn
-// outcome until finish releases every staging allocation.
+/// SpawnAttempt owns both default-allocator staging and the pending spawn
+/// outcome until finish releases every staging allocation.
 pub struct SpawnAttempt {
     allocator: mem::PageAllocator,
     storage: SpawnStorage,
 }
 
-// AllocatorSpawnAttempt keeps custom-allocator staging reachable. Retrying
-// `finish` uses the allocator that created those staging blocks.
+/// AllocatorSpawnAttempt keeps custom-allocator staging reachable. Retrying
+/// `finish` uses the allocator that created those staging blocks.
 pub struct AllocatorSpawnAttempt {
     storage: SpawnStorage,
 }

@@ -1,28 +1,28 @@
 // Memory compiler intrinsics.
 
-// Copies the common element prefix between non-overlapping slices.
+/// Copies the common element prefix between non-overlapping slices.
 @[builtin("memcpy")]
 pub fun memcpy[T](dest: &mut [T], source: &[T]) ()
 where T: Sized;
 
-// Moves the common element prefix between possibly overlapping slices.
+/// Moves the common element prefix between possibly overlapping slices.
 @[builtin("memmove")]
 pub fun memmove[T](dest: &mut [T], source: &[T]) ()
 where T: Sized;
 
-// Sets bytes in a mutable byte slice.
+/// Sets bytes in a mutable byte slice.
 @[builtin("memset")]
 pub fun memset(dest: &mut [u8], value: u8) ();
 
-// Loads `T` from a byte pointer without requiring alignment.
+/// Loads `T` from a byte pointer without requiring alignment.
 @[builtin("loadUnaligned")]
 pub fun loadUnaligned[T](ptr: &u8) T
 where T: Sized;
 
-// Stores `value` at a byte pointer without requiring alignment. At least
-// `size[T]()` bytes must be writable at `ptr`. It is a fixed-length copy of
-// the value's bytes, which compiles to one unaligned store; unlike an
-// assignment through a `&mut T`, the address needs no alignment for `T`.
+/// Stores `value` at a byte pointer without requiring alignment. At least
+/// `size[T]()` bytes must be writable at `ptr`. It is a fixed-length copy of
+/// the value's bytes, which compiles to one unaligned store; unlike an
+/// assignment through a `&mut T`, the address needs no alignment for `T`.
 @[inlineAlways]
 pub fun storeUnaligned[T](ptr: &mut u8, value: T) ()
 where T: Sized

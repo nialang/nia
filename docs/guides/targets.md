@@ -115,7 +115,7 @@ fun chunkBytes() usize {
     16
 }
 
-// The same answer as a value, for code that differs only in a number.
+/// The same answer as a value, for code that differs only in a number.
 const unroll: usize = if target::hasFeature(.Avx2) { 4 } else { 2 };
 ```
 

@@ -5,8 +5,8 @@ using types::{Args, Env, Init};
 using root::process::args;
 
 extend Init {
-    // Runtime startup constructs the public process context before invoking
-    // the program's `main`.
+    /// Runtime startup constructs the public process context before invoking
+    /// the program's `main`.
     pub fun init(argc: usize, argv: &&u8, envp: &&u8) Init {
         .{ args: .init(argc, argv), env: .init(envp) }
     }
@@ -24,8 +24,8 @@ extend Init {
     }
 }
 
-// Ends the process and all its threads with `code`.
-// Startup calls this with `main`'s result.
+/// Ends the process and all its threads with `code`.
+/// Startup calls this with `main`'s result.
 pub fun exit(code: types::ExitCode) never {
     root::os::exit(code.0)
 }

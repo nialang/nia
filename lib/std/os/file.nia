@@ -20,8 +20,8 @@ pub fun getCwd(buffer: &mut [u8]) Error!&[u8] {
     !(platform::getCwd(buffer).?)
 }
 
-// Opens `path`, absolute or relative to the current directory. Unlike the
-// `*AtBeneath` operations, the result may lie anywhere.
+/// Opens `path`, absolute or relative to the current directory. Unlike the
+/// `*AtBeneath` operations, the result may lie anywhere.
 pub fun openPath(
     path: &u8,
     mode: OpenMode,
@@ -108,7 +108,7 @@ pub fun renameAtBeneath(
     ).?)
 }
 
-// The metadata of the entry `name` listed in `dir`.
+/// The metadata of the entry `name` listed in `dir`.
 pub fun entryMetadata(dir: FileHandle, name: &u8, followSymlinks: bool) Error!FileMetadata {
     let metadata = platform::entryMetadata(dir.platform(), name, followSymlinks).?;
     !metadata.asOsMetadata()
@@ -122,7 +122,7 @@ pub fun readLinkAtBeneath(dir: FileHandle, parent: &u8, name: &u8, buffer: &mut 
     !length
 }
 
-// The metadata of `path`, absolute or relative to the current directory.
+/// The metadata of `path`, absolute or relative to the current directory.
 pub fun metadataPath(path: &u8, followSymlinks: bool) Error!FileMetadata {
     !(platform::metadataPath(path, followSymlinks).?.asOsMetadata())
 }
@@ -152,7 +152,7 @@ pub fun random(bytes: &mut [u8]) Error!() {
     !(platform::random(bytes).?)
 }
 
-// Nanoseconds since an unspecified point on a clock that never goes back.
+/// Nanoseconds since an unspecified point on a clock that never goes back.
 pub fun monotonicNanos() u64 {
     platform::monotonicNanos()
 }
@@ -296,21 +296,21 @@ extend StdOutput {
         .{ platform: platform::StdOutput::stderr() }
     }
 
-    // The handle written to.
+    /// The handle written to.
     pub fun file(&self) FileHandle {
         .fromPlatform(self.platform.file())
     }
 
-    // Asks a Windows console to interpret ANSI escape sequences, such as
-    // colors. Elsewhere they are written unchanged, for the terminal or
-    // whatever reads them to interpret.
+    /// Asks a Windows console to interpret ANSI escape sequences, such as
+    /// colors. Elsewhere they are written unchanged, for the terminal or
+    /// whatever reads them to interpret.
     pub fun enableAnsiEscapes(&mut self) Error!() {
         !(self.platform.enableAnsiEscapes().?)
     }
 
-    // Writes a prefix of `bytes` and returns its length. On a Windows
-    // console, the prefix may end inside a UTF-8 sequence, which the next
-    // write completes.
+    /// Writes a prefix of `bytes` and returns its length. On a Windows
+    /// console, the prefix may end inside a UTF-8 sequence, which the next
+    /// write completes.
     pub fun writeSome(&mut self, bytes: &[u8]) Error!usize {
         let n = self.platform.writeSome(bytes).?;
         if n > bytes.len() {

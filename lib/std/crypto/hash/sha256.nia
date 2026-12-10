@@ -34,7 +34,7 @@ pub struct Sha256 {
     buffer: BlockBuffer[64],
 }
 
-// `value` rotated right by `amount`, which is between 1 and 31.
+/// `value` rotated right by `amount`, which is between 1 and 31.
 fun rotateRight(value: u32, amount: u32) u32 {
     (value >> amount) | builtin::truncatingShl(value, 32 - amount)
 }
@@ -81,7 +81,7 @@ fun smallSigma1(value: u32) u32 {
     rotateRight(value, 17) ^ rotateRight(value, 19) ^ (value >> 10)
 }
 
-// SHA-256 adds words modulo 2^32.
+/// SHA-256 adds words modulo 2^32.
 fun add(left: u32, right: u32) u32 {
     builtin::wrappingAdd(left, right)
 }

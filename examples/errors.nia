@@ -34,7 +34,7 @@ fun parseDigits(text: &[char]) ParseError!u32 {
     !value
 }
 
-// `.?` converts a `ParseError` into a `ConfigError` on the way out.
+/// `.?` converts a `ParseError` into a `ConfigError` on the way out.
 fun parsePort(text: &[char]) ConfigError!u32 {
     let port = parseDigits(text).?;
     if port > 65535 {
@@ -43,7 +43,7 @@ fun parsePort(text: &[char]) ConfigError!u32 {
     !port
 }
 
-// `.?` on an optional returns `null` from a function returning an optional.
+/// `.?` on an optional returns `null` from a function returning an optional.
 fun firstDigit(text: &[char]) ?u32 {
     let ch = text.get(0).?;
     if ch.* < '0' or ch.* > '9' {

@@ -44,8 +44,8 @@ pub(root) fun wideStringLen(text: &u16) usize {
     length
 }
 
-// Convert an explicit UTF-16 slice without a terminator. Reject malformed
-// input instead of replacing names with a different filesystem identity.
+/// Convert an explicit UTF-16 slice without a terminator. Reject malformed
+/// input instead of replacing names with a different filesystem identity.
 pub(root) fun wideToUtf8(text: &[u16], storage: &mut [u8]) Errno!usize {
     if text.len() == 0 { return !0; }
     if text.len() > i32::MAX as usize { return .TooLong!; }

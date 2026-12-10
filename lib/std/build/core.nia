@@ -113,9 +113,9 @@ extend Build {
         !handle
     }
 
-    // Resolves an already declared package dependency by its manifest name.
-    // The host resolves this marker against the root manifest and selected
-    // checkout; build scripts never provide dependency filesystem paths.
+    /// Resolves an already declared package dependency by its manifest name.
+    /// The host resolves this marker against the root manifest and selected
+    /// checkout; build scripts never provide dependency filesystem paths.
     pub fun addDependency(&mut self, name: &[char]) Error!PackageHandle {
         self.addPackage(PackageOptions::dependency(name))
     }
@@ -145,9 +145,9 @@ extend Build {
         self.paths.toolchainResourceRoot.view()
     }
 
-    // Modules and artifacts retain borrowed descriptors as owned plan records.
-    // Build-rooted source paths are generated inputs and gain producer edges
-    // during complete-graph validation.
+    /// Modules and artifacts retain borrowed descriptors as owned plan records.
+    /// Build-rooted source paths are generated inputs and gain producer edges
+    /// during complete-graph validation.
     pub fun addModule(&mut self, options: ModuleOptions) Error!ModuleHandle {
         self.cleanupPendingModule().?;
         let handle = ModuleHandle::init(self.ownerId, self.modules.len());
@@ -486,7 +486,7 @@ extend Build {
         cleanup.finish()
     }
 
-    // Reports `error`, naming the artifacts it refers to as the script does.
+    /// Reports `error`, naming the artifacts it refers to as the script does.
     pub fun reportError(&mut self, error: Error) Error!() {
         match error {
             .MissingEmitStep(.Executable(index)) => reportMissingEmitStep(
@@ -508,8 +508,8 @@ extend Build {
         }
     }
 
-    // An `[[executable]]` from nia.toml: an emit step named after it and a
-    // `run-<name>` step. Only the build runner calls this, before build.nia.
+    /// An `[[executable]]` from nia.toml: an emit step named after it and a
+    /// `run-<name>` step. Only the build runner calls this, before build.nia.
     pub fun declareManifestExecutable(
         &mut self,
         name: &[char],
@@ -542,18 +542,18 @@ extend Build {
         !()
     }
 
-    // The `[library]` from nia.toml: the module tree that step `library`
-    // checks. No artifact compiles a library on its own, so without the step
-    // a library would be checked only as far as executables and tests use
-    // it. Its module is named `library` too, which no manifest artifact may
-    // take, so it never collides with an artifact named after the package.
+    /// The `[library]` from nia.toml: the module tree that step `library`
+    /// checks. No artifact compiles a library on its own, so without the step
+    /// a library would be checked only as far as executables and tests use
+    /// it. Its module is named `library` too, which no manifest artifact may
+    /// take, so it never collides with an artifact named after the package.
     pub fun declareManifestLibrary(&mut self, rootSource: fs::PathView) Error!() {
         let rootModule = self.addModule(ModuleOptions::init(&"library", rootSource)).?;
         let check = self.addCheckModuleStep(&"library", rootModule).?;
         self.addToAllStep(check)
     }
 
-    // A `[[test]]` from nia.toml: a suite like `addTestSuite`.
+    /// A `[[test]]` from nia.toml: a suite like `addTestSuite`.
     pub fun declareManifestTest(
         &mut self,
         name: &[char],
@@ -565,8 +565,8 @@ extend Build {
         self.addToAllStep(suite)
     }
 
-    // `all` builds every manifest executable and runs every suite; it is the
-    // default step until build.nia chooses another.
+    /// `all` builds every manifest executable and runs every suite; it is the
+    /// default step until build.nia chooses another.
     fun addToAllStep(&mut self, step: StepHandle) Error!() {
         let all = if self.allStep is ?existing {
             existing
@@ -579,7 +579,7 @@ extend Build {
         self.dependOn(all, step)
     }
 
-    // The handle of an artifact nia.toml declares, for use in build.nia.
+    /// The handle of an artifact nia.toml declares, for use in build.nia.
     pub fun executable(&self, name: &[char]) Error!ExecutableHandle {
         if findExecutableRecord(self.executables.asSlice(), name) is ?target {
             return !ExecutableHandle::init(self.ownerId, target.index);
@@ -587,7 +587,7 @@ extend Build {
         .Invalid { operation: Operation::Validate, subject: Subject::Executables }!
     }
 
-    // The handle of a declared step, such as `test`, `all`, or `run-<name>`.
+    /// The handle of a declared step, such as `test`, `all`, or `run-<name>`.
     pub fun step(&self, name: &[char]) Error!StepHandle {
         if isValidPublicStepName(name) and findStepRecord(self.steps.asSlice(), name) is ?step {
             return !StepHandle::init(self.ownerId, step.index);

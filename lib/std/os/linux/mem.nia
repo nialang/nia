@@ -55,7 +55,7 @@ fun rawUnmapPages(ptr: &mut u8, len: usize) Errno!() {
     ret.syscallSuccess()
 }
 
-// A mapping remains owned until validation publishes MappedPages.
+/// A mapping remains owned until validation publishes MappedPages.
 fun rejectMappedRange(ptr: &mut u8, len: usize) Errno!MappedPages {
     rawUnmapPages(ptr, len).?;
     .OutOfRange!

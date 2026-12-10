@@ -228,8 +228,8 @@ where W: io::Writer
     fillTemplate(formatter, template, args)
 }
 
-// Writes `template` to `formatter`, each placeholder replaced by the next
-// argument formatted by its specification.
+/// Writes `template` to `formatter`, each placeholder replaced by the next
+/// argument formatted by its specification.
 fun fillTemplate(formatter: &mut Formatter, template: &[char], args: &[&Format]) Error!() {
     let mut index: usize = 0;
     let mut argIndex: usize = 0;
@@ -301,9 +301,9 @@ where W: io::Writer
     }
 }
 
-// A template with the arguments that fill it, which formats as the filled-in
-// text. It passes a whole message where one formatted value is expected, such
-// as an argument of another template or a field of a log record.
+/// A template with the arguments that fill it, which formats as the filled-in
+/// text. It passes a whole message where one formatted value is expected, such
+/// as an argument of another template or a field of a log record.
 pub struct Message {
     template: &[char],
     args: &[&Format],

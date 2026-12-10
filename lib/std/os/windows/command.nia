@@ -78,9 +78,9 @@ fun appendCommandSlashes(storage: &mut [u16], cursor: &mut usize, count: usize) 
     !()
 }
 
-// Owns the UTF-16 block for one CreateProcessW call. Windows imposes no total
-// environment size, so the block is sized from its entries rather than a
-// fixed buffer. UTF-8 never needs more UTF-16 units than bytes.
+/// Owns the UTF-16 block for one CreateProcessW call. Windows imposes no total
+/// environment size, so the block is sized from its entries rather than a
+/// fixed buffer. UTF-8 never needs more UTF-16 units than bytes.
 pub(root) struct EnvironmentBlock { pages: MappedPages }
 
 extend EnvironmentBlock {

@@ -25,8 +25,8 @@ pub struct FileReader {
     end: usize,
 }
 
-// Standard output keeps state between writes, such as whether it is a
-// console, so the writer owns it; a file is borrowed.
+/// Standard output keeps state between writes, such as whether it is a
+/// console, so the writer owns it; a file is borrowed.
 enum WriteTarget {
     File(&fs::File),
     Standard(os::StdOutput),
@@ -86,8 +86,8 @@ extend FileWriter {
         .{ target, buffer, len: 0 }
     }
 
-    // Standard output, written as text: on a Windows console, UTF-8 is shown
-    // as Unicode under every code page.
+    /// Standard output, written as text: on a Windows console, UTF-8 is shown
+    /// as Unicode under every code page.
     pub fun stdout(buffer: &mut [u8]) FileWriter {
         .init(.Standard(os::StdOutput::stdout()), buffer)
     }
@@ -96,8 +96,8 @@ extend FileWriter {
         .init(.Standard(os::StdOutput::stderr()), buffer)
     }
 
-    // Asks a Windows console to interpret ANSI escape sequences, such as
-    // colors. Elsewhere, and for a file, they are written unchanged.
+    /// Asks a Windows console to interpret ANSI escape sequences, such as
+    /// colors. Elsewhere, and for a file, they are written unchanged.
     pub fun enableAnsiEscapes(&mut self) fs::Error!() {
         self.target.enableAnsiEscapes()
     }
@@ -172,8 +172,8 @@ extend FileWriter : Writer {
         !()
     }
 
-    // Bytes that fit in the buffer are buffered; others go through `write`,
-    // which flushes and writes large runs directly.
+    /// Bytes that fit in the buffer are buffered; others go through `write`,
+    /// which flushes and writes large runs directly.
     pub fun writeAll(&mut self, bytes: &[u8]) Error!() {
         if bytes.len() <= self.buffer.len() - self.len {
             self.appendBuffered(bytes);

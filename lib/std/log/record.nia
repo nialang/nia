@@ -2,29 +2,29 @@ using root::fmt;
 using root::slice;
 using root::source::SourceLocation;
 
-// How severe a record is, from the most severe to the most verbose.
+/// How severe a record is, from the most severe to the most verbose.
 pub enum Level: u8 {
-    // An operation failed.
+    /// An operation failed.
     Error = 1,
-    // Something is wrong, and the program carries on.
+    /// Something is wrong, and the program carries on.
     Warn = 2,
-    // A milestone of normal operation.
+    /// A milestone of normal operation.
     Info = 3,
-    // Detail for finding out why the program behaves as it does.
+    /// Detail for finding out why the program behaves as it does.
     Debug = 4,
-    // Step-by-step detail.
+    /// Step-by-step detail.
     Trace = 5,
 }
 
 extend Level {
-    // Whether a record at `level` passes a threshold of `self`: whether it
-    // is as severe as `self` or more.
+    /// Whether a record at `level` passes a threshold of `self`: whether it
+    /// is as severe as `self` or more.
     pub fun allows(self, level: Level) bool {
         level as u8 <= self as u8
     }
 
-    // The level `name` spells, as `Level` formats it: `error`, `warn`,
-    // `info`, `debug`, or `trace`.
+    /// The level `name` spells, as `Level` formats it: `error`, `warn`,
+    /// `info`, `debug`, or `trace`.
     pub fun fromName(name: &[char]) ?Level {
         if name.equals("error") {
             ?.Error
@@ -54,9 +54,9 @@ extend Level : fmt::Format {
     }
 }
 
-// One logged event: its level, where it was logged, and its message. A
-// record borrows the message's template and arguments for the duration of
-// the call that emits it.
+/// One logged event: its level, where it was logged, and its message. A
+/// record borrows the message's template and arguments for the duration of
+/// the call that emits it.
 pub struct Record {
     level: Level,
     location: SourceLocation,

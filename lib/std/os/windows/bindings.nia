@@ -5,6 +5,7 @@
 // the linker generates their import libraries, so no platform SDK is needed.
 // Adding or removing an `extern fun` here requires the same change to its
 // description, and `cargo maintain check` enforces the match.
+
 pub const invalidHandle: usize = (-1) as usize;
 pub const stdInputHandle: i32 = -10;
 pub const stdOutputHandle: i32 = -11;
@@ -57,7 +58,7 @@ pub const codePageUtf8: u32 = 65001;
 pub const multiByteErrInvalidChars: u32 = 8;
 pub const wideCharErrInvalidChars: u32 = 0x80;
 pub const maxPathUnits: usize = 32768;
-// The most UTF-16 units in one path component on every Windows file system.
+/// The most UTF-16 units in one path component on every Windows file system.
 pub const maxNameUnits: usize = 255;
 pub const fileAttributeNormal: u32 = 0x80;
 pub const fileAttributeReparsePoint: u32 = 0x400;
@@ -102,9 +103,9 @@ pub const fileAttributeTagInfo: u32 = 9;
 pub extern struct FileAttributeTagInfo { attributes: u32, reparseTag: u32 }
 pub const fileFullDirectoryInfo: u32 = 14;
 pub const fileFullDirectoryRestartInfo: u32 = 15;
-// `FILE_FULL_DIR_INFO`, whose name follows `eaSize` at
-// `fileFullDirectoryInfoNameOffset`. When `attributes` marks a reparse point,
-// `eaSize` holds its tag.
+/// `FILE_FULL_DIR_INFO`, whose name follows `eaSize` at
+/// `fileFullDirectoryInfoNameOffset`. When `attributes` marks a reparse point,
+/// `eaSize` holds its tag.
 pub extern struct FileFullDirectoryInfo {
     next: u32,
     index: u32,
@@ -119,10 +120,10 @@ pub extern struct FileFullDirectoryInfo {
     eaSize: u32,
 }
 pub const fileFullDirectoryInfoNameOffset: usize = 68;
-// `info` points to the structure of `infoClass`, `size` bytes long.
+/// `info` points to the structure of `infoClass`, `size` bytes long.
 pub extern fun GetFileInformationByHandleEx(handle: usize, infoClass: u32, info: usize, size: u32) i32;
-// Symbolic links and junctions set this tag bit; cloud placeholders and other
-// storage reparse points name ordinary files and directories.
+/// Symbolic links and junctions set this tag bit; cloud placeholders and other
+/// storage reparse points name ordinary files and directories.
 pub const reparseTagNameSurrogate: u32 = 0x20000000;
 pub const reparseTagSymlink: u32 = 0xa000000c;
 pub const reparseTagMountPoint: u32 = 0xa0000003;
@@ -188,11 +189,11 @@ pub extern fun CreateFileW(
 ) usize;
 pub extern fun GetFileAttributesW(path: &u16) u32;
 pub extern fun SetFileAttributesW(path: &u16, attributes: u32) i32;
-// ProcessPrng is the documented process random number generator; it always
-// succeeds and returns TRUE.
+/// ProcessPrng is the documented process random number generator; it always
+/// succeeds and returns TRUE.
 pub extern fun ProcessPrng(buffer: &mut u8, length: usize) i32;
-// Both always succeed on supported Windows versions; the frequency is fixed
-// at boot.
+/// Both always succeed on supported Windows versions; the frequency is fixed
+/// at boot.
 pub extern fun QueryPerformanceCounter(count: &mut i64) i32;
 pub extern fun QueryPerformanceFrequency(frequency: &mut i64) i32;
 pub extern fun ExitProcess(code: u32) ();
@@ -302,10 +303,10 @@ pub extern fun InitializeProcThreadAttributeList(list: usize, count: u32, flags:
 pub extern fun UpdateProcThreadAttribute(list: usize, flags: u32, attribute: usize, value: usize, size: usize, previous: usize, returnedSize: usize) i32;
 pub extern fun DeleteProcThreadAttributeList(list: usize) ();
 
-// The documented Native API that `ntdll.dll` exports. Win32 names files only
-// by path; `NtCreateFile` also opens a name relative to a directory handle, the
-// counterpart of POSIX `openat`, and `NtSetInformationFile` renames a file to
-// one, which `SetFileInformationByHandle` rejects.
+/// The documented Native API that `ntdll.dll` exports. Win32 names files only
+/// by path; `NtCreateFile` also opens a name relative to a directory handle, the
+/// counterpart of POSIX `openat`, and `NtSetInformationFile` renames a file to
+/// one, which `SetFileInformationByHandle` rejects.
 pub extern struct UnicodeString { length: u16, maximumLength: u16, buffer: usize }
 pub extern struct ObjectAttributes {
     length: u32,
@@ -342,15 +343,15 @@ pub extern fun NtCreateFile(
     extendedAttributesLength: u32,
 ) i32;
 pub const fileRenameInformation: u32 = 10;
-// `FILE_RENAME_INFORMATION` up to its name, which follows at
-// `fileRenameInformationNameOffset`.
+/// `FILE_RENAME_INFORMATION` up to its name, which follows at
+/// `fileRenameInformationNameOffset`.
 pub extern struct FileRenameInformation {
     replaceIfExists: u32,
     rootDirectory: usize,
     nameBytes: u32,
 }
 pub const fileRenameInformationNameOffset: usize = 20;
-// `info` points to the structure of `infoClass`, `size` bytes long.
+/// `info` points to the structure of `infoClass`, `size` bytes long.
 pub extern fun NtSetInformationFile(
     handle: usize,
     status: &mut IoStatusBlock,

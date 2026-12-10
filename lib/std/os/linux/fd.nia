@@ -158,7 +158,7 @@ pub fun getCwd(buffer: &mut [u8]) Errno!&[u8] {
     }
 }
 
-// Opens `path`, absolute or relative to the current directory.
+/// Opens `path`, absolute or relative to the current directory.
 pub fun openPath(
     path: &u8,
     mode: OpenMode,
@@ -199,7 +199,7 @@ pub fun openPath(
     }
 }
 
-// openat2 resolves every component beneath the directory fd, including symlinks.
+/// openat2 resolves every component beneath the directory fd, including symlinks.
 pub fun openAtBeneath(
     dir: FileDescriptor,
     path: &u8,
@@ -395,7 +395,7 @@ pub fun dirEntryAt(handle: FileDescriptor, buffer: &[u8], offset: usize) Errno!D
     .Invalid!
 }
 
-// The kind a `d_type` value names, null for `DT_UNKNOWN`.
+/// The kind a `d_type` value names, null for `DT_UNKNOWN`.
 fun direntKind(value: u8) ?FileKind {
     match value {
         1 => ?.NamedPipe,

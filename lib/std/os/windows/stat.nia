@@ -31,7 +31,7 @@ using root::os::windows::open::{Request, mayLeave, openIn, openPath};
 const windowsEpochTicks: u64 = 116444736000000000;
 const ticksPerSecond: u64 = 10000000;
 
-// The metadata of `path`, absolute or relative to the current directory.
+/// The metadata of `path`, absolute or relative to the current directory.
 pub fun metadataPath(path: &u8, followSymlinks: bool) Errno!FileMetadata {
     let handle = openPath(path, metadataRequest(followSymlinks)).?;
     metadataHandle(handle).cleanupAfter(FileDescriptor::init(handle).close())
@@ -47,7 +47,7 @@ pub fun metadataAtBeneath(dir: FileDescriptor, path: &u8, followSymlinks: bool) 
     metadataHandle(handle).cleanupAfter(file.close())
 }
 
-// The request that opens a file of any kind to read its metadata.
+/// The request that opens a file of any kind to read its metadata.
 fun metadataRequest(followSymlinks: bool) Request {
     let mut options = fileOpenForBackupIntent;
     if not followSymlinks {
@@ -56,7 +56,7 @@ fun metadataRequest(followSymlinks: bool) Request {
     Request::init(fileReadAttributes, fileOpen, options)
 }
 
-// Whether the file `handle` names is a link: a symbolic link or a junction.
+/// Whether the file `handle` names is a link: a symbolic link or a junction.
 pub(root) fun isLinkHandle(handle: usize) Errno!bool {
     let mut tag: FileAttributeTagInfo = .{ attributes: 0, reparseTag: 0 };
     if GetFileInformationByHandleEx(
@@ -71,7 +71,7 @@ fun fileTimeTimestamp(value: FileTime) Timestamp {
     ticksTimestamp(((value.high as u64) << 32) | value.low as u64)
 }
 
-// A time in 100-nanosecond ticks since 1601.
+/// A time in 100-nanosecond ticks since 1601.
 fun ticksTimestamp(ticks: u64) Timestamp {
     if ticks >= windowsEpochTicks {
         let unixTicks = ticks - windowsEpochTicks;
@@ -124,9 +124,9 @@ pub(root) fun metadataHandle(handle: usize) Errno!FileMetadata {
     )
 }
 
-// The metadata a directory listing records, which lacks the file identity
-// and link count. When `attributes` marks a reparse point, `eaSize` holds
-// its tag.
+/// The metadata a directory listing records, which lacks the file identity
+/// and link count. When `attributes` marks a reparse point, `eaSize` holds
+/// its tag.
 pub(root) fun listedMetadata(info: &FileFullDirectoryInfo) FileMetadata {
     .init(
         fileKind(info.attributes, info.eaSize),
@@ -143,7 +143,7 @@ pub(root) fun listedMetadata(info: &FileFullDirectoryInfo) FileMetadata {
 
 const preferredBlockSize: u32 = 4096;
 
-// Windows has no permission bits; the read-only attribute removes writing.
+/// Windows has no permission bits; the read-only attribute removes writing.
 fun permissions(attributes: u32) u32 {
     if (attributes & fileAttributeReadonly) != 0 { 0o444 } else { 0o666 }
 }

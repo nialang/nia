@@ -56,7 +56,7 @@ pub enum FileKind: i32 {
 pub struct Timestamp { seconds: i64, nanos: u32 }
 pub struct FileMetadata {
     kind: FileKind,
-    // Absent from metadata that a directory listing supplies.
+    /// Absent from metadata that a directory listing supplies.
     inode: ?u64,
     nlink: ?u32,
     size: u64,
@@ -68,8 +68,8 @@ pub struct FileMetadata {
 }
 pub struct DirectoryEntry { name: &[u8], metadata: FileMetadata, hidden: bool }
 
-// A Windows HANDLE is pointer-sized. Keeping it opaque prevents accidental
-// arithmetic in the facade while retaining a stable raw value for the ABI.
+/// A Windows HANDLE is pointer-sized. Keeping it opaque prevents accidental
+/// arithmetic in the facade while retaining a stable raw value for the ABI.
 pub struct FileDescriptor { handle: usize }
 pub struct ProcessId { pid: i32, handle: usize }
 pub struct WaitStatus { raw: i32 }
@@ -124,9 +124,9 @@ extend DirectoryEntry {
 
     pub fun kind(&self) FileKind { self.metadata.kind() }
     pub fun name(&self) &[u8] { self.name }
-    // The listing records the entry's metadata, without following a link.
+    /// The listing records the entry's metadata, without following a link.
     pub fun listedMetadata(&self) ?FileMetadata { ?self.metadata }
-    // The hidden attribute.
+    /// The hidden attribute.
     pub fun isHidden(&self) bool { self.hidden }
 }
 
@@ -250,8 +250,8 @@ extend SpawnOptions {
     pub fun setCwd(&mut self, value: &u8) () { self.cwd = ?value }
 }
 
-// Only name-surrogate reparse points are links. Other tags, such as cloud
-// placeholders, keep the kind of the file or directory they store.
+/// Only name-surrogate reparse points are links. Other tags, such as cloud
+/// placeholders, keep the kind of the file or directory they store.
 pub(root) fun fileKind(attributes: u32, reparseTag: u32) FileKind {
     if (attributes & fileAttributeReparsePoint) != 0 and (reparseTag & reparseTagNameSurrogate) != 0 {
         .Symlink

@@ -130,7 +130,7 @@ fun writeIndexedSubject(
     formatter.writeText("]")
 }
 
-// A cause from another module, after the domain it failed in.
+/// A cause from another module, after the domain it failed in.
 fun writeCause[C](formatter: &mut fmt::Formatter, domain: &[char], cause: C) fmt::Error!()
 where C: fmt::Format
 {

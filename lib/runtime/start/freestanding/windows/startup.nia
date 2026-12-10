@@ -2,8 +2,8 @@ using root::start::freestanding::windows::arguments::{measureEnvironment, parseA
 using root::main::callUserMain;
 using std::process;
 
-// CreateProcessW bounds the command line to 32767 UTF-16 units. Each unit
-// encodes to at most three UTF-8 bytes, and each argument needs one pointer.
+/// CreateProcessW bounds the command line to 32767 UTF-16 units. Each unit
+/// encodes to at most three UTF-8 bytes, and each argument needs one pointer.
 const startupCapacity: usize = 32768;
 const startupPointerCapacity: usize = startupCapacity / 2 + 1;
 const startupByteCapacity: usize = startupCapacity * 3;
@@ -39,8 +39,8 @@ extern fun niaWindowsStart() () {
     process::exit(callUserMain(init));
 }
 
-// The environment block has no fixed size limit, so its UTF-8 copy is sized
-// from the block. The copy lives for the whole process, like `process::Init`.
+/// The environment block has no fixed size limit, so its UTF-8 copy is sized
+/// from the block. The copy lives for the whole process, like `process::Init`.
 fun copyEnvironment(environment: &u16) &&u8 {
     let shape = measureEnvironment(environment);
     if shape.entries == 0 {

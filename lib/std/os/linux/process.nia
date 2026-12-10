@@ -130,9 +130,9 @@ fun spawnWithResources(
     }
 }
 
-// `execve` does not perform PATH lookup. Keep the typed process API's command
-// behavior consistent with the host shell by resolving bare names in the
-// child's inherited environment before the final exec.
+/// `execve` does not perform PATH lookup. Keep the typed process API's command
+/// behavior consistent with the host shell by resolving bare names in the
+/// child's inherited environment before the final exec.
 fun executePath(path: &u8, argv: &&u8, envp: &&u8) Errno {
     let mut pathLen: usize = 0;
     while path[pathLen] != 0 {
@@ -426,9 +426,9 @@ fun openDevNull() Errno!types::FileDescriptor {
     }
 }
 
-// Makes `to` refer to `from` in the exec'd image. A descriptor that already
-// is `to` keeps its file but must lose close-on-exec, which dup3 would reject
-// and dup2 would leave set.
+/// Makes `to` refer to `from` in the exec'd image. A descriptor that already
+/// is `to` keeps its file but must lose close-on-exec, which dup3 would reject
+/// and dup2 would leave set.
 fun dupTo(from: types::FileDescriptor, to: types::FileDescriptor) Errno!() {
     if from.raw() == to.raw() {
         let clearFlags: usize = 0;

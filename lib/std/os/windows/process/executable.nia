@@ -79,8 +79,8 @@ pub(root) fun resolveExecutable(
     .NoEntry!
 }
 
-// Tries `directory\name`, then `directory\name` plus each extension. An empty
-// directory is the child's working directory.
+/// Tries `directory\name`, then `directory\name` plus each extension. An empty
+/// directory is the child's working directory.
 fun findInDirectory(
     directory: &[u8],
     name: &[u8],
@@ -212,7 +212,7 @@ fun appendSeparator(candidate: &mut [u8], cursor: &mut usize) Errno!() {
     appendBytes(candidate, cursor, b"\x5c")
 }
 
-// Leaves one byte for the terminator that `utf8ToWide` reads.
+/// Leaves one byte for the terminator that `utf8ToWide` reads.
 fun appendBytes(candidate: &mut [u8], cursor: &mut usize, bytes: &[u8]) Errno!() {
     if bytes.len() >= candidate.len() - cursor.* {
         return .TooLong!;

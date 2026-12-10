@@ -48,8 +48,8 @@ where U: CodeUnit
     }
 }
 
-// Saturation beyond twice the largest slice length cannot affect a finite
-// result, even after accounting for all fractional and significant digits.
+/// Saturation beyond twice the largest slice length cannot affect a finite
+/// result, even after accounting for all fractional and significant digits.
 fun appendExponent(value: i128, digit: u32) i128 {
     let limit = usize::MAX as i128 * 2;
     cmp::min(value * 10 + digit as i128, limit)

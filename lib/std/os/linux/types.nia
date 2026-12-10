@@ -4,7 +4,7 @@ pub const atRemoveDir: usize = 0x200;
 pub const openCreate: i32 = 0o100;
 pub const openExclusive: i32 = 0o200;
 pub const openTruncate: i32 = 0o1000;
-// arm64 moves these two flags; x86 and x86_64 share the classic values.
+/// arm64 moves these two flags; x86 and x86_64 share the classic values.
 @[if arch == "aarch64"]
 pub const openDirectory: i32 = 0o40000;
 @[if arch == "aarch64"]
@@ -421,12 +421,12 @@ extend DirectoryEntry {
         self.name
     }
 
-    // A listing records no metadata beyond the kind.
+    /// A listing records no metadata beyond the kind.
     pub fun listedMetadata(&self) ?FileMetadata {
         null
     }
 
-    // Linux has no hidden mark; a leading `.` is a convention.
+    /// Linux has no hidden mark; a leading `.` is a convention.
     pub fun isHidden(&self) bool {
         false
     }

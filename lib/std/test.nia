@@ -72,8 +72,8 @@ pub enum CaseStatus: i32 {
     _
 }
 
-// One named test function. The runner borrows the record, name, and callback,
-// so a suite can keep its case table in static storage.
+/// One named test function. The runner borrows the record, name, and callback,
+/// so a suite can keep its case table in static storage.
 pub struct Case {
     name: &[char],
     callback: &Fun() Error!(),
@@ -92,9 +92,9 @@ pub struct RunSummary {
     skipped: usize,
 }
 
-// Runs a borrowed, caller-owned case table and returns a RunSummary. It
-// continues after failures unless `withFailFast` is selected, and performs no
-// hidden allocation or file discovery.
+/// Runs a borrowed, caller-owned case table and returns a RunSummary. It
+/// continues after failures unless `withFailFast` is selected, and performs no
+/// hidden allocation or file discovery.
 pub struct Runner {
     cases: &[Case],
     failFast: bool,
@@ -191,9 +191,9 @@ extend Runner {
         self.runWith(&ignoreResult)
     }
 
-    // Run every selected case and report each result to a caller-owned
-    // callback. A mutable callable view lets reporters accumulate output or
-    // counters in explicitly borrowed state without requiring allocation.
+    /// Run every selected case and report each result to a caller-owned
+    /// callback. A mutable callable view lets reporters accumulate output or
+    /// counters in explicitly borrowed state without requiring allocation.
     pub fun runWith(self, reporter: &mut Fun(CaseResult) ()) RunSummary {
         let mut summary = RunSummary::init();
         let mut index: usize = 0;
@@ -253,8 +253,8 @@ pub fun fail() Error!() {
     .AssertionFailed(callerLocation())!
 }
 
-// The error of a failed result, or a failed assertion at the caller when
-// the result succeeded. Pair it with `expectEqual` to check which error.
+/// The error of a failed result, or a failed assertion at the caller when
+/// the result succeeded. Pair it with `expectEqual` to check which error.
 @[trackCaller]
 pub fun expectError[T, E](result: E!T) Error!E {
     match result {
@@ -263,7 +263,7 @@ pub fun expectError[T, E](result: E!T) Error!E {
     }
 }
 
-// The value of a present optional, or a failed assertion at the caller.
+/// The value of a present optional, or a failed assertion at the caller.
 @[trackCaller]
 pub fun expectSome[T](optional: ?T) Error!T {
     match optional {
@@ -272,7 +272,7 @@ pub fun expectSome[T](optional: ?T) Error!T {
     }
 }
 
-// A failed assertion at the caller unless `optional` is `null`.
+/// A failed assertion at the caller unless `optional` is `null`.
 @[trackCaller]
 pub fun expectNull[T](optional: ?T) Error!() {
     if optional is ?_ {

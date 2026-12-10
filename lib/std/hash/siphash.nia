@@ -42,12 +42,12 @@ fun read8(bytes: &[u8]) u64 {
         | ((bytes[7] as u64) << 56)
 }
 
-// `value` rotated left by `amount`, which is between 1 and 63.
+/// `value` rotated left by `amount`, which is between 1 and 63.
 fun rotateLeft(value: u64, amount: u64) u64 {
     builtin::truncatingShl(value, amount) | (value >> (64 - amount))
 }
 
-// One SipRound. The state additions are modulo 2^64.
+/// One SipRound. The state additions are modulo 2^64.
 fun round13(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) () {
     v0.* = builtin::wrappingAdd(v0.*, v1.*);
     v1.* = rotateLeft(v1.*, 13);

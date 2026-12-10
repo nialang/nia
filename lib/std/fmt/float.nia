@@ -23,16 +23,16 @@ fun validate(spec: FormatSpec, finite: bool) Error!() {
 }
 
 extend Formatter {
-    // Shortest round-trip output for a finite IEEE value.
+    /// Shortest round-trip output for a finite IEEE value.
     pub fun writeFloat[F](&mut self, value: F) Error!()
     where F: BinaryFloat
     {
         self.writeFloatSpec(value, FormatSpec::display())
     }
 
-    // Precision counts fractional digits, rounded to nearest, ties to even.
-    // Value/spec errors are detected before writing; writer errors can leave
-    // partial output, just like other Formatter methods.
+    /// Precision counts fractional digits, rounded to nearest, ties to even.
+    /// Value/spec errors are detected before writing; writer errors can leave
+    /// partial output, just like other Formatter methods.
     pub fun writeFloatSpec[F](&mut self, value: F, spec: FormatSpec) Error!()
     where F: BinaryFloat
     {

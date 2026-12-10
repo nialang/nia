@@ -1,7 +1,7 @@
 using super::DoubleEndedIterator;
 
-// Bounded ranges accept a step only when it moves strictly toward and remains
-// within the live opposite endpoint.
+/// Bounded ranges accept a step only when it moves strictly toward and remains
+/// within the live opposite endpoint.
 pub trait Step {
     const fun forwardChecked(self) ?Self;
 }

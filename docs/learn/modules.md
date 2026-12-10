@@ -55,12 +55,12 @@ pub fun origin() Point {
     Point { x: 0, y: 0 }
 }
 
-// Private: visible only inside this module.
+/// Private: visible only inside this module.
 fun clamp(value: i32) i32 {
     if value < 0 { 0 } else { value }
 }
 
-// Visible to every module in this module tree.
+/// Visible to every module in this module tree.
 pub(root) fun span(low: i32, high: i32) i32 {
     clamp(high - low)
 }

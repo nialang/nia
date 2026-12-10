@@ -35,7 +35,7 @@ extend SourceLocation : fmt::Format {
     }
 }
 
-// Returns this expression's lexical location, or the outermost tracked call
-// site when evaluated in a `@[trackCaller]` function.
+/// Returns this expression's lexical location, or the outermost tracked call
+/// site when evaluated in a `@[trackCaller]` function.
 @[builtin("callerLocation")]
 pub const fun callerLocation() SourceLocation;

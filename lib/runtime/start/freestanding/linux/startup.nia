@@ -5,8 +5,8 @@ using root::start::freestanding::linux::relocate::relocate;
 using std::math;
 using std::process;
 
-// `header` and `dynamic` locate this image for static-pie self-relocation,
-// which must precede every other statement.
+/// `header` and `dynamic` locate this image for static-pie self-relocation,
+/// which must precede every other statement.
 extern fun niaStartStack(stack: &usize, header: usize, dynamic: usize) () {
     relocate(header, dynamic);
     let argc = stack.*;

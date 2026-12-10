@@ -23,8 +23,8 @@ using root::os::windows::fd::{checkEntryName, openParent};
 using root::os::windows::open::{Request, openIn};
 using root::os::windows::encoding::wideToUtf8;
 
-// `REPARSE_DATA_BUFFER` up to its path buffer, which starts after the flags
-// for a symbolic link and right after `printBytes` for a junction.
+/// `REPARSE_DATA_BUFFER` up to its path buffer, which starts after the flags
+/// for a symbolic link and right after `printBytes` for a junction.
 extern struct LinkReparseData {
     tag: u32,
     dataBytes: u16,
@@ -37,9 +37,9 @@ extern struct LinkReparseData {
 const symlinkPathsOffset: usize = 20;
 const junctionPathsOffset: usize = 16;
 
-// Writes the target of the link `name` in `parent`, beneath `dir`, to
-// `buffer` as UTF-8 and returns its length. Fails with `Invalid` when the file
-// is not a link and with `TooLong` when the target does not fit.
+/// Writes the target of the link `name` in `parent`, beneath `dir`, to
+/// `buffer` as UTF-8 and returns its length. Fails with `Invalid` when the file
+/// is not a link and with `TooLong` when the target does not fit.
 pub fun readLinkAtBeneath(dir: FileDescriptor, parent: &u8, name: &u8, buffer: &mut [u8]) Errno!usize {
     checkEntryName(name).?;
     let held = openParent(dir, parent).?;
@@ -91,8 +91,8 @@ fun readLink(handle: usize, buffer: &mut [u8]) Errno!usize {
     win32Path(name, buffer)
 }
 
-// Writes an NT path from a substitute name as the Win32 path it names:
-// `\??\C:\dir` as `C:\dir` and `\??\UNC\server\share` as `\\server\share`.
+/// Writes an NT path from a substitute name as the Win32 path it names:
+/// `\??\C:\dir` as `C:\dir` and `\??\UNC\server\share` as `\\server\share`.
 fun win32Path(name: &[u16], buffer: &mut [u8]) Errno!usize {
     let ntPrefix: [u16; 4] = [92, 63, 63, 92];
     let uncPrefix: [u16; 8] = [92, 63, 63, 92, 85, 78, 67, 92];

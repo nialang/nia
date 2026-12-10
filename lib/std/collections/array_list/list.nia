@@ -715,9 +715,9 @@ where T: Sized
         self.aliasBlock = ?block;
     }
 
-    // Release the previous storage after a replacement copy. If the old block
-    // cannot be released, discard the replacement when possible and retain it
-    // for a later retry when that cleanup also fails.
+    /// Release the previous storage after a replacement copy. If the old block
+    /// cannot be released, discard the replacement when possible and retain it
+    /// for a later retry when that cleanup also fails.
     fun releaseReplacedBlock(
         &mut self,
         allocator: &mut mem::Allocator,
@@ -734,9 +734,9 @@ where T: Sized
         !()
     }
 
-    // Free an alias-stabilizing copy after its operation has completed. The
-    // operation error remains primary, while a failed free keeps the block
-    // owned by the list so deinit or the next mutating call can retry it.
+    /// Free an alias-stabilizing copy after its operation has completed. The
+    /// operation error remains primary, while a failed free keeps the block
+    /// owned by the list so deinit or the next mutating call can retry it.
     fun finishAliasCopy(
         &mut self,
         allocator: &mut mem::Allocator,

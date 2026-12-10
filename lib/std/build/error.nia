@@ -74,8 +74,8 @@ pub enum Error {
     StepCycle { step: usize, dependency: usize },
     StepFailed(usize),
     MissingDefaultStep,
-    // A step needs the file of an executable, object, or static archive whose
-    // emit step the script has not declared yet; the subject names it.
+    /// A step needs the file of an executable, object, or static archive whose
+    /// emit step the script has not declared yet; the subject names it.
     MissingEmitStep(ErrorSubject),
 }
 

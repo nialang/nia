@@ -29,7 +29,7 @@ pub fun killWith(pid: ProcessId, signal: i32) Error!() {
     !(platform::killWith(pid.platform(), signal).?)
 }
 
-// Public runtime primitive used by the toolchain-owned startup template.
+/// Public runtime primitive used by the toolchain-owned startup template.
 pub fun exit(code: i32) never {
     platform::exit(code)
 }

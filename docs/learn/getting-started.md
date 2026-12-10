@@ -322,9 +322,9 @@ The library holds the code worth sharing:
 ```nia
 // A public API shared by the executable and the test suite.
 
-// The text lives in static storage, so the slice that `greeting` returns
-// stays valid after the call. Returning the literal itself would point at a
-// temporary that ends with the function.
+/// The text lives in static storage, so the slice that `greeting` returns
+/// stays valid after the call. Returning the literal itself would point at a
+/// temporary that ends with the function.
 static greetingText: [char; 14] = "hello from nia";
 
 pub fun greeting() &[char] {

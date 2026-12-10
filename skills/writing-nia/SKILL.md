@@ -111,8 +111,10 @@ Languages" has the full list, and the sections above it explain each item.
       `N: usize` declares a const parameter.
 - [ ] Functions, values, and constants are `camelCase`; types and variants
       `PascalCase`; files `snake_case`.
-- [ ] Only `//` comments. Each item says what it is or returns. Lines stay
-      within 100 columns; a long chain breaks before `.`, a long condition
-      before `and` or `or`, a long literal into adjacent literals.
-- [ ] Repeated cases are a table and a loop, and each test has a comment
-      stating the property it checks.
+- [ ] Each item, field, and variant says what it is or returns in a `///`
+      comment; `//` is for the file header and notes inside bodies. There
+      are no block comments.
+- [ ] Lines stay within 100 columns; a long chain breaks before `.`, a long
+      condition before `and` or `or`, a long literal into adjacent literals.
+- [ ] Repeated cases are a table and a loop, and each test has a `///`
+      comment stating the property it checks.

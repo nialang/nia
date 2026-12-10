@@ -114,8 +114,8 @@ pub struct FileMetadata {
 pub struct DirectoryEntry {
     kind: FileKind,
     name: &[u8],
-    // The metadata the listing records, without following a link, where the
-    // platform's listing records it.
+    /// The metadata the listing records, without following a link, where the
+    /// platform's listing records it.
     listed: ?FileMetadata,
     hidden: bool,
 }
@@ -132,8 +132,8 @@ pub struct FileHandle {
     platform: platform::FileDescriptor,
 }
 
-// Standard output or standard error, written as text: on a Windows console,
-// UTF-8 is shown as Unicode under every code page.
+/// Standard output or standard error, written as text: on a Windows console,
+/// UTF-8 is shown as Unicode under every code page.
 pub struct StdOutput {
     platform: platform::StdOutput,
 }

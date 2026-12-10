@@ -17,10 +17,10 @@ using root::os::windows::error::{
 
 pub struct MappedPages { ptr: &mut u8, releasePtr: &mut u8, releaseSize: usize }
 
-// Windows uses 4 KiB pages on every architecture it supports, x86_64 and
-// AArch64 alike, so the size is a constant as on the other platforms. Asking
-// `GetSystemInfo` instead costs a call into the system on every use, and
-// allocators ask on every request.
+/// Windows uses 4 KiB pages on every architecture it supports, x86_64 and
+/// AArch64 alike, so the size is a constant as on the other platforms. Asking
+/// `GetSystemInfo` instead costs a call into the system on every use, and
+/// allocators ask on every request.
 const nativePageSize: usize = 4096;
 
 pub fun pageSize() usize {

@@ -15,8 +15,8 @@ pub(root) fun handlePathLength(handle: usize, storage: &mut [u16]) Errno!usize {
     !(length as usize)
 }
 
-// Whether the file `handle` names lies beneath the directory `dir` names, as
-// their final paths show after any links were followed.
+/// Whether the file `handle` names lies beneath the directory `dir` names, as
+/// their final paths show after any links were followed.
 pub(root) fun isHandleWithin(dir: FileDescriptor, handle: usize) bool {
     let mut rootStorage: [u16; maxPathUnits] = [0; maxPathUnits];
     let rootLength = handlePathLength(dir.handle, &mut rootStorage[..]);

@@ -158,7 +158,7 @@ where I: Iterator
 extend[I] StepBy[I]
 where I: Iterator
 {
-    // `step` must be at least 1: the first item, then every `step`th one.
+    /// `step` must be at least 1: the first item, then every `step`th one.
     pub fun init(iter: I, step: usize) StepBy[I] {
         if step == 0 {
             root::builtin::trap();
@@ -407,8 +407,8 @@ where A: Iterator, B: Iterator
 {
     type Item = ([A as Iterator]::Item, [B as Iterator]::Item);
 
-    // Ends with the shorter iterator. The first iterator is advanced first,
-    // so when it ends the second is left untouched.
+    /// Ends with the shorter iterator. The first iterator is advanced first,
+    /// so when it ends the second is left untouched.
     pub fun next(&mut self) ?([A as Iterator]::Item, [B as Iterator]::Item) {
         if self.first.next() is ?first {
             if self.second.next() is ?second {
@@ -484,14 +484,14 @@ where I: Iterator
         .init(self, mapper)
     }
 
-    // The items for which `predicate` holds.
+    /// The items for which `predicate` holds.
     pub fun filter[Predicate](self, predicate: Predicate) Filter[I, Predicate]
     where Predicate: Fun([I as Iterator]::Item) bool
     {
         .init(self, predicate)
     }
 
-    // The present results of `mapper`, skipping the items it maps to `null`.
+    /// The present results of `mapper`, skipping the items it maps to `null`.
     pub fun filterMap[Mapper, Mapped](self, mapper: Mapper) FilterMap[I, Mapper, Mapped]
     where Mapper: Fun([I as Iterator]::Item) ?Mapped
     {
@@ -506,38 +506,38 @@ where I: Iterator
         .init(self, count)
     }
 
-    // The first item, then every `step`th one. `step` must be at least 1.
+    /// The first item, then every `step`th one. `step` must be at least 1.
     pub fun stepBy(self, step: usize) StepBy[I] {
         .init(self, step)
     }
 
-    // The items before the first for which `predicate` fails.
+    /// The items before the first for which `predicate` fails.
     pub fun takeWhile[Predicate](self, predicate: Predicate) TakeWhile[I, Predicate]
     where Predicate: Fun([I as Iterator]::Item) bool
     {
         .init(self, predicate)
     }
 
-    // The items from the first for which `predicate` fails.
+    /// The items from the first for which `predicate` fails.
     pub fun skipWhile[Predicate](self, predicate: Predicate) SkipWhile[I, Predicate]
     where Predicate: Fun([I as Iterator]::Item) bool
     {
         .init(self, predicate)
     }
 
-    // Each item with its position, counted from 0.
+    /// Each item with its position, counted from 0.
     pub fun enumerate(self) Enumerate[I] {
         .init(self)
     }
 
-    // Pairs of items from this iterator and `other`, until either ends.
+    /// Pairs of items from this iterator and `other`, until either ends.
     pub fun zip[J](self, other: J) Zip[I, J]
     where J: Iterator
     {
         .init(self, other)
     }
 
-    // The items of this iterator, then those of `other`.
+    /// The items of this iterator, then those of `other`.
     pub fun chain[J](self, other: J) Chain[I, J]
     where J: Iterator[Item = [I as Iterator]::Item]
     {
@@ -593,7 +593,7 @@ where I: Iterator
         null
     }
 
-    // Whether `predicate` holds for some item; `false` for no items.
+    /// Whether `predicate` holds for some item; `false` for no items.
     pub fun any(self, predicate: &Fun([I as Iterator]::Item) bool) bool {
         for value in self {
             if predicate(value) {
@@ -603,7 +603,7 @@ where I: Iterator
         false
     }
 
-    // Whether `predicate` holds for every item; `true` for no items.
+    /// Whether `predicate` holds for every item; `true` for no items.
     pub fun all(self, predicate: &Fun([I as Iterator]::Item) bool) bool {
         for value in self {
             if not predicate(value) {
@@ -613,7 +613,7 @@ where I: Iterator
         true
     }
 
-    // The first item for which `predicate` holds.
+    /// The first item for which `predicate` holds.
     pub fun find(self, predicate: &Fun([I as Iterator]::Item) bool) ?[I as Iterator]::Item {
         for value in self {
             if predicate(value) {
@@ -623,7 +623,7 @@ where I: Iterator
         null
     }
 
-    // The first present result of `mapper`.
+    /// The first present result of `mapper`.
     pub fun findMap[Mapped](self, mapper: &Fun([I as Iterator]::Item) ?Mapped) ?Mapped {
         for value in self {
             if mapper(value) is ?mapped {
@@ -633,7 +633,7 @@ where I: Iterator
         null
     }
 
-    // The item at `index`, counted from 0, consuming the items before it.
+    /// The item at `index`, counted from 0, consuming the items before it.
     pub fun nth(self, index: usize) ?[I as Iterator]::Item {
         let mut remaining = index;
         for value in self {
@@ -657,7 +657,7 @@ where I: Iterator
 extend[I] I
 where I: Iterator, [I as Iterator]::Item: Ord[[I as Iterator]::Item]
 {
-    // The smallest item; of equal smallest items, the first.
+    /// The smallest item; of equal smallest items, the first.
     pub fun min(self) ?[I as Iterator]::Item {
         let mut smallest: ?[I as Iterator]::Item = null;
         for value in self {
@@ -672,7 +672,7 @@ where I: Iterator, [I as Iterator]::Item: Ord[[I as Iterator]::Item]
         smallest
     }
 
-    // The largest item; of equal largest items, the last.
+    /// The largest item; of equal largest items, the last.
     pub fun max(self) ?[I as Iterator]::Item {
         let mut largest: ?[I as Iterator]::Item = null;
         for value in self {
@@ -691,7 +691,7 @@ where I: Iterator, [I as Iterator]::Item: Ord[[I as Iterator]::Item]
 extend[I, T] I
 where I: Iterator[Item = &T]
 {
-    // The items a borrowing iterator points at, read out by value.
+    /// The items a borrowing iterator points at, read out by value.
     pub fun copied(self) Copied[I, T] {
         .init(self)
     }

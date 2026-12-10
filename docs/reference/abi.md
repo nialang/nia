@@ -16,7 +16,7 @@ Nia has two ABI domains:
 | C ABI | `extern fun`, `extern struct`, `extern union`, `extern static` | the C ABI of the artifact target | the source name, or `linkName` / `exportName` |
 
 ```nia
-// Nia ABI: fields may be reordered, the symbol name is internal.
+/// Nia ABI: fields may be reordered, the symbol name is internal.
 struct Pair {
     a: u8,
     b: i64,
@@ -26,7 +26,7 @@ fun sum(pair: Pair) i64 {
     pair.b + pair.a as i64
 }
 
-// C ABI: declaration-order layout, C calling convention, symbol `log_message`.
+/// C ABI: declaration-order layout, C calling convention, symbol `log_message`.
 extern fun log_message(message: &u8);
 
 extern struct CPoint {

@@ -80,32 +80,32 @@ pub struct PathView {
     text: &[char],
 }
 
-// RelativePathView is validated to contain neither an absolute root nor a `..` component.
+/// RelativePathView is validated to contain neither an absolute root nor a `..` component.
 pub struct RelativePathView {
     path: PathView,
 }
 
-// Path owns allocator-backed scalar text. PathView is its borrowed counterpart.
-// Construction, mutation, and deinit keep allocator provenance explicit.
+/// Path owns allocator-backed scalar text. PathView is its borrowed counterpart.
+/// Construction, mutation, and deinit keep allocator provenance explicit.
 pub struct Path {
     text: string::String,
 }
 
-// NativePathView borrows a validated NUL-terminated native byte sequence.
+/// NativePathView borrows a validated NUL-terminated native byte sequence.
 pub struct NativePathView {
     ptr: &u8,
     len: usize,
 }
 
-// RelativeNativePathView applies the same lexical root contract to native bytes.
+/// RelativeNativePathView applies the same lexical root contract to native bytes.
 pub struct RelativeNativePathView {
     path: NativePathView,
 }
 
-// A directory entry: its name and kind, which listing a directory reveals.
-// The name points into the iterator's storage and is overwritten by a later
-// `next`. `DirIterator::metadata` reads the rest, without opening the entry
-// where the listing already recorded it.
+/// A directory entry: its name and kind, which listing a directory reveals.
+/// The name points into the iterator's storage and is overwritten by a later
+/// `next`. `DirIterator::metadata` reads the rest, without opening the entry
+/// where the listing already recorded it.
 pub struct DirEntry {
     kind: FileKind,
     name: &[u8],
@@ -113,21 +113,21 @@ pub struct DirEntry {
     hidden: bool,
 }
 
-// DirIterator borrows the directory owner and caller-provided buffer. It
-// resolves the owner's live handle rather than keeping a copied descriptor, so
-// the borrowed Dir must stay alive and at a stable address.
-// Call close (usually with defer) to release enumeration resources on early exit.
+/// DirIterator borrows the directory owner and caller-provided buffer. It
+/// resolves the owner's live handle rather than keeping a copied descriptor, so
+/// the borrowed Dir must stay alive and at a stable address.
+/// Call close (usually with defer) to release enumeration resources on early exit.
 pub struct DirIterator {
     dir: &Dir,
     reader: os::DirectoryReader,
 }
 
-// Dir owns its handle. Call close when the directory is no longer needed.
+/// Dir owns its handle. Call close when the directory is no longer needed.
 pub struct Dir {
     handle: ?os::FileHandle,
 }
 
-// File owns its handle. Call close when the file is no longer needed.
+/// File owns its handle. Call close when the file is no longer needed.
 pub struct File {
     handle: ?os::FileHandle,
 }
@@ -217,9 +217,9 @@ extend DirEntry {
         .{ kind, name, listed, hidden }
     }
 
-    // Whether the system marks the entry hidden: the hidden attribute on
-    // Windows. Other systems keep no such mark in a listing, and hiding names
-    // that start with `.` is a convention left to the caller.
+    /// Whether the system marks the entry hidden: the hidden attribute on
+    /// Windows. Other systems keep no such mark in a listing, and hiding names
+    /// that start with `.` is a convention left to the caller.
     pub fun isHidden(&self) bool {
         self.hidden
     }
@@ -250,9 +250,9 @@ extend DirIterator {
         .{ dir, reader }
     }
 
-    // The metadata of `entry`, which this iterator returned. Where the
-    // listing recorded it, as on Windows, no file is opened unless a link is
-    // followed; that metadata lacks the file identity and link count.
+    /// The metadata of `entry`, which this iterator returned. Where the
+    /// listing recorded it, as on Windows, no file is opened unless a link is
+    /// followed; that metadata lacks the file identity and link count.
     pub fun metadata(&self, entry: &DirEntry, options: MetadataOptions) OperationError!Metadata {
         // Only a link has anything to follow, and the entry's own metadata
         // also serves `.` and `..`, which a confined lookup would reject.
