@@ -137,7 +137,7 @@ jobs:
 
       - name: Run workspace tests
         timeout-minutes: 60
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Build release compiler
         run: cargo build --release -p nia-cli
@@ -225,7 +225,7 @@ jobs:
 
       - name: Cache static LLVM prefix
         id: llvm-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: target/llvm-static/install
           key: nia-llvm-23.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/build-static.ps1', 'tools/windows/*.ps1') }}
@@ -265,6 +265,26 @@ jobs:
             "PATH=$env:PATH"
           ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Verify static LLVM and Windows linker
+        shell: pwsh
+        run: |
+          $llvmConfig = Join-Path $env:LLVM_SYS_231_PREFIX 'bin\llvm-config.exe'
+          if ((& $llvmConfig --version).Trim() -ne '23.1.2' -or
+              (& $llvmConfig --shared-mode).Trim() -ne 'static') {
+            throw 'The Windows x64 test toolchain requires static LLVM 23.1.2.'
+          }
+          if (-not (Test-Path -LiteralPath $env:CLANG -PathType Leaf) -or
+              -not (Test-Path -LiteralPath (Join-Path $env:LLVM_SYS_231_PREFIX 'bin\lld-link.exe') -PathType Leaf)) {
+            throw 'The static LLVM prefix must contain clang.exe and lld-link.exe.'
+          }
+
+      - name: Save verified static LLVM prefix
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/llvm-static/install
+          key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
+
       - name: Check maintenance tooling
         shell: pwsh
         run: cargo maintain check
@@ -277,7 +297,7 @@ jobs:
 
       - name: Run Windows workspace tests
         shell: pwsh
-        run: cargo test --workspace --no-default-features --target x86_64-pc-windows-msvc
+        run: cargo test --workspace --no-default-features --target x86_64-pc-windows-msvc --no-fail-fast
 
       - name: Stage Windows toolchain for editor tests
         id: editor-toolchain

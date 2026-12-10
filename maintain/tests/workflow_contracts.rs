@@ -39,7 +39,7 @@ fn build_std_workflow_runs_complete_rust_maintenance_and_correctness_gates() {
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets -- -D warnings",
         "cargo check --workspace --all-targets",
-        "cargo test --workspace",
+        "cargo test --workspace --no-fail-fast",
         "cargo test -p nia-cli --test build_cases",
         "cargo test -p nia-cli --test toolchain_relocation",
     ] {
@@ -67,13 +67,25 @@ fn build_std_workflow_runs_the_windows_static_llvm_matrix() {
     assert!(workflow.contains("tools/llvm/build-static.ps1"));
     // The cached prefix also depends on the shared Windows scripts.
     assert!(workflow.contains("hashFiles('tools/llvm/build-static.ps1', 'tools/windows/*.ps1')"));
+    let verify = workflow
+        .find("- name: Verify static LLVM and Windows linker")
+        .unwrap();
+    let save = workflow
+        .find("- name: Save verified static LLVM prefix")
+        .unwrap();
+    let suite = workflow
+        .find("- name: Run Windows workspace tests")
+        .unwrap();
+    assert!(verify < save && save < suite);
+    assert!(workflow.contains("uses: actions/cache/restore@v6"));
+    assert!(workflow.contains("uses: actions/cache/save@v6"));
     assert!(workflow.contains("VsDevCmd.bat"));
     assert!(!workflow.contains("windows-env.ps1"));
     for command in [
         "cargo maintain check",
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets --no-default-features --target x86_64-pc-windows-msvc -- -D warnings",
-        "cargo test --workspace --no-default-features --target x86_64-pc-windows-msvc",
+        "cargo test --workspace --no-default-features --target x86_64-pc-windows-msvc --no-fail-fast",
         "cargo test -p nia-cli --test diagnostic_failures --no-default-features --target x86_64-pc-windows-msvc",
         "cargo build --release -p nia-cli --no-default-features --target x86_64-pc-windows-msvc",
     ] {
