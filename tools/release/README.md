@@ -1,17 +1,23 @@
 # Release Build
 
-`build.sh` builds the release compiler and language server on Linux and macOS
-with the `llvm-static` feature. It requires the pinned LLVM 23.1.2 static
-prefix produced by [`tools/llvm/build-static.sh`](../llvm/README.md): it
-checks that the prefix reports version 23.1.2, links statically, and contains
-`ld.lld`, and it rejects either binary if `readelf` (Linux) or `otool` (macOS)
-shows a shared LLVM or LLD dependency. Standard-library sources remain part of
-the toolchain resources and are compiled through the normal source pipeline.
+`build.sh` (Linux and macOS) and `build.ps1` (Windows) build the release
+compiler and language server with the `llvm-static` feature. They require the
+pinned LLVM 23.1.2 static prefix produced by
+[`tools/llvm/build-static.sh` or `build-static.ps1`](../llvm/README.md): they
+check that the prefix reports version 23.1.2, links statically, and contains
+`ld.lld`, and they reject either binary if `readelf` (Linux), `otool`
+(macOS), or `dumpbin` (Windows) shows a shared LLVM or LLD dependency.
+Standard-library sources remain part of the toolchain resources and are
+compiled through the normal source pipeline.
 
-Run it from any directory:
+Run either from any directory:
 
 ```sh
 tools/release/build.sh
+```
+
+```powershell
+.\tools\release\build.ps1
 ```
 
 Set `LLVM_SYS_231_PREFIX` when the static prefix is not at its default
@@ -19,6 +25,16 @@ location, `target/llvm-static/install`. The release compiler still has normal
 host dependencies such as libc and the C++ runtime. Target programs may
 additionally require a target sysroot, CRT, and linker runtime; those are
 separate from the compiler's LLVM linkage.
+
+`build.ps1` needs no Developer PowerShell: it selects the MSVC tools and
+Windows SDK through [`tools/windows/msvc-env.ps1`](../windows/msvc-env.ps1),
+which `build-static.ps1` shares. It builds for the Rust toolchain's host, or
+for `-Target aarch64-pc-windows-msvc` / `x86_64-pc-windows-msvc`, always
+passing the target explicitly (see
+[Development Setup](../../docs/dev/setup.md#windows-msvc)), so the executables
+are in `target\<triple>\release`. Windows locks a running executable, so the
+script stops before building while `nia.exe` or `nia-lsp.exe` there is still
+running, such as an editor's language server.
 
 ## Platform Packages
 
@@ -31,11 +47,11 @@ NIA_RELEASE_PLATFORM=darwin-aarch64 tools/release/package.sh
 ```
 
 `package.ps1` assembles `windows-x86_64` and `windows-aarch64` ZIP archives
-on a Windows MSVC host. It does not build: first build the compiler and language
-server against a static LLVM prefix of the same architecture, from a native
-Developer PowerShell (see [Development Setup](../../docs/dev/setup.md#windows-msvc)).
-It takes `ld.lld.exe` from `LLVM_SYS_231_PREFIX`, or from
-`target/llvm-static/install` when that is unset. Before writing or removing any
+on a Windows MSVC host, and it runs `build.ps1` first for the platform's Rust
+target, `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`. Build the
+static LLVM prefix for the same architecture before packaging. It takes
+`ld.lld.exe` from `LLVM_SYS_231_PREFIX`, or from `target/llvm-static/install`
+when that is unset. Before writing or removing any
 output, it checks the PE machine type of `nia.exe`, `nia-lsp.exe`, and
 `ld.lld.exe`: x64 (`0x8664`) for `windows-x86_64`, ARM64 (`0xAA64`) for
 `windows-aarch64`. Mixed-architecture inputs fail rather than producing a
@@ -43,16 +59,15 @@ mislabeled archive. Output paths are normalized to an absolute directory;
 filesystem roots, escaping child paths, and symlink/junction ancestors are rejected.
 
 ```powershell
-cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target x86_64-pc-windows-msvc
 tools\release\package.ps1 -Platform windows-x86_64
 ```
 
 For native Windows ARM64 (including the `windows-11-arm` GitHub runner), build
-LLVM with native ARM64 MSVC first, then use an ARM64 Developer PowerShell:
+LLVM with native ARM64 MSVC first, then package from a native ARM64
+PowerShell:
 
 ```powershell
 rustup target add aarch64-pc-windows-msvc
-cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target aarch64-pc-windows-msvc
 tools\release\package.ps1 -Platform windows-aarch64
 ```
 

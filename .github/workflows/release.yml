@@ -141,7 +141,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: nia-source/target/llvm-static/install
-          key: nia-llvm-23.1.2-X86;AArch64-clang;lld-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('release-tools/tools/llvm/build-static.ps1') }}
+          key: nia-llvm-23.1.2-X86;AArch64-clang;lld-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('release-tools/tools/llvm/build-static.ps1', 'release-tools/tools/windows/msvc-env.ps1') }}
       - name: Cache Darwin static LLVM
         if: runner.os == 'macOS'
         id: darwin-llvm-cache
@@ -196,10 +196,6 @@ jobs:
           $llvmConfig = Join-Path $env:LLVM_SYS_231_PREFIX 'bin\llvm-config.exe'
           if ((& $llvmConfig --version).Trim() -ne '23.1.2') { throw 'unexpected LLVM version' }
           if ((& $llvmConfig --shared-mode).Trim() -ne 'static') { throw 'release LLVM must be static' }
-          Push-Location nia-source
-          cargo build --locked --release -p nia-cli -p nia-lsp --no-default-features --features nia-cli/llvm-static,nia-lsp/llvm-static --target ${{ matrix.rust-target }}
-          if ($LASTEXITCODE -ne 0) { throw 'Windows release compiler build failed' }
-          Pop-Location
           $env:NIA_REPO_ROOT = "$env:GITHUB_WORKSPACE\nia-source"
           $env:NIA_RELEASE_OUTPUT = "$env:GITHUB_WORKSPACE\nia-source\target\release-package"
           & .\release-tools\tools\release\package.ps1 -Platform '${{ matrix.platform }}'

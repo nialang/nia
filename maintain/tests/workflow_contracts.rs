@@ -65,6 +65,10 @@ fn build_std_workflow_runs_the_windows_static_llvm_matrix() {
     assert!(workflow.contains("name: Windows x64 correctness matrix"));
     assert!(workflow.contains("runs-on: windows-2022"));
     assert!(workflow.contains("tools/llvm/build-static.ps1"));
+    // The cached prefix also depends on the MSVC selection the script shares.
+    assert!(
+        workflow.contains("hashFiles('tools/llvm/build-static.ps1', 'tools/windows/msvc-env.ps1')")
+    );
     assert!(workflow.contains("VsDevCmd.bat"));
     assert!(!workflow.contains("windows-env.ps1"));
     for command in [
@@ -299,6 +303,11 @@ fn release_workflow_publishes_the_supported_host_matrix() {
     ));
     assert!(workflow.contains("--verify-tag"));
     assert!(workflow.contains("--generate-notes"));
+    assert!(workflow.contains(
+        "hashFiles('release-tools/tools/llvm/build-static.ps1', 'release-tools/tools/windows/msvc-env.ps1')"
+    ));
+    // package.ps1 builds the executables, as package.sh does.
+    assert!(!workflow.contains("cargo build --locked --release"));
 }
 
 #[test]
@@ -317,6 +326,7 @@ fn windows_release_packager_parses_cargo_pkgid_path_form() {
         )
     );
     assert!(!script.contains("nia-cli@"));
+    assert!(script.contains("& (Join-Path $repoRoot 'tools\\release\\build.ps1') -Target $target"));
 }
 
 #[test]
@@ -474,6 +484,7 @@ fn platform_workflow_runs_windows_arm64_natively() {
         "runs-on: windows-11-arm",
         "The Windows ARM64 matrix must run natively on ARM64.",
         "tools/llvm/build-static.ps1",
+        "hashFiles('tools/llvm/build-static.ps1', 'tools/windows/msvc-env.ps1')",
         "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
         "-arch=arm64 -host_arch=arm64",
         "LLVM_ENABLE_PROJECTS: lld",

@@ -65,6 +65,8 @@ try {
 } finally { Pop-Location }
 if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') { throw "invalid nia-cli version: $version" }
 
+& (Join-Path $repoRoot 'tools\release\build.ps1') -Target $target
+
 $llvmPrefix = if ($env:LLVM_SYS_231_PREFIX) { $env:LLVM_SYS_231_PREFIX } else { Join-Path $repoRoot 'target\llvm-static\install' }
 $binary = Join-Path $repoRoot "target\$target\release\nia.exe"
 $server = Join-Path $repoRoot "target\$target\release\nia-lsp.exe"

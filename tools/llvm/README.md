@@ -17,9 +17,10 @@ does not inherit distribution-specific `-lz`, `-lzstd`, or `-lxml2`
 requirements.
 
 Release builds consume the prefix through
-[`tools/release/build.sh`](../release/README.md), which uses a static-only
-`llvm-sys` configuration and fails when the prefix does not provide static
-archives. Development builds may keep using a distribution LLVM installation.
+[`tools/release/build.sh` and `build.ps1`](../release/README.md), which use a
+static-only `llvm-sys` configuration and fail when the prefix does not provide
+static archives. Development builds may keep using a distribution LLVM
+installation.
 
 ## Variables
 
@@ -58,7 +59,10 @@ raise the WSL memory and swap allocation before using a higher value.
 ## Windows
 
 On Windows, use the PowerShell entry point. It locates Visual Studio and the
-Windows SDK itself, configures the static MSVC runtime
+Windows SDK itself through
+[`tools/windows/msvc-env.ps1`](../windows/msvc-env.ps1), which the Windows
+release build shares, so it runs from a plain PowerShell. It configures the
+static MSVC runtime
 (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`), and builds with Ninja. Both x64
 and ARM64 Windows hosts are supported; run native PowerShell (not x64 PowerShell
 under emulation on ARM64). On ARM64, install the Visual Studio ARM64 C++ tools:

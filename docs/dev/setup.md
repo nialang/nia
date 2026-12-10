@@ -146,13 +146,16 @@ shell; pass `-CargoProfile debug` to link the debug build, or `-Prefix` to
 choose another directory:
 
 ```powershell
-cargo build --release -p nia-cli --no-default-features --features llvm-static --target x86_64-pc-windows-msvc
+.\tools\release\build.ps1
 powershell -ExecutionPolicy Bypass -File tools\nia-dev.ps1
 ```
 
-On an ARM64 toolchain, build with `--target aarch64-pc-windows-msvc`. A running
-`nia` process, such as the language server, locks `nia.exe`; stop it
-before rebuilding.
+[`tools\release\build.ps1`](../../tools/release/README.md) sets up MSVC itself
+and builds for the Rust toolchain's host, the build the link points to. The
+links name fixed paths, so updating `nia` afterwards is only that build; rerun
+`nia-dev.ps1` only to switch the profile or the prefix. Windows locks a
+running `nia.exe`, so the build stops early while a `nia` process, such as
+the language server, still runs.
 
 ## Release Builds
 
@@ -164,7 +167,16 @@ tools/llvm/build-static.sh
 tools/release/build.sh
 ```
 
-See [`tools/llvm/README.md`](../../tools/llvm/README.md) and
+On Windows, from a plain PowerShell:
+
+```powershell
+.\tools\llvm\build-static.ps1
+.\tools\release\build.ps1
+```
+
+With the LLVM trees configured once as the LLVM README describes, both steps
+are incremental and take no arguments. See
+[`tools/llvm/README.md`](../../tools/llvm/README.md) and
 [`tools/release/README.md`](../../tools/release/README.md) for overrides, the
 Windows build, and platform packages.
 
