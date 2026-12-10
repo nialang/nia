@@ -1,12 +1,19 @@
 param(
 	[string] $OutputRoot = $(if ($env:NIA_RELEASE_OUTPUT) { $env:NIA_RELEASE_OUTPUT } else { Join-Path $PSScriptRoot '..\..\target\release-package' }),
-	[string] $Platform = $(if ($env:NIA_RELEASE_PLATFORM) { $env:NIA_RELEASE_PLATFORM } else {
-		if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'windows-aarch64' } else { 'windows-x86_64' }
-	}),
+	[string] $Platform = $(if ($env:NIA_RELEASE_PLATFORM) { $env:NIA_RELEASE_PLATFORM } else { '' }),
 	[string] $RepositoryRoot = $(if ($env:NIA_REPO_ROOT) { $env:NIA_REPO_ROOT } else { Join-Path $PSScriptRoot '..\..' })
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\windows\architecture.ps1')
+if (-not $Platform) {
+	$hostArchitecture = (Get-WindowsArchitecture).Host
+	$Platform = switch ($hostArchitecture) {
+		'x64' { 'windows-x86_64' }
+		'arm64' { 'windows-aarch64' }
+		default { throw "Unsupported Windows host architecture: $hostArchitecture" }
+	}
+}
 $target, $machine = switch ($Platform) {
 	'windows-x86_64' { 'x86_64-pc-windows-msvc'; 0x8664 }
 	'windows-aarch64' { 'aarch64-pc-windows-msvc'; 0xAA64 }

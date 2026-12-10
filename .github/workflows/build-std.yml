@@ -228,7 +228,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/llvm-static/install
-          key: nia-llvm-23.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/build-static.ps1', 'tools/windows/msvc-env.ps1') }}
+          key: nia-llvm-23.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/build-static.ps1', 'tools/windows/*.ps1') }}
 
       - name: Build pinned static LLVM
         if: steps.llvm-cache.outputs.cache-hit != 'true'

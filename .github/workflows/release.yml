@@ -141,7 +141,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: nia-source/target/llvm-static/install
-          key: nia-llvm-23.1.2-X86;AArch64-clang;lld-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('release-tools/tools/llvm/build-static.ps1', 'release-tools/tools/windows/msvc-env.ps1') }}
+          key: nia-llvm-23.1.2-X86;AArch64-clang;lld-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('release-tools/tools/llvm/build-static.ps1', 'release-tools/tools/windows/*.ps1') }}
       - name: Cache Darwin static LLVM
         if: runner.os == 'macOS'
         id: darwin-llvm-cache

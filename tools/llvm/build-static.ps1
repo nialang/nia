@@ -12,17 +12,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\windows\msvc-env.ps1')
+. (Join-Path $PSScriptRoot '..\windows\architecture.ps1')
 
 $releaseTag = if ($env:LLVM_RELEASE_TAG) { $env:LLVM_RELEASE_TAG } else { 'llvmorg-23.1.2' }
 $llvmRepository = if ($env:LLVM_REPOSITORY) { $env:LLVM_REPOSITORY } else { 'https://github.com/llvm/llvm-project.git' }
 $llvmProjects = if ($env:LLVM_ENABLE_PROJECTS) { $env:LLVM_ENABLE_PROJECTS } else { 'lld' }
-$hostArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+$windowsArchitecture = Get-WindowsArchitecture
+$hostArchitecture = $windowsArchitecture.Host
 $architecture = switch ($hostArchitecture) {
     'x64' { 'x64' }
     'arm64' { 'arm64' }
     default { throw "Unsupported Windows host architecture: $hostArchitecture" }
 }
-if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $hostArchitecture) {
+if ($windowsArchitecture.Process -ne $hostArchitecture) {
     throw 'Run this script in native PowerShell for the Windows host architecture.'
 }
 $hostTriple = if ($architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

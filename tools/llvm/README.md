@@ -61,7 +61,9 @@ raise the WSL memory and swap allocation before using a higher value.
 On Windows, use the PowerShell entry point. It locates Visual Studio and the
 Windows SDK itself through
 [`tools/windows/msvc-env.ps1`](../windows/msvc-env.ps1), which the Windows
-release build shares, so it runs from a plain PowerShell. It configures the
+release build shares, so it runs from Windows PowerShell 5.1 or PowerShell 7.
+It reads the native and process architectures from Windows environment
+variables, including when PowerShell runs under emulation. It configures the
 static MSVC runtime
 (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`), and builds with Ninja. Both x64
 and ARM64 Windows hosts are supported; run native PowerShell (not x64 PowerShell
