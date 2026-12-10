@@ -98,6 +98,7 @@ Copy-Item -LiteralPath $server -Destination (Join-Path $stageRoot 'bin\nia-lsp.e
 Copy-Item (Join-Path $resourceRoot '*') (Join-Path $stageRoot 'lib') -Recurse
 Copy-Item -LiteralPath $lld -Destination (Join-Path $stageRoot 'libexec\ld.lld.exe')
 Copy-Item (Join-Path $repoRoot 'README.md'), (Join-Path $repoRoot 'LICENSE.md') $stageRoot
+Copy-Item (Join-Path $repoRoot 'LICENSES') $stageRoot -Recurse
 New-Item -ItemType Directory -Path (Join-Path $stageRoot 'editors') | Out-Null
 Copy-Item (Join-Path $repoRoot 'editors\README.md'), (Join-Path $repoRoot 'editors\neovim'), (Join-Path $repoRoot 'editors\vim') (Join-Path $stageRoot 'editors') -Recurse
 

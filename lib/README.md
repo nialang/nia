@@ -256,3 +256,7 @@ lifetime, error, and cleanup contracts.
 The repository audits that guard these sources are described in
 [Repository maintenance](../maintain/README.md#repository-audits), and
 conformance tests in [Testing](../docs/dev/testing.md).
+
+## License
+
+The sources in this directory are licensed under the [MIT license](LICENSE).

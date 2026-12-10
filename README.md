@@ -164,5 +164,6 @@ targets and the configurations that are built and tested.
 
 The compiler implementation is licensed under `GPL-3.0-or-later`. Programs
 compiled with `nia` are not covered by that license merely because `nia`
-compiled them. The documentation has a separate scope;
-[LICENSE.md](LICENSE.md) describes what each license covers.
+compiled them. The standard library and runtime under `lib/`, which programs
+link, are licensed under the MIT license. The documentation has a separate
+scope; [LICENSE.md](LICENSE.md) describes what each license covers.

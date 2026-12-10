@@ -75,10 +75,11 @@ written next to a `SHA256SUMS-<platform>` file:
 nia-<version>-<platform>/
 ├── README.md
 ├── LICENSE.md
+├── LICENSES/              full texts of the licenses LICENSE.md names
 ├── release-manifest.txt   version, Git revision, platform, LLVM version
 ├── bin/nia                (bin/nia.exe on Windows)
 ├── bin/nia-lsp            (bin/nia-lsp.exe on Windows)
-├── lib/                   toolchain.meta, std/, runtime/, imports/
+├── lib/                   toolchain.meta, std/, runtime/, imports/, LICENSE (MIT)
 ├── editors/               Neovim and Vim integration with setup instructions
 └── libexec/ld.lld         (libexec/ld.lld.exe on Windows)
 ```
