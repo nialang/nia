@@ -277,6 +277,13 @@ pub mod abi {
     pub const MANGLE: u64 = super::PROTOCOL_EPOCH as u64;
     /// LLVM code-generation protocol epoch.
     pub const LLVM_CODEGEN: u64 = super::PROTOCOL_EPOCH as u64;
+    /// Layout algorithm version, independent of the protocol epoch.
+    ///
+    /// Increment this when the aggregate layout rules, ABI class assignments,
+    /// field alignment, or padding calculations change without a full protocol
+    /// epoch bump. Object caches key on this value via the policy fingerprint
+    /// component; signature caches and type-graph payloads do not.
+    pub const LAYOUT: u32 = 1;
 }
 
 /// Versions coupling the compiler to installed resources and build runners.

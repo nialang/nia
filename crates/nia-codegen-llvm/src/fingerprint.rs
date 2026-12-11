@@ -289,6 +289,7 @@ impl<'a> Encoder<'a> {
         write_toolchain_identity(&mut self.builder, toolchain_identity);
         self.builder.write_u64(llvm_sys_version());
         self.builder.write_u64(nia_compat::abi::MANGLE);
+        self.builder.write_u64(u64::from(nia_compat::abi::LAYOUT));
     }
 
     fn tag(&mut self, tag: u8) {
