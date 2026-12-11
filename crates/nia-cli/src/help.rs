@@ -169,7 +169,7 @@ fn help_doc(topic: HelpTopic) -> HelpDoc {
         },
         HelpTopic::Build => HelpDoc {
             title: "nia build",
-            about: "Build a package with its build.nia script.",
+            about: "Build a package from its manifest or build.nia script.",
             usage: &[
                 "nia build [step] [--root <dir>] [-p <name> ... | --workspace] [options] [-- <program-args>...]",
                 "nia build --list",

@@ -517,34 +517,82 @@ fn atomic_publish(path: &Path, encoded: &[u8], replace: bool) -> io::Result<()> 
     validate_entry_size(encoded.len())?;
     let stage_id = STAGE_ID.fetch_add(1, Ordering::Relaxed);
     let staged = path.with_extension(format!("tmp-{}-{stage_id}", std::process::id()));
-    if let Err(error) = write_staged_file(&staged, encoded) {
-        let _ = fs::remove_file(&staged);
-        return Err(error);
-    }
-    let result = (|| {
-        let _lock = SignatureCacheMutationLock::acquire(path)?;
-        if !replace && open_signature_cache_file(path).is_ok() {
-            return Ok(());
-        }
-        fs::rename(&staged, path)?;
-        Ok(())
-    })();
-    if result.is_err() || staged.exists() {
-        let _ = fs::remove_file(&staged);
-    }
-    result
-}
-
-fn write_staged_file(staged: &Path, encoded: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(staged)?;
+        .open(&staged)?;
     // Signature products are validated, disposable cache entries. Closing the
-    // staged file before rename preserves atomic visibility to concurrent
-    // readers; a crash may lose an entry, which is handled as a cache miss or
-    // corruption instead of delaying every cold compilation on an fsync.
-    file.write_all(encoded)
+    // staged file before installation keeps partial writes out of readers'
+    // view. A crash can leave a cache miss or a record the decoder rejects.
+    let written = file.write_all(encoded);
+    drop(file);
+    let installed = written.and_then(|()| install_staged_entry(path, &staged, replace));
+    if !matches!(installed, Ok(StageInstallation::Renamed)) {
+        let _ = fs::remove_file(&staged);
+    }
+    installed.map(|_| ())
+}
+
+enum StageInstallation {
+    Renamed,
+    StageRetained,
+}
+
+fn install_staged_entry(
+    path: &Path,
+    staged: &Path,
+    replace: bool,
+) -> io::Result<StageInstallation> {
+    if !replace {
+        match fs::hard_link(staged, path) {
+            Ok(()) => return Ok(StageInstallation::StageRetained),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if open_signature_cache_file(path).is_ok() {
+                    return Ok(StageInstallation::StageRetained);
+                }
+            }
+            Err(error) if hard_links_unsupported(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    let _lock = SignatureCacheMutationLock::acquire(path)?;
+    if !replace {
+        // A file may have been retired before we acquired the lock. Retry
+        // atomic insertion before using rename on a filesystem without links.
+        match fs::hard_link(staged, path) {
+            Ok(()) => return Ok(StageInstallation::StageRetained),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if open_signature_cache_file(path).is_ok() {
+                    return Ok(StageInstallation::StageRetained);
+                }
+                // A vacant destination can receive a concurrent hard link
+                // without the lock. Rename only over a still-occupied path.
+                fs::symlink_metadata(path)?;
+            }
+            Err(error) if hard_links_unsupported(&error) => {
+                if open_signature_cache_file(path).is_ok() {
+                    return Ok(StageInstallation::StageRetained);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    fs::rename(staged, path)?;
+    Ok(StageInstallation::Renamed)
+}
+
+fn hard_links_unsupported(error: &io::Error) -> bool {
+    // Some Unix filesystems report EPERM for unsupported hard links.
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EPERM) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
 }
 
 struct SignatureCacheMutationLock {
@@ -616,8 +664,9 @@ fn validate_entry_size(len: usize) -> io::Result<()> {
 }
 
 /// Deletes a corrupt observation only if the same bytes are still installed
-/// after waiting for the per-key mutation lock. Publishers use the same lock,
-/// so a replacement that won during decoding cannot be retired as stale.
+/// after waiting for the per-key mutation lock. Replacement takes the same
+/// lock. Atomic insertion can only fill a vacant key, which protects a newly
+/// installed entry from retirement based on a stale read of corrupt bytes.
 fn retire_corrupt(path: &Path, observed: &[u8]) {
     let Ok(_lock) = SignatureCacheMutationLock::acquire(path) else {
         return;
@@ -735,7 +784,7 @@ mod tests {
         else {
             panic!("expected observed cache bytes");
         };
-        fs::write(&path, b"replacement").expect("publish replacement");
+        atomic_publish(&path, b"replacement", true).expect("publish replacement");
 
         retire_corrupt(&path, &observed);
 
@@ -757,7 +806,7 @@ mod tests {
             read_signature_cache_entry(&path).expect("observe oversized entry"),
             SignatureCacheEntryRead::Oversized
         ));
-        fs::write(&path, b"replacement").expect("publish replacement");
+        atomic_publish(&path, b"replacement", true).expect("publish replacement");
 
         retire_oversized(&path);
 
@@ -766,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn nonreplacing_publication_rechecks_under_mutation_lock() {
+    fn nonreplacing_publication_preserves_the_installed_entry() {
         let root = test_root("nonreplacing-publication");
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
@@ -775,6 +824,39 @@ mod tests {
         atomic_publish(&path, b"loser", false).expect("publish without replacement");
 
         assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
+        fs::remove_dir_all(root).expect("remove cache root");
+    }
+
+    #[test]
+    fn concurrent_first_publications_install_one_complete_entry() {
+        let root = test_root("concurrent-publication");
+        fs::create_dir_all(&root).expect("create cache root");
+        let path = root.join("entry.bin");
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for encoded in [b"first".as_slice(), b"second".as_slice()] {
+                let path = &path;
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    atomic_publish(path, encoded, false).expect("publish without replacement");
+                });
+            }
+        });
+
+        assert!(matches!(
+            fs::read(&path).expect("read winning entry").as_slice(),
+            b"first" | b"second"
+        ));
+        assert!(
+            fs::read_dir(&root)
+                .expect("list cache directory")
+                .all(|entry| !entry
+                    .expect("list cache entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".tmp-"))
+        );
         fs::remove_dir_all(root).expect("remove cache root");
     }
 }

@@ -561,10 +561,12 @@ fn manifest_artifacts_build_without_a_build_script() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let workspace = nia_test_support::test_dir("manifest-artifacts");
     fs::create_dir_all(workspace.join("src")).expect("create source directory");
+    fs::create_dir_all(workspace.join("lib")).expect("create library directory");
     fs::create_dir_all(workspace.join("tests")).expect("create test directory");
     fs::write(
         workspace.join("nia.toml"),
-        "[package]\nversion = \"1.0.0\"\nname = \"root\"\n\
+        "[package]\nversion = \"1.0.0\"\nname = \"fixture\"\n\
+         [library]\npath = \"lib/root.nia\"\n\
          [[executable]]\nname = \"app\"\npath = \"src/main.nia\"\n\
          [[executable]]\nname = \"unit.compile\"\npath = \"src/compile.nia\"\n\
          [[test]]\nname = \"unit\"\npath = \"tests/unit.nia\"\n",
@@ -578,6 +580,7 @@ fn manifest_artifacts_build_without_a_build_script() {
     fs::write(workspace.join("src/main.nia"), program(4)).expect("write app");
     fs::write(workspace.join("src/compile.nia"), program(0)).expect("write dotted executable");
     fs::write(workspace.join("tests/unit.nia"), program(0)).expect("write suite");
+    fs::write(workspace.join("lib/root.nia"), "pub const VALUE = 1;").expect("write library");
 
     let listed = build_command(&workspace)
         .arg("--list")
@@ -591,12 +594,17 @@ fn manifest_artifacts_build_without_a_build_script() {
         String::from_utf8_lossy(&listed.stdout),
         "all               aggregate (default)\n\
          app               compiler-emit\n\
+         library           compiler-check\n\
          run-app           run-executable\n\
          run-unit.compile  run-executable\n\
          test              aggregate\n\
          unit              test-executable\n\
          unit.compile      compiler-emit\n"
     );
+    let plan_path = workspace.join("build/out/build-plan.bin");
+    let (manifest_draft, _) = nia_build::read_configured_plan(&plan_path).expect("manifest plan");
+    assert!(!workspace.join("build/cache/runner").exists());
+    assert!(!workspace.join("build/cache/configure").exists());
 
     let all = build_command(&workspace).output_timeout_in_session("build every manifest artifact");
     assert!(
@@ -617,6 +625,22 @@ fn manifest_artifacts_build_without_a_build_script() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+
+    fs::write(
+        workspace.join("build.nia"),
+        "using std::build; pub fun build(b: &mut build::Build) build::Error!() { _ = b; !() }",
+    )
+    .expect("write empty build script");
+    let scripted = build_command(&workspace)
+        .arg("--list")
+        .output_timeout_in_session("list steps with an equivalent build script");
+    assert!(
+        scripted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scripted.stderr)
+    );
+    let (script_draft, _) = nia_build::read_configured_plan(&plan_path).expect("script plan");
+    assert_eq!(manifest_draft.plan, script_draft.plan);
 
     fs::write(
         workspace.join("build.nia"),

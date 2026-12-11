@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bootstrap and invocation owner for `nia build`.
 //!
-//! This crate discovers `build.nia`, creates invocation-private runner state,
-//! compiles and runs the script for the host, decodes its immutable plan, and
-//! hands the selected closure to the coordinator. The runner only configures a
-//! graph through `std::build`; action execution remains in this process.
+//! This crate configures a build plan from the manifest or a host runner for
+//! `build.nia` and hands the selected closure to the coordinator. The runner
+//! configures the graph through `std::build`; action execution stays here.
 //!
 //! See the crate README for the source ownership and persistence boundaries.
 //!
@@ -56,6 +55,7 @@ mod configure_cache;
 mod configure_observation;
 mod coordinator;
 mod lock;
+mod manifest_plan;
 mod output_recovery;
 mod process_output;
 mod program_search;
@@ -464,6 +464,8 @@ pub struct BuildInvocation {
 /// Result of consulting the generated build-runner executable cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunnerCacheStatus {
+    /// The invocation was configured directly from its manifest.
+    NotApplicable,
     /// A validated executable was restored.
     Hit,
     /// No usable executable was restored.
@@ -697,6 +699,13 @@ pub enum BuildError {
         /// Underlying bounded handoff error.
         error: PlanHandoffError,
     },
+    /// Manifest declarations could not produce a valid plan.
+    InvalidManifestPlan {
+        /// Manifest source.
+        path: PathBuf,
+        /// Invalid declaration or step selection.
+        error: io::Error,
+    },
     /// Runner configuration evidence was malformed or did not match the
     /// package and environment values observed during configuration.
     RunnerObservations {
@@ -863,6 +872,9 @@ impl fmt::Display for BuildError {
                 "failed to read build-plan draft `{}`: {error}",
                 path.display()
             ),
+            Self::InvalidManifestPlan { path, error } => {
+                write!(f, "invalid build plan for `{}`: {error}", path.display())
+            }
             Self::RunnerObservations { path, error } => write!(
                 f,
                 "failed to validate runner observations in `{}`: {error}",
@@ -1155,111 +1167,23 @@ fn run_build_single(request: BuildRequest) -> Result<(), BuildError> {
                         prepare_build_directories(&invocation)
                     })
                 })?;
-                let configure_inputs = configure_file_inputs(&invocation.package_root);
-                nia_timing::emit_counter("build.runner_compilations", 1);
-                let runner = time_summary_stage(timings, "build_compile_runner", || {
-                    progress_phase(progress_guard.session(), ProgressPhase::Runner, || {
-                        compile_build_runner(&invocation, progress_guard.session())
-                    })
-                });
-                if runner.is_err() {
-                    nia_timing::emit_counter("build.runner_compile_failures", 1);
-                }
-                let (runner_executable, runner_cache_key, runner_cache_status) = runner?;
-                let configured = time_summary_stage(timings, "build_configure_plan", || {
-                    progress_phase(progress_guard.session(), ProgressPhase::Configure, || {
-                        let (reusable, configure_candidate) = ConfigureCache::new(&invocation)
-                            .with_lock_observer(progress_guard.session().map(|progress| {
-                                progress.phase_lock_observer(ProgressPhase::Configure)
-                            }))
-                            .lookup_reusable_with_candidate(
-                                &runner_cache_key,
-                                &invocation_identity(&invocation),
-                                &invocation.package_root,
-                            )
-                            .unwrap_or((
-                                ConfigureCacheLookup::Miss(ConfigureCacheMissReason::NotFound),
-                                ConfigureCacheCandidate::None,
-                            ));
-                        if matches!(configure_candidate, ConfigureCacheCandidate::Present) {
-                            nia_timing::emit_counter("build.configure_cache_candidates", 1);
-                        }
-                        let mut configure_reused = false;
-                        let draft = match reusable {
-                            ConfigureCacheLookup::Hit(record) => {
-                                let manifest = (configure_inputs.len() == 2
-                                    && configure_inputs.iter().all(|input| {
-                                        record.manifest.observations().contains(input)
-                                    }))
-                                .then(|| record.manifest.encode().ok())
-                                .flatten();
-                                match (ConfigureCache::decode_plan(&record).ok(), manifest) {
-                                    (Some(plan), Some(observations)) => {
-                                        configure_reused = true;
-                                        nia_timing::emit_counter("build.configure_cache_hits", 1);
-                                        let cleanup = fs::remove_file(&runner_executable);
-                                        match cleanup {
-                                            Ok(()) => Ok(BuildDraft { plan, observations }),
-                                            Err(error)
-                                                if error.kind() == io::ErrorKind::NotFound =>
-                                            {
-                                                Ok(BuildDraft { plan, observations })
-                                            }
-                                            Err(error) => {
-                                                Err(BuildError::CleanupRunnerExecutable {
-                                                    path: runner_executable.clone(),
-                                                    error,
-                                                })
-                                            }
-                                        }
-                                    }
-                                    _ => {
-                                        nia_timing::emit_counter("build.configure_cache_misses", 1);
-                                        nia_timing::emit_counter("build.runner_executions", 1);
-                                        run_and_cleanup_build_runner_draft(
-                                            &invocation,
-                                            &runner_executable,
-                                            &runner_cache_key,
-                                            &configure_inputs,
-                                            process_output_writer.clone(),
-                                            progress_guard.session(),
-                                        )
-                                    }
-                                }
-                            }
-                            ConfigureCacheLookup::Miss(_) => {
-                                nia_timing::emit_counter("build.configure_cache_misses", 1);
-                                nia_timing::emit_counter("build.runner_executions", 1);
-                                run_and_cleanup_build_runner_draft(
-                                    &invocation,
-                                    &runner_executable,
-                                    &runner_cache_key,
-                                    &configure_inputs,
-                                    process_output_writer.clone(),
-                                    progress_guard.session(),
-                                )
-                            }
-                        };
-                        if let Some(progress) = progress_guard.session() {
-                            progress.emit(ProgressEventKind::PhaseCacheDecision {
-                                phase: ProgressPhase::Configure,
-                                reused: configure_reused,
-                            });
-                        }
-                        draft.map(|draft| (draft, configure_candidate, configure_reused))
-                    })
-                });
-                if configured.is_err() {
-                    nia_timing::emit_counter("build.runner_failures", 1);
-                }
-                let (draft, configure_candidate, configure_reused) = configured?;
+                let ConfiguredBuild {
+                    draft,
+                    configure_candidate,
+                    configure_reused,
+                    runner_cache_status,
+                } = configure_build(
+                    &invocation,
+                    process_output_writer.clone(),
+                    progress_guard.session(),
+                )?;
                 validate_manifest_dependency_references(draft.plan.packages(), &invocation)
                     .map_err(|detail| BuildError::InvalidDependencyReference {
                         path: invocation.plan_draft.clone(),
                         detail,
                     })?;
                 let configuration = compiler_inputs::plan_configuration(&invocation);
-                if !configure_reused
+                if (!configure_reused && runner_cache_status != RunnerCacheStatus::NotApplicable)
                     || !read_configured_plan(&invocation.plan_path).is_ok_and(
                         |(published, previous)| previous == configuration && published == draft,
                     )
@@ -1378,7 +1302,9 @@ fn run_build_single(request: BuildRequest) -> Result<(), BuildError> {
                         println!(
                             "configure cache: {}; configure result: {}; runner cache: {}",
                             configure_candidate.clone(),
-                            if configure_reused {
+                            if runner_cache_status == RunnerCacheStatus::NotApplicable {
+                                "generated from manifest"
+                            } else if configure_reused {
                                 "reused"
                             } else {
                                 "executed"
@@ -1581,7 +1507,9 @@ pub fn render_build_plan_summary(
     let _ = writeln!(
         output,
         "  configure result: {}",
-        if configure_reused {
+        if runner_cache_status == RunnerCacheStatus::NotApplicable {
+            "generated from manifest"
+        } else if configure_reused {
             "cached plan reused"
         } else {
             "build script runner executed"
@@ -2186,7 +2114,7 @@ pub fn render_build_plan_json(
             "lto": link_time_optimization_name(invocation.link_time_optimization),
         },
         "configure_cache": configure_cache_json_value(&configure_candidate),
-        "configure_result": if configure_reused { "cached_plan_reused" } else { "runner_executed" },
+        "configure_result": configure_result_json_value(configure_reused, runner_cache_status),
         "runner_executable_cache": runner_cache_status_json_value(runner_cache_status),
     });
     value.to_string() + "\n"
@@ -2433,6 +2361,7 @@ fn configure_cache_json_value(candidate: &ConfigureCacheCandidate) -> serde_json
 
 fn runner_cache_status_text(status: RunnerCacheStatus) -> String {
     match status {
+        RunnerCacheStatus::NotApplicable => "not applicable".to_owned(),
         RunnerCacheStatus::Hit => "hit".to_owned(),
         RunnerCacheStatus::Miss(reason) => format!("miss ({reason})"),
     }
@@ -2440,6 +2369,9 @@ fn runner_cache_status_text(status: RunnerCacheStatus) -> String {
 
 fn runner_cache_status_json_value(status: RunnerCacheStatus) -> serde_json::Value {
     match status {
+        RunnerCacheStatus::NotApplicable => serde_json::json!({
+            "status": "not_applicable",
+        }),
         RunnerCacheStatus::Hit => serde_json::json!({
             "status": "hit",
         }),
@@ -2457,6 +2389,16 @@ fn runner_cache_status_json_value(status: RunnerCacheStatus) -> serde_json::Valu
     }
 }
 
+fn configure_result_json_value(reused: bool, runner: RunnerCacheStatus) -> &'static str {
+    if runner == RunnerCacheStatus::NotApplicable {
+        "manifest_generated"
+    } else if reused {
+        "cached_plan_reused"
+    } else {
+        "runner_executed"
+    }
+}
+
 fn render_configure_cache_json(
     candidate: ConfigureCacheCandidate,
     configure_reused: bool,
@@ -2464,11 +2406,10 @@ fn render_configure_cache_json(
 ) -> String {
     let mut json = configure_cache_json_value(&candidate);
     json["kind"] = serde_json::json!("configure-cache");
-    json["configure_result"] = serde_json::json!(if configure_reused {
-        "cached_plan_reused"
-    } else {
-        "runner_executed"
-    });
+    json["configure_result"] = serde_json::json!(configure_result_json_value(
+        configure_reused,
+        runner_cache_status
+    ));
     json["runner_executable_cache"] = runner_cache_status_json_value(runner_cache_status);
     json.to_string() + "\n"
 }
@@ -3378,15 +3319,6 @@ fn compile_build_runner(
     let driver = time_build_stage(invocation.timings, "build_runner_create_driver", || {
         Driver::with_config(build_runner_driver_config(invocation))
     });
-    if !invocation.build_script.is_file() {
-        driver
-            .set_source(EMPTY_BUILD_SCRIPT_PATH, EMPTY_BUILD_SCRIPT)
-            .map_err(|error| BuildError::CompileRunner {
-                path: runner.path.clone(),
-                source: runner.source.clone(),
-                error: Box::new(error),
-            })?;
-    }
     time_build_stage(invocation.timings, "build_runner_set_source", || {
         driver
             .set_source(runner.path.clone(), runner.source.clone())
@@ -3432,10 +3364,13 @@ fn compile_build_runner(
         .runtime
         .source()
         .map(|runtime| runtime.entry_point().linker_symbol().to_owned());
-    // Check the user-owned build script before lowering the generated wrapper.
-    // A bad build script otherwise poisons the wrapper's recovery values and
-    // produces a long list of diagnostics at synthetic runner locations.
-    if let Err(error) = driver.check(check.clone()).result {
+    // Check the whole script tree, including unreachable bodies, and focus
+    // user-owned errors before lowering the generated wrapper.
+    if let Err(error) = time_build_stage(invocation.timings, "build_runner_check_script", || {
+        driver.check(check.clone())
+    })
+    .result
+    {
         let error = focus_build_script_diagnostics(error, &SourcePath::new(runner.path.clone()));
         return Err(BuildError::CompileRunner {
             path: runner.path.clone(),
@@ -3594,23 +3529,13 @@ fn build_runner_module_map(
     Ok(module_map)
 }
 
-/// `build.nia`, or, when the package has none, the toolchain's empty script.
 fn build_script_source_path(invocation: &BuildInvocation) -> SourcePath {
-    if invocation.build_script.is_file() {
-        SourcePath::with_identity_and_display_path(
-            invocation.build_script.to_string_lossy().into_owned(),
-            "build-package:root:/build.nia",
-            "build.nia",
-        )
-    } else {
-        SourcePath::with_identity(EMPTY_BUILD_SCRIPT_PATH, EMPTY_BUILD_SCRIPT_PATH)
-    }
+    SourcePath::with_identity_and_display_path(
+        invocation.build_script.to_string_lossy().into_owned(),
+        "build-package:root:/build.nia",
+        "build.nia",
+    )
 }
-
-// Declares nothing beyond the manifest artifacts the runner adds first.
-const EMPTY_BUILD_SCRIPT_PATH: &str = "build-package:build-runner:/empty-build.nia";
-const EMPTY_BUILD_SCRIPT: &str = "using std::build;\n\n\
-pub fun build(b: &mut build::Build) build::Error!() {\n    _ = b;\n    !()\n}\n";
 
 pub(crate) fn manifest_module_roots(
     report: &nia_package_metadata::PackageGraphReport,
@@ -3824,6 +3749,160 @@ fn prepare_build_directories(invocation: &BuildInvocation) -> Result<(), BuildEr
         path: invocation.cache_dir.clone(),
         error,
     })
+}
+
+struct ConfiguredBuild {
+    draft: BuildDraft,
+    configure_candidate: ConfigureCacheCandidate,
+    configure_reused: bool,
+    runner_cache_status: RunnerCacheStatus,
+}
+
+fn configure_build(
+    invocation: &BuildInvocation,
+    process_output_writer: Option<Arc<dyn ProcessOutputWriter>>,
+    progress: Option<&ProgressSession>,
+) -> Result<ConfiguredBuild, BuildError> {
+    let timings = invocation.timings;
+    if !invocation.build_script.is_file() {
+        return time_summary_stage(timings, "build_configure_plan", || {
+            progress_phase(progress, ProgressPhase::Configure, || {
+                let draft = manifest_build_draft(invocation)?;
+                nia_timing::emit_counter("build.manifest_configurations", 1);
+                Ok(ConfiguredBuild {
+                    draft,
+                    configure_candidate: ConfigureCacheCandidate::None,
+                    configure_reused: false,
+                    runner_cache_status: RunnerCacheStatus::NotApplicable,
+                })
+            })
+        });
+    }
+    let configure_inputs = configure_file_inputs(&invocation.package_root);
+    nia_timing::emit_counter("build.runner_compilations", 1);
+    let runner = time_summary_stage(timings, "build_compile_runner", || {
+        progress_phase(progress, ProgressPhase::Runner, || {
+            compile_build_runner(invocation, progress)
+        })
+    });
+    if runner.is_err() {
+        nia_timing::emit_counter("build.runner_compile_failures", 1);
+    }
+    let (runner_executable, runner_cache_key, runner_cache_status) = runner?;
+    let configured = time_summary_stage(timings, "build_configure_plan", || {
+        progress_phase(progress, ProgressPhase::Configure, || {
+            let (reusable, configure_candidate) = ConfigureCache::new(invocation)
+                .with_lock_observer(
+                    progress.map(|progress| progress.phase_lock_observer(ProgressPhase::Configure)),
+                )
+                .lookup_reusable_with_candidate(
+                    &runner_cache_key,
+                    &invocation_identity(invocation),
+                    &invocation.package_root,
+                )
+                .unwrap_or((
+                    ConfigureCacheLookup::Miss(ConfigureCacheMissReason::NotFound),
+                    ConfigureCacheCandidate::None,
+                ));
+            if matches!(configure_candidate, ConfigureCacheCandidate::Present) {
+                nia_timing::emit_counter("build.configure_cache_candidates", 1);
+            }
+            let mut configure_reused = false;
+            let draft = match reusable {
+                ConfigureCacheLookup::Hit(record) => {
+                    let manifest = (configure_inputs.len() == 2
+                        && configure_inputs
+                            .iter()
+                            .all(|input| record.manifest.observations().contains(input)))
+                    .then(|| record.manifest.encode().ok())
+                    .flatten();
+                    match (ConfigureCache::decode_plan(&record).ok(), manifest) {
+                        (Some(plan), Some(observations)) => {
+                            configure_reused = true;
+                            nia_timing::emit_counter("build.configure_cache_hits", 1);
+                            let cleanup = fs::remove_file(&runner_executable);
+                            match cleanup {
+                                Ok(()) => Ok(BuildDraft { plan, observations }),
+                                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                    Ok(BuildDraft { plan, observations })
+                                }
+                                Err(error) => Err(BuildError::CleanupRunnerExecutable {
+                                    path: runner_executable.clone(),
+                                    error,
+                                }),
+                            }
+                        }
+                        _ => {
+                            nia_timing::emit_counter("build.configure_cache_misses", 1);
+                            nia_timing::emit_counter("build.runner_executions", 1);
+                            run_and_cleanup_build_runner_draft(
+                                invocation,
+                                &runner_executable,
+                                &runner_cache_key,
+                                &configure_inputs,
+                                process_output_writer.clone(),
+                                progress,
+                            )
+                        }
+                    }
+                }
+                ConfigureCacheLookup::Miss(_) => {
+                    nia_timing::emit_counter("build.configure_cache_misses", 1);
+                    nia_timing::emit_counter("build.runner_executions", 1);
+                    run_and_cleanup_build_runner_draft(
+                        invocation,
+                        &runner_executable,
+                        &runner_cache_key,
+                        &configure_inputs,
+                        process_output_writer.clone(),
+                        progress,
+                    )
+                }
+            };
+            if let Some(progress) = progress {
+                progress.emit(ProgressEventKind::PhaseCacheDecision {
+                    phase: ProgressPhase::Configure,
+                    reused: configure_reused,
+                });
+            }
+            draft.map(|draft| (draft, configure_candidate, configure_reused))
+        })
+    });
+    if configured.is_err() {
+        nia_timing::emit_counter("build.runner_failures", 1);
+    }
+    let (draft, configure_candidate, configure_reused) = configured?;
+    Ok(ConfiguredBuild {
+        draft,
+        configure_candidate,
+        configure_reused,
+        runner_cache_status,
+    })
+}
+
+fn manifest_build_draft(invocation: &BuildInvocation) -> Result<BuildDraft, BuildError> {
+    let manifest_path = invocation.package_root.join("nia.toml");
+    let plan =
+        manifest_plan::configure(invocation).map_err(|error| BuildError::InvalidManifestPlan {
+            path: manifest_path.clone(),
+            error,
+        })?;
+    let inputs = configure_file_inputs(&invocation.package_root);
+    let mut manifest = ConfigureManifest::new(if inputs.len() == 2 {
+        ObservationPolicy::Disallow
+    } else {
+        ObservationPolicy::Poison
+    });
+    for input in inputs {
+        let _ = manifest.push(input);
+    }
+    let observations = manifest
+        .encode()
+        .map_err(|error| BuildError::InvalidManifestPlan {
+            path: manifest_path,
+            error: io::Error::other(format!("observation manifest encoding failed: {error:?}")),
+        })?;
+    Ok(BuildDraft { plan, observations })
 }
 
 fn configure_file_inputs(root: &Path) -> Vec<ConfigureObservation> {

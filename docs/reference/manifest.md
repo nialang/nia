@@ -92,11 +92,12 @@ Each entry declares one artifact:
 
 An executable produces the step `<name>`, and `run-<name>` when the build's
 target is the host. A test suite produces the step `<name>`, which builds and
-runs it, and joins the step `test`. Every executable, every test suite, and
-the `library` step join the aggregate step `all`, the default step unless
-`build.nia` selects another. Names follow the
+runs it, and joins the step `test`. Every executable and the `library` step
+join the aggregate step `main`, the default step unless `build.nia` selects
+another. Every test suite also joins the aggregate step `all`, which is the
+union of `main` and `test`. Names follow the
 [step-name rule](cli.md#nia-build), must be unique across both tables, and
-cannot be `all`, `library`, `test`, or start with `run-`.
+cannot be `all`, `main`, `library`, `test`, or start with `run-`.
 
 ## Dependency Tables
 

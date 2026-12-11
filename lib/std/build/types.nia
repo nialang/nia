@@ -534,7 +534,9 @@ pub struct Build {
     listSteps: bool,
     /// The `test` step, declared with the first suite.
     testStep: ?StepHandle,
-    /// The `all` step, declared with the first manifest artifact.
+    /// The `main` step, declared with the first manifest executable or library.
+    mainStep: ?StepHandle,
+    /// The `all` step, declared with the first manifest artifact (including tests).
     allStep: ?StepHandle,
     planValidated: bool,
     steps: collections::ArrayList[Step],

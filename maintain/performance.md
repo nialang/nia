@@ -112,6 +112,24 @@ native libraries, so maximum RSS remains the whole-process measure.
 Query products are returned as shared handles or transferred owned values;
 the query engine does not clone cached semantic payloads on cache hits.
 
+Read timings as inclusive elapsed time for each recorded call. For example,
+`native_emit_objects` includes `native_codegen_preparation` and the subsequent
+backend lowering and LLVM work. Totals can exceed process wall time when units
+or build actions run concurrently. For native object partitions, the detail
+report separates fingerprinting (including declaration validation), cache
+lookup, LLVM code generation on misses, and cache publication as
+`llvm_codegen.object_fingerprint`, `llvm_codegen.object_cache_lookup`,
+`llvm_codegen.object_codegen`, and `llvm_codegen.object_cache_publish`.
+Compare them with `llvm.object_reuse_hits` and `llvm.object_reuse_misses`.
+`frontend.signature_reuse_flush` measures deferred publication after provider
+settlement. The signature reuse counters and semantic query execution counts
+show how many products were reused or computed.
+Provider settlement reports `executable_provider_demands.round_*` for
+discovery, `provider_worklist.const_declaration_demands` for collecting const
+declaration demands, and `provider_worklist.update_graph` for applying demands
+to the loader's graph. A query that runs inside one of these calls also
+contributes to that call's inclusive time.
+
 The compiler baseline command selects the feature automatically. When
 `--no-build` or a custom `--compiler` is used, the runner rejects a timing
 report without allocation counters. To build that binary manually:

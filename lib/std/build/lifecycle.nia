@@ -68,6 +68,7 @@ extend Build {
             selectedStep: null,
             listSteps: listSteps,
             testStep: null,
+            mainStep: null,
             allStep: null,
             planValidated: false,
             steps: .init(),

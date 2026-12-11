@@ -13,14 +13,16 @@ use crate::queries::{
 };
 use nia_compiler_query::{
     CompileRequest, CompilerDatabase, FrontendCacheNamespace, FrontendFacadeFactsCacheKey,
-    FrontendModuleDependenciesCacheKey, FrontendModuleMapFingerprint,
-    FrontendProviderSummaryCacheKey, FrontendPublicSurfaceFactsCacheKey, FrontendSourceCacheKey,
-    ItemSignatureFingerprint, ProviderDemand, ProviderGraphUpdate, RuntimeSpec,
-    SourceContentFingerprint, frontend_module_map_fingerprint, has_error_diagnostics,
-    item_signature_fingerprint, source_content_fingerprint,
+    FrontendModuleDependenciesCacheKey, FrontendProviderSummaryCacheKey,
+    FrontendPublicSurfaceFactsCacheKey, FrontendSourceCacheKey, ItemSignatureFingerprint,
+    ProviderDemand, ProviderGraphUpdate, RuntimeSpec, SourceContentFingerprint,
+    has_error_diagnostics, item_signature_fingerprint, source_content_fingerprint,
 };
 use nia_imports::{ModuleGraph, ModuleNode, StableModuleKey, Visibility};
 use nia_item_tree::{ItemTreeNodeKind, ModuleItemTree};
+use nia_loader_contract::{
+    FrontendModuleRootNamesFingerprint, frontend_module_root_names_fingerprint,
+};
 use nia_source::SourceId;
 use nia_symbol::{SymbolId, stable_hash};
 use nia_symbol_table::SymbolTable;
@@ -261,6 +263,16 @@ fn test_loader_context(
 ) -> LoaderContext {
     let module_graph_session =
         ModuleGraphSession::new(sources.source_table()).expect("create module graph session");
+    let namespace = FrontendCacheNamespace::for_inputs(
+        &TargetConfig::host().expect("tests run on a maintained host"),
+        nia_target::CpuFeatures::baseline(
+            TargetConfig::host().expect("tests run on a maintained host"),
+        ),
+        RuntimeSpec::Bare,
+        BuildProfile::Debug,
+        CompilationMode::Normal,
+        test_toolchain_layout().identity().fingerprint(),
+    );
     LoaderContext {
         entry_path: entry_path.clone(),
         module_map: effective_module_map(
@@ -290,16 +302,8 @@ fn test_loader_context(
         runtime: RuntimeSpec::Bare,
         toolchain_identity: test_toolchain_layout().identity().fingerprint(),
         // The same inputs as the fields above, as a loader derives it.
-        frontend_cache_namespace: FrontendCacheNamespace::for_inputs(
-            &TargetConfig::host().expect("tests run on a maintained host"),
-            nia_target::CpuFeatures::baseline(
-                TargetConfig::host().expect("tests run on a maintained host"),
-            ),
-            RuntimeSpec::Bare,
-            BuildProfile::Debug,
-            CompilationMode::Normal,
-            test_toolchain_layout().identity().fingerprint(),
-        ),
+        frontend_cache_namespace: namespace,
+        source_facts_cache_namespace: namespace,
         package_roots_with_used_paths: HashSet::new(),
         package_root_used_paths: false,
         recover_declarations: false,
@@ -433,7 +437,7 @@ struct FacadeCacheIdentity {
     source: SourceContentFingerprint,
     source_key: FrontendSourceCacheKey,
     item_signature: ItemSignatureFingerprint,
-    module_map: FrontendModuleMapFingerprint,
+    module_map: FrontendModuleRootNamesFingerprint,
     facade_key: FrontendFacadeFactsCacheKey,
 }
 
@@ -442,7 +446,7 @@ struct ModuleDependenciesCacheIdentity {
     module: StableModuleKey,
     source: SourceContentFingerprint,
     source_len: usize,
-    module_map: FrontendModuleMapFingerprint,
+    module_map: FrontendModuleRootNamesFingerprint,
     key: FrontendModuleDependenciesCacheKey,
 }
 
@@ -490,7 +494,8 @@ fn facade_cache_identity(
         &RuntimeSpec::Bare,
         Some(test_toolchain_layout().as_ref()),
     );
-    let module_map = frontend_module_map_fingerprint(&effective_module_map);
+    let module_map =
+        frontend_module_root_names_fingerprint(&effective_module_map.source_root_names(&file.path));
     let facade_key = FrontendFacadeFactsCacheKey::new(
         provider.namespace,
         &provider.module,
@@ -526,7 +531,8 @@ fn module_dependencies_cache_identity(
         &RuntimeSpec::Bare,
         Some(test_toolchain_layout().as_ref()),
     );
-    let module_map = frontend_module_map_fingerprint(&effective_module_map);
+    let module_map =
+        frontend_module_root_names_fingerprint(&effective_module_map.source_root_names(&file.path));
     let key = FrontendModuleDependenciesCacheKey::new(namespace, &module, source, module_map);
     ModuleDependenciesCacheIdentity {
         namespace,

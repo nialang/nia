@@ -64,7 +64,6 @@ mod source_display_path_tests {
 pub(super) struct DriverActionExecutor {
     plan: Arc<BuildPlan>,
     invocation: Arc<BuildInvocation>,
-    drivers: Arc<BTreeMap<(TargetConfig, CpuLevel), Arc<Driver>>>,
     package_dependency_classes: Arc<BTreeMap<PackageKey, BTreeSet<DependencyScope>>>,
     process_output_writer: Option<Arc<dyn crate::ProcessOutputWriter>>,
     progress: Option<ProgressSession>,
@@ -114,38 +113,10 @@ impl DriverActionExecutor {
     ) -> Self {
         let plan = Arc::new(plan);
         let invocation = Arc::new(invocation);
-        let mut drivers = BTreeMap::new();
-        for action in plan.actions() {
-            let (target, configuration) = match &action.kind {
-                ActionKind::CompilerCheck {
-                    target,
-                    configuration,
-                    ..
-                }
-                | ActionKind::CompilerEmit {
-                    target,
-                    configuration,
-                    ..
-                } => (target, configuration),
-                _ => continue,
-            };
-            let cpu = action_cpu(&plan, &invocation, target, configuration);
-            drivers.entry((*target, cpu)).or_insert_with(|| {
-                Arc::new(Driver::with_config(
-                    DriverConfig {
-                        artifact_cache_dir: Some(invocation.artifact_cache_dir.clone()),
-                        ..DriverConfig::new(Arc::clone(&invocation.toolchain))
-                    }
-                    .with_artifact_target(*target)
-                    .with_cpu(cpu),
-                ))
-            });
-        }
         let package_dependency_classes = super::package_dependency_classes(&plan, &invocation);
         Self {
             plan,
             invocation,
-            drivers: Arc::new(drivers),
             package_dependency_classes: Arc::new(package_dependency_classes),
             process_output_writer,
             progress,
@@ -356,15 +327,7 @@ impl DriverActionExecutor {
             artifact.runtime,
             artifact.mode,
         )?;
-        // A suite owns its source closure. Sharing the target's mutable driver
-        // lets concurrent suites replace each other's active loader entry.
-        let driver = Driver::with_config(
-            DriverConfig {
-                artifact_cache_dir: Some(self.invocation.artifact_cache_dir.clone()),
-                ..DriverConfig::new(Arc::clone(&self.invocation.toolchain))
-            }
-            .with_artifact_target(*target),
-        );
+        let driver = self.driver(target, &artifact.configuration);
         let manifest = driver
             .source_input_manifest(&request)
             .result
@@ -803,8 +766,8 @@ impl DriverActionExecutor {
         })?;
         let request = self.check_request(action, module_key, target, runtime, mode)?;
         let source_packages = request.source_packages.fingerprint();
-        let driver = self.driver(action, target, configuration)?;
-        let cpu_identity = self.cpu_identity(action, driver)?;
+        let driver = self.driver(target, configuration);
+        let cpu_identity = self.cpu_identity(action, &driver)?;
         // The cheap manifest is sufficient for lookup. A successful check may
         // discover a different provider closure, so only its returned manifest
         // is authoritative for the record that gets published below.
@@ -942,8 +905,8 @@ impl DriverActionExecutor {
             artifact.mode,
         )?;
         let output = self.resolve_path(action, &artifact.output)?;
-        let driver = self.driver(action, target, &artifact.configuration)?;
-        let cpu_identity = self.cpu_identity(action, driver)?;
+        let driver = self.driver(target, &artifact.configuration);
+        let cpu_identity = self.cpu_identity(action, &driver)?;
         let source_packages = request.source_packages.fingerprint();
         let mut cache_link_inputs = Vec::with_capacity(static_archives.len());
         let mut linker_inputs = Vec::with_capacity(static_archives.len());
@@ -1236,7 +1199,7 @@ impl DriverActionExecutor {
             artifact.mode,
         )?;
         let output = self.resolve_path(action, &artifact.output)?;
-        let driver = self.driver(action, target, &artifact.configuration)?;
+        let driver = self.driver(target, &artifact.configuration);
         let emit_activity = self
             .progress
             .as_ref()
@@ -1292,7 +1255,7 @@ impl DriverActionExecutor {
             artifact.mode,
         )?;
         let output = self.resolve_path(action, &artifact.output)?;
-        let driver = self.driver(action, target, &artifact.configuration)?;
+        let driver = self.driver(target, &artifact.configuration);
         let emitted = driver
             .emit_native_objects(EmitObjectRequest::new(request))
             .result
@@ -1639,22 +1602,19 @@ impl DriverActionExecutor {
         })
     }
 
-    fn driver(
-        &self,
-        action: &PlanAction,
-        target: &TargetConfig,
-        configuration: &ArtifactConfiguration,
-    ) -> Result<&Driver, CoordinatorError> {
+    fn driver(&self, target: &TargetConfig, configuration: &ArtifactConfiguration) -> Driver {
+        // The driver keeps one mutable loader/compiler session. Its lifetime
+        // spans this action's manifest lookup, checking and emission so sibling
+        // actions cannot replace that session between stages.
         let cpu = action_cpu(&self.plan, &self.invocation, target, configuration);
-        self.drivers
-            .get(&(*target, cpu))
-            .map(Arc::as_ref)
-            .ok_or_else(|| {
-                inconsistent(
-                    format!("action `{}`", action.key.name()),
-                    format!("compiler driver for target `{target}` at CPU level `{cpu}`"),
-                )
-            })
+        Driver::with_config(
+            DriverConfig {
+                artifact_cache_dir: Some(self.invocation.artifact_cache_dir.clone()),
+                ..DriverConfig::new(Arc::clone(&self.invocation.toolchain))
+            }
+            .with_artifact_target(*target)
+            .with_cpu(cpu),
+        )
     }
 
     /// The CPU model and features `driver` generates code for, which every

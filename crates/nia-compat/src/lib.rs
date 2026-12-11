@@ -15,6 +15,7 @@
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod build_names;
+pub mod cache_namespace;
 
 /// Replaces a filesystem destination with a fully written sibling path.
 /// Windows' `rename` does not replace an existing destination, so all cache

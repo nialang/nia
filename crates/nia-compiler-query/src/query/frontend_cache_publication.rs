@@ -193,149 +193,206 @@ impl CompilerDatabase {
     pub(super) fn flush_frontend_cache_publications(
         &self,
         publications: PendingFrontendCachePublications,
+    ) -> QueryResult<()> {
+        let context = self.db.context();
+        if context.signature_cache.is_none() {
+            return Ok(());
+        }
+        let PendingFrontendCachePublications {
+            program_sources,
+            type_resolutions,
+            type_lowerings,
+            item_signatures,
+        } = publications;
+        if type_resolutions.is_empty() && type_lowerings.is_empty() && item_signatures.is_empty() {
+            return Ok(());
+        }
+        let Some(program_sources) = program_sources else {
+            nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
+            return Ok(());
+        };
+
+        let products = type_resolutions
+            .into_iter()
+            .map(|(key, product)| (key, PendingSignatureProduct::Resolution(product)))
+            .chain(
+                type_lowerings
+                    .into_iter()
+                    .map(|(key, product)| (key, PendingSignatureProduct::Lowering(product))),
+            )
+            .chain(
+                item_signatures
+                    .into_iter()
+                    .map(|(key, product)| (key, PendingSignatureProduct::Signatures(product))),
+            );
+        // Products have independent cache keys. Use the compilation's bounded
+        // executor so sibling build actions share the same process budget.
+        self.query_session().run_tasks_bounded(
+            products.filter_map(|((module, set), product)| {
+                if !product.matches_program_sources(program_sources.fingerprint) {
+                    return None;
+                }
+                let database = self.clone();
+                let program_sources = Arc::clone(&program_sources);
+                Some(move || {
+                    database.publish_final_signature_product(
+                        &program_sources,
+                        &module,
+                        set,
+                        product,
+                    );
+                    Ok(())
+                })
+            }),
+            4,
+        )?;
+        Ok(())
+    }
+
+    fn publish_final_signature_product(
+        &self,
+        program_sources: &FrontendProgramSources,
+        module: &StableModuleKey,
+        set: nia_item_tree::SignatureItemSet,
+        product: PendingSignatureProduct,
     ) {
-        let Some(cache) = self.db.context().signature_cache.as_ref() else {
+        let context = self.db.context();
+        let Some(cache) = context.signature_cache.as_ref() else {
             return;
         };
-        if publications.type_resolutions.is_empty()
-            && publications.type_lowerings.is_empty()
-            && publications.item_signatures.is_empty()
-        {
-            return;
-        }
-        let Some(program_sources) = publications.program_sources.as_ref() else {
+        let Some(source) = final_program_source(program_sources, module) else {
             nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
             return;
         };
-        let namespace = self.db.context().frontend_cache_namespace();
-        let symbols = self.db.context().symbols();
-        for ((module, set), resolution) in publications.type_resolutions {
-            if resolution.program_sources != program_sources.fingerprint {
+        let namespace = context.frontend_cache_namespace();
+        let symbols = context.symbols();
+        let fingerprint = program_sources.fingerprint;
+        match product {
+            PendingSignatureProduct::Resolution(resolution) => {
                 nia_timing::emit_counter(
-                    "frontend.signature_type_resolution_reuse_publish_stale_skipped",
+                    "frontend.signature_type_resolution_reuse_publish_attempts",
                     1,
                 );
-                continue;
+                let publication = cache.publish_type_resolution(
+                    crate::signature_cache::SignatureTypeResolutionIdentity {
+                        key: crate::FrontendSignatureTypeResolutionCacheKey::new(
+                            namespace,
+                            module,
+                            set,
+                            fingerprint,
+                        ),
+                        namespace,
+                        module,
+                        set,
+                        program_sources: fingerprint,
+                        source_version: source.version,
+                        source_len: source.len,
+                    },
+                    &resolution.value,
+                    &program_sources.path_by_module,
+                    &symbols,
+                    false,
+                );
+                emit_frontend_cache_publication_result(
+                    publication,
+                    "frontend.signature_type_resolution_reuse_publish_successes",
+                    "frontend.signature_type_resolution_reuse_publish_errors",
+                );
             }
-            let Some(source) = final_program_source(program_sources, &module) else {
-                nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
-                continue;
-            };
-            let key = crate::FrontendSignatureTypeResolutionCacheKey::new(
-                namespace,
-                &module,
-                set,
-                program_sources.fingerprint,
-            );
-            nia_timing::emit_counter(
-                "frontend.signature_type_resolution_reuse_publish_attempts",
-                1,
-            );
-            let publication = cache.publish_type_resolution(
-                crate::signature_cache::SignatureTypeResolutionIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set,
-                    program_sources: program_sources.fingerprint,
-                    source_version: source.version,
-                    source_len: source.len,
-                },
-                &resolution.value,
-                &program_sources.path_by_module,
-                &symbols,
-                false,
-            );
-            emit_frontend_cache_publication_result(
-                publication,
-                "frontend.signature_type_resolution_reuse_publish_successes",
-                "frontend.signature_type_resolution_reuse_publish_errors",
-            );
-        }
-        for ((module, set), lowering) in publications.type_lowerings {
-            if lowering.program_sources != program_sources.fingerprint {
+            PendingSignatureProduct::Lowering(lowering) => {
                 nia_timing::emit_counter(
-                    "frontend.signature_type_lowering_reuse_publish_stale_skipped",
+                    "frontend.signature_type_lowering_reuse_publish_attempts",
                     1,
                 );
-                continue;
+                let publication = cache.publish_type_lowering(
+                    crate::signature_cache::SignatureTypeLoweringIdentity {
+                        key: crate::FrontendSignatureTypeLoweringCacheKey::new(
+                            namespace,
+                            module,
+                            set,
+                            fingerprint,
+                        ),
+                        namespace,
+                        module,
+                        set,
+                        program_sources: fingerprint,
+                        source_version: source.version,
+                        source_len: source.len,
+                    },
+                    &lowering.value,
+                    &program_sources.path_by_module,
+                    &symbols,
+                    context.type_store(),
+                    false,
+                );
+                emit_frontend_cache_publication_result(
+                    publication,
+                    "frontend.signature_type_lowering_reuse_publish_successes",
+                    "frontend.signature_type_lowering_reuse_publish_errors",
+                );
             }
-            let Some(source) = final_program_source(program_sources, &module) else {
-                nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
-                continue;
-            };
-            let key = crate::FrontendSignatureTypeLoweringCacheKey::new(
-                namespace,
-                &module,
-                set,
-                program_sources.fingerprint,
-            );
-            nia_timing::emit_counter("frontend.signature_type_lowering_reuse_publish_attempts", 1);
-            let publication = cache.publish_type_lowering(
-                crate::signature_cache::SignatureTypeLoweringIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set,
-                    program_sources: program_sources.fingerprint,
-                    source_version: source.version,
-                    source_len: source.len,
-                },
-                &lowering.value,
-                &program_sources.path_by_module,
-                &symbols,
-                self.db.context().type_store(),
-                false,
-            );
-            emit_frontend_cache_publication_result(
-                publication,
-                "frontend.signature_type_lowering_reuse_publish_successes",
-                "frontend.signature_type_lowering_reuse_publish_errors",
-            );
-        }
-        for ((module, set), signatures) in publications.item_signatures {
-            if signatures.program_sources != program_sources.fingerprint {
+            PendingSignatureProduct::Signatures(signatures) => {
                 nia_timing::emit_counter(
-                    "frontend.signature_item_signatures_reuse_publish_stale_skipped",
+                    "frontend.signature_item_signatures_reuse_publish_attempts",
                     1,
                 );
-                continue;
+                let publication = cache.publish_item_signatures(
+                    crate::signature_cache::SignatureItemSignaturesIdentity {
+                        key: crate::FrontendSignatureItemSignaturesCacheKey::new(
+                            namespace,
+                            module,
+                            set,
+                            fingerprint,
+                        ),
+                        namespace,
+                        module,
+                        set,
+                        program_sources: fingerprint,
+                        source_len: source.len,
+                    },
+                    &signatures.value,
+                    &program_sources.path_by_module,
+                    &symbols,
+                    context.type_store(),
+                    false,
+                );
+                emit_frontend_cache_publication_result(
+                    publication,
+                    "frontend.signature_item_signatures_reuse_publish_successes",
+                    "frontend.signature_item_signatures_reuse_publish_errors",
+                );
             }
-            let Some(source) = final_program_source(program_sources, &module) else {
-                nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
-                continue;
-            };
-            let key = crate::FrontendSignatureItemSignaturesCacheKey::new(
-                namespace,
-                &module,
-                set,
-                program_sources.fingerprint,
-            );
-            nia_timing::emit_counter(
-                "frontend.signature_item_signatures_reuse_publish_attempts",
-                1,
-            );
-            let publication = cache.publish_item_signatures(
-                crate::signature_cache::SignatureItemSignaturesIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set,
-                    program_sources: program_sources.fingerprint,
-                    source_len: source.len,
-                },
-                &signatures.value,
-                &program_sources.path_by_module,
-                &symbols,
-                self.db.context().type_store(),
-                false,
-            );
-            emit_frontend_cache_publication_result(
-                publication,
-                "frontend.signature_item_signatures_reuse_publish_successes",
-                "frontend.signature_item_signatures_reuse_publish_errors",
-            );
         }
+    }
+}
+
+enum PendingSignatureProduct {
+    Resolution(PendingFrontendCacheProduct<TypeResolution>),
+    Lowering(PendingFrontendCacheProduct<TypeLowering>),
+    Signatures(PendingFrontendCacheProduct<ItemSignatures>),
+}
+
+impl PendingSignatureProduct {
+    fn matches_program_sources(&self, sources: crate::FrontendProgramSourceFingerprint) -> bool {
+        let (recorded, stale_counter) = match self {
+            Self::Resolution(product) => (
+                product.program_sources,
+                "frontend.signature_type_resolution_reuse_publish_stale_skipped",
+            ),
+            Self::Lowering(product) => (
+                product.program_sources,
+                "frontend.signature_type_lowering_reuse_publish_stale_skipped",
+            ),
+            Self::Signatures(product) => (
+                product.program_sources,
+                "frontend.signature_item_signatures_reuse_publish_stale_skipped",
+            ),
+        };
+        if recorded == sources {
+            return true;
+        }
+        nia_timing::emit_counter(stale_counter, 1);
+        false
     }
 }
 

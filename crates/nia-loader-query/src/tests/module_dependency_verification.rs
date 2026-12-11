@@ -1,8 +1,8 @@
 use super::*;
 
 #[test]
-fn module_dependencies_cache_keys_include_effective_module_map() {
-    let root = temp_dir("module_dependencies_cache_keys_include_effective_module_map");
+fn module_dependencies_cache_tracks_source_root_names() {
+    let root = temp_dir("module_dependencies_cache_tracks_source_root_names");
     let sources = SourceDatabase::new();
     let main = SourcePath::new("main.nia");
     let file = sources
@@ -21,12 +21,49 @@ fn module_dependencies_cache_keys_include_effective_module_map() {
         root.join("cache"),
     ));
 
-    let mapped_db = frontend_cache_database(&main, &sources, mapped, cache.clone(), false);
+    let mapped_db = frontend_cache_database(&main, &sources, mapped.clone(), cache.clone(), false);
     let mapped_dependencies = mapped_db.expect_get(module_declarations_query(&mapped_db, &main));
     assert!(matches!(
         mapped_dependencies.semantic.explicit_imports[0].path,
         crate::used_paths::UsedModulePath::Package { .. }
     ));
+
+    let changed_path = SourcePath::new("other-dep/root.nia");
+    sources
+        .set_source(changed_path.clone(), "pub struct Thing {}")
+        .expect("store the new target");
+    mapped
+        .insert("dep", changed_path.clone())
+        .expect("rebind the existing root name");
+    mapped
+        .insert_scoped(
+            &nia_source::SourceIdentity::new("other-package"),
+            "elsewhere",
+            SourcePath::new("elsewhere.nia"),
+        )
+        .expect("bind a root owned by another source scope");
+    assert_eq!(
+        mapped_identity.key,
+        module_dependencies_cache_identity(&file, &main, &mapped).key
+    );
+    let remapped_db = frontend_cache_database(&main, &sources, mapped, cache.clone(), false);
+    let remapped_dependencies =
+        remapped_db.expect_get(module_declarations_query(&remapped_db, &main));
+    assert_eq!(remapped_dependencies, mapped_dependencies);
+    assert_eq!(
+        query_executions(
+            &remapped_db.query_trace().expect("query trace"),
+            "parsed_module"
+        ),
+        0
+    );
+    let graph = remapped_db.expect_get(crate::graph::ModuleGraphQuery);
+    assert!(
+        graph
+            .semantic
+            .modules()
+            .any(|module| module.path == changed_path)
+    );
 
     let unmapped_db =
         frontend_cache_database(&main, &sources, unmapped.clone(), cache.clone(), false);

@@ -337,11 +337,7 @@ pub(super) fn cache_key(
         RUNNER_CACHE_DOMAIN.as_str().as_bytes(),
     );
     hash_field(&mut hasher, b"runner-source", runner.source.as_bytes());
-    if invocation.build_script.is_file() {
-        hash_file(&mut hasher, &invocation.build_script, runner)?;
-    } else {
-        hash_field(&mut hasher, b"build-script", b"absent");
-    }
+    hash_file(&mut hasher, &invocation.build_script, runner)?;
     hash_build_closure(&mut hasher, &invocation.package_graph_report);
     if let Some(package) = &invocation.manifest_package {
         hash_field(

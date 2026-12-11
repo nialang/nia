@@ -18,7 +18,7 @@ use nia_defs::{
 use nia_imports::{ResolvedModuleDeclaration, StableModuleKey, Visibility};
 use nia_loader_contract::{
     FrontendCacheNamespace, FrontendFacadeFactsCacheKey, FrontendModuleDependenciesCacheKey,
-    FrontendModuleMapFingerprint, FrontendProviderDemandPlanCacheKey,
+    FrontendModuleRootNamesFingerprint, FrontendProviderDemandPlanCacheKey,
     FrontendProviderSummaryCacheKey, FrontendPublicSurfaceFactsCacheKey, FrontendSourceCacheKey,
     ItemSignatureFingerprint, ProviderDemand, ProviderRequest, SourceContentFingerprint,
     source_content_fingerprint,
@@ -226,7 +226,7 @@ impl PersistentFrontendCache {
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         item_signature: ItemSignatureFingerprint,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
         symbols: &SymbolTable,
     ) -> io::Result<FacadeFactsCacheLookup> {
         let path = self.facade_facts_path(key);
@@ -257,7 +257,7 @@ impl PersistentFrontendCache {
             || entry.namespace != namespace.parts()
             || entry.module != module.source_identity().normalized_path()
             || entry.item_signature != item_signature.parts()
-            || entry.module_map != module_map.parts()
+            || entry.root_names != root_names.parts()
             || path != self.facade_facts_path(FrontendFacadeFactsCacheKey::from_parts(entry.key))
         {
             retire_corrupt(&path, &encoded);
@@ -275,11 +275,11 @@ impl PersistentFrontendCache {
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         item_signature: ItemSignatureFingerprint,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
         facts: &ModuleFacadeFacts,
         symbols: &SymbolTable,
     ) -> io::Result<()> {
-        let key = FrontendFacadeFactsCacheKey::new(namespace, module, item_signature, module_map);
+        let key = FrontendFacadeFactsCacheKey::new(namespace, module, item_signature, root_names);
         let path = self.facade_facts_path(key);
         if path.is_file() {
             return Ok(());
@@ -294,7 +294,7 @@ impl PersistentFrontendCache {
             namespace,
             module,
             item_signature,
-            module_map,
+            root_names,
             facts,
             symbols,
         )?;
@@ -311,7 +311,7 @@ impl PersistentFrontendCache {
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         source: ModuleDependenciesSource,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
         symbols: &SymbolTable,
     ) -> io::Result<ModuleDependenciesCacheLookup> {
         let path = self.module_dependencies_path(key);
@@ -343,7 +343,7 @@ impl PersistentFrontendCache {
             || entry.module != module.source_identity().normalized_path()
             || entry.source != source.fingerprint.parts()
             || entry.source_len != source.len
-            || entry.module_map != module_map.parts()
+            || entry.root_names != root_names.parts()
             || path
                 != self.module_dependencies_path(FrontendModuleDependenciesCacheKey::from_parts(
                     entry.key,
@@ -366,7 +366,7 @@ impl PersistentFrontendCache {
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         source: ModuleDependenciesSource,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
         declarations: &ModuleDeclarations,
         symbols: &SymbolTable,
     ) -> io::Result<()> {
@@ -374,7 +374,7 @@ impl PersistentFrontendCache {
             namespace,
             module,
             source.fingerprint,
-            module_map,
+            root_names,
         );
         let path = self.module_dependencies_path(key);
         if path.is_file() {
@@ -390,7 +390,7 @@ impl PersistentFrontendCache {
             namespace,
             module,
             source,
-            module_map,
+            root_names,
             declarations,
             symbols,
         )?;
@@ -779,7 +779,7 @@ fn encode_facade_facts(
     namespace: FrontendCacheNamespace,
     module: &StableModuleKey,
     item_signature: ItemSignatureFingerprint,
-    module_map: FrontendModuleMapFingerprint,
+    root_names: FrontendModuleRootNamesFingerprint,
     facts: &ModuleFacadeFacts,
     symbols: &SymbolTable,
 ) -> io::Result<Vec<u8>> {
@@ -792,7 +792,7 @@ fn encode_facade_facts(
     write_parts(&mut encoded, namespace.parts());
     write_string(&mut encoded, module.source_identity().normalized_path());
     write_parts(&mut encoded, item_signature.parts());
-    write_parts(&mut encoded, module_map.parts());
+    write_parts(&mut encoded, root_names.parts());
     encoded.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     write_parts(&mut encoded, checksum.parts());
     encoded.extend_from_slice(&payload);
@@ -804,7 +804,7 @@ struct DecodedFacadeFacts {
     namespace: [u64; 2],
     module: String,
     item_signature: [u64; 2],
-    module_map: [u64; 2],
+    root_names: [u64; 2],
     payload: Vec<u8>,
 }
 
@@ -817,7 +817,7 @@ fn decode_facade_facts(encoded: &[u8]) -> Option<DecodedFacadeFacts> {
     let namespace = read_parts(&mut cursor)?;
     let module = read_string(&mut cursor, encoded.len())?;
     let item_signature = read_parts(&mut cursor)?;
-    let module_map = read_parts(&mut cursor)?;
+    let root_names = read_parts(&mut cursor)?;
     let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
     let checksum = read_parts(&mut cursor)?;
     let mut payload = vec![0; payload_len];
@@ -829,7 +829,7 @@ fn decode_facade_facts(encoded: &[u8]) -> Option<DecodedFacadeFacts> {
         namespace,
         module,
         item_signature,
-        module_map,
+        root_names,
         payload,
     })
 }
@@ -898,7 +898,7 @@ fn encode_module_dependencies(
     namespace: FrontendCacheNamespace,
     module: &StableModuleKey,
     source: ModuleDependenciesSource,
-    module_map: FrontendModuleMapFingerprint,
+    root_names: FrontendModuleRootNamesFingerprint,
     declarations: &ModuleDeclarations,
     symbols: &SymbolTable,
 ) -> io::Result<Vec<u8>> {
@@ -912,7 +912,7 @@ fn encode_module_dependencies(
     write_string(&mut encoded, module.source_identity().normalized_path());
     write_parts(&mut encoded, source.fingerprint.parts());
     encoded.extend_from_slice(&(source.len as u64).to_le_bytes());
-    write_parts(&mut encoded, module_map.parts());
+    write_parts(&mut encoded, root_names.parts());
     encoded.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     write_parts(&mut encoded, checksum.parts());
     encoded.extend_from_slice(&payload);
@@ -925,7 +925,7 @@ struct DecodedModuleDependencies {
     module: String,
     source: [u64; 2],
     source_len: usize,
-    module_map: [u64; 2],
+    root_names: [u64; 2],
     payload: Vec<u8>,
 }
 
@@ -939,7 +939,7 @@ fn decode_module_dependencies(encoded: &[u8]) -> Option<DecodedModuleDependencie
     let module = read_string(&mut cursor, encoded.len())?;
     let source = read_parts(&mut cursor)?;
     let source_len = usize::try_from(read_u64(&mut cursor)?).ok()?;
-    let module_map = read_parts(&mut cursor)?;
+    let root_names = read_parts(&mut cursor)?;
     let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
     let checksum = read_parts(&mut cursor)?;
     let mut payload = vec![0; payload_len];
@@ -952,7 +952,7 @@ fn decode_module_dependencies(encoded: &[u8]) -> Option<DecodedModuleDependencie
         module,
         source,
         source_len,
-        module_map,
+        root_names,
         payload,
     })
 }
@@ -1927,7 +1927,7 @@ mod tests {
             key: FrontendProviderDemandPlanCacheKey::from_parts([1, 2]),
             namespace: FrontendCacheNamespace::from_parts([3, 4]),
             entry: &entry.identity(),
-            module_map: FrontendModuleMapFingerprint::from_parts([5, 6]),
+            module_map: nia_loader_contract::FrontendModuleMapFingerprint::from_parts([5, 6]),
             package_root_used_paths: false,
         };
         cache

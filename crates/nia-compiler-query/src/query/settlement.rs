@@ -152,7 +152,7 @@ pub(super) fn settle_provider_worklist<T>(
     let _settlement = database.db.context().provider_settlement_scheduler.lock();
     checkpoint()?;
     database.db.context().begin_frontend_cache_publications()?;
-    let result = (|| {
+    let result: QueryResult<T> = (|| {
         let mut skip_executable_discovery = false;
         let mut replace_compiled_demands = matches!(
             demand_set,
@@ -191,34 +191,22 @@ pub(super) fn settle_provider_worklist<T>(
                     skip_executable_discovery = !invalidates_resolved_body_facts;
                     continue;
                 }
-                let demands = nia_query::with_cancellation(cancel, || {
-                    providers::const_declaration_demands(&database.db)
-                })?;
-                checkpoint()?;
-                emit_provider_demand_batch(database.db.context().timings(), rounds, &demands);
-                if let crate::ProviderGraphUpdate::Changed {
-                    invalidates_resolved_body_facts,
-                } = database.update_provider_demands_with_telemetry(
-                    rounds,
-                    "const_declarations",
-                    crate::ProviderDemandSetKind::ConstDeclarations,
-                    demands,
-                    false,
-                )? {
-                    emit_provider_graph_change(
-                        database.db.context().timings(),
-                        rounds,
-                        invalidates_resolved_body_facts,
-                    );
-                    skip_executable_discovery = !invalidates_resolved_body_facts;
-                    continue;
-                }
             }
-            if skip_executable_discovery && discover.is_some() {
-                let demands = nia_query::with_cancellation(cancel, || {
-                    providers::const_declaration_demands(&database.db)
-                })?;
+            if discover.is_some() {
+                let timings = database.db.context().timings();
+                let demands = nia_timing::time_query(
+                    timings,
+                    "provider_worklist.const_declaration_demands",
+                    || {
+                        nia_query::with_cancellation(cancel, || {
+                            providers::const_declaration_demands(&database.db)
+                        })
+                    },
+                )?;
                 checkpoint()?;
+                if !skip_executable_discovery {
+                    emit_provider_demand_batch(timings, rounds, &demands);
+                }
                 if let crate::ProviderGraphUpdate::Changed {
                     invalidates_resolved_body_facts,
                 } = database.update_provider_demands_with_telemetry(
@@ -283,11 +271,11 @@ pub(super) fn settle_provider_worklist<T>(
         }
     })();
     let publications = database.db.context().finish_frontend_cache_publications();
-    result.inspect(|_| {
-        nia_timing::time_query(
-            database.db.context().timings(),
-            "frontend.signature_reuse_flush",
-            || database.flush_frontend_cache_publications(publications),
-        );
-    })
+    let output = result?;
+    nia_timing::time_query(
+        database.db.context().timings(),
+        "frontend.signature_reuse_flush",
+        || database.flush_frontend_cache_publications(publications),
+    )?;
+    Ok(output)
 }

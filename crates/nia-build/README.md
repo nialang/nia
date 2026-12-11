@@ -1,8 +1,8 @@
 # nia-build
 
 `nia-build` owns the Rust side of `nia build`. It resolves one package
-invocation, compiles and runs the package's `build.nia`, validates the emitted
-plan, and executes the selected dependency closure. Package registries, version
+invocation, configures a plan from the manifest or the package's `build.nia`,
+and executes the selected dependency closure. Package registries, version
 solving, downloads, publication, and network trust are outside this crate.
 
 This README is the single owner of build-system internals. Writing build scripts
@@ -20,9 +20,8 @@ outer CLI and compiler boundary are described in
 nia build
   -> resolve BuildRequest into BuildInvocation and ToolchainLayout
   -> resolve package manifests and the selected package graph
-  -> compile and run build.nia for the host
-  -> std::build::Build validates and encodes a draft
-  -> BuildPlan::decode validates and freezes the graph
+  -> construct the manifest draft, or compile and run build.nia for the host
+  -> validate and freeze the draft as a BuildPlan
   -> coordinator executes the selected closure
   -> typed Driver, linker, process, and filesystem operations
 ```
@@ -35,6 +34,12 @@ optimization, and requested-step values and construct a graph through
 payload, and decoding always performs the same semantic freeze and validation
 as an in-process plan. The decoded immutable `BuildPlan` is the coordinator's
 only execution input.
+
+A package without `build.nia` configures directly from its typed manifest.
+Its frozen plan has the same targets, steps, and action identities as an
+otherwise identical package with an empty build script. Manifest-only
+invocations derive the plan each time and use the same execution and action
+cache paths. Runner and configure cache lookups belong to scripted builds.
 
 The runner wrapper, [`src/runner.nia`](src/runner.nia), is owned by
 `nia-build`. It decodes the private runner configuration, binds the
@@ -57,6 +62,8 @@ policy for the short-lived plan constructor.
 
 - [`src/lib.rs`](src/lib.rs) owns package discovery, invocation paths, runner
   generation and execution, plan handoff, and inspection reports.
+- [`src/manifest_plan.rs`](src/manifest_plan.rs) constructs a manifest-only plan
+  for the same freeze boundary used by the runner's draft decoder.
 - [`src/runner.nia`](src/runner.nia) is the private generated-runner wrapper,
   and [`src/runner_config.rs`](src/runner_config.rs) owns the private bounded
   configuration passed to it. [`src/runner_cache.rs`](src/runner_cache.rs)
@@ -393,8 +400,8 @@ ordinary correctness path.
 Generated runners use content-addressed
 `build/cache/runner/protocol/<key>.cache` records. The namespace and payload
 identity are registered in `nia-compat`; there is no runner-local schema
-version. The key includes the generated runner source, the build-script bytes
-(or an `absent` marker for a manifest-only package), the build-dependency
+version. The key includes the generated runner source, the build-script bytes,
+the build-dependency
 closure, the standard-library source tree, the toolchain identity, the host
 target, the invocation profile and `--lto` policy, and the build protocol. The
 build-dependency closure starts at the root package's `Build` edges and
@@ -410,8 +417,8 @@ misses.
 
 ### Configuration Cache
 
-The CLI freezes a new plan for each invocation; only a configure miss starts the
-runner. A configure record is keyed by three identities: the runner cache key,
+For scripted builds, a configure miss starts the runner. A configure record
+is keyed by three identities: the runner cache key,
 the invocation identity, and the observation-manifest fingerprint. The
 invocation identity (`BuildInvocationIdentity`) encodes the package-graph
 fingerprint, the host and artifact targets, the profile, the default
@@ -426,12 +433,9 @@ last completed configuration, never an unchecked execution input.
 
 A record whose manifest has the `Poison` policy or no observations at all is
 never reused and reports a `poisoned` miss. When the runner reports no
-observations, the host records the contents of `build.nia` as the only
-observation, so a script without probes is still reusable. A manifest-only
-package records that `build.nia` is absent instead, so its record is reused
-until a script appears. A `build.nia` over the 1 MiB file-content observation
-limit cannot be observed, so its record is empty and every invocation runs the
-runner again.
+observations, the host records the contents of `build.nia` and the manifest's
+contents or absence. A `build.nia` over the 1 MiB file-content observation
+limit cannot be observed, so every invocation runs the runner again.
 
 The runner transports bounded file-content, file-presence, directory,
 environment, command, Git, and tool evidence in the draft envelope, and the

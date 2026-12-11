@@ -60,7 +60,7 @@ impl Driver {
         DriverOutput::success(program)
     }
 
-    /// Returns the final source manifest for an entry request.
+    /// Returns the source manifest of the entry's graph after provider-plan replay.
     pub fn source_input_manifest(
         &self,
         request: &CheckRequest,
@@ -73,11 +73,6 @@ impl Driver {
                 ));
             }
         };
-        if let Err(error) = loader.load_program() {
-            return DriverOutput::from_error(DriverError::InternalDiagnostic(
-                query_error_diagnostic(error),
-            ));
-        }
         match loader.source_input_manifest() {
             Ok(manifest) => DriverOutput::success(manifest),
             Err(error) => DriverOutput::from_error(DriverError::InternalDiagnostic(

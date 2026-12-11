@@ -917,11 +917,13 @@ impl CompilerDatabase {
             None
         };
         let set = context.provider_demand_set(kind);
-        let update = if replace {
-            loader.replace_provider_demand_set(set, demands)?
-        } else {
-            loader.extend_provider_demand_set(set, demands)?
-        };
+        let update = nia_timing::time_query(timings, "provider_worklist.update_graph", || {
+            if replace {
+                loader.replace_provider_demand_set(set, demands)
+            } else {
+                loader.extend_provider_demand_set(set, demands)
+            }
+        })?;
         if matches!(update, crate::ProviderGraphUpdate::Changed { .. }) {
             // The next edit may remove a module first loaded during this round.
             let graph = loader.module_graph()?;

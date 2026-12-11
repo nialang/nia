@@ -6,6 +6,7 @@ use nia_item_tree::{ItemTreeNodeKind, ModuleItemTree, SignatureItemSet};
 use nia_query::{FingerprintDomain, QueryFingerprint, QueryFingerprintBuilder};
 use nia_source::SourceIdentity;
 use nia_span::Span;
+use nia_symbol::SymbolSet;
 use nia_target::TargetConfig;
 
 use nia_toolchain::RuntimeSpec;
@@ -45,6 +46,8 @@ const SOURCE_CONTENT_DOMAIN: FingerprintDomain =
 const PROGRAM_SOURCES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.program-sources");
 const MODULE_MAP_DOMAIN: FingerprintDomain = FingerprintDomain::new("nia.frontend.module-map");
+const MODULE_ROOT_NAMES_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.frontend.module-root-names");
 const LOSSLESS_SYNTAX_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.lossless-syntax");
 const ITEM_SIGNATURE_DOMAIN: FingerprintDomain =
@@ -75,6 +78,7 @@ frontend_fingerprint!(SyntaxFingerprint);
 frontend_fingerprint!(ItemSignatureFingerprint);
 frontend_fingerprint!(FrontendCacheNamespace);
 frontend_fingerprint!(FrontendModuleMapFingerprint);
+frontend_fingerprint!(FrontendModuleRootNamesFingerprint);
 frontend_fingerprint!(FrontendProgramSourceFingerprint);
 frontend_fingerprint!(FrontendCheckInputFingerprint);
 
@@ -326,21 +330,21 @@ frontend_cache_key!(
     PUBLIC_SURFACE_FACTS_CACHE_KEY_DOMAIN
 );
 
-/// Cache key for module facade facts and their module-map context.
+/// Cache key for module facade facts and their source-local root names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FrontendFacadeFactsCacheKey(QueryFingerprint);
 
 impl FrontendFacadeFactsCacheKey {
-    /// Derives the key from namespace, module signature, and module-map identity.
+    /// Derives the key from namespace, module signature, and root names.
     pub fn new(
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         item_signature: ItemSignatureFingerprint,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
     ) -> Self {
         let mut builder = QueryFingerprintBuilder::new(FACADE_FACTS_CACHE_KEY_DOMAIN);
         write_frontend_cache_key(&mut builder, namespace, module, item_signature.parts());
-        builder.write_fingerprint(QueryFingerprint::from_parts(module_map.parts()));
+        builder.write_fingerprint(QueryFingerprint::from_parts(root_names.parts()));
         Self(builder.finish())
     }
 
@@ -355,21 +359,21 @@ impl FrontendFacadeFactsCacheKey {
     }
 }
 
-/// Cache key for module dependency facts and their module-map context.
+/// Cache key for module dependency facts and their source-local root names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FrontendModuleDependenciesCacheKey(QueryFingerprint);
 
 impl FrontendModuleDependenciesCacheKey {
-    /// Derives the key from namespace, source, and module-map identity.
+    /// Derives the key from namespace, source, and root names.
     pub fn new(
         namespace: FrontendCacheNamespace,
         module: &StableModuleKey,
         source: SourceContentFingerprint,
-        module_map: FrontendModuleMapFingerprint,
+        root_names: FrontendModuleRootNamesFingerprint,
     ) -> Self {
         let mut builder = QueryFingerprintBuilder::new(MODULE_DEPENDENCIES_CACHE_KEY_DOMAIN);
         write_frontend_cache_key(&mut builder, namespace, module, source.parts());
-        builder.write_fingerprint(QueryFingerprint::from_parts(module_map.parts()));
+        builder.write_fingerprint(QueryFingerprint::from_parts(root_names.parts()));
         Self(builder.finish())
     }
 
@@ -418,6 +422,23 @@ impl FrontendProviderDemandPlanCacheKey {
 }
 
 impl FrontendCacheNamespace {
+    /// Qualifies facts derived from a single source and its pruning conditions.
+    /// Runtime selection contributes through the source and, for lexical
+    /// dependency facts, the root names of that source.
+    pub fn for_source_facts(
+        conditions: nia_target_config::ConditionContext,
+        toolchain: nia_toolchain::ToolchainIdentityFingerprint,
+    ) -> Self {
+        Self::for_inputs(
+            &conditions.target,
+            conditions.cpu,
+            RuntimeSpec::Bare,
+            conditions.profile,
+            conditions.mode,
+            toolchain,
+        )
+    }
+
     /// Derives a namespace for the current toolchain at the target's baseline
     /// CPU, the default profile, and normal compilation. Code that loads with
     /// any other inputs must use [`Self::for_inputs`].
@@ -557,6 +578,20 @@ pub fn frontend_module_map_fingerprint(module_map: &ModuleMap) -> FrontendModule
         }
     }
     FrontendModuleMapFingerprint(builder.finish())
+}
+
+/// Fingerprints the names used to classify module paths before graph resolution.
+pub fn frontend_module_root_names_fingerprint(
+    roots: &SymbolSet,
+) -> FrontendModuleRootNamesFingerprint {
+    let mut names = roots.iter().map(|name| name.raw()).collect::<Vec<_>>();
+    names.sort_unstable();
+    let mut builder = QueryFingerprintBuilder::new(MODULE_ROOT_NAMES_DOMAIN);
+    builder.write_u64(names.len() as u64);
+    for name in names {
+        builder.write_u64(name);
+    }
+    FrontendModuleRootNamesFingerprint(builder.finish())
 }
 
 /// Fingerprints lossless syntax by its exact source text.
@@ -1121,14 +1156,16 @@ extend Value {
         module_map
             .insert("dep", SourcePath::new("deps/dep.nia"))
             .expect("insert module map entry");
-        let module_map = frontend_module_map_fingerprint(&module_map);
+        let root_names = frontend_module_root_names_fingerprint(
+            &module_map.source_root_names(&SourcePath::new("main.nia")),
+        );
         let facade_key =
-            FrontendFacadeFactsCacheKey::new(namespace, &module, before_signature, module_map);
+            FrontendFacadeFactsCacheKey::new(namespace, &module, before_signature, root_names);
         let dependencies_key = FrontendModuleDependenciesCacheKey::new(
             namespace,
             &module,
             source_content_fingerprint(before_source),
-            module_map,
+            root_names,
         );
 
         assert_ne!(
@@ -1154,7 +1191,7 @@ extend Value {
         );
         assert_eq!(
             facade_key,
-            FrontendFacadeFactsCacheKey::new(namespace, &module, after_signature, module_map)
+            FrontendFacadeFactsCacheKey::new(namespace, &module, after_signature, root_names)
         );
         assert_ne!(
             facade_key,
@@ -1162,7 +1199,7 @@ extend Value {
                 namespace,
                 &module,
                 after_signature,
-                FrontendModuleMapFingerprint::from_parts([1, 2])
+                FrontendModuleRootNamesFingerprint::from_parts([1, 2])
             )
         );
         assert_ne!(
@@ -1171,7 +1208,7 @@ extend Value {
                 namespace,
                 &module,
                 source_content_fingerprint(after_source),
-                module_map
+                root_names
             )
         );
         assert_ne!(
@@ -1188,7 +1225,7 @@ extend Value {
                 namespace,
                 &module,
                 source_content_fingerprint(before_source),
-                FrontendModuleMapFingerprint::from_parts([1, 2])
+                FrontendModuleRootNamesFingerprint::from_parts([1, 2])
             )
         );
         assert_ne!(

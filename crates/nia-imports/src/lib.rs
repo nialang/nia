@@ -15,6 +15,7 @@
 //! use site to a declaration in another module.
 
 use std::{
+    borrow::Cow,
     fmt,
     sync::{Arc, Mutex},
 };
@@ -28,7 +29,8 @@ pub use nia_source::{SourceId, SourcePath};
 use nia_source::{SourceIdentity, SourceStoreId, SourceTable};
 use nia_span::Span;
 use nia_symbol::{
-    KnownSymbolText, SymbolId, SymbolMap, SymbolText, known, stable_hash, symbol_identity_key,
+    KnownSymbolText, SymbolId, SymbolMap, SymbolSet, SymbolText, known, stable_hash,
+    symbol_identity_key,
 };
 
 /// Reserved module-map name for the root of the current module tree.
@@ -73,6 +75,13 @@ pub fn is_compiler_reserved_module_root(name: &str) -> bool {
 
 fn module_root_symbol_from_text(name: &str) -> SymbolId {
     SymbolId::from_stable_hash(stable_hash(name))
+}
+
+fn scoped_package_instance_name(path: &SourcePath) -> String {
+    format!(
+        "nia.package.instance:{}",
+        path.identity_ref().normalized_path()
+    )
 }
 
 fn reserved_module_root_symbol(name: &str) -> Option<SymbolId> {
@@ -377,6 +386,21 @@ impl ModuleMap {
         }
     }
 
+    /// Root names used to classify source paths before resolving their targets.
+    /// Like `for_source`, this exposes the global roots and the source's own
+    /// scoped roots.
+    pub fn source_root_names(&self, source: &SourcePath) -> SymbolSet {
+        self.entries
+            .keys()
+            .chain(
+                self.source_scope(source)
+                    .into_iter()
+                    .flat_map(|scope| scope.keys()),
+            )
+            .copied()
+            .collect()
+    }
+
     /// Resolves a source-local alias to its stable package instance and source root.
     pub fn binding_for_source(
         &self,
@@ -390,10 +414,7 @@ impl ModuleMap {
             if name == known::PROGRAM {
                 return Some((known::PROGRAM_TREE, path));
             }
-            let key = format!(
-                "nia.package.instance:{}",
-                path.identity_ref().normalized_path()
-            );
+            let key = scoped_package_instance_name(path);
             return Some((module_root_symbol_from_text(&key), path));
         }
         if self.has_scope(source) && name != known::STD {
@@ -422,14 +443,25 @@ impl ModuleMap {
             scope.values().map(|binding| {
                 let path = &binding.path;
                 (
-                    module_root_symbol_from_text(&format!(
-                        "nia.package.instance:{}",
-                        path.identity_ref().normalized_path()
-                    )),
+                    module_root_symbol_from_text(&scoped_package_instance_name(path)),
                     path,
                 )
             })
         }))
+    }
+
+    /// Text of the module graph's package symbols for the session symbol table.
+    /// The runtime's scoped `program` binding uses the well-known program tree symbol.
+    pub fn package_symbol_names(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        self.entries
+            .values()
+            .map(|binding| Cow::Borrowed(binding.name.as_ref()))
+            .chain(self.scopes.values().flat_map(|scope| {
+                scope
+                    .iter()
+                    .filter(|(alias, _)| **alias != known::PROGRAM)
+                    .map(|(_, binding)| Cow::Owned(scoped_package_instance_name(&binding.path)))
+            }))
     }
 }
 

@@ -130,8 +130,8 @@ fn persistent_facade_facts_reuse_body_stable_entries_and_recover_from_corruption
 }
 
 #[test]
-fn facade_facts_cache_keys_include_effective_module_map() {
-    let root = temp_dir("facade_facts_cache_keys_include_effective_module_map");
+fn facade_facts_cache_tracks_source_root_names() {
+    let root = temp_dir("facade_facts_cache_tracks_source_root_names");
     let sources = SourceDatabase::new();
     let main = SourcePath::new("main.nia");
     let facade = SourcePath::new("facade.nia");
@@ -154,13 +154,31 @@ fn facade_facts_cache_keys_include_effective_module_map() {
     assert_ne!(mapped_identity.module_map, unmapped_identity.module_map);
     assert_ne!(mapped_identity.facade_key, unmapped_identity.facade_key);
 
-    let mapped_db = frontend_cache_database(&main, &sources, mapped, cache.clone(), false);
+    let mapped_db = frontend_cache_database(&main, &sources, mapped.clone(), cache.clone(), false);
     let mapped_facts = mapped_db.expect_get(module_facade_facts_query(&mapped_db, &facade));
     assert!(mapped_facts.public_type_exposes_name(&sym("Widget")));
     assert!(matches!(
         mapped_facts.reexport_source_paths(&sym("Widget")).next(),
         Some(crate::used_paths::UsedModulePath::Package { .. })
     ));
+
+    mapped
+        .insert("dep", SourcePath::new("other-dep/root.nia"))
+        .expect("rebind the existing root name");
+    assert_eq!(
+        mapped_identity.facade_key,
+        facade_cache_identity(&facade_file, &main, &mapped).facade_key
+    );
+    let remapped_db = frontend_cache_database(&main, &sources, mapped, cache.clone(), false);
+    let remapped_facts = remapped_db.expect_get(module_facade_facts_query(&remapped_db, &facade));
+    assert_eq!(remapped_facts, mapped_facts);
+    assert_eq!(
+        query_executions(
+            &remapped_db.query_trace().expect("query trace"),
+            "parsed_module"
+        ),
+        0
+    );
 
     let unmapped_db =
         frontend_cache_database(&main, &sources, unmapped.clone(), cache.clone(), false);

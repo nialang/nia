@@ -297,22 +297,29 @@ impl LoaderDatabase {
         let cpu_features = request
             .cpu_features
             .unwrap_or_else(|| nia_target::CpuFeatures::baseline(target));
+        let conditions = ConditionContext {
+            target,
+            cpu: cpu_features,
+            profile: request.profile,
+            mode: request.compilation_mode,
+        };
         let symbols = frontend_snapshot
             .bind(
-                ConditionContext {
-                    target,
-                    cpu: cpu_features,
-                    profile: request.profile,
-                    mode: request.compilation_mode,
-                },
+                conditions,
                 &module_map,
                 request.recover_declarations,
                 request.verify_frontend_cache,
             )
             .unwrap_or_default();
-        // Computed once: every frontend cache entry of this loader, including
-        // the provider-demand plan it looks up now and publishes later, uses
-        // this value, so a lookup and a publication cannot disagree.
+        // Provider requests carry package instance symbols from the module map
+        // even when their canonical text never appears in parsed source.
+        for name in module_map.package_symbol_names() {
+            symbols
+                .intern(&name)
+                .map_err(|error| QueryError::internal(error.to_string()))?;
+        }
+        // The provider plan covers the resolved graph and its selected runtime.
+        // Source facts only depend on conditions and, where needed, root names.
         let namespace = FrontendCacheNamespace::for_inputs(
             &target,
             cpu_features,
@@ -321,6 +328,8 @@ impl LoaderDatabase {
             request.compilation_mode,
             toolchain_identity,
         );
+        let source_facts_cache_namespace =
+            FrontendCacheNamespace::for_source_facts(conditions, toolchain_identity);
         let runtime_package_root = request.runtime.source().map(runtime_package_root_path);
         let source_roots = std::iter::once(entry_path.clone())
             .chain(module_map.all_entries().map(|(_, path)| path.clone()))
@@ -380,6 +389,7 @@ impl LoaderDatabase {
                 runtime: request.runtime,
                 toolchain_identity,
                 frontend_cache_namespace: namespace,
+                source_facts_cache_namespace,
                 package_roots_with_used_paths,
                 package_root_used_paths: request.package_root_used_paths,
                 recover_declarations: request.recover_declarations,
@@ -1280,6 +1290,16 @@ fn load_program_trace(
     let sources = SourceDatabase::new();
     let module_graph_session =
         ModuleGraphSession::new(sources.source_table()).expect("create module graph session");
+    let namespace = FrontendCacheNamespace::for_inputs(
+        &TargetConfig::host().expect("tests run on a maintained host"),
+        nia_target::CpuFeatures::baseline(
+            TargetConfig::host().expect("tests run on a maintained host"),
+        ),
+        RuntimeSpec::Bare,
+        BuildProfile::Debug,
+        CompilationMode::Normal,
+        tests::test_toolchain_layout().identity().fingerprint(),
+    );
     let db = QueryDb::new_registered(
         LoaderContext {
             entry_path,
@@ -1305,16 +1325,8 @@ fn load_program_trace(
             runtime: RuntimeSpec::Bare,
             toolchain_identity: tests::test_toolchain_layout().identity().fingerprint(),
             // The same inputs as the fields above, as a loader derives it.
-            frontend_cache_namespace: FrontendCacheNamespace::for_inputs(
-                &TargetConfig::host().expect("tests run on a maintained host"),
-                nia_target::CpuFeatures::baseline(
-                    TargetConfig::host().expect("tests run on a maintained host"),
-                ),
-                RuntimeSpec::Bare,
-                BuildProfile::Debug,
-                CompilationMode::Normal,
-                tests::test_toolchain_layout().identity().fingerprint(),
-            ),
+            frontend_cache_namespace: namespace,
+            source_facts_cache_namespace: namespace,
             package_roots_with_used_paths: HashSet::new(),
             package_root_used_paths: false,
             recover_declarations: false,
@@ -1378,6 +1390,7 @@ pub(crate) struct LoaderContext {
     pub(crate) runtime: RuntimeSpec,
     pub(crate) toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
     frontend_cache_namespace: FrontendCacheNamespace,
+    source_facts_cache_namespace: FrontendCacheNamespace,
     pub(crate) package_roots_with_used_paths: HashSet<nia_symbol::SymbolId>,
     pub(crate) package_root_used_paths: bool,
     pub(crate) recover_declarations: bool,
@@ -1404,8 +1417,7 @@ impl LoaderContext {
         }
     }
 
-    /// The namespace of every frontend cache entry this loader reads or
-    /// writes, derived once from all of its loading inputs.
+    /// Namespace of graph-wide frontend cache entries.
     pub(crate) fn frontend_cache_namespace(&self) -> FrontendCacheNamespace {
         self.frontend_cache_namespace
     }

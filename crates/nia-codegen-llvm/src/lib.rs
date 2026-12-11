@@ -47,10 +47,7 @@ mod work_product;
 
 use std::{collections::HashMap, sync::Arc};
 
-use backend_validate::{
-    validate_backend_declaration_module, validate_backend_partition_declarations,
-    validate_backend_program,
-};
+use backend_validate::{validate_backend_declaration_module, validate_backend_program};
 use module_codegen::ModuleCodegen;
 pub use nia_backend_ir::{
     BackendModuleReady, CodegenUnitFingerprint, CodegenUnitId, CodegenUnitKey,
@@ -1179,11 +1176,6 @@ fn emit_llvm_ir_partition(
             "codegen partition has no matching published owner module",
         )]);
     };
-    let diagnostics =
-        validate_backend_partition_declarations(&declarations, &index, module.layouts.target);
-    if !diagnostics.is_empty() {
-        return Err(diagnostics);
-    }
     let fingerprints = fingerprint::source_unit_fingerprint(
         &partition,
         &declarations,
@@ -1231,11 +1223,6 @@ fn emit_lto_partition(
             "codegen partition has no matching published owner module",
         )]);
     };
-    let diagnostics =
-        validate_backend_partition_declarations(&declarations, &index, module.layouts.target);
-    if !diagnostics.is_empty() {
-        return Err(diagnostics);
-    }
     let fingerprints = fingerprint::source_unit_fingerprint(
         &partition,
         &declarations,
@@ -1353,19 +1340,20 @@ fn emit_native_object_partition(
             "codegen partition has no matching published owner module",
         )]);
     };
-    let diagnostics =
-        validate_backend_partition_declarations(&declarations, &index, module.layouts.target);
-    if !diagnostics.is_empty() {
-        return Err(diagnostics);
-    }
-    let fingerprints = fingerprint::source_unit_fingerprint(
-        &partition,
-        &declarations,
-        &index,
-        options,
-        fingerprint::ArtifactTarget::NativeObject(&target_identity),
-    )?;
-    let miss = match load_object_work_product(cache, &partition.key, fingerprints) {
+    let fingerprints =
+        time_codegen_stage(options.timings, "llvm_codegen.object_fingerprint", || {
+            fingerprint::source_unit_fingerprint(
+                &partition,
+                &declarations,
+                &index,
+                options,
+                fingerprint::ArtifactTarget::NativeObject(&target_identity),
+            )
+        })?;
+    let lookup = time_codegen_stage(options.timings, "llvm_codegen.object_cache_lookup", || {
+        load_object_work_product(cache, &partition.key, fingerprints)
+    });
+    let miss = match lookup {
         WorkProductReuseLookup::Hit(bytes) => {
             return Ok((
                 IncrementalLinkInput {
@@ -1385,31 +1373,43 @@ fn emit_native_object_partition(
     let memory_permit = nia_query::acquire_llvm_memory_permit()
         .map_err(|ice| vec![nia_diagnostic::Diagnostic::from(ice)])?;
     record_memory_permit(options.timings, memory_permit.waited());
-    let bytes = with_target_machine(
-        &target_identity,
-        llvm_pipeline_level(options.optimization.level).codegen_level(),
-        options.timings,
-        |target| {
-            let context = time_codegen_module_stage(
-                options.timings,
-                "context",
-                &module.name,
-                Context::create,
-            )
-            .map_err(|error| error.diagnostic())?;
-            let mut codegen =
-                time_codegen_module_stage(options.timings, "new_module", &module.name, || {
-                    ModuleCodegen::new(&context, module, &partition, &declarations, &index, options)
-                })?;
-            target
-                .configure_module(&codegen.module)
+    let bytes = time_codegen_stage(options.timings, "llvm_codegen.object_codegen", || {
+        with_target_machine(
+            &target_identity,
+            llvm_pipeline_level(options.optimization.level).codegen_level(),
+            options.timings,
+            |target| {
+                let context = time_codegen_module_stage(
+                    options.timings,
+                    "context",
+                    &module.name,
+                    Context::create,
+                )
                 .map_err(|error| error.diagnostic())?;
-            codegen.emit_object(target, llvm_pipeline_level(options.optimization.level))
-        },
-    )
+                let mut codegen =
+                    time_codegen_module_stage(options.timings, "new_module", &module.name, || {
+                        ModuleCodegen::new(
+                            &context,
+                            module,
+                            &partition,
+                            &declarations,
+                            &index,
+                            options,
+                        )
+                    })?;
+                target
+                    .configure_module(&codegen.module)
+                    .map_err(|error| error.diagnostic())?;
+                codegen.emit_object(target, llvm_pipeline_level(options.optimization.level))
+            },
+        )
+    })
     .map_err(|error| vec![error.diagnostic()])?
     .map_err(|diagnostic| vec![diagnostic])?;
-    let write_error = publish_object_work_product(cache, &partition.key, fingerprints, &bytes);
+    let write_error =
+        time_codegen_stage(options.timings, "llvm_codegen.object_cache_publish", || {
+            publish_object_work_product(cache, &partition.key, fingerprints, &bytes)
+        });
     Ok((
         IncrementalLinkInput {
             key: partition.key,
@@ -1438,42 +1438,51 @@ fn emit_compiler_builtins_object(
         })
         .map_err(|error| error.diagnostic())?;
     let fingerprints =
-        fingerprint::compiler_builtins_fingerprint(&symbols, options, &target_identity);
-    let miss =
-        match load_object_work_product(cache, &CodegenUnitKey::CompilerBuiltins, fingerprints) {
-            WorkProductReuseLookup::Hit(bytes) => {
-                return Ok((
-                    IncrementalLinkInput {
-                        key: CodegenUnitKey::CompilerBuiltins,
-                        fingerprint: fingerprints.fingerprint,
-                        object: NativeObject {
-                            unit: CodegenUnitId::CompilerBuiltins,
-                            name: "nia.compiler_builtins".to_string(),
-                            bytes,
-                        },
+        time_codegen_stage(options.timings, "llvm_codegen.object_fingerprint", || {
+            fingerprint::compiler_builtins_fingerprint(&symbols, options, &target_identity)
+        });
+    let lookup = time_codegen_stage(options.timings, "llvm_codegen.object_cache_lookup", || {
+        load_object_work_product(cache, &CodegenUnitKey::CompilerBuiltins, fingerprints)
+    });
+    let miss = match lookup {
+        WorkProductReuseLookup::Hit(bytes) => {
+            return Ok((
+                IncrementalLinkInput {
+                    key: CodegenUnitKey::CompilerBuiltins,
+                    fingerprint: fingerprints.fingerprint,
+                    object: NativeObject {
+                        unit: CodegenUnitId::CompilerBuiltins,
+                        name: "nia.compiler_builtins".to_string(),
+                        bytes,
                     },
-                    WorkProductReuse::Hit,
-                ));
-            }
-            WorkProductReuseLookup::Miss(miss) => miss,
-        };
+                },
+                WorkProductReuse::Hit,
+            ));
+        }
+        WorkProductReuseLookup::Miss(miss) => miss,
+    };
     let memory_permit =
         nia_query::acquire_llvm_memory_permit().map_err(nia_diagnostic::Diagnostic::from)?;
     record_memory_permit(options.timings, memory_permit.waited());
     let level = compiler_builtins::pipeline_level(options.optimization.level);
-    let bytes = with_target_machine(
-        &target_identity,
-        level.codegen_level(),
-        options.timings,
-        |target| compiler_builtins::emit_object(target, options.target, symbols, level),
-    )
+    let bytes = time_codegen_stage(options.timings, "llvm_codegen.object_codegen", || {
+        with_target_machine(
+            &target_identity,
+            level.codegen_level(),
+            options.timings,
+            |target| compiler_builtins::emit_object(target, options.target, symbols, level),
+        )
+    })
     .map_err(|error| error.diagnostic())??;
-    let write_error = publish_object_work_product(
-        cache,
-        &CodegenUnitKey::CompilerBuiltins,
-        fingerprints,
-        &bytes,
-    );
+    let write_error =
+        time_codegen_stage(options.timings, "llvm_codegen.object_cache_publish", || {
+            publish_object_work_product(
+                cache,
+                &CodegenUnitKey::CompilerBuiltins,
+                fingerprints,
+                &bytes,
+            )
+        });
     Ok((
         IncrementalLinkInput {
             key: CodegenUnitKey::CompilerBuiltins,

@@ -101,7 +101,7 @@ pub(crate) struct ModuleGraphFactMemo<'a> {
     >,
     module_facade_facts:
         std::collections::HashMap<nia_source::SourceIdentity, std::sync::Arc<ModuleFacadeFacts>>,
-    trait_provider_modules: HashMap<Vec<ModuleId>, Arc<TraitProviderModules>>,
+    trait_provider_modules: HashMap<Vec<ModuleId>, Vec<Arc<TraitProviderModules>>>,
 }
 
 impl<'a> ModuleGraphFactMemo<'a> {
@@ -171,18 +171,24 @@ impl<'a> ModuleGraphFactMemo<'a> {
         &mut self,
         graph: &ModuleGraph,
         roots: Vec<ModuleId>,
-    ) -> QueryResult<&[TraitProviderModule]> {
+    ) -> QueryResult<impl Iterator<Item = &TraitProviderModule>> {
         if !self.trait_provider_modules.contains_key(&roots) {
             let packages = roots
                 .iter()
                 .filter_map(|&id| graph.get(id))
                 .map(|root| (root.path.clone(), root.module_path.clone()))
                 .collect();
-            let modules = self.db.get(TraitProviderModulesQuery(packages))?;
-            self.sources.extend(modules.sources.iter().cloned());
+            let modules = trait_provider_catalogs(self.db, packages)?;
+            self.sources.extend(
+                modules
+                    .iter()
+                    .flat_map(|catalog| catalog.sources.iter().cloned()),
+            );
             self.trait_provider_modules.insert(roots.clone(), modules);
         }
-        Ok(&self.trait_provider_modules[&roots].providers)
+        Ok(self.trait_provider_modules[&roots]
+            .iter()
+            .flat_map(|catalog| &catalog.providers))
     }
 }
 
@@ -1300,7 +1306,6 @@ fn apply_trait_demand(
         .unwrap_or_default();
     let providers = fact_memo
         .trait_provider_modules(graph, roots)?
-        .iter()
         .filter(|module| wanted.matches(module, target_type_name, target_module_segments))
         .filter(|module| {
             graph
@@ -1412,6 +1417,31 @@ pub(crate) struct TraitProviderModulesQuery(Vec<(SourcePath, ModulePath)>);
 pub(crate) struct TraitProviderModules {
     providers: Vec<TraitProviderModule>,
     sources: BTreeSet<String>,
+    identities: BTreeSet<SourceIdentity>,
+}
+
+fn trait_provider_catalogs(
+    db: &QueryDb<LoaderContext>,
+    packages: Vec<(SourcePath, ModulePath)>,
+) -> QueryResult<Vec<Arc<TraitProviderModules>>> {
+    // A trait can be requested with many combinations of owner packages.
+    // Keep the individual catalogs reusable, including the one for std.
+    let catalogs = db.get_many(
+        packages
+            .iter()
+            .map(|root| TraitProviderModulesQuery(vec![root.clone()])),
+    )?;
+    for (i, catalog) in catalogs.iter().enumerate() {
+        if catalogs[..i]
+            .iter()
+            .any(|prior| !prior.identities.is_disjoint(&catalog.identities))
+        {
+            // A shared source needs one traversal to decide which declared
+            // route wins. Preserve the combined traversal's package order.
+            return Ok(vec![db.get(TraitProviderModulesQuery(packages))?]);
+        }
+    }
+    Ok(catalogs)
 }
 
 impl QueryKey<LoaderContext> for TraitProviderModulesQuery {
@@ -1423,9 +1453,20 @@ impl QueryKey<LoaderContext> for TraitProviderModulesQuery {
     }
 
     fn execute_result(&self, db: &QueryDb<LoaderContext>) -> QueryResult<Self::Value> {
+        self.collect_modules(db)
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
+}
+
+impl TraitProviderModulesQuery {
+    fn collect_modules(&self, db: &QueryDb<LoaderContext>) -> QueryResult<TraitProviderModules> {
         let mut modules = Vec::new();
         let mut sources = BTreeSet::new();
         let mut visited = HashSet::new();
+        let mut identities = BTreeSet::new();
         for (root_index, root) in self.0.iter().enumerate() {
             let mut level = vec![(vec![root_index], root.clone())];
             while !level.is_empty() {
@@ -1448,6 +1489,7 @@ impl QueryKey<LoaderContext> for TraitProviderModulesQuery {
                     level.into_iter().zip(facts)
                 {
                     sources.insert(path.as_str().to_owned());
+                    identities.insert(path.identity());
                     if summary.has_providers() {
                         modules.push((
                             order.clone(),
@@ -1485,11 +1527,8 @@ impl QueryKey<LoaderContext> for TraitProviderModulesQuery {
         Ok(TraitProviderModules {
             providers: modules.into_iter().map(|(_, module)| module).collect(),
             sources,
+            identities,
         })
-    }
-
-    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
-        old == new
     }
 }
 
@@ -1970,4 +2009,77 @@ fn inject_entry_runtime(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod provider_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn owner_combinations_reuse_catalogs_and_refresh_edited_packages() {
+        let first = (
+            SourcePath::new("catalog/first.nia"),
+            ModulePath::root("first"),
+        );
+        let second = (
+            SourcePath::new("catalog/second.nia"),
+            ModulePath::root("second"),
+        );
+        let loader =
+            crate::LoaderDatabase::new_for_test(crate::tests::test_request(first.0.as_str()));
+        let provider = "extend i32 { pub fun sample(&self) i32 { 1 } }";
+        for (path, _) in [&first, &second] {
+            loader
+                .set_source_path(path.clone(), provider)
+                .expect("supply provider");
+        }
+        let catalog =
+            |roots| trait_provider_catalogs(&loader.db, roots).expect("provider catalogs");
+        let first_only = catalog(vec![first.clone()]);
+        let combined = catalog(vec![first.clone(), second.clone()]);
+        assert_eq!(combined.len(), 2);
+        assert!(Arc::ptr_eq(&first_only[0], &combined[0]));
+        assert_eq!(combined[1].providers.len(), 1);
+
+        loader
+            .set_source_path(second.0.clone(), "")
+            .expect("remove the second provider");
+        let refreshed = catalog(vec![first, second]);
+        assert!(Arc::ptr_eq(&first_only[0], &refreshed[0]));
+        assert!(refreshed[1].providers.is_empty());
+    }
+
+    #[test]
+    fn overlapping_owner_packages_keep_the_first_declared_provider_route() {
+        let root = SourcePath::new("catalog/root.nia");
+        let first = ModulePath::root("first");
+        let second = ModulePath::root("second");
+        let loader = crate::LoaderDatabase::new_for_test(crate::tests::test_request(root.as_str()));
+        let child = nia_imports::declared_child_source_path_for_with_symbols(
+            &loader.db.context().symbols,
+            &root,
+            &first,
+            loader
+                .db
+                .context()
+                .symbols
+                .intern("provider")
+                .expect("intern provider name"),
+        );
+        loader
+            .set_source_path(root.clone(), "pub module provider;")
+            .expect("supply package root");
+        loader
+            .set_source_path(child, "extend i32 { pub fun sample(&self) i32 { 1 } }")
+            .expect("supply provider source");
+        let result = trait_provider_catalogs(
+            &loader.db,
+            vec![(root.clone(), first.clone()), (root, second)],
+        )
+        .expect("provider catalogs");
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].providers.len(), 1);
+        assert_eq!(result[0].providers[0].path.package, first.package);
+    }
 }

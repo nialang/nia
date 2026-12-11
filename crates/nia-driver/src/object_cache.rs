@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -26,6 +26,8 @@ use nia_compat::{
 use nia_query::{FingerprintDomain, QueryFingerprintBuilder};
 
 const WORK_PRODUCT_STREAM_BYTES: usize = 64 * 1024;
+const WORK_PRODUCT_HEADER_PREFIX_BYTES: usize = 8 + 4 + 5 * 16 + 8;
+const WORK_PRODUCT_HEADER_SUFFIX_BYTES: usize = 8 + 16;
 static WORK_PRODUCT_STAGE_ID: AtomicU64 = AtomicU64::new(0);
 const OBJECT_WORK_PRODUCT_KEY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.object-work-product-key");
@@ -138,24 +140,21 @@ impl PersistentWorkProductCache {
     }
 
     fn path(&self, key: &CodegenUnitKey, fingerprint: CodegenUnitFingerprint) -> PathBuf {
+        self.key_dir(key).join(self.file_name(fingerprint))
+    }
+
+    fn file_name(&self, fingerprint: CodegenUnitFingerprint) -> String {
         let [first, second] = fingerprint.parts();
-        self.key_dir(key)
-            .join(format!("{first:016x}{second:016x}.{}", self.kind.extension))
+        format!("{first:016x}{second:016x}.{}", self.kind.extension)
     }
 
     fn lookup_invalidation(
         &self,
         key: &CodegenUnitKey,
+        directory: &Path,
         expected: CodegenUnitFingerprintSet,
     ) -> io::Result<CodegenWorkProductLookup> {
-        let directory = self.key_dir(key);
-        if let Err(error) = validate_cache_namespace(&self.root, &directory) {
-            if error.kind() == io::ErrorKind::NotFound {
-                return Ok(CodegenWorkProductLookup::NotFound);
-            }
-            return Err(error);
-        }
-        let entries = match fs::read_dir(&directory) {
+        let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(CodegenWorkProductLookup::NotFound);
@@ -181,7 +180,7 @@ impl PersistentWorkProductCache {
                 corrupt = true;
                 continue;
             };
-            if path != self.path(key, header.fingerprints.fingerprint)
+            if path.file_name() != Some(self.file_name(header.fingerprints.fingerprint).as_ref())
                 || !validate_payload(&mut file, header.payload_len, header.checksum, self.kind)?
             {
                 retire_corrupt(&path, &mut file);
@@ -218,15 +217,16 @@ impl PersistentWorkProductCache {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("invalid codegen work-product path"))?;
-        if let Err(error) = validate_cache_namespace(&self.root, parent)
-            && error.kind() != io::ErrorKind::NotFound
-        {
+        if let Err(error) = validate_cache_namespace(&self.root, parent) {
+            if error.kind() == io::ErrorKind::NotFound {
+                return Ok(CodegenWorkProductLookup::NotFound);
+            }
             return Err(error);
         }
         let mut file = match open_cache_file(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return self.lookup_invalidation(key, fingerprints);
+                return self.lookup_invalidation(key, parent, fingerprints);
             }
             Err(error) => return Err(error),
         };
@@ -357,35 +357,41 @@ fn read_work_product_header(
     expected_key: &[u8],
     kind: WorkProductKind,
 ) -> io::Result<Option<WorkProductHeader>> {
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(0))?;
-    let Some(magic) = read_array::<8>(file)? else {
+    // The caller has just opened the file. Read each fixed portion in one
+    // operation and leave the stream positioned at the payload.
+    let Some(prefix) = read_array::<WORK_PRODUCT_HEADER_PREFIX_BYTES>(file)? else {
+        return Ok(None);
+    };
+    let mut prefix = Cursor::new(prefix);
+    let Some(magic) = read_array::<8>(&mut prefix)? else {
         return Ok(None);
     };
     if magic != *kind.format.magic {
         return Ok(None);
     }
-    let Some(protocol_epoch) = read_u32(file)? else {
+    let Some(protocol_epoch) = read_u32(&mut prefix)? else {
         return Ok(None);
     };
     if protocol_epoch != kind.format.protocol_epoch {
         return Ok(None);
     }
-    let Some(fingerprint) = read_fingerprint(file)? else {
+    let Some(fingerprint) = read_fingerprint(&mut prefix)? else {
         return Ok(None);
     };
-    let Some(policy) = read_fingerprint(file)? else {
+    let Some(policy) = read_fingerprint(&mut prefix)? else {
         return Ok(None);
     };
-    let Some(definition) = read_fingerprint(file)? else {
+    let Some(definition) = read_fingerprint(&mut prefix)? else {
         return Ok(None);
     };
-    let Some(declarations) = read_fingerprint(file)? else {
+    let Some(declarations) = read_fingerprint(&mut prefix)? else {
         return Ok(None);
     };
-    let Some(target) = read_fingerprint(file)? else {
+    let Some(target) = read_fingerprint(&mut prefix)? else {
         return Ok(None);
     };
     let fingerprints = CodegenUnitFingerprintSet::new(CodegenUnitFingerprintComponents {
@@ -397,7 +403,7 @@ fn read_work_product_header(
     if fingerprints.fingerprint != fingerprint {
         return Ok(None);
     }
-    let Some(key_len) = read_u64(file)? else {
+    let Some(key_len) = read_u64(&mut prefix)? else {
         return Ok(None);
     };
     if key_len != u64::try_from(expected_key.len()).unwrap_or(u64::MAX) {
@@ -407,17 +413,24 @@ fn read_work_product_header(
     if !read_exact_or_invalid(file, &mut key)? || key != expected_key {
         return Ok(None);
     }
-    let Some(payload_len) = read_u64(file)? else {
+    let Some(suffix) = read_array::<WORK_PRODUCT_HEADER_SUFFIX_BYTES>(file)? else {
         return Ok(None);
     };
-    let Some(checksum) = read_fingerprint(file)? else {
+    let mut suffix = Cursor::new(suffix);
+    let Some(payload_len) = read_u64(&mut suffix)? else {
         return Ok(None);
     };
-    let payload_offset = file.stream_position()?;
-    let Some(encoded_len) = payload_offset.checked_add(payload_len) else {
+    let Some(checksum) = read_fingerprint(&mut suffix)? else {
         return Ok(None);
     };
-    if file.metadata()?.len() != encoded_len {
+    let fixed_bytes = (WORK_PRODUCT_HEADER_PREFIX_BYTES + WORK_PRODUCT_HEADER_SUFFIX_BYTES) as u64;
+    let Some(encoded_len) = key_len
+        .checked_add(fixed_bytes)
+        .and_then(|header_len| header_len.checked_add(payload_len))
+    else {
+        return Ok(None);
+    };
+    if metadata.len() != encoded_len {
         return Ok(None);
     }
     Ok(Some(WorkProductHeader {
@@ -529,21 +542,25 @@ fn write_work_product(
     kind: WorkProductKind,
 ) -> io::Result<()> {
     let key = encode_unit_key(key);
-    output.write_all(kind.format.magic)?;
-    output.write_all(&kind.format.protocol_epoch.to_le_bytes())?;
-    write_fingerprint(output, fingerprints.fingerprint)?;
+    let mut header = Vec::with_capacity(
+        WORK_PRODUCT_HEADER_PREFIX_BYTES + key.len() + WORK_PRODUCT_HEADER_SUFFIX_BYTES,
+    );
+    header.extend_from_slice(kind.format.magic);
+    header.extend_from_slice(&kind.format.protocol_epoch.to_le_bytes());
+    append_fingerprint(&mut header, fingerprints.fingerprint);
     for component in [
         fingerprints.components.policy,
         fingerprints.components.definition,
         fingerprints.components.declarations,
         fingerprints.components.target,
     ] {
-        write_fingerprint(output, component)?;
+        append_fingerprint(&mut header, component);
     }
-    write_u64(output, key.len())?;
-    output.write_all(&key)?;
-    write_u64(output, bytes.len())?;
-    write_fingerprint(output, payload_checksum(bytes, kind))?;
+    append_len(&mut header, key.len())?;
+    header.extend_from_slice(&key);
+    append_len(&mut header, bytes.len())?;
+    append_fingerprint(&mut header, payload_checksum(bytes, kind));
+    output.write_all(&header)?;
     output.write_all(bytes)
 }
 
@@ -623,14 +640,10 @@ fn read_array<const N: usize>(reader: &mut impl Read) -> io::Result<Option<[u8; 
     Ok(read_exact_or_invalid(reader, &mut bytes)?.then_some(bytes))
 }
 
-fn write_fingerprint(
-    output: &mut impl Write,
-    fingerprint: CodegenUnitFingerprint,
-) -> io::Result<()> {
+fn append_fingerprint(header: &mut Vec<u8>, fingerprint: CodegenUnitFingerprint) {
     for part in fingerprint.parts() {
-        output.write_all(&part.to_le_bytes())?;
+        header.extend_from_slice(&part.to_le_bytes());
     }
-    Ok(())
 }
 
 fn read_fingerprint(reader: &mut impl Read) -> io::Result<Option<CodegenUnitFingerprint>> {
@@ -643,10 +656,11 @@ fn read_fingerprint(reader: &mut impl Read) -> io::Result<Option<CodegenUnitFing
     Ok(Some(CodegenUnitFingerprint::from_parts([first, second])))
 }
 
-fn write_u64(output: &mut impl Write, value: usize) -> io::Result<()> {
+fn append_len(header: &mut Vec<u8>, value: usize) -> io::Result<()> {
     let value = u64::try_from(value)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache field is too large"))?;
-    output.write_all(&value.to_le_bytes())
+    header.extend_from_slice(&value.to_le_bytes());
+    Ok(())
 }
 
 fn read_u64(reader: &mut impl Read) -> io::Result<Option<u64>> {

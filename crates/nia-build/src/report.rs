@@ -269,6 +269,11 @@ fn build_error_diagnostics(error: &BuildError) -> Vec<Diagnostic> {
         ],
         BuildError::ReadPlanDraft { path, error }
         | BuildError::PublishBuildPlan { path, error } => plan_handoff_diagnostic(path, error),
+        BuildError::InvalidManifestPlan { path, error } => vec![
+            Diagnostic::user_error(codes::BUILD_PLAN, error.to_string())
+                .note(format!("manifest `{}`", shown(path)))
+                .finish(),
+        ],
         BuildError::RunnerObservations { path, error } => vec![
             Diagnostic::user_error(
                 codes::BUILD_PLAN,

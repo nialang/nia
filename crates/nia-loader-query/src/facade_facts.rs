@@ -1,8 +1,8 @@
 use crate::used_paths::{UsedModulePath, host_segments, module_using_aliases, using_host_path};
 use nia_ast::{UsingGroupItem, UsingSelector};
-use nia_imports::{ModuleMap, Visibility};
+use nia_imports::Visibility;
 use nia_item_tree::{ActiveModuleItemTree, ItemTreeNodeKind};
-use nia_symbol::SymbolId;
+use nia_symbol::{SymbolId, SymbolSet};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -67,10 +67,10 @@ impl ModuleFacadeFacts {
 
     pub(crate) fn from_active_item_tree(
         item_tree: &ActiveModuleItemTree,
-        module_map: &ModuleMap,
+        root_names: &SymbolSet,
     ) -> Self {
         let local_module_names = local_module_names(item_tree);
-        let aliases = module_using_aliases(item_tree, module_map, &local_module_names);
+        let aliases = module_using_aliases(item_tree, root_names, &local_module_names);
         let mut public_type_names = HashSet::new();
         let mut public_reexports = Vec::new();
         let mut provider_source_paths = Vec::new();
@@ -86,7 +86,7 @@ impl ModuleFacadeFacts {
                 continue;
             };
             let Some(host_path) =
-                using_host_path(&using.host, module_map, &local_module_names, &aliases)
+                using_host_path(&using.host, root_names, &local_module_names, &aliases)
             else {
                 continue;
             };

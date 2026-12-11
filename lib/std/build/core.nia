@@ -527,7 +527,7 @@ extend Build {
                 .withBuildContext(Operation::Release, Subject::Step(self.steps.len()));
             result.cleanupAfter(cleanup).?;
         }
-        self.addToAllStep(emit)
+        self.addToMainStep(emit)
     }
 
     fun declareManifestRun(
@@ -550,7 +550,7 @@ extend Build {
     pub fun declareManifestLibrary(&mut self, rootSource: fs::PathView) Error!() {
         let rootModule = self.addModule(ModuleOptions::init(&"library", rootSource)).?;
         let check = self.addCheckModuleStep(&"library", rootModule).?;
-        self.addToAllStep(check)
+        self.addToMainStep(check)
     }
 
     /// A `[[test]]` from nia.toml: a suite like `addTestSuite`.
@@ -565,15 +565,28 @@ extend Build {
         self.addToAllStep(suite)
     }
 
-    /// `all` builds every manifest executable and runs every suite; it is the
-    /// default step until build.nia chooses another.
+    /// `main` builds every manifest executable and library; it is the default
+    /// step until build.nia chooses another. `all` also includes test suites.
+    fun addToMainStep(&mut self, step: StepHandle) Error!() {
+        let main = if self.mainStep is ?existing {
+            existing
+        } else {
+            let created = self.addAggregateStep("main").?;
+            self.mainStep = ?created;
+            self.defaultStep = ?created;
+            created
+        };
+        self.dependOn(main, step).?;
+        self.addToAllStep(step)
+    }
+
+    /// `all` builds and runs everything, including test suites.
     fun addToAllStep(&mut self, step: StepHandle) Error!() {
         let all = if self.allStep is ?existing {
             existing
         } else {
             let created = self.addAggregateStep("all").?;
             self.allStep = ?created;
-            self.defaultStep = ?created;
             created
         };
         self.dependOn(all, step)

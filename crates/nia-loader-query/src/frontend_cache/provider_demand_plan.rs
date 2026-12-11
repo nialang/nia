@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use nia_loader_contract::FrontendModuleMapFingerprint;
 
 const PLAN_RECORD_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.provider-demand-plan-record");

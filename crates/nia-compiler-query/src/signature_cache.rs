@@ -81,76 +81,7 @@ const EXECUTABLE_VALUE_REF_EDGES_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.executable-value-ref-edges.entry");
 static STAGE_ID: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn ensure_cache_directory(root: &Path, directory: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(root) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root)?,
-        Err(error) => return Err(error),
-    }
-    validate_cache_directory(root)?;
-    let relative = directory.strip_prefix(root).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "signature cache path escaped root",
-        )
-    })?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        if !matches!(component, std::path::Component::Normal(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid cache path",
-            ));
-        }
-        current.push(component);
-        match fs::create_dir(&current) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        validate_cache_directory(&current)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_cache_namespace(root: &Path, directory: &Path) -> io::Result<()> {
-    validate_cache_directory(root)?;
-    let relative = directory.strip_prefix(root).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "signature cache path escaped root",
-        )
-    })?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        if !matches!(component, std::path::Component::Normal(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid cache path",
-            ));
-        }
-        current.push(component);
-        validate_cache_directory(&current)?;
-    }
-    Ok(())
-}
-
-fn validate_cache_directory(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    #[cfg(windows)]
-    let reparse = metadata.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0;
-    #[cfg(not(windows))]
-    let reparse = false;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() || reparse {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "signature cache namespace is not a real directory",
-        ));
-    }
-    Ok(())
-}
+pub(crate) use nia_compat::cache_namespace::{ensure_cache_directory, validate_cache_namespace};
 
 pub(crate) fn open_signature_cache_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]

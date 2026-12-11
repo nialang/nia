@@ -3,13 +3,13 @@ use nia_ast::{
     TypeRef, UsingGroupItem, UsingHostSegment, UsingItem, UsingName, UsingSelector,
 };
 use nia_ast_walk::{Visitor, walk_expr, walk_generic_params, walk_item, walk_stmt, walk_type};
-use nia_imports::{ModuleMap, ModuleRootSegment, ResolvedModuleDeclaration, Visibility};
+use nia_imports::{ModuleRootSegment, ResolvedModuleDeclaration, Visibility};
 use nia_item_tree::{ActiveModuleItemTree, ItemTreeNodeKind};
-use nia_symbol::{SymbolId, SymbolMap};
+use nia_symbol::{SymbolId, SymbolMap, SymbolSet};
 
 pub(crate) fn collect_used_modules(
     item_tree: &ActiveModuleItemTree,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
 ) -> UsedModuleCollection {
     let mut packages = Vec::new();
     let mut paths = Vec::new();
@@ -21,9 +21,9 @@ pub(crate) fn collect_used_modules(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let using_aliases = module_using_aliases(item_tree, module_map, &local_module_names);
+    let using_aliases = module_using_aliases(item_tree, root_names, &local_module_names);
     let explicit_imports =
-        module_explicit_imports(item_tree, module_map, &local_module_names, &using_aliases);
+        module_explicit_imports(item_tree, root_names, &local_module_names, &using_aliases);
     let mut used_aliases = Vec::new();
     for item in item_tree.items.iter() {
         let ItemTreeNodeKind::Using(using) = &item.kind else {
@@ -33,7 +33,7 @@ pub(crate) fn collect_used_modules(
         used_aliases.extend(collect_using_modules(
             &using.host,
             &using.selector,
-            module_map,
+            root_names,
             &local_module_names,
             &using_aliases,
             &mut packages,
@@ -52,7 +52,7 @@ pub(crate) fn collect_used_modules(
         paths.extend(using_paths);
     }
     let mut collector = QualifiedPathModuleCollector {
-        module_map,
+        root_names,
         local_module_names: &local_module_names,
         using_aliases: &using_aliases,
         used_aliases: &mut used_aliases,
@@ -84,7 +84,7 @@ pub(crate) fn collect_used_modules(
 }
 
 struct QualifiedPathModuleCollector<'a> {
-    module_map: &'a ModuleMap,
+    root_names: &'a SymbolSet,
     local_module_names: &'a [SymbolId],
     using_aliases: &'a SymbolMap<UsedModulePath>,
     used_aliases: &'a mut Vec<SymbolId>,
@@ -116,7 +116,7 @@ impl QualifiedPathModuleCollector<'_> {
         self.used_aliases.extend(collect_using_modules(
             &using.host,
             &using.selector,
-            self.module_map,
+            self.root_names,
             self.local_module_names,
             self.using_aliases,
             self.packages,
@@ -158,7 +158,7 @@ impl QualifiedPathModuleCollector<'_> {
                 include_declared_children: false,
                 processing,
             });
-        } else if self.module_map.contains_root(*first) {
+        } else if self.root_names.contains(first) {
             self.packages.push(*first);
             self.paths.push(UsedModulePath::Package {
                 package: *first,
@@ -228,7 +228,7 @@ impl QualifiedPathModuleCollector<'_> {
 
 pub(crate) fn module_using_aliases(
     item_tree: &ActiveModuleItemTree,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
 ) -> SymbolMap<UsedModulePath> {
     let mut aliases: SymbolMap<UsedModulePath> = SymbolMap::default();
@@ -250,7 +250,7 @@ pub(crate) fn module_using_aliases(
         collect_using_aliases(
             &using.host,
             &using.selector,
-            module_map,
+            root_names,
             local_module_names,
             &mut packages,
             &mut aliases,
@@ -422,14 +422,14 @@ fn type_qualified_segments(
 fn collect_using_modules(
     host: &[nia_ast::UsingHostSegment],
     selector: &UsingSelector,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     aliases: &SymbolMap<UsedModulePath>,
     packages: &mut Vec<SymbolId>,
     paths: &mut Vec<UsedModulePath>,
 ) -> Option<SymbolId> {
     if host.is_empty() {
-        collect_root_group_modules(selector, module_map, local_module_names, packages, paths);
+        collect_root_group_modules(selector, root_names, local_module_names, packages, paths);
         return None;
     }
     if let Some((first, rest)) = host.split_first()
@@ -441,7 +441,7 @@ fn collect_using_modules(
         collect_selector_modules_from_path(host_path, selector, paths);
         return Some(first_name);
     }
-    let root = UsedModuleRoot::from_host(host, module_map, local_module_names, packages)?;
+    let root = UsedModuleRoot::from_host(host, root_names, local_module_names, packages)?;
     collect_selector_modules(root, selector, paths);
     None
 }
@@ -449,7 +449,7 @@ fn collect_using_modules(
 fn collect_using_aliases(
     host: &[nia_ast::UsingHostSegment],
     selector: &UsingSelector,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     packages: &mut Vec<SymbolId>,
     aliases: &mut SymbolMap<UsedModulePath>,
@@ -457,7 +457,7 @@ fn collect_using_aliases(
     if host.is_empty() {
         return;
     }
-    let Some(root) = UsedModuleRoot::from_host(host, module_map, local_module_names, packages)
+    let Some(root) = UsedModuleRoot::from_host(host, root_names, local_module_names, packages)
     else {
         return;
     };
@@ -577,7 +577,7 @@ fn insert_using_alias(
 
 pub(crate) fn using_host_path(
     host: &[nia_ast::UsingHostSegment],
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     aliases: &SymbolMap<UsedModulePath>,
 ) -> Option<UsedModulePath> {
@@ -592,13 +592,13 @@ pub(crate) fn using_host_path(
         ));
     }
     let mut packages = Vec::new();
-    let root = UsedModuleRoot::from_host(host, module_map, local_module_names, &mut packages)?;
+    let root = UsedModuleRoot::from_host(host, root_names, local_module_names, &mut packages)?;
     Some(root.path(&[], false, true))
 }
 
 fn module_explicit_imports(
     item_tree: &ActiveModuleItemTree,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     aliases: &SymbolMap<UsedModulePath>,
 ) -> Vec<ExplicitUsingImport> {
@@ -612,7 +612,7 @@ fn module_explicit_imports(
         }
         collect_explicit_imports_from_using(
             using,
-            module_map,
+            root_names,
             local_module_names,
             aliases,
             &mut imports,
@@ -623,7 +623,7 @@ fn module_explicit_imports(
 
 fn collect_explicit_imports_from_using(
     using: &UsingItem,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     aliases: &SymbolMap<UsedModulePath>,
     imports: &mut Vec<ExplicitUsingImport>,
@@ -635,14 +635,14 @@ fn collect_explicit_imports_from_using(
         for item in items {
             collect_explicit_imports_from_root_group_item(
                 item,
-                module_map,
+                root_names,
                 local_module_names,
                 imports,
             );
         }
         return;
     }
-    let Some(host_path) = using_host_path(&using.host, module_map, local_module_names, aliases)
+    let Some(host_path) = using_host_path(&using.host, root_names, local_module_names, aliases)
     else {
         return;
     };
@@ -651,13 +651,13 @@ fn collect_explicit_imports_from_using(
 
 fn collect_explicit_imports_from_root_group_item(
     item: &UsingGroupItem,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     imports: &mut Vec<ExplicitUsingImport>,
 ) {
     match item {
         UsingGroupItem::Name(name) => {
-            if !local_module_names.contains(&name.name) && module_map.contains_root(name.name) {
+            if !local_module_names.contains(&name.name) && root_names.contains(&name.name) {
                 imports.push(ExplicitUsingImport {
                     name_span: using_name_span(name),
                     alias: name.alias.unwrap_or(name.name),
@@ -672,7 +672,7 @@ fn collect_explicit_imports_from_root_group_item(
         }
         UsingGroupItem::Nested { host, selector } => {
             let aliases = SymbolMap::default();
-            let Some(host_path) = using_host_path(host, module_map, local_module_names, &aliases)
+            let Some(host_path) = using_host_path(host, root_names, local_module_names, &aliases)
             else {
                 return;
             };
@@ -752,7 +752,7 @@ fn using_name_span(name: &UsingName) -> nia_span::Span {
 
 fn collect_root_group_modules(
     selector: &UsingSelector,
-    module_map: &ModuleMap,
+    root_names: &SymbolSet,
     local_module_names: &[SymbolId],
     packages: &mut Vec<SymbolId>,
     paths: &mut Vec<UsedModulePath>,
@@ -763,7 +763,7 @@ fn collect_root_group_modules(
     for item in items {
         match item {
             UsingGroupItem::Name(name) => {
-                if !local_module_names.contains(&name.name) && module_map.contains_root(name.name) {
+                if !local_module_names.contains(&name.name) && root_names.contains(&name.name) {
                     packages.push(name.name);
                     paths.push(UsedModulePath::Package {
                         package: name.name,
@@ -779,7 +779,7 @@ fn collect_root_group_modules(
                 _ = collect_using_modules(
                     host,
                     selector,
-                    module_map,
+                    root_names,
                     local_module_names,
                     &SymbolMap::default(),
                     packages,
@@ -1059,7 +1059,7 @@ enum UsedModuleRoot {
 impl UsedModuleRoot {
     fn from_host(
         host: &[UsingHostSegment],
-        module_map: &ModuleMap,
+        root_names: &SymbolSet,
         local_module_names: &[SymbolId],
         packages: &mut Vec<SymbolId>,
     ) -> Option<Self> {
@@ -1086,7 +1086,7 @@ impl UsedModuleRoot {
                         base: host_segments(host),
                     });
                 }
-                if module_map.contains_root(name) {
+                if root_names.contains(&name) {
                     packages.push(name);
                     return Some(Self::Package {
                         package: name,
@@ -1320,7 +1320,7 @@ mod tests {
 
         let mut paths = Vec::new();
         QualifiedPathModuleCollector {
-            module_map: &ModuleMap::new(),
+            root_names: &SymbolSet::default(),
             local_module_names: &[],
             using_aliases: &SymbolMap::default(),
             used_aliases: &mut Vec::new(),

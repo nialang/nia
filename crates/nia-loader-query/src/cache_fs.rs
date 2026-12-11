@@ -2,7 +2,7 @@
 //! Filesystem boundaries shared by persistent frontend caches.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io,
     path::Path,
 };
@@ -10,76 +10,7 @@ use std::{
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt as _;
 
-pub(crate) fn ensure_cache_directory(root: &Path, directory: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(root) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root)?,
-        Err(error) => return Err(error),
-    }
-    validate_cache_directory(root)?;
-    let relative = directory.strip_prefix(root).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache directory is outside its invocation root",
-        )
-    })?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        if !matches!(component, std::path::Component::Normal(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cache directory contains a non-normal component",
-            ));
-        }
-        current.push(component);
-        match fs::create_dir(&current) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        validate_cache_directory(&current)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_cache_namespace(root: &Path, directory: &Path) -> io::Result<()> {
-    validate_cache_directory(root)?;
-    let relative = directory.strip_prefix(root).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cache directory is outside its invocation root",
-        )
-    })?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        if !matches!(component, std::path::Component::Normal(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cache directory contains a non-normal component",
-            ));
-        }
-        current.push(component);
-        validate_cache_directory(&current)?;
-    }
-    Ok(())
-}
-
-fn validate_cache_directory(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    #[cfg(windows)]
-    let is_reparse = metadata.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0;
-    #[cfg(not(windows))]
-    let is_reparse = false;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() || is_reparse {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "cache namespace must contain real directories",
-        ));
-    }
-    Ok(())
-}
+pub(crate) use nia_compat::cache_namespace::{ensure_cache_directory, validate_cache_namespace};
 
 pub(crate) fn open_cache_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
@@ -156,6 +87,7 @@ pub(crate) fn open_cache_lock(path: &Path) -> io::Result<File> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

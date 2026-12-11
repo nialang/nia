@@ -456,6 +456,57 @@ fn provider_demand_plans_are_not_shared_across_modes() {
 }
 
 #[test]
+fn source_facts_are_reused_without_sharing_runtime_provider_plans() {
+    let root = temp_dir("source_facts_shared_across_runtimes");
+    let toolchain = provider_plan_toolchain(&root.join("toolchain"));
+    let cache = root.join("cache");
+    let entry = SourcePath::new(root.join("main.nia").to_string_lossy());
+    write(
+        Path::new(entry.as_str()),
+        "pub using std::unicode; fun main() () {}",
+    );
+    let request = || {
+        LoadRequest::from_source_path(entry.clone())
+            .with_toolchain_layout(Arc::clone(&toolchain))
+            .with_frontend_cache_dir(Some(cache.clone()))
+    };
+    let bare = LoaderDatabase::new_for_test(request());
+    let declarations = bare
+        .db
+        .expect_get(module_declarations_query(&bare.db, &entry));
+    let facade = bare
+        .db
+        .expect_get(module_facade_facts_query(&bare.db, &entry));
+
+    let runtime = RuntimeSpec::freestanding(&toolchain, toolchain.artifact_target())
+        .expect("host freestanding runtime");
+    let executable = LoaderDatabase::new_for_test(request().with_runtime(runtime));
+    assert_ne!(
+        bare.db.context().provider_demand_plan_key,
+        executable.db.context().provider_demand_plan_key
+    );
+    assert_eq!(
+        executable
+            .db
+            .expect_get(module_declarations_query(&executable.db, &entry)),
+        declarations
+    );
+    assert_eq!(
+        executable
+            .db
+            .expect_get(module_facade_facts_query(&executable.db, &entry)),
+        facade
+    );
+    assert_eq!(
+        query_executions(
+            &executable.db.query_trace().expect("query trace"),
+            "parsed_module"
+        ),
+        0
+    );
+}
+
+#[test]
 fn provider_demand_plan_remaps_runtime_start_after_toolchain_relocation() {
     let root = temp_dir("provider_demand_plan_remaps_relocated_runtime");
     let cache_root = root.join("cache");
@@ -526,10 +577,30 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
     let root = temp_dir("persistent_provider_demand_plan_restores_full_snapshot");
     let cache_root = root.join("cache");
     let main_path = root.join("main.nia");
-    write(&main_path, "fun main() i32 { 0 }");
-    let entry = SourcePath::new(main_path.to_string_lossy());
+    let original = "using library; fun main() i32 { 0 }";
+    write(&main_path, original);
+    let library_path = root.join("lib/root.nia");
+    write(&library_path, "pub const VALUE = 1;");
+    let entry =
+        SourcePath::with_identity(main_path.to_string_lossy(), "build-package:root:/main.nia");
+    let mut module_map = ModuleMap::new();
+    module_map
+        .insert_scoped(
+            &nia_source::SourceIdentity::new("build-package:root:"),
+            "library",
+            SourcePath::with_identity(
+                library_path.to_string_lossy(),
+                "build-package:root:/lib/root.nia",
+            ),
+        )
+        .expect("bind the package's library");
+    let (library_package, _) = module_map
+        .binding_for_source(&entry, sym("library"))
+        .expect("resolve the package's library");
     let request = || {
-        test_request(main_path.to_string_lossy().into_owned())
+        LoadRequest::from_source_path(entry.clone())
+            .with_toolchain_layout(test_toolchain_layout())
+            .with_module_map(module_map.clone())
             .with_frontend_cache_dir(Some(cache_root.clone()))
     };
 
@@ -563,7 +634,7 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
             source_path: entry.clone(),
             request: nia_compiler_query::ProviderRequest::Method {
                 target_type_name: Some(target),
-                target_package: nia_symbol::known::STD,
+                target_package: library_package,
                 target_module_segments: Vec::new(),
                 method_name: Some(method),
             },
@@ -636,7 +707,7 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
         Some("CachedTrait")
     );
 
-    write(&main_path, "fun main() i32 { 1 }");
+    write(&main_path, "using library; fun main() i32 { 1 }");
     let invalidated = LoaderDatabase::new_for_test(request());
     assert!(
         nia_compiler_query::LoaderFactProvider::provider_facts(&invalidated)
@@ -648,7 +719,7 @@ fn persistent_provider_demand_plan_restores_current_symbols_and_full_snapshot() 
         plan_path.is_file(),
         "a snapshot mismatch must not retire another tree's reusable plan"
     );
-    write(&main_path, "fun main() i32 { 0 }");
+    write(&main_path, original);
     let restored = LoaderDatabase::new_for_test(request());
     restored.load_program().expect("restore original snapshot");
     assert_eq!(
