@@ -420,3 +420,80 @@ fn extension_method_id(defs: &DefCollection, name: &str) -> DefId {
         })
         .unwrap_or_else(|| panic!("missing extension method `{name}`"))
 }
+
+/// These tests pin the exact u64 produced by `stable_def_id` for a selection
+/// of canonical identity shapes. Any change to `StableDefHasher`, the byte
+/// labels for namespace/kind/segment, the FNV parameters, or how `SymbolId`
+/// raw values are written will cause a failure here.
+///
+/// When a deliberate change to the hash algorithm is made, recalculate the
+/// expected values and update them together with a `PROTOCOL_EPOCH` bump so
+/// that cached objects from earlier builds are not silently reused.
+#[test]
+fn stable_def_id_golden_top_level_struct() {
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![DefIdentitySegment::Top {
+                namespace: DefNamespace::Type,
+                kind: DefKind::Struct,
+                name: sym("Point"),
+            }]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0xc547616ca5786dc6);
+}
+
+#[test]
+fn stable_def_id_golden_top_level_function() {
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![DefIdentitySegment::Top {
+                namespace: DefNamespace::Value,
+                kind: DefKind::Function,
+                name: sym("init"),
+            }]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0x1c5528b64777c077);
+}
+
+#[test]
+fn stable_def_id_golden_member_field() {
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![
+                DefIdentitySegment::Top {
+                    namespace: DefNamespace::Type,
+                    kind: DefKind::Struct,
+                    name: sym("Point"),
+                },
+                DefIdentitySegment::Member {
+                    kind: DefKind::StructField,
+                    name: sym("x"),
+                },
+            ]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0xa9715cf297e33bf6);
+}
+
+#[test]
+fn stable_def_id_golden_duplicate_ordinal() {
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![
+                DefIdentitySegment::Top {
+                    namespace: DefNamespace::Value,
+                    kind: DefKind::Function,
+                    name: sym("init"),
+                },
+                DefIdentitySegment::Duplicate { ordinal: 1 },
+            ]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0x9573dee383b53856);
+}
