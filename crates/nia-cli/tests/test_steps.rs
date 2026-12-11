@@ -592,9 +592,10 @@ fn manifest_artifacts_build_without_a_build_script() {
     );
     assert_eq!(
         String::from_utf8_lossy(&listed.stdout),
-        "all               aggregate (default)\n\
+        "all               aggregate\n\
          app               compiler-emit\n\
          library           compiler-check\n\
+         main              aggregate (default)\n\
          run-app           run-executable\n\
          run-unit.compile  run-executable\n\
          test              aggregate\n\
