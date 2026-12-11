@@ -8,7 +8,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
         .expect("create compiler query registry")
         .descriptors();
 
-    assert_eq!(descriptors.len(), 160);
+    assert_eq!(descriptors.len(), 162);
     assert!(
         !descriptors
             .iter()
@@ -32,6 +32,7 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
         "module_graph_parent",
         "module_graph_child",
         "module_graph_provider_dependencies",
+        "module_package_identity",
         "module_lexical_using_scopes",
         "module_named_root",
         "module_package_root",
@@ -190,7 +191,8 @@ fn compiler_query_registry_covers_all_declared_query_contracts() {
             | "visible_extensions"
             | "visible_extension_scopes"
             | "visible_trait_impl_modules"
-            | "visible_trait_impls" => nia_query::QueryFingerprintPolicy::SemanticValue,
+            | "visible_trait_impls"
+            | "module_package_identity" => nia_query::QueryFingerprintPolicy::SemanticValue,
             _ => nia_query::QueryFingerprintPolicy::None,
         };
         assert_eq!(descriptor.fingerprint, expected, "{}", descriptor.name);
