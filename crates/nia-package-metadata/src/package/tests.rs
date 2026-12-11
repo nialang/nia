@@ -4263,3 +4263,41 @@ fn package_graph_rejects_library_paths_through_junctioned_directories() {
     std::fs::remove_dir(link).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn encode_type_graph_golden_bytes() {
+    // Minimal graph: two nodes (Primitive(3), Unit), two roots.
+    // Any change to the magic, schema constant, node tag assignments,
+    // list-length encoding, or u32 byte order will fail this test.
+    // Update the expected bytes and bump PROTOCOL_EPOCH in the same commit.
+    let graph = StableTypeGraph {
+        nodes: vec![
+            StableTypeNode::Primitive(3),
+            StableTypeNode::Unit,
+        ],
+        roots: vec![0, 1],
+    };
+    let bytes = encode_type_graph(&graph).unwrap();
+    assert_eq!(
+        bytes,
+        &[
+            // magic: "NIATYP\0\0"
+            0x4e, 0x49, 0x41, 0x54, 0x59, 0x50, 0x00, 0x00,
+            // schema (PROTOCOL_EPOCH = 4), little-endian u32
+            0x04, 0x00, 0x00, 0x00,
+            // node count = 2, u32
+            0x02, 0x00, 0x00, 0x00,
+            // root count = 2, u32
+            0x02, 0x00, 0x00, 0x00,
+            // roots: 0u32, 1u32
+            0x00, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00,
+            // node[0]: tag=1 (Primitive), payload=3
+            0x01, 0x03,
+            // node[1]: tag=3 (Unit)
+            0x03,
+        ]
+    );
+    // Round-trip must recover the same graph.
+    assert_eq!(decode_type_graph(&bytes).unwrap(), graph);
+}

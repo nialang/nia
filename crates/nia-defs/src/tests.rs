@@ -497,3 +497,37 @@ fn stable_def_id_golden_duplicate_ordinal() {
     };
     assert_eq!(stable_def_id(&identity), 0x9573dee383b53856);
 }
+
+#[test]
+fn stable_def_id_golden_extension_simple() {
+    // extend Foo — no trait, no generics, no where clause.
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![DefIdentitySegment::Extension {
+                target: "Foo".into(),
+                trait_ref: None,
+                generics: vec![],
+                where_clause: vec![],
+            }]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0x25b60959f28e0c22);
+}
+
+#[test]
+fn stable_def_id_golden_extension_with_trait_and_generics() {
+    // extend Foo: Bar[T] where T: Clone
+    let identity = DefIdentity {
+        repr: DefIdentityRepr::Structural(
+            vec![DefIdentitySegment::Extension {
+                target: "Foo".into(),
+                trait_ref: Some("Bar".into()),
+                generics: vec!["T".into()],
+                where_clause: vec![("T".into(), vec!["Clone".into()])],
+            }]
+            .into_boxed_slice(),
+        ),
+    };
+    assert_eq!(stable_def_id(&identity), 0xc3c2dae4699d891b);
+}
