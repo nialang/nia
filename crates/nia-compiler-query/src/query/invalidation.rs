@@ -74,16 +74,23 @@ impl CompilerDatabase {
             (changed, removed, replace_scope)
         };
         let new_inputs = CompilerInputs::new(request);
-        let (optimization_changed, root_scope_changed, current_package_changed) = {
+        let (
+            optimization_changed,
+            root_scope_changed,
+            current_package_changed,
+            source_packages_changed,
+        ) = {
             let mut inputs = self.inputs.write();
             let optimization_changed = inputs.optimization != new_inputs.optimization;
             let root_scope_changed = inputs.root_scope != new_inputs.root_scope;
             let current_package_changed = inputs.current_package != new_inputs.current_package;
+            let source_packages_changed = inputs.source_packages != new_inputs.source_packages;
             *inputs = new_inputs;
             (
                 optimization_changed,
                 root_scope_changed,
                 current_package_changed,
+                source_packages_changed,
             )
         };
         let mut invalidated = Vec::new();
@@ -124,6 +131,13 @@ impl CompilerDatabase {
                 *self.db.context().executable_fact_session.lock() =
                     ExecutableFactSession::default();
             }
+        }
+        if source_packages_changed {
+            invalidated.extend(
+                self.db
+                    .invalidate(SourcePackageIdentitiesQuery)?
+                    .invalidated,
+            );
         }
         self.invalidate_inputs(
             &mut invalidated,

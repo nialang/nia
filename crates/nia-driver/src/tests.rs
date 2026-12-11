@@ -26,6 +26,57 @@ mod value_inference_matrix;
 mod visibility_matrix;
 
 #[test]
+fn package_identity_changes_invalidate_an_existing_compiler_session() {
+    let root = common::temp_dir("package_identity_session");
+    let main = root.join("main.nia");
+    common::write(
+        &main,
+        r#"
+using std::package;
+pub fun version() &[u8] { package::currentPackage().version() }
+"#,
+    );
+    let driver = common::test_driver();
+    let request = crate::CheckRequest::new(main.to_string_lossy().into_owned());
+    let scope = nia_source::SourceIdentity::new(root.to_string_lossy());
+    for (version, old_version) in [("1.0.0+first", None), ("1.0.0+second", Some("1.0.0+first"))] {
+        let mut packages = crate::SourcePackageIdentities::default();
+        packages.insert(
+            &scope,
+            nia_package_metadata::PackageId {
+                namespace: "test".into(),
+                name: "incremental".into(),
+                version: version.parse().unwrap(),
+            },
+        );
+        let artifact = driver
+            .emit_llvm_ir(crate::EmitLlvmRequest::new(
+                request.clone().with_source_packages(packages),
+            ))
+            .result
+            .expect("emit with package identity");
+        assert!(
+            artifact
+                .modules
+                .iter()
+                .any(|module| module.ir.contains(version))
+        );
+        if let Some(old_version) = old_version {
+            assert!(
+                artifact
+                    .modules
+                    .iter()
+                    .all(|module| !module.ir.contains(old_version))
+            );
+        }
+    }
+    assert!(
+        driver.check(request).result.is_err(),
+        "expected a diagnostic without package metadata"
+    );
+}
+
+#[test]
 fn checking_long_left_associative_expression_does_not_overflow_the_process_stack() {
     let root = common::temp_dir("deep_left_associative_expression");
     let main = root.join("main.nia");

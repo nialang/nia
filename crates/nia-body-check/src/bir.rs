@@ -1911,11 +1911,17 @@ impl<'a> BodyChecker<'a> {
             }
             (nia_ids::BuiltinFunction::CurrentPackage, []) => {
                 let module_id = self.defs.module_id;
-                let (namespace, name, version) = self
-                    .program
-                    .package_for_module
-                    .and_then(|f| f(module_id))
-                    .unwrap_or_else(|| (String::new(), String::new(), String::new()));
+                let Some((namespace, name, version)) =
+                    self.program.package_for_module.and_then(|f| f(module_id))
+                else {
+                    self.diagnostics
+                        .push(nia_diagnostic::Diagnostic::user_error_at(
+                            nia_diagnostic::codes::TYPE_CHECK,
+                            expr.span,
+                            "package identity is unavailable for `currentPackage`",
+                        ));
+                    return TypedExprKind::Error;
+                };
                 TypedExprKind::CurrentPackage {
                     namespace,
                     name,

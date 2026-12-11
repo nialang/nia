@@ -20,6 +20,8 @@ pub struct CheckRequest {
     /// Canonical identity used for current-package linkage when publishing
     /// reusable native objects.
     pub current_package: Option<PackageId>,
+    /// Manifest identities for source modules in this compilation.
+    pub source_packages: crate::SourcePackageIdentities,
     /// Explicit module-name to source-path mappings.
     pub module_map: ModuleMap,
     /// Nia optimization level.
@@ -45,6 +47,7 @@ impl CheckRequest {
         Self {
             entry_path,
             current_package: None,
+            source_packages: crate::SourcePackageIdentities::default(),
             module_map: ModuleMap::default(),
             optimization: NiaOptimizationLevel::default(),
             timings: TimingMode::Off,
@@ -58,6 +61,12 @@ impl CheckRequest {
     /// emitted native objects.
     pub fn with_current_package(mut self, package: PackageId) -> Self {
         self.current_package = Some(package);
+        self
+    }
+
+    /// Supplies the lexical package ownership supplied by the caller.
+    pub fn with_source_packages(mut self, packages: crate::SourcePackageIdentities) -> Self {
+        self.source_packages = packages;
         self
     }
 

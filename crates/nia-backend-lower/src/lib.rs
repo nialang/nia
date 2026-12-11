@@ -235,10 +235,11 @@ impl BackendModuleFinalizationCollector {
         module_order: &[ModuleId],
     ) -> nia_ice::IceResult<Self> {
         let module_count = module_order.len();
+        let modules = BackendModuleStore::new(module_order.iter().copied())?;
         Ok(Self {
             finalization,
             module_order: module_order.to_vec(),
-            modules: Arc::new(BackendModuleStore::new(module_order.iter().copied())?),
+            modules: Arc::new(modules),
             optimization_reports: (0..module_count).map(|_| None).collect(),
             diagnostics: (0..module_count).map(|_| None).collect(),
         })

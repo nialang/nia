@@ -153,6 +153,7 @@ fn with_signature_const_input<T>(
         )
         .map(|extensions| extensions.methods.clone())
     };
+    let program_package_for_module = |module| package_fields(db, &query_failure, module);
     let target = db.get(CompilerTargetQuery)?;
     let source_text = db
         .context()
@@ -188,7 +189,7 @@ fn with_signature_const_input<T>(
             program_fieldless_enum: Some(&program_fieldless_enum),
             trait_impls_for_module: Some(&trait_impls_for_module),
             visible_extensions: Some(&visible_extensions_for_module),
-            package_for_module: None,
+            package_for_module: Some(&program_package_for_module),
         },
     };
     let output = f(input, &module)?;

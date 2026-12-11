@@ -109,7 +109,8 @@ impl Package {
             } else {
                 Context::Executable
             };
-            let mut modules = self.module_map_with_manifests(manifest_context, edits)?;
+            let (mut modules, packages) =
+                self.module_map_with_manifests(manifest_context, edits)?;
             let directory = match module.root_source.root() {
                 LogicalPathRoot::Package(package) => &package_roots[package],
                 LogicalPathRoot::Build => &output,
@@ -142,7 +143,8 @@ impl Package {
                 check: input
                     .check_request(entry)
                     .with_profile(context.profile)
-                    .with_module_map(modules),
+                    .with_module_map(modules)
+                    .with_source_packages(packages),
                 context,
                 origin: RequestOrigin::Configured {
                     owner: self.source_root(),

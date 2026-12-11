@@ -132,7 +132,9 @@ impl EditorRequest {
                     .package(entry)?
                     .ok_or("Compilation package is unavailable")?;
                 let mut request = self.clone();
-                request.check.module_map = package.module_map_with_manifests(*context, edits)?;
+                let (modules, packages) = package.module_map_with_manifests(*context, edits)?;
+                request.check.module_map = modules;
+                request.check.source_packages = packages;
                 Ok(request)
             }
             RequestOrigin::Configured { owner, .. } => {
@@ -451,7 +453,7 @@ fn discover_packages(
 pub(crate) struct Package {
     layout: BuildLayout,
     manifest: PackageManifest,
-    maps: HashMap<Context, ModuleMap>,
+    maps: HashMap<Context, (ModuleMap, nia_driver::SourcePackageIdentities)>,
     plan: Option<Arc<(BuildPlan, PlanConfiguration)>>,
     configuration: ConfigurationStatus,
     planned_requests: OnceLock<Result<Vec<EditorRequest>, String>>,
@@ -726,16 +728,17 @@ impl Package {
         path: &Path,
         context: Context,
     ) -> Result<CheckRequest, String> {
-        let modules = match self.maps.get(&context) {
+        let (modules, packages) = match self.maps.get(&context) {
             Some(modules) => modules.clone(),
             None => {
-                let modules = self.module_map(context)?;
+                let modules = self.module_map_with_manifests(context, &BTreeMap::new())?;
                 self.maps.insert(context, modules.clone());
                 modules
             }
         };
         Ok(CheckRequest::new(normalized(path))
             .with_module_map(modules)
+            .with_source_packages(packages)
             .with_compilation_mode(if context == Context::Test {
                 CompilationMode::Test
             } else {
@@ -764,10 +767,6 @@ impl Package {
         ))
     }
 
-    fn module_map(&self, context: Context) -> Result<ModuleMap, String> {
-        self.module_map_with_manifests(context, &BTreeMap::new())
-    }
-
     fn manifest_with_edits(
         &self,
         root: &Path,
@@ -787,7 +786,7 @@ impl Package {
         &self,
         context: Context,
         edits: &BTreeMap<PathBuf, String>,
-    ) -> Result<ModuleMap, String> {
+    ) -> Result<(ModuleMap, nia_driver::SourcePackageIdentities), String> {
         let root = self.layout.package_root();
         let installed = InstalledDependencies::read(&self.layout).map_err(|error| {
             format!(
@@ -796,6 +795,7 @@ impl Package {
             )
         })?;
         let mut modules = ModuleMap::new();
+        let mut packages = nia_driver::SourcePackageIdentities::default();
         let mut seen = BTreeSet::new();
         let mut pending = vec![(root.to_path_buf(), self.manifest_with_edits(root, edits)?)];
         while let Some((owner, manifest)) = pending.pop() {
@@ -804,6 +804,11 @@ impl Package {
             }
             let scope = SourceIdentity::new(normalized(&owner));
             modules.add_scope(&scope);
+            if edits.contains_key(Path::new(&normalized(&owner)))
+                || owner.join("nia.toml").is_file()
+            {
+                packages.insert(&scope, manifest.package.clone());
+            }
             let is_root = owner == root;
             let scopes: &[_] = match context {
                 Context::Build => &[DependencyScope::Build],
@@ -862,7 +867,7 @@ impl Package {
                 )?;
             }
         }
-        Ok(modules)
+        Ok((modules, packages))
     }
 }
 

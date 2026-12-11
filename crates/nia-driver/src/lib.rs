@@ -40,6 +40,7 @@ mod pipeline;
 mod report;
 
 pub use inspect::{AstInspection, TokensInspection, ast_inspection, tokens_inspection};
+pub use nia_compiler_query::SourcePackageIdentities;
 pub use nia_compiler_query::{
     BackendOptimizationChange, BackendOptimizationReport, CheckedModule, CheckedProgram,
     CodegenProgram, DiagnosticSources, LoadedModule, LoadedProgram, ProgramDiagnostic, RootScope,

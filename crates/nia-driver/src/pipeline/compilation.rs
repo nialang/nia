@@ -356,6 +356,7 @@ impl Driver {
                     .with_timings(request.timings)
                     .with_root_scope(root_scope)
                     .with_current_package(request.current_package.clone())
+                    .with_source_packages(request.source_packages.clone())
                     .with_frontend_cache_dir(frontend_cache)
                     .with_frontend_cache_verification(self.config.verify_frontend_cache),
             )?;
@@ -370,6 +371,7 @@ impl Driver {
                     .with_timings(request.timings)
                     .with_root_scope(root_scope)
                     .with_current_package(request.current_package.clone())
+                    .with_source_packages(request.source_packages.clone())
                     .with_frontend_cache_dir(frontend_cache)
                     .with_frontend_cache_verification(self.config.verify_frontend_cache),
             )?;

@@ -196,6 +196,7 @@ pub(crate) struct CompilerCheckCacheIdentityInput<'a> {
     pub(crate) action: &'a ActionKey,
     pub(crate) module: &'a PlanModule,
     pub(crate) packages: &'a [PlanPackage],
+    pub(crate) source_packages: Option<QueryFingerprint>,
     pub(crate) target: &'a TargetConfig,
     pub(crate) profile: BuildProfile,
     pub(crate) compilation_mode: CompilationMode,
@@ -213,11 +214,16 @@ impl CompilerCheckCacheIdentity {
         let source_fingerprint =
             QueryFingerprint::from_parts(input.manifest.fingerprint()?.parts());
         let module_identity = module_identity(input.module);
-        let package_roots = package_roots_identity(
+        let mut package_roots = package_roots_identity(
             input.packages,
             std::iter::once(&input.module.root_source)
                 .chain(input.module.imports.iter().map(|import| &import.path)),
         )?;
+        if let Some(packages) = input.source_packages {
+            for part in packages.parts() {
+                package_roots.extend_from_slice(&part.to_le_bytes());
+            }
+        }
         let target_identity = target_identity(input.target, input.cpu);
         let profile = profile_tag(input.profile);
         let compilation_mode = compilation_mode_tag(input.compilation_mode);

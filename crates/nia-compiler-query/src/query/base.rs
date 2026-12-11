@@ -495,6 +495,58 @@ impl QueryKey<CompilerContext> for CompilerRootScopeQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct SourcePackageIdentitiesQuery;
+
+impl QueryKey<CompilerContext> for SourcePackageIdentitiesQuery {
+    type Value = SourcePackageIdentities;
+
+    fn name() -> &'static str {
+        "source_package_identities"
+    }
+
+    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
+        Ok(db.context().inputs.read().source_packages.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ModulePackageIdentityQuery(pub(super) ModuleId);
+
+impl QueryKey<CompilerContext> for ModulePackageIdentityQuery {
+    type Value = Option<PackageId>;
+    const FINGERPRINT: QueryFingerprintPolicy = QueryFingerprintPolicy::SemanticValue;
+
+    fn name() -> &'static str {
+        "module_package_identity"
+    }
+
+    fn values_equal(&self, old: &Self::Value, new: &Self::Value) -> bool {
+        old == new
+    }
+
+    fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
+        let graph = db.get(ModuleGraphQuery)?;
+        let Some(root) = graph.current_package_root(self.0) else {
+            return Ok(None);
+        };
+        if Some(root) == graph.std_package_root() {
+            return Ok(Some(PackageId::toolchain("std")));
+        }
+        if Some(root) == graph.runtime_package_root() {
+            return Ok(db
+                .get(CompilerRuntimeQuery)?
+                .source()
+                .map(|runtime| runtime.package().id()));
+        }
+        let source = db.get(ModulePathQuery(self.0))?;
+        Ok(db
+            .get(SourcePackageIdentitiesQuery)?
+            .owner(source.identity_ref())
+            .cloned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ProviderFactRevisionQuery;
 
 impl QueryKey<CompilerContext> for ProviderFactRevisionQuery {

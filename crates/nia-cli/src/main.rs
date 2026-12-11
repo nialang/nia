@@ -587,13 +587,7 @@ struct SourceEntry {
     path: String,
     source_path: SourcePath,
     source: String,
-    own_library: Option<OwnLibraryMapping>,
-}
-
-struct OwnLibraryMapping {
-    root: PathBuf,
-    name: String,
-    path: PathBuf,
+    package: Option<(PathBuf, nia_build::PackageManifest)>,
 }
 
 impl SourceEntry {
@@ -603,22 +597,39 @@ impl SourceEntry {
         runtime: RuntimeSpec,
     ) -> Result<nia_driver::CheckRequest, String> {
         let mut module_map = settings.module_map.clone();
-        if let Some(own_library) = &self.own_library
-            && module_map.get(&own_library.name).is_none()
+        let mut packages = nia_driver::SourcePackageIdentities::default();
+        for (_, path) in settings.module_map.entries() {
+            if let Some((root, manifest)) = source_package(Path::new(path.as_str()))? {
+                packages.insert(
+                    &SourceIdentity::new(root.to_string_lossy()),
+                    manifest.package,
+                );
+            }
+        }
+        if let Some((root, manifest)) = &self.package {
+            packages.insert(
+                &SourceIdentity::new(root.to_string_lossy()),
+                manifest.package.clone(),
+            );
+        }
+        if let Some((root, manifest)) = &self.package
+            && let Some(library) = &manifest.library_path
+            && module_map.get(&manifest.package.name).is_none()
         {
-            let scope = SourceIdentity::new(own_library.root.to_string_lossy());
+            let scope = SourceIdentity::new(root.to_string_lossy());
             module_map.add_scope_with_explicit_roots(&scope);
             module_map
                 .insert_scoped(
                     &scope,
-                    &own_library.name,
-                    SourcePath::new(own_library.path.to_string_lossy()),
+                    &manifest.package.name,
+                    SourcePath::new(root.join(library).to_string_lossy()),
                 )
                 .map_err(|error| format!("cannot map the package's own library: {error}"))?;
         }
         Ok(
             nia_driver::CheckRequest::from_source_path(self.source_path.clone())
                 .with_module_map(module_map)
+                .with_source_packages(packages)
                 .with_optimization(settings.optimization)
                 .with_profile(settings.profile)
                 .with_timings(settings.timings)
@@ -675,7 +686,7 @@ fn load_entry(path: &str, format: DiagnosticsFormat) -> Option<SourceEntry> {
         let physical_path_text = nia_source::normalize_path(&absolute_path.to_string_lossy());
         let physical_path = PathBuf::from(&physical_path_text);
         let source = read_source(&physical_path_text, &path)?;
-        let own_library = own_library_mapping(&physical_path)?;
+        let package = source_package(&physical_path)?;
         let source_path = SourcePath::with_identity_and_display_path(
             physical_path_text.clone(),
             physical_path_text,
@@ -685,7 +696,7 @@ fn load_entry(path: &str, format: DiagnosticsFormat) -> Option<SourceEntry> {
             path,
             source_path,
             source,
-            own_library,
+            package,
         })
     });
     match loaded {
@@ -697,7 +708,7 @@ fn load_entry(path: &str, format: DiagnosticsFormat) -> Option<SourceEntry> {
     }
 }
 
-fn own_library_mapping(entry: &Path) -> Result<Option<OwnLibraryMapping>, String> {
+fn source_package(entry: &Path) -> Result<Option<(PathBuf, nia_build::PackageManifest)>, String> {
     let mut directory = entry.parent();
     while let Some(candidate) = directory {
         if candidate.join("nia.toml").is_file() {
@@ -708,11 +719,7 @@ fn own_library_mapping(entry: &Path) -> Result<Option<OwnLibraryMapping>, String
                         candidate.join("nia.toml").display()
                     )
                 })?;
-            return Ok(manifest.library_path.map(|library_path| OwnLibraryMapping {
-                root: candidate.to_path_buf(),
-                name: manifest.package.name,
-                path: candidate.join(library_path),
-            }));
+            return Ok(Some((candidate.to_path_buf(), manifest)));
         }
         directory = candidate.parent();
     }

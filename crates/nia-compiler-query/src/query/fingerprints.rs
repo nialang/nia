@@ -23,6 +23,10 @@ pub(super) const MODULE_GRAPH_PROVIDER_DEPENDENCIES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.module-graph-provider-dependencies");
 pub(super) const MODULE_PACKAGE_ROOT_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.module-package-root");
+pub(super) const SOURCE_PACKAGE_IDENTITIES_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.compiler.source-package-identities");
+pub(super) const FRONTEND_PACKAGE_NAMESPACE_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.frontend.package-namespace");
 pub(super) const LOADED_MODULES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.loaded-modules");
 pub(super) const ANALYZABLE_MODULE_IDS_DOMAIN: FingerprintDomain =

@@ -1297,7 +1297,13 @@ fn insert_module_map_entry(map: &mut ModuleMap, payload: &str) -> Result<(), Str
         return Err(format!("module map `{name}` has empty path"));
     }
     let path = crate::resolve_module_map_source(path)?;
-    map.try_insert(name, SourcePath::new(path))
+    let absolute = std::path::absolute(&path)
+        .map_err(|error| format!("cannot resolve module map path `{path}`: {error}"))?;
+    let physical = absolute.to_string_lossy();
+    map.try_insert(
+        name,
+        SourcePath::with_identity_and_display_path(physical.as_ref(), physical.as_ref(), path),
+    )
 }
 
 #[cfg(test)]

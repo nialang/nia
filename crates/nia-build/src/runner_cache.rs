@@ -343,6 +343,13 @@ pub(super) fn cache_key(
         hash_field(&mut hasher, b"build-script", b"absent");
     }
     hash_build_closure(&mut hasher, &invocation.package_graph_report);
+    if let Some(package) = &invocation.manifest_package {
+        hash_field(
+            &mut hasher,
+            b"script-package",
+            package.canonical_text().as_bytes(),
+        );
+    }
     hash_field(&mut hasher, b"tree", b"std-source-tree");
     hash_directory(
         &mut hasher,

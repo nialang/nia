@@ -802,6 +802,7 @@ impl DriverActionExecutor {
             )
         })?;
         let request = self.check_request(action, module_key, target, runtime, mode)?;
+        let source_packages = request.source_packages.fingerprint();
         let driver = self.driver(action, target, configuration)?;
         let cpu_identity = self.cpu_identity(action, driver)?;
         // The cheap manifest is sufficient for lookup. A successful check may
@@ -828,6 +829,7 @@ impl DriverActionExecutor {
             action: &action.key,
             module,
             packages: self.plan.packages(),
+            source_packages,
             target,
             profile: self.invocation.profile,
             compilation_mode: mode,
@@ -877,6 +879,7 @@ impl DriverActionExecutor {
                 action: &action.key,
                 module,
                 packages: self.plan.packages(),
+                source_packages,
                 target,
                 profile: self.invocation.profile,
                 compilation_mode: mode,
@@ -941,6 +944,7 @@ impl DriverActionExecutor {
         let output = self.resolve_path(action, &artifact.output)?;
         let driver = self.driver(action, target, &artifact.configuration)?;
         let cpu_identity = self.cpu_identity(action, driver)?;
+        let source_packages = request.source_packages.fingerprint();
         let mut cache_link_inputs = Vec::with_capacity(static_archives.len());
         let mut linker_inputs = Vec::with_capacity(static_archives.len());
         for archive_key in static_archives {
@@ -1034,6 +1038,7 @@ impl DriverActionExecutor {
                 artifact,
                 module,
                 packages: self.plan.packages(),
+                source_packages,
                 target,
                 profile: self.invocation.profile,
                 compilation_mode: artifact.mode,
@@ -1104,6 +1109,7 @@ impl DriverActionExecutor {
                     artifact,
                     module,
                     packages: self.plan.packages(),
+                    source_packages,
                     target,
                     profile: self.invocation.profile,
                     compilation_mode: artifact.mode,
@@ -1187,6 +1193,7 @@ impl DriverActionExecutor {
             artifact,
             module,
             packages: self.plan.packages(),
+            source_packages,
             target,
             profile: self.invocation.profile,
             compilation_mode: artifact.mode,
@@ -1594,8 +1601,20 @@ impl DriverActionExecutor {
             action: action.key.clone(),
             error: Box::new(DriverError::Runtime(error)),
         })?;
+        let mut source_packages = crate::source_package_identities(&self.invocation);
+        if let Some(package) = &self.invocation.manifest_package {
+            let root = self.plan.root_package().as_str();
+            for directory in [
+                format!("build-output:{root}:/"),
+                format!("build-cache:{root}:/"),
+            ] {
+                source_packages
+                    .insert(&nia_source::SourceIdentity::new(directory), package.clone());
+            }
+        }
         let request = compiler_inputs::check_request(entry, module, mode)
             .with_module_map(module_map)
+            .with_source_packages(source_packages)
             .with_profile(self.invocation.profile)
             .with_timings(self.invocation.timings)
             .with_runtime(runtime);

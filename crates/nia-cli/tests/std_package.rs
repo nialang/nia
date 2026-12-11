@@ -63,7 +63,7 @@ fn assert_identity(root: &std::path::Path, exe_name: &str, expected: &str) {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        format!("{expected}\n{expected}\n"),
+        expected,
         "printed identity differs from nia.toml"
     );
 }
@@ -74,7 +74,7 @@ fn current_package_fields_match_nia_toml() {
     let root = test_dir("std_package_current");
     write_package(&root, "nia", "mypkg", "1.2.3");
     let exe_name = format!("mypkg{}", std::env::consts::EXE_SUFFIX);
-    assert_identity(&root, &exe_name, "nia:mypkg@1.2.3");
+    assert_identity(&root, &exe_name, "nia:mypkg@1.2.3\nnia:mypkg@1.2.3\n");
 }
 
 #[test]
@@ -83,5 +83,126 @@ fn current_package_different_identity() {
     let root = test_dir("std_package_identity");
     write_package(&root, "acme", "widget", "0.4.0");
     let exe_name = format!("widget{}", std::env::consts::EXE_SUFFIX);
-    assert_identity(&root, &exe_name, "acme:widget@0.4.0");
+    assert_identity(&root, &exe_name, "acme:widget@0.4.0\nacme:widget@0.4.0\n");
+}
+
+#[test]
+fn current_package_uses_manifests_in_direct_source_compilation() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = test_dir("std_package_direct");
+    write_package(&root, "app", "direct", "1.0.0");
+    let dep = root.join("dependency");
+    fs::create_dir_all(&dep).unwrap();
+    fs::write(dep.join("nia.toml"), "[package]\nnamespace = \"vendor\"\nname = \"lib\"\nversion = \"2.0.0\"\n[library]\npath = \"root.nia\"\n").unwrap();
+    fs::write(
+        dep.join("root.nia"),
+        "using std::package;\npub fun version() &[u8] { package::currentPackage().version() }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.nia"),
+        r#"
+using dep;
+using std::package;
+pub fun version() &[u8] { package::currentPackage().version() }
+pub fun dependencyVersion() &[u8] { dep::version() }
+"#,
+    )
+    .unwrap();
+    let out = support::nia_command()
+        .current_dir(&root)
+        .args(["emit", "--llvm", "src/main.nia", "-M", "dep=dependency"])
+        .output_timeout_for_build("emit LLVM for directly compiled packages");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ir = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        ir.contains("1.0.0") && ir.contains("2.0.0"),
+        "missing manifest versions in LLVM IR"
+    );
+}
+
+#[test]
+fn current_package_follows_the_lexical_module_across_dependencies_and_rebuilds() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = test_dir("std_package_dependencies");
+    write_package(&root, "app", "consumer", "1.0.0");
+    let manifest = root.join("nia.toml");
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str("\n[dependencies]\nrenamed = { path = \"dependency\" }\n");
+    fs::write(manifest, text).unwrap();
+    let dep = root.join("dependency");
+    let leaf = dep.join("leaf");
+    fs::create_dir_all(&leaf).unwrap();
+    fs::write(
+        dep.join("nia.toml"),
+        r#"
+[package]
+namespace = "vendor"
+name = "library"
+version = "2.0.0"
+[library]
+path = "root.nia"
+[dependencies]
+leaf = { path = "leaf" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dep.join("root.nia"),
+        r#"
+pub module nested;
+pub using leaf::leafIdentity;
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dep.join("nested.nia"),
+        r#"
+using std::package;
+pub fun dependencyIdentity() package::Package { package::currentPackage() }
+"#,
+    )
+    .unwrap();
+    let leaf_manifest = leaf.join("nia.toml");
+    let leaf_toml = r#"
+[package]
+namespace = "leaf"
+name = "library"
+version = "3.0.0"
+[library]
+path = "root.nia"
+"#;
+    fs::write(&leaf_manifest, leaf_toml).unwrap();
+    fs::write(
+        leaf.join("root.nia"),
+        r#"
+using std::package;
+pub const fun leafIdentity() package::Package { package::currentPackage() }
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("src/main.nia"), r#"
+using renamed;
+using std::fmt::template;
+using std::{io, package, process};
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    const leaf = renamed::leafIdentity();
+    let mut buffer: [u8; 128] = [0; 128];
+    let mut stdout = io::FileWriter::stdout(buffer);
+    stdout.print("{}\n{}\n{}\n", [package::currentPackage(), renamed::nested::dependencyIdentity(), leaf]).?;
+    stdout.flush().?;
+    !()
+}
+"#).unwrap();
+    let exe_name = format!("consumer{}", std::env::consts::EXE_SUFFIX);
+    let original = "app:consumer@1.0.0\nvendor:library@2.0.0\nleaf:library@3.0.0\n";
+    assert_identity(&root, &exe_name, original);
+    assert_identity(&root, &exe_name, original);
+    fs::write(leaf_manifest, leaf_toml.replace("3.0.0", "3.0.1+edited")).unwrap();
+    assert_identity(&root, &exe_name, &original.replace("3.0.0", "3.0.1+edited"));
 }

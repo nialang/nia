@@ -22,6 +22,6 @@ extend Package {
     }
 }
 
-/// Returns the calling module's package identity from its `nia.toml`.
+/// Returns the identity of the package containing this expression.
 @[builtin("currentPackage")]
 pub const fun currentPackage() Package;

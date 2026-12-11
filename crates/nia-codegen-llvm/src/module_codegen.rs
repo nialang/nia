@@ -629,8 +629,8 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
         allocation: PromotedAllocationId,
         instance_symbol: Option<&str>,
     ) -> Result<String, Diagnostic> {
-        let module = self.mangle_module_id(allocation.module_id());
         let span = allocation.span();
+        let module = self.mangle_module_id(allocation.module_id());
         mangle_derived_symbol_canonical(
             self.symbol_package_identity(allocation.module_id(), span)?,
             module,

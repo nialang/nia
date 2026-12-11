@@ -23,6 +23,23 @@ fn compiler_target_data_layout(
     Ok(nia_layout::TargetDataLayout::for_target(*target))
 }
 
+fn package_fields(
+    db: &QueryDb<CompilerContext>,
+    failure: &RefCell<Option<QueryError>>,
+    module: ModuleId,
+) -> Option<(String, String, String)> {
+    let package = capture_query_failure(failure, db.get(ModulePackageIdentityQuery(module)))?;
+    package.as_ref().as_ref().map(package_id_fields)
+}
+
+pub(in crate::query) fn package_id_fields(package: &PackageId) -> (String, String, String) {
+    (
+        package.namespace.clone(),
+        package.name.clone(),
+        package.version.as_str().to_owned(),
+    )
+}
+
 mod body_check_flow;
 mod body_executable;
 mod body_signature_lookup;

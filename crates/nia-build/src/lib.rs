@@ -3412,6 +3412,7 @@ fn compile_build_runner(
     })?;
     let check = CheckRequest::new(runner.path.clone())
         .with_module_map(module_map)
+        .with_source_packages(source_package_identities(invocation))
         .with_profile(invocation.profile)
         .with_optimization(BUILD_RUNNER_OPTIMIZATION)
         .with_timings(invocation.timings);
@@ -3657,6 +3658,22 @@ fn package_module_scope(logical_root: &str) -> SourceIdentity {
         logical_root
     };
     SourceIdentity::new(format!("build-package:{logical_root}:/"))
+}
+
+fn source_package_identities(invocation: &BuildInvocation) -> nia_driver::SourcePackageIdentities {
+    let mut identities = nia_driver::SourcePackageIdentities::default();
+    if let Some(package) = &invocation.manifest_package {
+        identities.insert(&package_module_scope(""), package.clone());
+    }
+    for node in &invocation.package_graph_report.resolved {
+        if !node.root.is_empty() {
+            identities.insert(
+                &package_module_scope(&node.root),
+                node.manifest.package.clone(),
+            );
+        }
+    }
+    identities
 }
 
 pub(crate) fn add_manifest_module_roots(

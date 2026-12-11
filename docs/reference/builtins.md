@@ -392,10 +392,13 @@ accessors. Its interaction with `@[trackCaller]` is described in the
 
 ## Package Identity
 
-`const fun currentPackage() Package` returns the calling module's package
-identity. `Package` exposes `namespace()`, `name()`, and `version()` as UTF-8
-byte slices. `std::package` re-exports the builtin and its result type and
-formats a `Package` as `namespace:name@version`.
+`const fun currentPackage() Package` returns the identity of the package
+containing the expression. A function defined in a dependency observes that
+dependency's manifest when called from another package, including during
+constant evaluation. A source with no package identity receives a diagnostic.
+`Package` exposes `namespace()`, `name()`, and `version()` as UTF-8 byte slices.
+`std::package` re-exports the builtin and its result type and formats a `Package`
+as `namespace:name@version`.
 
 ## Target Constants
 

@@ -3,6 +3,44 @@
 
 use super::*;
 
+/// Manifest identities indexed by the logical source directories they own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourcePackageIdentities(Arc<BTreeMap<String, PackageId>>);
+
+impl SourcePackageIdentities {
+    /// Records the manifest identity for a package source directory.
+    pub fn insert(&mut self, directory: &nia_source::SourceIdentity, package: PackageId) {
+        Arc::make_mut(&mut self.0).insert(
+            directory.normalized_path().trim_end_matches('/').to_owned(),
+            package,
+        );
+    }
+
+    pub(super) fn owner(&self, source: &nia_source::SourceIdentity) -> Option<&PackageId> {
+        let mut path = source.normalized_path();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if let Some(package) = self.0.get(parent) {
+                return Some(package);
+            }
+            path = parent;
+        }
+        None
+    }
+
+    /// Fingerprints the lexical package metadata used by this compilation.
+    pub fn fingerprint(&self) -> Option<QueryFingerprint> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mut builder = QueryFingerprintBuilder::new(SOURCE_PACKAGE_IDENTITIES_DOMAIN);
+        for (directory, package) in self.0.iter() {
+            builder.write_str(directory);
+            builder.write_str(&package.canonical_text());
+        }
+        Some(builder.finish())
+    }
+}
+
 /// Loader facts and session-stable policies used to create or update a compiler database.
 #[derive(Clone)]
 pub struct CompileRequest {
@@ -17,6 +55,7 @@ pub struct CompileRequest {
     /// symbols. Standalone source compilations derive an anonymous identity
     /// from their stable source root.
     pub current_package: Option<PackageId>,
+    pub(super) source_packages: SourcePackageIdentities,
     pub(super) frontend_cache_dir: Option<PathBuf>,
     pub(super) verify_frontend_cache: bool,
 }
@@ -31,6 +70,7 @@ impl CompileRequest {
             timings: TimingMode::Off,
             root_scope: crate::RootScope::Entry,
             current_package: None,
+            source_packages: SourcePackageIdentities::default(),
             frontend_cache_dir: None,
             verify_frontend_cache: false,
         }
@@ -58,6 +98,12 @@ impl CompileRequest {
     /// Binds current-source linkage to a canonical package identity.
     pub fn with_current_package(mut self, package: Option<PackageId>) -> Self {
         self.current_package = package;
+        self
+    }
+
+    /// Supplies manifest identities for lexical package lookup.
+    pub fn with_source_packages(mut self, packages: SourcePackageIdentities) -> Self {
+        self.source_packages = packages;
         self
     }
 

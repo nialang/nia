@@ -3,10 +3,11 @@ use super::frontend_cache_publication::PendingFrontendCachePublications;
 use super::{
     ActiveModuleItemTreeInputQuery, CompileRequest, CompilerQueryProviders,
     DeclarationActiveModuleItemTreeInputQuery, DeclarationModuleItemTreeInputQuery,
-    ExecutableFactSession, ExtensionProviderSummaryQuery, FullActiveModuleItemTreeInputQuery,
-    FullModuleItemTreeInputQuery, LoadedModulesQuery, ModuleItemTreeInputQuery, ModuleOriginsQuery,
-    ModuleParseErrorsQuery, ModulePathQuery, ModuleSourceVersionQuery, ModuleUsingImportsQuery,
-    SignatureConstItemTreeQuery, SignatureItemTreeQuery,
+    ExecutableFactSession, ExtensionProviderSummaryQuery, FRONTEND_PACKAGE_NAMESPACE_DOMAIN,
+    FullActiveModuleItemTreeInputQuery, FullModuleItemTreeInputQuery, LoadedModulesQuery,
+    ModuleItemTreeInputQuery, ModuleOriginsQuery, ModuleParseErrorsQuery, ModulePathQuery,
+    ModuleSourceVersionQuery, ModuleUsingImportsQuery, SignatureConstItemTreeQuery,
+    SignatureItemTreeQuery,
 };
 use crate::{
     ActiveModuleItemTreeFactKind, FrontendCheckCertificateCacheKey, FrontendCheckInputFingerprint,
@@ -17,7 +18,7 @@ use nia_imports::{ModuleGraphSnapshot, StableModuleKey};
 use nia_item_tree::{ActiveModuleItemTree, ModuleItemTree};
 use nia_loader_contract::UsingImportFact;
 use nia_opt::OptimizationPolicy;
-use nia_query::{QueryDb, QueryError, QueryResult};
+use nia_query::{QueryDb, QueryError, QueryFingerprint, QueryFingerprintBuilder, QueryResult};
 use nia_source::{SourceIdentity, SourceVersion};
 use nia_syntax::ParseError;
 use nia_target::TargetConfig;
@@ -293,14 +294,21 @@ impl CompilerContext {
     }
 
     pub(super) fn frontend_cache_namespace(&self) -> crate::FrontendCacheNamespace {
-        crate::FrontendCacheNamespace::for_inputs(
+        let namespace = crate::FrontendCacheNamespace::for_inputs(
             &self.loader_facts.target(),
             self.loader_facts.cpu_features(),
             self.loader_facts.runtime(),
             self.loader_facts.profile(),
             self.loader_facts.compilation_mode(),
             self.loader_facts.toolchain_identity(),
-        )
+        );
+        let Some(packages) = self.inputs.read().source_package_fingerprint else {
+            return namespace;
+        };
+        let mut builder = QueryFingerprintBuilder::new(FRONTEND_PACKAGE_NAMESPACE_DOMAIN);
+        builder.write_fingerprint(QueryFingerprint::from_parts(namespace.parts()));
+        builder.write_fingerprint(packages);
+        crate::FrontendCacheNamespace::from_parts(builder.finish().parts())
     }
 
     pub(super) fn current_package(&self) -> Option<nia_package_metadata::PackageId> {
@@ -516,6 +524,8 @@ pub(super) struct CompilerInputs {
     pub(super) timings: TimingMode,
     pub(super) root_scope: RootScope,
     pub(super) current_package: Option<nia_package_metadata::PackageId>,
+    pub(super) source_packages: super::SourcePackageIdentities,
+    source_package_fingerprint: Option<QueryFingerprint>,
 }
 
 impl CompilerInputs {
@@ -525,6 +535,8 @@ impl CompilerInputs {
             timings: request.timings,
             root_scope: request.root_scope,
             current_package: request.current_package,
+            source_package_fingerprint: request.source_packages.fingerprint(),
+            source_packages: request.source_packages,
         }
     }
 }
