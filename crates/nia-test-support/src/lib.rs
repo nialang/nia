@@ -5,19 +5,17 @@
 //! crate coordinates the expensive child processes those threads launch across
 //! every test binary in one workspace: compiler and runtime pools bound their
 //! distinct CPU/process pressure, while a shared memory-token pool bounds their
-//! combined resident-memory estimate. Directory-backed permits extend the same
+//! combined resident-memory estimate. File locks extend the same
 //! contract across concurrently running Cargo test processes.
 mod cases;
 
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
 
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
 use std::{
     cell::Cell,
     ffi::OsStr,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
@@ -40,7 +38,6 @@ const COMPILER_MEMORY_BYTES: usize = 1536 * 1024 * 1024;
 const RUNTIME_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 const AVAILABLE_MEMORY_HEADROOM_BYTES: usize = 512 * 1024 * 1024;
 const PERMIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const UNKNOWN_OWNER_STALE_AFTER: Duration = Duration::from_secs(2 * 60 * 60);
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(420);
 const RESOURCE_TRACE_ENV: &str = "NIA_TEST_RESOURCE_TRACE";
 
@@ -50,28 +47,6 @@ static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "linux")]
 static LINUX_PAGE_SIZE: OnceLock<usize> = OnceLock::new();
-
-#[cfg(windows)]
-#[repr(C)]
-struct WindowsFileTime {
-    low: u32,
-    high: u32,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn OpenProcess(access: u32, inherit_handle: i32, process_id: u32) -> *mut core::ffi::c_void;
-    fn GetExitCodeProcess(process: *mut core::ffi::c_void, exit_code: *mut u32) -> i32;
-    fn GetProcessTimes(
-        process: *mut core::ffi::c_void,
-        creation: *mut WindowsFileTime,
-        exit: *mut WindowsFileTime,
-        kernel: *mut WindowsFileTime,
-        user: *mut WindowsFileTime,
-    ) -> i32;
-    fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
-}
 
 thread_local! {
     // Explicit test-wide sessions already reserve the process budget for all
@@ -230,11 +205,17 @@ fn shared_artifact_cache_root(program: &OsStr) -> PathBuf {
 
 /// Creates a process/thread-unique temporary directory for one test.
 pub fn test_dir(name: &str) -> TestDir {
+    // Keep scratch entries out of the (potentially very large) system temp
+    // directory. Use a short checkout key to leave room for linker paths.
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut key = DefaultHasher::new();
+    env!("CARGO_MANIFEST_DIR").hash(&mut key);
+    let root = std::env::temp_dir().join(format!("nia-{:016x}", key.finish()));
+    fs::create_dir_all(&root).expect("create test scratch root");
     let name = test_dir_component(name);
     loop {
         let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("nia-test-{name}-{}-{id}", std::process::id(),));
+        let path = root.join(format!("{name}-{}-{id}", std::process::id()));
         match fs::create_dir(&path) {
             Ok(()) => return TestDir { path },
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -314,6 +295,51 @@ impl TestWorkload {
 pub fn acquire_test_resources(workload: TestWorkload) -> TestResourceSession<'static> {
     acquire_resources(compiler_pool(), workload.resource_request())
         .register_for_current_thread(workload)
+}
+
+/// Run independent build cases with one reservation per worker. The parent
+/// must not hold a permit while joining workers on a single-slot host.
+pub fn for_each_build_case<T: Sync>(cases: &[T], run: impl Fn(&T) + Sync) {
+    for_each_case(
+        cases,
+        compiler_pool().capacity / BUILD_SCHEDULING_SLOTS,
+        Some(TestWorkload::Build),
+        run,
+    );
+}
+
+/// Run independent programs. Each command reserves its own memory and runtime
+/// slot through `output_timeout_for_runtime`.
+pub fn for_each_runtime_case<T: Sync>(cases: &[T], run: impl Fn(&T) + Sync) {
+    for_each_case(cases, runtime_pool().capacity, None, run);
+}
+
+fn for_each_case<T: Sync>(
+    cases: &[T],
+    limit: usize,
+    workload: Option<TestWorkload>,
+    run: impl Fn(&T) + Sync,
+) {
+    assert_eq!(
+        ACTIVE_TEST_RESOURCE_SESSIONS.with(Cell::get),
+        0,
+        "case workers cannot run inside a resource session"
+    );
+    let index = AtomicUsize::new(0);
+    let parent = thread::current();
+    thread::scope(|scope| {
+        for id in 0..cases.len().min(limit) {
+            thread::Builder::new()
+                .name(format!("{}-{id}", parent.name().unwrap_or("matrix")))
+                .spawn_scoped(scope, || {
+                    let _session = workload.map(acquire_test_resources);
+                    while let Some(case) = cases.get(index.fetch_add(1, Ordering::Relaxed)) {
+                        run(case);
+                    }
+                })
+                .expect("start case worker");
+        }
+    });
 }
 
 /// Acquires a compiler/build session unless the current test worker already
@@ -700,7 +726,7 @@ fn linux_page_size() -> usize {
 
 #[cfg(target_os = "linux")]
 fn process_group_id(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(process_stat_path(pid)).ok()?;
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(") ")?
         .1
         .split_whitespace()
@@ -909,6 +935,7 @@ impl ResourcePool {
             };
         }
         let reserved_slots = requested_slots.clamp(1, self.capacity);
+        let start = resource_trace_enabled().then(Instant::now);
         let mut available = lock_unpoisoned(&self.available);
         while *available < reserved_slots {
             available = self
@@ -918,7 +945,7 @@ impl ResourcePool {
         }
         *available -= reserved_slots;
         drop(available);
-
+        let local = start.map(|start| start.elapsed());
         let minimum_available_memory = self
             .memory_limit
             .map(|limit| minimum_available_memory(limit, minimum_memory_bytes));
@@ -937,6 +964,19 @@ impl ResourcePool {
                 );
             }
         };
+        if let (Some(start), Some(local)) = (start, local) {
+            trace_resource(format_args!(
+                "permit test={} pool={} slots={} local_wait_us={} process_wait_us={}",
+                thread::current().name().unwrap_or("unnamed"),
+                self.slot_root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+                reserved_slots,
+                local.as_micros(),
+                (start.elapsed() - local).as_micros()
+            ));
+        }
         ResourceReservation {
             pool: self,
             reserved_slots,
@@ -953,20 +993,12 @@ impl ResourcePool {
 struct ResourceReservation<'a> {
     pool: &'a ResourcePool,
     reserved_slots: usize,
-    slots: Vec<ProcessSlot>,
-}
-
-struct ProcessSlot {
-    path: PathBuf,
-    // Keeping the owner file open retains the cross-process inode lock for the
-    // whole reservation; the path alone cannot protect against stale-reclaim
-    // races after a directory has been removed and recreated.
-    _owner: fs::File,
+    slots: Vec<fs::File>,
 }
 
 impl Drop for ResourceReservation<'_> {
     fn drop(&mut self) {
-        release_process_slots(std::mem::take(&mut self.slots));
+        self.slots.clear();
         self.pool.release(self.reserved_slots);
     }
 }
@@ -975,6 +1007,7 @@ impl Drop for ResourceReservation<'_> {
 ///
 /// Dropping the session releases its in-process and cross-process permits.
 pub struct TestResourceSession<'a> {
+    started: Option<Instant>,
     reservations: Vec<ResourceReservation<'a>>,
     registered_with_thread: bool,
     compiler_slots: usize,
@@ -997,6 +1030,7 @@ impl std::fmt::Debug for TestResourceSession<'_> {
 impl TestResourceSession<'_> {
     fn new<const N: usize>(reservations: [ResourceReservation<'_>; N]) -> TestResourceSession<'_> {
         TestResourceSession {
+            started: resource_trace_enabled().then(Instant::now),
             reservations: Vec::from(reservations),
             registered_with_thread: false,
             compiler_slots: 0,
@@ -1021,6 +1055,7 @@ impl TestResourceSession<'_> {
 
 impl Drop for TestResourceSession<'_> {
     fn drop(&mut self) {
+        let held = self.started.map(|start| start.elapsed());
         if self.registered_with_thread {
             ACTIVE_TEST_RESOURCE_SESSIONS.with(|active| {
                 let count = active.get();
@@ -1038,6 +1073,15 @@ impl Drop for TestResourceSession<'_> {
             });
         }
         self.reservations.clear();
+        if let (Some(start), Some(held)) = (self.started, held) {
+            trace_resource(format_args!(
+                "session test={} compiler_slots={} held_us={} release_us={}",
+                thread::current().name().unwrap_or("unnamed"),
+                self.compiler_slots,
+                held.as_micros(),
+                (start.elapsed() - held).as_micros()
+            ));
+        }
     }
 }
 
@@ -1058,83 +1102,64 @@ fn workspace_temp_root(kind: &str) -> PathBuf {
     std::env::temp_dir().join(kind).join(workspace)
 }
 
+// Slot paths stay in place. Never unlink a locked file, since another opener
+// could then lock a different file for the same slot. The OS releases locks
+// when the handles close, including when a test process exits without Drop.
+fn try_slot(root: &Path, index: usize) -> io::Result<Option<fs::File>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(format!("{index}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 fn acquire_process_slots(
     root: &Path,
     capacity: usize,
     requested: usize,
     minimum_available_memory: Option<usize>,
-) -> io::Result<Vec<ProcessSlot>> {
+) -> io::Result<Vec<fs::File>> {
     fs::create_dir_all(root)?;
     let start = Instant::now();
     let mut delay = Duration::from_millis(10);
     loop {
-        let mut acquired = Vec::with_capacity(requested);
+        // Under outside memory pressure a lone holder must still make progress.
+        // Establish exclusivity by locking the whole pool before yielding the
+        // extra slots. Partial reservations never survive a retry.
+        let required = if memory_pressure_allows(minimum_available_memory) {
+            requested
+        } else {
+            capacity
+        };
+        let mut acquired = Vec::with_capacity(required);
         for index in 0..capacity {
-            let slot = root.join(index.to_string());
-            match fs::create_dir(&slot) {
-                Ok(()) => {
-                    let owner = match write_process_owner(&slot) {
-                        Ok(owner) => owner,
-                        Err(error) if slot_is_being_removed(&error) => continue,
-                        Err(error) => {
-                            let _ = fs::remove_dir_all(&slot);
-                            release_process_slots(acquired);
-                            return Err(error);
-                        }
-                    };
-                    acquired.push(ProcessSlot {
-                        path: slot,
-                        _owner: owner,
-                    });
-                    if acquired.len() == requested {
-                        // Waiting frees memory only when other holders of
-                        // this pool can finish; with none, the pressure is
-                        // outside the test run and waiting never ends.
-                        if memory_pressure_allows(minimum_available_memory)
-                            || !other_slots_held(root, capacity, &acquired)
-                        {
-                            if resource_trace_enabled()
-                                && start.elapsed() >= Duration::from_millis(100)
-                            {
-                                trace_resource(format_args!(
-                                    "permit root={} slots={} waited={:?}",
-                                    root.display(),
-                                    requested,
-                                    start.elapsed(),
-                                ));
-                            }
-                            return Ok(acquired);
-                        }
-                        break;
-                    }
+            if let Some(file) = try_slot(root, index)? {
+                acquired.push(file);
+                if acquired.len() == required {
+                    acquired.truncate(requested);
+                    return Ok(acquired);
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    reclaim_stale_process_slot(&slot);
-                }
-                Err(error) if slot_is_being_removed(&error) => {}
-                Err(error) => {
-                    release_process_slots(acquired);
-                    return Err(error);
-                }
+            } else if acquired.len() + capacity - index - 1 < required {
+                break;
             }
         }
-        release_process_slots(acquired);
+        drop(acquired);
         if start.elapsed() >= PERMIT_TIMEOUT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("timed out after {PERMIT_TIMEOUT:?}"),
             ));
         }
-        thread::sleep(delay + process_backoff_jitter());
+        let jitter = Duration::from_millis(u64::from(std::process::id() % 17));
+        thread::sleep(delay + jitter);
         delay = (delay * 2).min(Duration::from_millis(250));
     }
-}
-
-fn other_slots_held(root: &Path, capacity: usize, acquired: &[ProcessSlot]) -> bool {
-    (0..capacity)
-        .map(|index| root.join(index.to_string()))
-        .filter(|slot| acquired.iter().all(|held| held.path != *slot))
-        .any(|slot| slot.exists())
 }
 
 fn minimum_available_memory(memory_limit: usize, workload_memory_bytes: usize) -> usize {
@@ -1146,282 +1171,6 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
     minimum_available_memory.is_none_or(|minimum| {
         nia_query::effective_available_memory_bytes().is_none_or(|available| available >= minimum)
     })
-}
-
-fn release_process_slots(slots: Vec<ProcessSlot>) {
-    for slot in slots {
-        slot.release();
-    }
-}
-
-impl ProcessSlot {
-    fn release(self) {
-        // Close the owner first: Windows keeps a directory whose files are
-        // still open pending deletion, which prolongs the window in which
-        // other processes cannot create the slot.
-        drop(self._owner);
-        let _ = fs::remove_dir_all(self.path);
-    }
-}
-
-/// Reports a slot that another process is deleting.
-///
-/// Windows refuses to create a directory, or a file inside one, while that
-/// directory is pending deletion, and reports it as access denied rather than
-/// as an existing entry. The slot is busy, not broken, so the scan moves on.
-fn slot_is_being_removed(error: &io::Error) -> bool {
-    cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
-}
-
-fn process_backoff_jitter() -> Duration {
-    Duration::from_millis(u64::from(std::process::id() % 17))
-}
-
-fn write_process_owner(slot: &Path) -> io::Result<fs::File> {
-    let pid = std::process::id();
-    let start_time = process_start_time(pid).unwrap_or(0);
-    let mut owner = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(slot.join("owner"))?;
-    initialize_process_owner(&mut owner, pid, start_time)?;
-    Ok(owner)
-}
-
-fn initialize_process_owner(owner: &mut fs::File, pid: u32, start_time: u64) -> io::Result<()> {
-    // The owner inode becomes visible at create_new. A concurrent stale-slot
-    // scan can open and briefly lock it before this creator reaches flock, so
-    // creation must wait for that inspection instead of treating it as a
-    // corrupt permit. Lock before writing so reclaimers never observe a
-    // partially initialized record after the creator owns the inode.
-    #[cfg(unix)]
-    lock_owner_file(owner)?;
-    write!(owner, "{pid} {start_time}")?;
-    owner.sync_all()?;
-    Ok(())
-}
-
-fn read_process_owner(slot: &Path) -> Option<(u32, u64)> {
-    let owner = fs::read_to_string(slot.join("owner")).ok()?;
-    let mut parts = owner.split_whitespace();
-    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
-}
-
-fn reclaim_stale_process_slot(slot: &Path) {
-    #[cfg(unix)]
-    {
-        let Ok(owner) = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(slot.join("owner"))
-        else {
-            if slot_age(slot).is_some_and(|age| age >= UNKNOWN_OWNER_STALE_AFTER) {
-                let _ = fs::remove_dir_all(slot);
-            }
-            return;
-        };
-        let Ok(true) = try_lock_owner_file(&owner) else {
-            return;
-        };
-        if let Some((pid, start_time)) = read_process_owner(slot) {
-            match process_is_alive(pid, start_time) {
-                Some(true) => return,
-                Some(false) => {
-                    let _ = fs::remove_dir_all(slot);
-                    return;
-                }
-                None => {}
-            }
-        }
-        if slot_age(slot).is_some_and(|age| age >= UNKNOWN_OWNER_STALE_AFTER) {
-            let _ = fs::remove_dir_all(slot);
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        if let Some((pid, start_time)) = read_process_owner(slot) {
-            match process_is_alive(pid, start_time) {
-                Some(true) => return,
-                Some(false) => {
-                    let _ = fs::remove_dir_all(slot);
-                    return;
-                }
-                None => {}
-            }
-        }
-        if slot_age(slot).is_some_and(|age| age >= UNKNOWN_OWNER_STALE_AFTER) {
-            let _ = fs::remove_dir_all(slot);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn lock_owner_file(file: &fs::File) -> io::Result<()> {
-    loop {
-        // SAFETY: `file` owns a live descriptor for the duration of the call,
-        // and `flock` neither takes ownership nor retains the descriptor.
-        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if result == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn try_lock_owner_file(file: &fs::File) -> io::Result<bool> {
-    // SAFETY: `file` owns a live descriptor for the duration of the call, and
-    // `flock` neither takes ownership nor retains the descriptor pointer.
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if matches!(
-        error.raw_os_error(),
-        Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN
-    ) {
-        return Ok(false);
-    }
-    Err(error)
-}
-
-fn slot_age(slot: &Path) -> Option<Duration> {
-    fs::metadata(slot).ok()?.modified().ok()?.elapsed().ok()
-}
-
-#[cfg(target_os = "linux")]
-fn process_is_alive(pid: u32, expected_start_time: u64) -> Option<bool> {
-    match fs::read_to_string(process_stat_path(pid)) {
-        Ok(stat) => parse_process_start_time(&stat)
-            .map(|start_time| expected_start_time == 0 || start_time == expected_start_time),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
-    }
-}
-
-#[cfg(windows)]
-fn process_is_alive(pid: u32, expected_start_time: u64) -> Option<bool> {
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
-    // SAFETY: the returned process handle is closed before this function returns.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() {
-        return Some(false);
-    }
-    let mut exit_code = 0;
-    // SAFETY: both output pointers refer to live values for the duration of the call.
-    let queried = unsafe { GetExitCodeProcess(process, &mut exit_code) } != 0;
-    let mut creation = WindowsFileTime { low: 0, high: 0 };
-    let mut exit = WindowsFileTime { low: 0, high: 0 };
-    let mut kernel = WindowsFileTime { low: 0, high: 0 };
-    let mut user = WindowsFileTime { low: 0, high: 0 };
-    // SAFETY: each FILETIME output points to a correctly sized writable value.
-    let timed =
-        unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } != 0;
-    // SAFETY: process is a live handle returned by OpenProcess above.
-    unsafe { CloseHandle(process) };
-    if !queried || !timed {
-        return None;
-    }
-    if exit_code != STILL_ACTIVE {
-        return Some(false);
-    }
-    let actual_start = ((creation.high as u64) << 32) | creation.low as u64;
-    Some(expected_start_time == 0 || expected_start_time == actual_start)
-}
-
-#[cfg(target_os = "macos")]
-fn process_is_alive(pid: u32, expected_start_time: u64) -> Option<bool> {
-    match macos_process_start_time(pid) {
-        Ok(start_time) => Some(expected_start_time == 0 || start_time == expected_start_time),
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Some(false),
-        Err(_) => None,
-    }
-}
-
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-fn process_is_alive(_pid: u32, _expected_start_time: u64) -> Option<bool> {
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn process_start_time(pid: u32) -> Option<u64> {
-    let stat = fs::read_to_string(process_stat_path(pid)).ok()?;
-    parse_process_start_time(&stat)
-}
-
-#[cfg(target_os = "linux")]
-fn process_stat_path(pid: u32) -> PathBuf {
-    Path::new("/proc").join(pid.to_string()).join("stat")
-}
-
-#[cfg(target_os = "linux")]
-fn parse_process_start_time(stat: &str) -> Option<u64> {
-    stat.rsplit_once(") ")?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
-}
-
-#[cfg(windows)]
-fn process_start_time(pid: u32) -> Option<u64> {
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    // SAFETY: the returned process handle is closed before this function returns.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() {
-        return None;
-    }
-    let mut creation = WindowsFileTime { low: 0, high: 0 };
-    let mut exit = WindowsFileTime { low: 0, high: 0 };
-    let mut kernel = WindowsFileTime { low: 0, high: 0 };
-    let mut user = WindowsFileTime { low: 0, high: 0 };
-    // SAFETY: each FILETIME output points to a correctly sized writable value.
-    let timed =
-        unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } != 0;
-    // SAFETY: process is a live handle returned by OpenProcess above.
-    unsafe { CloseHandle(process) };
-    timed.then_some(((creation.high as u64) << 32) | creation.low as u64)
-}
-
-#[cfg(target_os = "macos")]
-fn process_start_time(pid: u32) -> Option<u64> {
-    macos_process_start_time(pid).ok()
-}
-
-// The BSD start time in microseconds identifies a process across PID reuse.
-#[cfg(target_os = "macos")]
-fn macos_process_start_time(pid: u32) -> io::Result<u64> {
-    let pid = libc::c_int::try_from(pid).map_err(|_| io::Error::from_raw_os_error(libc::ESRCH))?;
-    // SAFETY: `proc_bsdinfo` is plain integers and byte arrays.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: `info` is writable for `size` bytes, as the flavor requires.
-    let written =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if written != size {
-        let error = io::Error::last_os_error();
-        return Err(if written == 0 && error.raw_os_error() == Some(0) {
-            io::Error::from_raw_os_error(libc::ESRCH)
-        } else {
-            error
-        });
-    }
-    Ok(info
-        .pbi_start_tvsec
-        .saturating_mul(1_000_000)
-        .saturating_add(info.pbi_start_tvusec))
-}
-
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-fn process_start_time(_pid: u32) -> Option<u64> {
-    None
 }
 
 #[cfg(test)]
@@ -1436,17 +1185,27 @@ mod tests {
         usize::try_from(32u64 * 1024 * 1024 * 1024).unwrap_or(usize::MAX)
     }
 
-    // Stale-permit reclaim needs a process identity on every maintained host.
-    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     #[test]
-    fn current_process_identity_is_alive_and_a_changed_start_time_is_not() {
-        let pid = std::process::id();
-        let start_time = process_start_time(pid).expect("own process start time");
-        assert_eq!(process_is_alive(pid, start_time), Some(true));
-        assert_eq!(
-            process_is_alive(pid, start_time.wrapping_add(1)),
-            Some(false)
-        );
+    fn build_workers_run_each_case_once_under_a_shared_session() {
+        let counts = [const { AtomicUsize::new(0) }; 19];
+        for_each_build_case(&counts, |count| {
+            assert_eq!(
+                ACTIVE_COMPILER_SLOTS.with(Cell::get),
+                BUILD_SCHEDULING_SLOTS
+            );
+            assert!(acquire_command_resources(TestWorkload::Build).is_none());
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(counts.into_iter().all(|count| count.into_inner() == 1));
+        assert_eq!(ACTIVE_TEST_RESOURCE_SESSIONS.with(Cell::get), 0);
+        for_each_build_case::<()>(&[], |_| panic!("empty matrix"));
+    }
+
+    #[test]
+    #[should_panic(expected = "case workers cannot run inside a resource session")]
+    fn case_workers_reject_a_parent_holding_their_budget() {
+        let _session = acquire_test_resources(TestWorkload::Build);
+        for_each_runtime_case(&[()], |_| {});
     }
 
     #[test]
@@ -1675,8 +1434,8 @@ mod tests {
         let first = ResourcePool::new(2, root.to_path_buf());
         let second = ResourcePool::new(2, root.to_path_buf());
         let session = first.acquire(2, 0);
-        assert!(second.slot_root.join("0").is_dir());
-        assert!(second.slot_root.join("1").is_dir());
+        assert!(try_slot(&root, 0).unwrap().is_none());
+        assert!(try_slot(&root, 1).unwrap().is_none());
         drop(session);
         let second_session = second.acquire(2, 0);
         drop(second_session);
@@ -1724,7 +1483,7 @@ mod tests {
             let slots = acquire_process_slots(&waiter_root, 2, 1, Some(usize::MAX))
                 .expect("second holder after release");
             acquired_tx.send(()).expect("report second holder");
-            release_process_slots(slots);
+            drop(slots);
         });
         assert!(
             acquired_rx
@@ -1732,53 +1491,35 @@ mod tests {
                 .is_err(),
             "memory pressure admitted a second holder while one was running"
         );
-        release_process_slots(slots);
+        drop(slots);
         acquired_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the waiter is admitted once it is alone");
         waiter.join().expect("memory gate waiter");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn process_owner_initialization_waits_for_a_transient_reclaimer() {
-        let root = test_slot_root("owner-initialization-race");
-        let path = root.join("owner");
-        let mut creator = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .expect("create owner fixture");
-        let reclaimer = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open owner fixture as reclaimer");
-        assert!(
-            try_lock_owner_file(&reclaimer).expect("lock owner as reclaimer"),
-            "fresh owner fixture should initially be unlocked"
-        );
-
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
-        let initializer = std::thread::spawn(move || {
-            started_tx.send(()).expect("report initializer start");
-            initialize_process_owner(&mut creator, 17, 29).expect("initialize process owner");
-            acquired_tx.send(()).expect("report initialized owner");
-        });
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("initializer should start");
-        assert!(
-            acquired_rx.recv_timeout(Duration::from_millis(50)).is_err(),
-            "owner initialization bypassed the transient reclaimer lock"
-        );
-        drop(reclaimer);
-        acquired_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("owner initialization should resume after reclaimer release");
-        initializer.join().expect("owner initializer");
-        assert_eq!(fs::read_to_string(path).unwrap(), "17 29");
+    fn process_slots_survive_contention_and_unlock_on_exit() {
+        const CHILD_ROOT: &str = "NIA_TEST_SLOT_CHILD_ROOT";
+        if let Some(path) = std::env::var_os(CHILD_ROOT) {
+            let root = Path::new(&path);
+            assert!(try_slot(root, 0).unwrap().is_none());
+            let _held = try_slot(root, 1).unwrap().expect("free second slot");
+            // Exit without running destructors.
+            std::process::exit(42);
+        }
+        let root = test_slot_root("exit-with-locked-slot");
+        let _held = try_slot(&root, 0).unwrap().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD_ROOT, &*root)
+            .args([
+                "--exact",
+                "tests::process_slots_survive_contention_and_unlock_on_exit",
+            ])
+            .output_timeout_for_runtime("test process slot lifetime");
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+        assert!(try_slot(&root, 1).unwrap().is_some());
+        assert!(try_slot(&root, 0).unwrap().is_none());
     }
 
     #[test]
@@ -1808,18 +1549,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("runtime should acquire released memory capacity");
         waiter.join().expect("shared memory waiter");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn process_liveness_uses_pid_and_start_time() {
-        let pid = std::process::id();
-        let start_time = process_start_time(pid).expect("current process has a start time");
-        assert_eq!(process_is_alive(pid, start_time), Some(true));
-        assert_eq!(
-            process_is_alive(pid, start_time.saturating_add(1)),
-            Some(false)
-        );
     }
 
     fn test_slot_root(name: &str) -> TestDir {

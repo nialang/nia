@@ -104,6 +104,11 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   `acquire_test_resources(TestWorkload::Compiler | TestWorkload::Build)`.
   Nested helpers reuse it rather than charging twice. Unit tests that construct
   a `nia-driver` `Driver` directly acquire the same boundary.
+- Use `for_each_build_case` for independent builds with distinct outputs.
+  Workers hold one build session each. Use `for_each_runtime_case` for
+  independent runs of an existing image with `output_timeout_for_runtime`.
+  Start both helpers outside any session so a waiting parent cannot hold
+  the last permit. Keep dependent cache edits and their assertions sequential.
 - Scratch storage has an owner. Use `nia_test_support::test_dir`, whose guard
   removes the whole tree on drop, including during unwinding. Shared helpers
   never return an unowned `PathBuf` under the system temporary directory.
@@ -115,7 +120,14 @@ macOS hosts. There are no per-machine test profiles or private environment
 switches; a host whose memory cannot be read runs compiler and runtime work
 one at a time. The accounting details are documented in
 `crates/nia-test-support/src/lib.rs`. Set `NIA_TEST_RESOURCE_TRACE=1` to print
-pool sizes, permit waits, and per-command peaks when tuning a new host.
+pool sizes, per-thread queue time (`local_wait_us`), cross-process acquisition
+time including memory pressure (`process_wait_us`), session duration
+(`held_us`), release time (`release_us`), and per-command peaks where available.
+Concurrent and nested durations overlap. Use suite wall time for comparisons.
+
+Each pool locks fixed slot files under the checkout's temporary directory.
+The OS releases the locks on process exit. Empty files are reusable slots
+and must stay in place while any test process is running.
 
 `nia build` commands from the harness share one compiler-cache root per `nia`
 binary, under the system temporary directory, so the build runner and the
