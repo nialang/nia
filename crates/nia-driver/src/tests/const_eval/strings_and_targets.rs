@@ -348,7 +348,7 @@ const os = config::sample_os();
 "#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program
             .diagnostics

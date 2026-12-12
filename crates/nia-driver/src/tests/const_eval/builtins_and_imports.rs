@@ -495,8 +495,8 @@ fn const_builtins_resolve_through_every_import_spelling() {
             let path = root.join(format!("main{index}.nia"));
             write(&path, &format!("{prefix}{suffix}"));
             for program in [
+                check_all_modules(path.to_string_lossy().into_owned()),
                 check_program(path.to_string_lossy().into_owned()),
-                check_entry_program(path.to_string_lossy().into_owned()),
             ] {
                 let errors = program
                     .diagnostics
@@ -576,8 +576,8 @@ const CHECK_EXPLICIT: usize = if PCHECK + QCHECK + RCHECK == 3 { 1 } else { erro
 "#,
     );
     for program in [
+        check_all_modules(path.to_string_lossy().into_owned()),
         check_program(path.to_string_lossy().into_owned()),
-        check_entry_program(path.to_string_lossy().into_owned()),
     ] {
         assert_no_error_diagnostics(&program.diagnostics);
     }
@@ -603,8 +603,8 @@ fn unknown_omitted_variants_preserve_enum_context_for_every_payload_form() {
             ),
         );
         for program in [
+            check_all_modules(path.to_string_lossy().into_owned()),
             check_program(path.to_string_lossy().into_owned()),
-            check_entry_program(path.to_string_lossy().into_owned()),
         ] {
             let errors = program
                 .diagnostics
@@ -657,7 +657,7 @@ fn entry_module_without_runtime_items_is_still_checked() {
         &path,
         "const N: usize = std::builtin::error(\"const only\");\nstruct S { field: Missing }\n",
     );
-    let program = check_entry_program(path.to_string_lossy().into_owned());
+    let program = check_program(path.to_string_lossy().into_owned());
     let summaries = program
         .diagnostics
         .iter()

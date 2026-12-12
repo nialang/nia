@@ -62,24 +62,18 @@ pub(super) fn test_freestanding_runtime() -> crate::RuntimeSpec {
         .expect("host freestanding runtime")
 }
 
+/// Match `nia check`: check the local tree and the dependencies it uses.
 pub(super) fn check_program(
     entry_path: impl Into<String>,
 ) -> nia_compiler_query::CheckedProgramAnalysis {
-    check_program_with_options(entry_path, NiaOptimizationLevel::default())
-}
-
-pub(super) fn check_program_with_options(
-    entry_path: impl Into<String>,
-    optimization: NiaOptimizationLevel,
-) -> nia_compiler_query::CheckedProgramAnalysis {
-    test_driver()
-        .analyze_all_modules(crate::CheckRequest::new(entry_path).with_optimization(optimization))
-}
-
-pub(super) fn check_entry_program(
-    entry_path: impl Into<String>,
-) -> nia_compiler_query::CheckedProgramAnalysis {
     test_driver().analyze_entry_program(crate::CheckRequest::new(entry_path))
+}
+
+/// Use when the test inspects unrelated loaded bodies or compares both scopes.
+pub(super) fn check_all_modules(
+    entry_path: impl Into<String>,
+) -> nia_compiler_query::CheckedProgramAnalysis {
+    test_driver().analyze_all_modules(crate::CheckRequest::new(entry_path))
 }
 
 pub(super) fn codegen_program(entry_path: impl Into<String>) -> crate::CodegenProgram {

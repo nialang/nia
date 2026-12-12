@@ -709,9 +709,9 @@ fun main() i32 {
     // so evaluation itself must demand the range's `Iterable` provider; no
     // import or earlier check loads it. Both checking entries agree.
     let main = root.join("main.nia").to_string_lossy().into_owned();
-    let program = check_program(main.clone());
+    let program = check_all_modules(main.clone());
     assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
-    let program = check_entry_program(main);
+    let program = check_program(main);
     assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
 }
 

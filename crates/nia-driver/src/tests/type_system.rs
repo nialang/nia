@@ -2079,7 +2079,7 @@ fun main() i32 {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 

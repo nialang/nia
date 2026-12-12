@@ -219,7 +219,7 @@ fn foreign_const_fun_findings_are_located_in_their_file() {
     );
     // Checking every module reports `b`'s own error, and `main` reports it
     // in place of what executing the function found: one report entry.
-    let program = check_program(main.to_string_lossy().into_owned());
+    let program = check_all_modules(main.to_string_lossy().into_owned());
     let items = program
         .diagnostics
         .iter()

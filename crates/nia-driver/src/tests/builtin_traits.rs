@@ -1908,9 +1908,9 @@ fun main(view: data::View) usize {
 "#,
     );
     let path = root.join("main.nia").to_string_lossy().into_owned();
-    let all = check_program(path.clone());
+    let all = check_all_modules(path.clone());
     assert_no_error_diagnostics(&all.diagnostics);
-    let entry = check_entry_program(path.clone());
+    let entry = check_program(path.clone());
     assert_no_error_diagnostics(&entry.diagnostics);
     let generated = codegen_program(path);
     assert_no_error_diagnostics(&generated.diagnostics);

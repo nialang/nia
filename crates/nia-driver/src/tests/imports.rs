@@ -365,7 +365,7 @@ using root::math; fun main() i32 { 0 }"#,
     );
     write(&root.join("math.nia"), r#"fun bad() i32 { true }"#);
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert_eq!(modules_under(&program.modules, &root), 2);
     assert!(
         program
@@ -1500,7 +1500,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1539,7 +1539,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1565,7 +1565,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1588,7 +1588,7 @@ fun main() i64 {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1611,7 +1611,7 @@ fun main() i32 {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1642,7 +1642,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1708,7 +1708,7 @@ fn iterator_consumers_require_the_extension_module_in_scope() {
             &root.join("main.nia"),
             &format!("fun main() usize {{ {body} }}\n"),
         );
-        let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+        let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
         let errors = program
             .diagnostics
             .iter()
@@ -1789,7 +1789,7 @@ fn imported_modules_do_not_leak_their_private_extension_imports() {
             &format!("{imports}fun main({parameters}) usize {{ {body} }}\n"),
         );
 
-        let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+        let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
         if should_succeed {
             assert_no_error_diagnostics(&program.diagnostics);
             continue;
@@ -1836,7 +1836,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1855,7 +1855,7 @@ fun main() () {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program.diagnostics.iter().any(|diagnostic| diagnostic
             .diagnostic
@@ -1881,7 +1881,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1904,7 +1904,7 @@ fun main() () {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1925,7 +1925,7 @@ fun main() () {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1944,7 +1944,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1963,7 +1963,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program.diagnostics.iter().any(|diagnostic| diagnostic
             .diagnostic
@@ -1989,7 +1989,7 @@ fun main() usize {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program.diagnostics.iter().any(|diagnostic| diagnostic
             .diagnostic
@@ -2029,7 +2029,7 @@ fun main() () {}
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program.diagnostics.iter().any(|diagnostic| diagnostic
             .diagnostic
@@ -2054,7 +2054,7 @@ fun main() () {
 "#,
     );
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 
     let active_platform = if cfg!(target_os = "windows") {
@@ -2069,7 +2069,7 @@ fun main() () {
         &format!("using std::os::{active_platform}::stat;\n\nfun main() () {{}}\n"),
     );
 
-    let program = check_entry_program(root.join("private.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("private.nia").to_string_lossy().into_owned());
     assert!(
         program.diagnostics.iter().any(|diagnostic| diagnostic
             .diagnostic
@@ -2105,7 +2105,7 @@ fn std_facades_do_not_expose_package_private_implementation_modules() {
     source.push_str("\nfun main() () {}\n");
     write(&root.join("main.nia"), &source);
 
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     let hidden_namespace_diagnostics = program
         .diagnostics
         .iter()
@@ -2774,7 +2774,7 @@ extend math::Point {
 "#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         program
             .diagnostics
@@ -2968,7 +2968,7 @@ extend types::Unused {
     );
 
     // Checking covers every body of the program's own tree, used or not.
-    let checked = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let checked = check_program(root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         checked.diagnostics.iter().any(|diagnostic| {
             diagnostic.path.as_str().ends_with("impls.nia")
@@ -3446,7 +3446,7 @@ extend math::Point {
 "#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     let missing_method = program
         .diagnostics
         .iter()
@@ -3493,7 +3493,7 @@ extend math::Marker {
     write(&private_root.join("facade.nia"), "using root::ext;\n");
     write(&private_root.join("ext.nia"), extension);
     let private_program =
-        check_program(private_root.join("main.nia").to_string_lossy().into_owned());
+        check_all_modules(private_root.join("main.nia").to_string_lossy().into_owned());
     assert!(
         private_program.diagnostics.iter().any(|diagnostic| {
             diagnostic.diagnostic.summary == "unknown associated function `make`"
@@ -3515,7 +3515,8 @@ extend math::Marker {
     write(&public_root.join("math.nia"), "pub struct Marker {}\n");
     write(&public_root.join("facade.nia"), "pub using root::ext;\n");
     write(&public_root.join("ext.nia"), extension);
-    let public_program = check_program(public_root.join("main.nia").to_string_lossy().into_owned());
+    let public_program =
+        check_all_modules(public_root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&public_program.diagnostics);
 }
 

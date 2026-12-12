@@ -761,7 +761,7 @@ pub using {math, math::add, palette, palette::Color::{Red, DDD}};
         r#"pub enum Color: u8 { Red, DDD }"#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -833,7 +833,7 @@ pub fun g(a: i32) i32 { a + 3 }
     write(&root.join("f.nia"), r#"pub fun goo(a: i32) i32 { a + 4 }"#);
     write(&root.join("h.nia"), r#"pub enum Color: u8 { Red, Blue }"#);
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert_no_error_diagnostics(&program.diagnostics);
 }
 
@@ -1440,7 +1440,7 @@ extern fun type_module_only(flag: char);
 
     // Entry checking materializes only executable-reachable bodies, but C ABI
     // validity is a declaration rule, so every loaded extern signature counts.
-    let program = check_entry_program(root.join("main.nia").to_string_lossy().into_owned());
+    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
     for expected in [
         "extern parameter cannot use `bool` directly",
         "extern parameter cannot use normal Nia struct by value",

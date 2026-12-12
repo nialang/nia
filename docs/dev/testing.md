@@ -82,6 +82,12 @@ startup/runtime contracts, where opaque metadata would hide the behavior under
 review. Invalidation tests exercise edit sequences and compare observable
 products against a clean run, not only cache hits.
 
+In driver tests, `check_program` uses the same module scope as `nia check`.
+It checks the local tree and follows dependency demand. Use `check_all_modules`
+when asserting diagnostics from unrelated loaded bodies or comparing the
+two scopes. Checking every loaded standard library body for each small
+fixture adds substantial work and can hide missing provider demands.
+
 ## Test Profile
 
 The `test` profile uses `opt-level = 1` because integration tests run Nia as a
