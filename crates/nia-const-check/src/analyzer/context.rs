@@ -856,6 +856,16 @@ impl Analyzer<'_> {
                 candidates.retain(|(is_exact, _)| *is_exact);
             }
         }
+        // A const for-in can execute before the receiver's impl module
+        // joins the witness scope. Let provider settlement retry the call
+        // with the impl and its associated types visible together.
+        if candidates.is_empty() {
+            self.record_const_trait_provider_demand(
+                actual_target_ty,
+                TraitId::Builtin(trait_id),
+                &[],
+            );
+        }
         (candidates.len() == 1).then(|| candidates.remove(0).1)
     }
 

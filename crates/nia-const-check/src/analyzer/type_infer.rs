@@ -1210,7 +1210,7 @@ impl Analyzer<'_> {
         });
     }
 
-    fn record_const_trait_provider_demand(
+    pub(super) fn record_const_trait_provider_demand(
         &mut self,
         self_ty: InternedTyId,
         trait_id: TraitId,

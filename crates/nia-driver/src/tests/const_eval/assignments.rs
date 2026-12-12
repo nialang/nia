@@ -1152,8 +1152,34 @@ pub const fun pair[T](first: T, second: T) Pair[T] {
 "#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
-    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let path = root.join("main.nia").to_string_lossy().into_owned();
+    let request = crate::CheckRequest::new(path);
+    let all = test_driver().analyze_all_modules(request.clone());
+    assert!(all.diagnostics.is_empty(), "{:?}", all.diagnostics);
+    let cached_driver = |cache: &str| {
+        crate::Driver::with_config(crate::DriverConfig {
+            artifact_cache_dir: Some(root.join(cache)),
+            ..crate::DriverConfig::new(test_toolchain_layout())
+        })
+    };
+    for phase in ["cold", "warm"] {
+        let checked = cached_driver("check").check(request.clone());
+        assert!(checked.result.is_ok(), "{phase} check: {checked:?}");
+        let generated = cached_driver("codegen").codegen(request.clone());
+        assert!(generated.result.is_ok(), "{phase} codegen: {generated:?}");
+    }
+
+    // The iteration now sums to eight. A stale const value would still
+    // satisfy the ten-element array in the caller.
+    let provider = root.join("pair.nia");
+    let source = std::fs::read_to_string(&provider).unwrap();
+    write(&provider, &source.replace("?self.second", "?self.first"));
+    let warm = checked_program_from_output(cached_driver("check").check(request.clone()));
+    let clean = checked_program_from_output(test_driver().check(request));
+    assert!(nia_compiler_query::has_error_diagnostics(
+        &clean.diagnostics
+    ));
+    assert_eq!(warm.diagnostics, clean.diagnostics);
 }
 
 #[test]
