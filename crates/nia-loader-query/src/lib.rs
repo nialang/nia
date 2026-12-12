@@ -234,7 +234,12 @@ impl SourceInputManifest {
         &self.sources
     }
 
-    /// Returns a program fingerprint when every discovered source is present.
+    /// A source-only result cannot certify reads outside the module graph.
+    pub fn mark_external_inputs(&mut self) {
+        self.fingerprint = None;
+    }
+
+    /// Returns a program fingerprint when the manifest covers all inputs.
     pub fn fingerprint(&self) -> Option<FrontendProgramSourceFingerprint> {
         self.fingerprint
     }

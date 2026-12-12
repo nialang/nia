@@ -286,7 +286,7 @@ impl Driver {
                     query_error_diagnostic(error),
                 ));
             }
-            let source_manifest =
+            let mut source_manifest =
                 match time_detail_stage(timings, mode.source_manifest_stage(), || {
                     loader.source_input_manifest()
                 }) {
@@ -297,6 +297,9 @@ impl Driver {
                         ));
                     }
                 };
+            if emission.has_external_inputs {
+                source_manifest.mark_external_inputs();
+            }
             DriverOutput::success(ObjectArtifactWithSourceManifest {
                 artifact: emission.artifact,
                 source_manifest,
@@ -449,6 +452,10 @@ impl Driver {
         }
         let link_input_count = output.link_inputs.len();
         Ok(NativeDatabaseEmission {
+            has_external_inputs: preparation
+                .modules
+                .iter()
+                .any(|module| !module.const_eval.embedded_resources.is_empty()),
             artifact: ObjectArtifact {
                 diagnostic_sources: preparation.diagnostic_sources,
                 link_inputs: output.link_inputs,
@@ -544,6 +551,7 @@ impl Driver {
     }
 }
 struct NativeDatabaseEmission {
+    has_external_inputs: bool,
     artifact: ObjectArtifact,
     checked_body_count: usize,
     reachable_body_count: usize,
