@@ -54,6 +54,7 @@ pub mod compiler_inputs;
 mod configure_cache;
 mod configure_observation;
 mod coordinator;
+pub mod library;
 mod lock;
 mod manifest_plan;
 mod output_recovery;

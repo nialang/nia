@@ -169,6 +169,7 @@ pub(crate) enum OptionId {
     CacheDir,
     Output,
     OutDir,
+    Shared,
     LinkArg,
     Linker,
     LinkerFlavor,
@@ -540,6 +541,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         scope: Scope::EMIT_EXE,
         usage: "-o <file>",
         about: "write the output to this path",
+    },
+    OptionSpec {
+        id: OptionId::Shared,
+        names: &["--shared"],
+        arity: Arity::Value,
+        scope: Scope::EMIT_OBJ,
+        usage: "--shared <exports.toml>",
+        about: "publish a native Nia library in a new output directory",
     },
     OptionSpec {
         id: OptionId::OutDir,

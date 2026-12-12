@@ -298,7 +298,13 @@ fn run_cli(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let imports =
+        match nia_build::library::Imports::resolve(&cli.module_map, *toolchain.artifact_target()) {
+            Ok(imports) => imports,
+            Err(message) => return library_error(message, diagnostics_format),
+        };
     let settings = CompileSettings {
+        imports,
         module_map: cli.module_map,
         cpu: cli.cpu,
         optimization: cli.optimization,
@@ -570,8 +576,14 @@ fn format_file(path: &Path) -> Result<(String, String), Box<(String, nia_diagnos
     }
 }
 
+fn library_error(message: String, format: DiagnosticsFormat) -> ExitCode {
+    report_boundary_error(nia_diagnostic::codes::LOAD, &message, format);
+    ExitCode::FAILURE
+}
+
 /// Compiler settings shared by every command.
 struct CompileSettings {
+    imports: nia_build::library::Imports,
     module_map: nia_driver::ModuleMap,
     /// `--cpu`, already checked against the target.
     cpu: Option<nia_target::CpuLevel>,
@@ -1110,6 +1122,9 @@ fn run_check(
         ..nia_driver::DriverConfig::new(toolchain)
             .with_cpu(options.settings.cpu.unwrap_or_default())
     });
+    if let Err(message) = options.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
     let output = time_summary_stage(options.settings.timings, "check", || {
         driver.check(request.clone())
     });
@@ -1182,6 +1197,9 @@ fn run_emit_checked(entry: &SourceEntry, runtime: RuntimeMode, context: EmitCont
         nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default()),
     );
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
     let output = time_summary_stage(context.settings.timings, "check", || driver.check(request));
     match checked_program_from_output(output, entry, format) {
         Some(program) => write_stdout(format_args!("{program:#?}\n")),
@@ -1201,6 +1219,9 @@ fn run_emit_backend(entry: &SourceEntry, runtime: RuntimeMode, context: EmitCont
         nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default()),
     );
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
     let output = time_summary_stage(context.settings.timings, "codegen", || {
         driver.codegen(request)
     });
@@ -1225,6 +1246,9 @@ fn run_emit_llvm(entry: &SourceEntry, runtime: RuntimeMode, context: EmitContext
         nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default()),
     );
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
     let output = time_summary_stage(context.settings.timings, "emit_llvm_ir", || {
         driver.emit_llvm_ir(nia_driver::EmitLlvmRequest::new(request))
     });
@@ -1265,6 +1289,25 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
         ..nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default())
     });
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
+    if let Some(path) = options.shared {
+        if options.runtime != RuntimeMode::Bare
+            || context.settings.cpu.unwrap_or_default() != nia_target::CpuLevel::Baseline
+            || context.opt_report
+        {
+            return library_error(
+                "shared libraries require bare runtime, baseline CPU and no optimization report"
+                    .into(),
+                format,
+            );
+        }
+        return match nia_build::library::publish(&driver, request, &path, &options.out_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => library_error(message, format),
+        };
+    }
     let output = time_summary_stage(context.settings.timings, "emit_native_objects", || {
         driver.emit_native_objects(nia_driver::EmitObjectRequest::new(request))
     });
@@ -1316,9 +1359,16 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
         ..nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default())
     });
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
+    }
+    let mut link_options = options.link_options;
+    if let Err(message) = context.settings.imports.link(&mut link_options) {
+        return library_error(message, format);
+    }
     let output = time_summary_stage(context.settings.timings, "link_executable", || {
         let mut link = nia_driver::LinkExecutableRequest::new(request, output_path)
-            .with_link_options(options.link_options);
+            .with_link_options(link_options);
         if let Some(policy) = options.link_time_optimization {
             link = link.with_link_time_optimization(policy);
         }

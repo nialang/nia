@@ -186,6 +186,51 @@ one unit before optimizing, which takes longer to build and can produce smaller
 output. Build scripts choose the same way with `withLto`; an artifact that
 does not call it follows this rule.
 
+### Experimental native libraries
+
+Use the same compiler executable for both sides. A publisher can expose an
+ordinary Nia function such as `pub fun add(x: i32, y: i32) i32 { x + y }`
+by describing the closed boundary in `exports.toml`.
+
+```toml
+publisher = "example"
+name = "math"
+series = "stable"
+
+[[exports]]
+name = "add"
+parameters = ["i32", "i32"]
+result = "i32"
+```
+
+```sh
+nia emit --obj math.nia --release --shared exports.toml --out-dir dist
+nia check client.nia -M math=dist/interface.nialib
+nia emit --exe client.nia -M math=dist/interface.nialib -o app
+```
+
+Choose a new output directory. Publish with the bare runtime and baseline
+CPU. The package contains the checked index, a target shared image and,
+on Windows, an import library. Keep these together for compilation. Install
+the image alongside the executable in a trusted directory. The native loader
+loads it at startup. A missing library or query symbol can prevent startup.
+
+The client can use `using math;` and call `math::add(1, 2)`. Each entry
+checks its own complete signature before caching the native pointer. An
+incompatible call traps. Use `math::isCompatible()` to probe all entries
+in the imported index before calling. Replacing the image takes effect on
+the next start. Content hashes detect damage during compilation. Distribution
+and installation must authenticate the publisher separately.
+
+The declaration accepts primitive integers, floats, bool, char, unit (`[]`)
+and flat tuples of scalars (for example `["i32", "u64"]` as a result).
+Use ASCII identifiers starting with a letter. The names `isCompatible`,
+`niaSlot*` and `nia_query_*` are reserved for bindings. The compiler checks
+each declaration against a visible function. This path has no template,
+named type, arbitrary pointer or runtime service import support. It uses
+an internal single-entry query protocol and carries no cross-build stability
+guarantee. See the [library design](../dev/library-abi.md).
+
 ## `nia fmt`
 
 ```text
