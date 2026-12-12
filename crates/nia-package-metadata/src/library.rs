@@ -121,6 +121,27 @@ pub struct Library {
     compiler: String,
 }
 
+/// A checked interface can be consumed before native artifacts are installed.
+#[derive(Debug)]
+pub struct Import {
+    pub library: Library,
+    image: String,
+    imports: Option<String>,
+}
+
+impl Import {
+    pub fn verified_link_input(&self, root: &Path) -> Result<std::path::PathBuf, String> {
+        let (image, imports) = self.library.hashes(root)?;
+        if image != self.image || imports != self.imports {
+            return Err(format!(
+                "library content mismatch: {}",
+                self.library.identity()
+            ));
+        }
+        Ok(root.join(self.library.link_input()))
+    }
+}
+
 fn read(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     fs::File::open(path)
@@ -182,8 +203,10 @@ impl Interface {
 }
 
 impl Library {
-    fn new(interface: Interface, target: TargetConfig) -> Result<Self, String> {
+    fn new(mut interface: Interface, target: TargetConfig) -> Result<Self, String> {
         interface.validate()?;
+        // Export selection order must not affect binding source or slot numbering.
+        interface.exports.sort_by(|a, b| a.name.cmp(&b.name));
         let compiler = digest(&std::env::current_exe().map_err(|e| e.to_string())?)?;
         Ok(Self {
             interface,
@@ -296,7 +319,7 @@ impl Library {
         fs::write(root.join("interface.nialib"), bytes).map_err(|e| e.to_string())
     }
 
-    pub fn open(path: &Path, target: TargetConfig) -> Result<Self, String> {
+    pub fn open(path: &Path, target: TargetConfig) -> Result<Import, String> {
         let mut bytes = Vec::new();
         fs::File::open(path)
             .and_then(|file| file.take(MAX_RECORD as u64 + 41).read_to_end(&mut bytes))
@@ -322,11 +345,18 @@ impl Library {
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
         }
-        let root = path.parent().ok_or("library has no directory")?;
-        if lib.hashes(root)? != (m.image, m.imports) {
-            return Err(format!("library content mismatch: {}", lib.identity()));
+        if m.imports.is_some() != (target.os() == Os::Windows)
+            || std::iter::once(&m.image)
+                .chain(&m.imports)
+                .any(|hash| blake3::Hash::from_hex(hash).is_err())
+        {
+            return Err("invalid library artifact digests".into());
         }
-        Ok(lib)
+        Ok(Import {
+            library: lib,
+            image: m.image,
+            imports: m.imports,
+        })
     }
 }
 

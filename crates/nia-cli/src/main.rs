@@ -279,7 +279,7 @@ impl RuntimeMode {
     }
 }
 
-fn run_cli(cli: Cli) -> ExitCode {
+fn run_cli(mut cli: Cli) -> ExitCode {
     let diagnostics_format = cli.diagnostics_format;
     if let CliCommand::Clean { root } = &cli.command {
         return run_clean(root.clone(), diagnostics_format);
@@ -298,11 +298,13 @@ fn run_cli(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let imports =
-        match nia_build::library::Imports::resolve(&cli.module_map, *toolchain.artifact_target()) {
-            Ok(imports) => imports,
-            Err(message) => return library_error(message, diagnostics_format),
-        };
+    let imports = match nia_build::library::Imports::resolve(
+        &mut cli.module_map,
+        *toolchain.artifact_target(),
+    ) {
+        Ok(imports) => imports,
+        Err(message) => return library_error(message, diagnostics_format),
+    };
     let settings = CompileSettings {
         imports,
         module_map: cli.module_map,
@@ -611,6 +613,12 @@ impl SourceEntry {
         let mut module_map = settings.module_map.clone();
         let mut packages = nia_driver::SourcePackageIdentities::default();
         for (_, path) in settings.module_map.entries() {
+            if Path::new(path.as_str())
+                .extension()
+                .is_some_and(|ext| ext == "nialib")
+            {
+                continue;
+            }
             if let Some((root, manifest)) = source_package(Path::new(path.as_str()))? {
                 packages.insert(
                     &SourceIdentity::new(root.to_string_lossy()),

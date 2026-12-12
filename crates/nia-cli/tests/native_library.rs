@@ -155,9 +155,71 @@ pub fun main(init: process::Init) process::ExitCode!() {
         assert_eq!(result.status.code(), Some(expected), "{result:?}");
         if dir == "relocated" {
             fs::write(image, b"corrupt").unwrap();
-            let corrupted = check();
+            let corrupted = support::nia_command()
+                .args(["emit", "--exe"])
+                .arg(&file)
+                .args(["-M", &map, "-o"])
+                .arg(root.join("corrupt.exe"))
+                .output_timeout_in_session("reject mismatched library at link");
             assert!(!corrupted.status.success());
             assert!(String::from_utf8_lossy(&corrupted.stderr).contains("content mismatch"));
         }
     }
+}
+
+fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) {
+    let output = support::nia_command()
+        .arg("check")
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!("frames={}", index.display()))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .args(["--timings=detail", "--timings-format=json"])
+        .output_timeout_in_session("check interface in another process");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.success(), success, "{log}");
+    let record = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["counters"].is_object())
+        .expect("structured timing record");
+    let counters = &record["counters"];
+    assert_eq!(
+        counters["compiler.check_certificate_hits"],
+        u64::from(hit),
+        "{counters}"
+    );
+    assert_eq!(
+        counters["compiler.check_certificate_misses"],
+        u64::from(!hit),
+        "{counters}"
+    );
+}
+
+#[test]
+fn check_reuses_only_matching_interfaces_without_installed_images() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("interface-only");
+    let index = root.join("frames.nialib");
+    let update = |name, ty, delta| {
+        publish(&root, name, ty, delta);
+        fs::copy(root.join(name).join("interface.nialib"), &index).unwrap();
+    };
+    fs::write(
+        root.join("app.nia"),
+        "using frames; fun main() i32 { frames::swap((1i32, 2i32)).0 }",
+    )
+    .unwrap();
+    update("first", "i32", 2);
+    cached_check(&root, &index, false, true);
+    cached_check(&root, &index, true, true);
+    let relocated = root.join("moved").join("different-name.nialib");
+    fs::create_dir(root.join("moved")).unwrap();
+    fs::rename(&index, &relocated).unwrap();
+    cached_check(&root, &relocated, true, true);
+    update("replacement", "i32", 3);
+    cached_check(&root, &index, true, true);
+    update("different", "u32", 3);
+    cached_check(&root, &index, false, false);
 }

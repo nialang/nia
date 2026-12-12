@@ -207,7 +207,8 @@ nia emit --exe client.nia -M math=dist/interface.nialib -o app
 
 Choose a new output directory. Publish with the bare runtime and baseline
 CPU. The package contains the checked index, a target shared image and,
-on Windows, an import library. Keep these together for compilation. Install
+on Windows, an import library. Checking a client requires only the index.
+Linking an executable requires the native files alongside the index. Install
 the image alongside the executable in a trusted directory. The native loader
 loads it at startup. A missing library or query symbol can prevent startup.
 
@@ -215,8 +216,15 @@ The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An
 incompatible call traps. Use `math::isCompatible()` to probe all entries
 in the imported index before calling. Replacing the image takes effect on
-the next start. Content hashes detect damage during compilation. Distribution
-and installation must authenticate the publisher separately.
+the next start. Index integrity is checked on import. Image and import library
+hashes are checked before linking. Distribution and installation must
+authenticate the publisher separately.
+
+Pass the same `--cache-dir` to consecutive `nia check` processes to reuse
+a matching check report. The generated module has a logical identity based
+on the library series. Moving the index or replacing an implementation with
+the same exported signatures preserves that input. Changing a signature
+invalidates the report. An edited client still requires a new check.
 
 The compiler derives the signature from each selected public function.
 It accepts primitive integers, floats, bool, char, unit and flat tuples of scalars.

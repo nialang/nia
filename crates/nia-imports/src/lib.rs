@@ -216,6 +216,11 @@ impl ModuleMap {
             .map(|(name, binding)| (*name, &binding.path))
     }
 
+    /// Rebind explicit package locations before deriving scoped namespaces.
+    pub fn root_paths_mut(&mut self) -> impl Iterator<Item = &mut SourcePath> {
+        self.entries.values_mut().map(|binding| &mut binding.path)
+    }
+
     /// Reports whether this map has no roots.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.scopes.is_empty()

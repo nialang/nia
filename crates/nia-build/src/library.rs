@@ -2,7 +2,7 @@
 //! Native library publication and source-free bindings.
 use nia_driver::{CheckRequest, Driver, SourcePath};
 use nia_linker::{ExecutableForm, ExecutableLinker, Interpreter, LinkOptions};
-use nia_package_metadata::library::{Export, Library, Value};
+use nia_package_metadata::library::{Export, Import, Library, Value};
 use nia_target::{Os, TargetConfig};
 use std::{
     collections::BTreeSet,
@@ -105,45 +105,55 @@ pub fun {}({params}) {} {{
     code
 }
 
-pub struct Imports(Vec<(SourcePath, Library)>);
+pub struct Imports(Vec<(SourcePath, Import)>);
 
 impl Imports {
-    pub fn resolve(map: &nia_driver::ModuleMap, target: TargetConfig) -> Result<Self, String> {
+    pub fn resolve(map: &mut nia_driver::ModuleMap, target: TargetConfig) -> Result<Self, String> {
         let mut imports = Vec::new();
         let mut seen = BTreeSet::new();
-        for (_, path) in map.entries() {
+        for path in map.root_paths_mut() {
             let file = Path::new(path.as_str());
             if file.extension().is_none_or(|ext| ext != "nialib") {
                 continue;
             }
-            let lib =
+            let import =
                 Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
-            if !seen.insert(lib.identity()) {
-                return Err(format!("duplicate native library {}", lib.identity()));
+            if !seen.insert(import.library.identity()) {
+                return Err(format!(
+                    "duplicate native library {}",
+                    import.library.identity()
+                ));
             }
-            imports.push((path.clone(), lib));
+            // Generated declarations have no relative source imports. Their
+            // identity follows the library series across installations. The
+            // frontend fingerprints their contents separately.
+            *path = SourcePath::with_identity(
+                path.as_str(),
+                format!("@nialib/{}/bindings.nia", import.library.identity()),
+            );
+            imports.push((path.clone(), import));
         }
-        imports.sort_by_key(|(_, lib)| lib.identity());
+        imports.sort_by_key(|(_, import)| import.library.identity());
         Ok(Self(imports))
     }
 
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
-        for (path, lib) in &self.0 {
+        for (path, import) in &self.0 {
             driver
-                .set_source_path(path.clone(), bindings(lib))
+                .set_source_path(path.clone(), bindings(&import.library))
                 .map_err(|e| format!("cannot install library bindings: {e:?}"))?;
         }
         Ok(())
     }
 
     pub fn link(&self, options: &mut LinkOptions) -> Result<(), String> {
-        for (path, lib) in &self.0 {
+        for (path, import) in &self.0 {
             let root = Path::new(path.as_str())
                 .parent()
                 .ok_or("missing library root")?;
-            let input = root.join(lib.link_input());
+            let input = import.verified_link_input(root)?;
             options.raw_args.push(input.to_string_lossy().into_owned());
-            match lib.target.os() {
+            match import.library.target.os() {
                 Os::Linux => {
                     if matches!(
                         options.form,
