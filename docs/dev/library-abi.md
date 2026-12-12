@@ -1,0 +1,251 @@
+# Nia library contracts
+
+This is a design for independently compiled packages and replaceable native
+libraries. The [current stability guarantee](../reference/abi.md#stability)
+still covers only C. The [executable examples](../../crates/nia-abi-check/tests/library_contract.rs)
+exercise the internal classifier and a model of compatibility on decoded
+records. They do not load a binary package.
+
+## Units of publication
+
+A package supplies declarations, instantiation inputs and native definitions.
+A replaceable entry makes a narrower promise to an already built client.
+Ordinary `pub` continues to control source visibility. The publisher selects
+roots, delivery policy and public names in the package build description.
+Resolution must find a unique declaration and check every reachable obligation
+before publication. The standard library follows the same rules as a dependency.
+Keep a source build available for comparison.
+
+Consider a package with a function `adjust`, a fixed record `Header`, an
+opaque writer, a callback API `visit` and a generic `read[T]` that uses
+`Source.Item`. A client using `adjust` can pick up a compatible fix on next
+start with a dynamic binding. A static executable needs relinking. An inlined
+copy needs regeneration. A second client with a new implementation of
+`Source` can reuse the declarations and template even when the provider has
+never seen that concrete type.
+
+| Identity | Contents | Used for |
+| --- | --- | --- |
+| Source | resolved origin, namespace, package, full version, lock digest, logical module, generated inputs and mappings | source queries and diagnostics |
+| Library | publisher and origin binding, library name, chosen compatibility series, protocol epoch | coexistence and replacement |
+| Entry | library identity, stable export name, kind, nominal owner and canonical arguments | locating the promised declaration |
+| Contract | target ABI, normalized type and effect closure, physical records and runtime obligations | checking a candidate under the same entry key |
+| Build | exact compiler and resources, dependencies read, target, options and backend inputs | reusing work |
+
+Patch version, local paths and session IDs do not enter the library key.
+A re-export keeps its original owner. A renamed file can keep the public name.
+Compare complete keys after indexing by digest. Report conflicting shapes under
+the same key with both dependency paths. One implementation must satisfy all
+requirements in a load domain for one series. Distinct series have different
+nominal identities, install names and entry points. Independent private static
+copies cannot share state implicitly. State with process identity requires one
+designated owner. Check native C names for conflicts independently.
+
+## Artifact contents
+
+Keep compiled distribution separate from the registry source archive.
+The index binds each section to the source, role, target constraints, required
+capabilities, offset, length, content digest and dependencies. Use fixed-width
+little-endian numbers, length-prefixed strings and canonical map order. Preserve
+semantic list order. Resolve stable keys to local indices only after validating
+uniqueness. Enforce size and reference limits, checked arithmetic, disjoint
+ranges, valid tags and closure of required references before use. Allow nominal
+recursion through indirection and reject infinite by-value layout.
+
+* The source interface carries normalized declarations, conditional selection,
+  visibility and re-export routes, candidate indices, associated bindings,
+  layout and constant facts, escape summaries and diagnostic origins. Map the
+  stable type graph into the consumer's arenas. Checking requires no native
+  payload.
+* Templates carry checked bodies with stable references and relocations,
+  constraints, adaptations, closures, static initializers, const evaluation
+  inputs and any unresolved obligations. Preserve definition scope. Supply
+  private dependencies transitively via templates, native members or promised
+  support entries. A support entry referenced by shipped client code inherits
+  its compatibility lifetime. Machine code alone cannot answer a new const call.
+* Native sections index definitions, unresolved references, runtime services,
+  target variants, instance groups, import and export contracts and object or
+  image digests. A bare archive cannot reconstruct the source interface.
+
+Verify integrity against the selected release and locked source. Replacements
+verify their own release integrity and the old client's requirements. Require
+the same protocol epoch and supported capabilities. Private IR requires an
+exact compiler build until its encoding and semantics have independent
+producer and consumer tests. Incompatible protocol changes require a rebuild
+or an explicit C bridge. Missing optional acceleration data may fall back to
+source. An explicit binary dependency with missing requirements fails at the
+first unsatisfied path, for example `app -> read[Sensor] -> Source.Item`,
+including expected and supplied records, target and origin.
+
+## Boundary admission
+
+Freeze every observable type reachable from a public root. Expand aliases.
+Keep nominal identities distinct even for equal representations. Record source
+field identity, physical offset, size, alignment, valid values, array length
+and stride, discriminants, payload offsets and active union member rules.
+Padding remains unobservable. Native field reordering is reflected in offsets.
+Changing tags or adding cases to a closed enum breaks exhaustive consumers.
+Use a fixed integer with defined unknown-code behavior for extensible status.
+
+An opaque handle declares nullability, owner, permissions, lifetime, creation
+and destruction operations. Consumers cannot allocate its private storage,
+inspect offsets or release it through a different heap. An ordinary dereferenceable
+pointer still requires the pointee contract. Specify aliasing, retention,
+volatile access, alignment and bounds obligations. Mutable access alone gives
+no uniqueness guarantee. A slice carries the address and element count,
+including zero-sized elements.
+
+Use `nia-layout` and `nia-abi-check` as the only classifiers. For each closed
+call preserve source types separately from passing modes. Replace interned
+IDs with canonical type keys. Include target, convention, extension and
+register rules, variadic status, hidden positions and backend attributes.
+Reject publication if a target mapping cannot be reproduced. Keep explicit
+C calls under the target C classifier.
+
+* A caller provides a fresh aligned copy for each indirect argument and
+  distinct storage for an indirect result. The destination precedes receiver
+  or state and ordinary arguments. A tracked location follows them and its
+  file data must outlive use. Omitted zero-sized slots still evaluate in
+  order. A diverging result has no normal exit.
+* Use baseline vector register width, including widened mask lanes. The
+  limit is 16 bytes on x86-64 and AArch64, zero on x86. Deployment checks
+  additional CPU features separately.
+* Optional and error unions use a byte tag and aligned payload. Null and
+  success use zero, present and error use one. Read only the active channel.
+  Error conversion belongs to propagation, with the original location.
+  Deferred cleanup can change the exit. Traps do not unwind and exceptions
+  cannot cross. Report recoverable cleanup failures explicitly.
+* Bind associated types before exposing a trait object. Freeze the data and
+  table representation, receiver, method order including defaults, parent
+  segments, upcasts, signatures and tracked locations. Even appending a slot
+  can overrun an older client table. Publish a separately negotiable interface.
+* Thin callbacks retain their convention and tracking. Callable views borrow
+  state and entry for synchronous use by default. Specify reentrancy, thread,
+  concurrency and retention bounds. Durable registrations need an owner,
+  cancellation and release. Stop admission and drain in-flight calls before
+  release.
+* Declare upper bounds for returned and retained parameters, including
+  addresses captured on either path. Check defaults and specializations too.
+  The public closure summary merges success and error returns. Replaying
+  analysis requires the more precise per-channel propagation facts. Neither
+  product proves arbitrary pointer lifetimes.
+* Transfer a complete allocator block or use the producer's destroy operation.
+  An aligned interior address can differ from the allocation base. Define
+  ownership on every exit, retries and explicit retain/release. Copying a
+  handle grants no second release right. Publish data via owner accessors to
+  avoid copy relocations. Constant addresses carry no type identity.
+
+## Generic supply
+
+Resolve delivery semantics before choosing an optimization. Construct the
+instance key from definition, receiver, ordered types and typed const values,
+implementation choices, projections and observed context. Preserve symbolic
+binders until capture-free substitution. Normalize closed values at target
+width so `Holder[3+1]` and `Holder[4]` agree. Do not let weak link order
+resolve contradictory witnesses.
+
+Ordinary templates specialize in the client. Select an exact prebuilt instance,
+then a matching local object, then generate from the template. Select one
+strong owner per image including related closures, statics, tables and
+address-bearing data. Private copies across images carry no address equality
+promise. A process-unique instance needs a shared owner or explicit host state.
+Prevent inlining, constant propagation and LTO across a replaceable entry
+unless the publisher explicitly allows copies and accepts their old behavior.
+
+Shared delivery requires an explicit, separately verified operation set.
+For `read[T]` pass result storage, source address, a descriptor for T and a
+witness binding Source, the selected implementation, T, Item and a get adapter.
+Pass only required operations and borrow descriptors for their stated lifetime.
+Adapters preserve argument copies, result alignment, error channels, evaluation
+order and caller location. The client supplies already selected projections
+and typed constants. No runtime implementation search occurs. Reject a shared
+body requiring unavailable compile-time choices or observable layout
+specialization at the responsible expression. Keep static specialization
+available. A private algorithm with no shareable implementation must enumerate
+the supported closed instances or expose an explicit dynamic interface.
+
+## Binding and replacement
+
+Static planning extracts the exact member closure, including mandatory extern
+roots, before checking duplicate definitions and unresolved references. A
+retention marker inside an unselected member cannot force extraction. Distinguish
+COFF static and import libraries. Dynamic images hide internals and export a
+target C query symbol derived unambiguously from the full library identity.
+Validate the actual supplying image. Use PIC and a series-specific SONAME on
+ELF, named exports and matching import library on Windows, and a versioned
+install name with controlled rpaths on Darwin. Explicit plugins use local
+handles and trusted deployment paths. Bare environments need a static or host
+adapter. Libraries supply no process startup and declare required system,
+runtime, trap and stack services.
+
+The proposed bootstrap uses the following native C signature.
+
+```c
+uint32_t query(const uint8_t *request, size_t request_len,
+               uint8_t *response, size_t capacity, size_t *written);
+```
+
+Keep the same image pinned across sizing and retrieval. Buffers are disjoint.
+A null response with zero capacity probes the size. The provider retains no
+addresses and performs no user initialization. Status 0 succeeds, 1 requests
+more space via written, 2 rejects identity, 3 reports a missing capability or
+entry and 4 rejects malformed input. Never expose partial slots.
+
+The 40-byte header contains eight ASCII bytes `NIAQUERY`, epoch and kind
+(u32 each, request 0 or response 1), total bytes (u64), record and slot counts
+(u32 each) and slot offset (u64). Offsets start at the header. Each record
+has a u32 kind, u32 required flags and u64 payload length. The first binds
+library and target. Follow with ordered requirements or corresponding
+responses and sorted auxiliary records referenced by full key. Use
+length-prefixed UTF-8 keys and reject duplicates, unknown mandatory records,
+missing references, overflow, overlap and trailing bytes. Requests and empty
+tables use zero count and offset. Align response base and native slot area for
+function pointers. Permit only zero alignment padding before the slots.
+The table ends exactly at written. Only validated callable records may select
+typed slots. Never persist process addresses. Unsupported pointer representations
+require a negotiated target mapping.
+
+Validate the old client's actual roots for binding. Validate every supported
+historical promise for release. For each reachable key require the same
+physical and nominal record and ordered dependencies. A replacement may
+narrow possible effects, weaken preconditions or strengthen guarantees only
+where a refinement rule exists. Otherwise require equality. Reverse the
+comparison at every callback, since an old client implements that side.
+Visit each (key, direction) once. This terminates even for recursive records
+used in both roles. Added independent exports are allowed. Recheck source
+ambiguity on recompilation.
+
+Validate dependencies, CPU and minimum OS before publishing local slots.
+Initialize once in dependency order outside loader locks. Reject cycles and
+reentry. On failure unwind completed initializers in reverse order. Publish
+the complete table atomically. Native constructors may already have executed,
+so this assumes trusted code. By default pin until exit. Explicit shutdown
+must drain tasks, callbacks, borrowed views, allocators, objects, tables and
+static references before reverse teardown. Keep the image pinned on uncertain
+ownership. Ordinary replacement takes effect on next start.
+
+## Reuse and acceptance
+
+Record each query's actual reads including negative lookups, conditional
+branches, candidate scopes, provider routes, embedded files, package identity
+and evaluated constants. Replay provider demands only when the owning target
+enters the graph. Keep pending work until settlement. Require matching check
+scope, roots and diagnostics. Recompute when evidence is incomplete. A private
+body edit can invalidate its object without changing its users. A new impl,
+changed escape relation or changed public constant can invalidate callers
+even with identical physical signatures.
+
+Object reuse also checks layout, ABI, selected implementation, optimization,
+CPU features, relocation mode, observed paths, compiler resources and LTO
+imports. Link reuse checks ordered input contents, roots, linker, options and
+imports. A complete executable hit can skip preparation for an unchanged
+invocation. It says nothing about reuse after editing a client.
+
+Before enabling distribution, compare source and source-free clients across
+two projects, cold, warm, edited and relocated. Exercise corrupt records,
+missing templates, multiple series, both upgrade directions, distinct builds,
+epoch rejection, differing CPUs, all optimization levels and LTO. Run native
+two-way calls on every supported target including tags, alignment, indirect
+returns, omitted values with side effects, callbacks and shutdown races.
+Compare diagnostics and locations as well as output and work counts. Semantic
+behavior across versions still requires publisher regression tests.
