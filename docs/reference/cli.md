@@ -222,8 +222,8 @@ files alongside the index.
 
 The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An
-incompatible call traps. Use `math::isCompatible()` to probe all entries
-in the imported index before calling. Replacing a shared image takes effect
+incompatible call traps. Use `math::isCompatible()` to check all entries
+in the imported index in a single query. Replacing a shared image takes effect
 on the next start. The compiler checks index integrity on import and verifies
 the native artifact digests before linking. Distribution and installation must
 authenticate the publisher separately.

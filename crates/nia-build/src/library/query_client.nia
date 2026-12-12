@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+fun nia_query_read_reply(query: &extern fun(usize, usize, usize, usize, usize) u32,
+    request: &u8, requestSize: usize, expected: &u8, prefixSize: usize,
+    response: usize, responseSize: usize, slotCount: usize) bool {
+    let mut written: usize = 0;
+    if query(request as usize, requestSize, response, responseSize, &mut written as usize) != 0 or
+        written != responseSize or not nia_query_matches(response, expected, prefixSize) {
+        return false;
+    }
+    let word = std::builtin::size[usize]();
+    let mut index: usize = 0;
+    while index < slotCount {
+        if ((response + prefixSize + index * word) as &usize).* == 0 { return false; }
+        index += 1;
+    }
+    true
+}

@@ -12,6 +12,9 @@ use std::{
 };
 
 const MAX_RECORD: usize = 256 * 1024;
+const MAX_EXPORTS: usize = 256;
+
+pub mod query;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -163,7 +166,11 @@ impl TryFrom<Vec<ValuePart>> for Value {
                     ref name,
                     ref fields,
                 } => {
-                    if !identifier(name) || name == "niaProvider" || fields.len() > 64 {
+                    if !identifier(name)
+                        || name == "niaProvider"
+                        || reserved_binding_name(name)
+                        || fields.len() > 64
+                    {
                         return Err("invalid library record name or field count".into());
                     }
                     let mut seen = BTreeSet::new();
@@ -342,6 +349,10 @@ fn identifier(s: &str) -> bool {
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
+fn reserved_binding_name(name: &str) -> bool {
+    name == "isCompatible" || name.starts_with("nia_query_")
+}
+
 impl Export {
     fn records(&self) -> impl Iterator<Item = (&str, &str)> {
         self.parameters
@@ -369,7 +380,7 @@ impl Interface {
             .into_iter()
             .all(|s| identifier(s))
             || self.exports.is_empty()
-            || self.exports.len() > 256
+            || self.exports.len() > MAX_EXPORTS
         {
             return Err("invalid library identity or export count".into());
         }
@@ -377,9 +388,7 @@ impl Interface {
         let mut seen = BTreeSet::new();
         for export in &self.exports {
             if !identifier(&export.name)
-                || export.name == "isCompatible"
-                || export.name.starts_with("niaSlot")
-                || export.name.starts_with("nia_query_")
+                || reserved_binding_name(&export.name)
                 || !seen.insert(&export.name)
             {
                 return Err(format!(
@@ -420,7 +429,7 @@ impl Library {
     ) -> Result<Self, String> {
         let selection: Selection = toml::from_str(&read(path)?)
             .map_err(|e| format!("invalid library declaration: {e}"))?;
-        if selection.exports.is_empty() || selection.exports.len() > 256 {
+        if selection.exports.is_empty() || selection.exports.len() > MAX_EXPORTS {
             return Err("invalid library export count".into());
         }
         let exports = resolve(&selection.exports)?;
@@ -449,12 +458,12 @@ impl Library {
 
     pub fn symbol(&self) -> String {
         format!(
-            "nia_query_{}",
+            "nia_query_table_{}",
             blake3::hash(self.identity().as_bytes()).to_hex()
         )
     }
 
-    pub fn contract(&self, export: &Export) -> String {
+    fn contract(&self, export: &Export) -> String {
         let args = export
             .parameters
             .iter()
@@ -467,15 +476,7 @@ impl Library {
         for (name, body) in export.records().collect::<BTreeMap<_, _>>() {
             definitions.push_str(&format!("|{name}{{{body}}}"));
         }
-        format!(
-            "{}:{}:{}:{}({})->{}{definitions}",
-            self.identity(),
-            self.target.name(),
-            self.compiler,
-            export.name,
-            args,
-            export.result.spelling()
-        )
+        format!("({args})->{}{definitions}", export.result.spelling())
     }
 
     pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {

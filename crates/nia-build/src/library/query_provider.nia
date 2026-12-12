@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+fun nia_query_read_little(address: usize, width: usize) u64 {
+    let mut value: u64 = 0;
+    let mut index: usize = 0;
+    while index < width {
+        value |= (nia_query_byte(address + index) as u64) << (index * 8);
+        index += 1;
+    }
+    value
+}
+
+fun nia_query_write_little(address: usize, width: usize, value: u64) () {
+    let mut index: usize = 0;
+    while index < width {
+        ((address + index) as &mut u8).* = (value >> (index * 8)) as u8;
+        index += 1;
+    }
+}
+
+fun nia_query_overlaps(first: usize, firstLength: usize, second: usize, secondLength: usize) bool {
+    firstLength != 0 and secondLength != 0 and
+        first < second + secondLength and second < first + firstLength
+}
+
+extern fun nia_query_symbol(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32 {
+    let word = std::builtin::size[usize]();
+    if request == 0 or length < nia_query_header_size or length > nia_query_max_request_size or
+        request > usize::MAX - length or written == 0 or written % word != 0 or
+        written > usize::MAX - word or response > usize::MAX - capacity or
+        (response == 0 and capacity != 0) or response % word != 0 or
+        nia_query_overlaps(request, length, response, capacity) or
+        nia_query_overlaps(request, length, written, word) or
+        nia_query_overlaps(response, capacity, written, word) {
+        return 4;
+    }
+    let outLength = written as &mut usize;
+    outLength.* = 0;
+    if not nia_query_matches(request, &nia_query_magic[0], 8) or nia_query_read_little(request + 12, 4) != 0 or
+        nia_query_read_little(request + 16, 8) != length as u64 or
+        nia_query_read_little(request + 28, 4) != 0 or nia_query_read_little(request + 32, 8) != 0 {
+        return 4;
+    }
+    if nia_query_read_little(request + 8, 4) != nia_query_epoch as u64 { return 2; }
+
+    let count = nia_query_read_little(request + 24, 4) as usize;
+    if count == 0 or count > nia_query_max_slots + 1 { return 4; }
+    let mut cursor = nia_query_header_size;
+    let mut slots: [usize; nia_query_max_slots] = [0; nia_query_max_slots];
+    let mut previous: usize = 0;
+    let mut record: usize = 0;
+    while record < count {
+        if length - cursor < nia_query_record_header_size { return 4; }
+        let kind = nia_query_read_little(request + cursor, 4);
+        let flags = nia_query_read_little(request + cursor + 4, 4);
+        let size = nia_query_read_little(request + cursor + 8, 8);
+        cursor += nia_query_record_header_size;
+        if flags != 0 or size > (length - cursor) as u64 { return 4; }
+        let payload = request + cursor;
+        let payloadSize = size as usize;
+        if record == 0 {
+            if kind != nia_query_domain_kind as u64 { return 4; }
+            if payloadSize != nia_query_domain.len() or
+                not nia_query_matches(payload, &nia_query_domain[0], payloadSize) { return 2; }
+        } else {
+            if kind != nia_query_callable_kind as u64 { return 4; }
+            let selected = nia_query_find_entry(payload, payloadSize);
+            if selected.0 == 0 { return 3; }
+            if selected.0 <= previous { return 4; }
+            previous = selected.0;
+            slots[record - 1] = selected.1;
+        }
+        cursor += payloadSize;
+        record += 1;
+    }
+    if cursor != length { return 4; }
+
+    let slotCount = count - 1;
+    let slotOffset = if slotCount == 0 { 0 } else { (length + word - 1) / word * word };
+    let prefixSize = if slotCount == 0 { length } else { slotOffset };
+    let needed = prefixSize + slotCount * word;
+    outLength.* = needed;
+    if capacity < needed { return 1; }
+
+    // Nothing above this point writes any bytes of the response.
+    let mut index: usize = 0;
+    while index < length {
+        ((response + index) as &mut u8).* = nia_query_byte(request + index);
+        index += 1;
+    }
+    while index < prefixSize {
+        ((response + index) as &mut u8).* = 0;
+        index += 1;
+    }
+    nia_query_write_little(response + 12, 4, 1);
+    nia_query_write_little(response + 16, 8, needed as u64);
+    nia_query_write_little(response + 28, 4, slotCount as u64);
+    nia_query_write_little(response + 32, 8, slotOffset as u64);
+    index = 0;
+    while index < slotCount {
+        ((response + slotOffset + index * word) as &mut usize).* = slots[index];
+        index += 1;
+    }
+    0
+}

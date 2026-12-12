@@ -2,6 +2,8 @@
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
+#[path = "native_library/query.rs"]
+mod query;
 mod support;
 
 fn publish(root: &Path, name: &str, ty: &str, delta: i32) {

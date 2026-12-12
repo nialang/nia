@@ -5,117 +5,18 @@ use nia_linker::{
     ArchiveOptions, ExecutableForm, ExecutableLinker, Interpreter, LinkOptions,
     StaticArchiveLinkInput,
 };
-use nia_package_metadata::library::{
-    ArtifactPaths, Export, Import, Library, NativeLinkInput, Value,
-};
+use nia_package_metadata::library::{ArtifactPaths, Import, Library, NativeLinkInput};
 use nia_target::{Os, TargetConfig};
 use std::{
     collections::BTreeSet,
-    fmt::Write,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-fn pointer(export: &Export) -> String {
-    let types = export
-        .parameters
-        .iter()
-        .map(Value::spelling)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("&fun({types}) {}", export.result.spelling())
-}
+mod bindings;
 
-// Bind exactly one requested entry. Compare the complete record even when
-// multiple entries have the same machine representation or hash.
-fn provider(lib: &Library) -> Result<String, String> {
-    let mut imports = String::from("using niaProvider;\n");
-    for name in lib.interface.records()?.keys() {
-        writeln!(imports, "using niaProvider::{{{name}}};").unwrap();
-    }
-    let mut code = format!(
-        "{imports}extern fun {}(key: &u8, length: usize, slot: &mut usize) u32 {{\n",
-        lib.symbol()
-    );
-    for export in &lib.interface.exports {
-        let record = lib.contract(export);
-        writeln!(
-            code,
-            r#"    if length == {} {{
-        let expected = b"{}";
-        let mut i: usize = 0;
-        while i < length {{
-            let byte = ((key as usize) + i) as &u8;
-            if byte.* != expected[i] {{ break; }}
-            i += 1;
-        }}
-        if i == length {{
-            let mut output = slot as &mut {};
-            output.* = &niaProvider::{};
-            return 0;
-        }}
-    }}"#,
-            record.len(),
-            record,
-            pointer(export),
-            export.name
-        )
-        .unwrap();
-    }
-    code.push_str("    3\n}\n");
-    Ok(code)
-}
-
-fn bindings(lib: &Library) -> Result<String, String> {
-    let query = lib.symbol();
-    let mut code = format!("extern fun {query}(key: &u8, length: usize, slot: &mut usize) u32;\n");
-    for (name, body) in lib.interface.records()? {
-        writeln!(code, "pub struct {name} {{ {body} }}").unwrap();
-    }
-    let mut probes = Vec::new();
-    for (index, export) in lib.interface.exports.iter().enumerate() {
-        let args = (0..export.parameters.len())
-            .map(|i| format!("arg{i}"))
-            .collect::<Vec<_>>();
-        let params = args
-            .iter()
-            .zip(&export.parameters)
-            .map(|(name, ty)| format!("{name}: {}", ty.spelling()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let record = lib.contract(export);
-        let lookup = format!(r#"{query}(&b"{}"[0], {}, slot)"#, record, record.len());
-        writeln!(
-            code,
-            r#"static mut niaSlot{index}: usize = 0;
-pub fun {}({params}) {} {{
-    let mut slot = std::builtin::atomicLoad[usize](niaSlot{index}, std::atomic::Acquire);
-    if slot == 0 {{
-        if {lookup} != 0 or slot == 0 {{ std::builtin::trap(); }}
-        std::builtin::atomicStore[usize](niaSlot{index}, slot, std::atomic::Release);
-    }}
-    let ptr = &slot as &{};
-    (ptr.*)({})
-}}"#,
-            export.name,
-            export.result.spelling(),
-            pointer(export),
-            args.join(", ")
-        )
-        .unwrap();
-        probes.push(format!(
-            "    slot = 0;\n    if {lookup} != 0 or slot == 0 {{ return false; }}"
-        ));
-    }
-    writeln!(
-        code,
-        "pub fun isCompatible() bool {{\n    let mut slot: usize;\n{}\n    true\n}}",
-        probes.join("\n")
-    )
-    .unwrap();
-    Ok(code)
-}
+use bindings::{bindings, provider};
 
 pub struct Imports(Vec<(SourcePath, Import)>);
 

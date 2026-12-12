@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+fun nia_query_byte(address: usize) u8 { (address as &u8).* }
+
+fun nia_query_matches(address: usize, expected: &u8, length: usize) bool {
+    let mut index: usize = 0;
+    while index < length {
+        if nia_query_byte(address + index) != nia_query_byte((expected as usize) + index) { return false; }
+        index += 1;
+    }
+    true
+}

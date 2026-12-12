@@ -178,7 +178,7 @@ handles and trusted deployment paths. Bare environments need a static or host
 adapter. Libraries supply no process startup and declare required system,
 runtime, trap and stack services.
 
-The proposed bootstrap uses the following native C signature.
+The native library bootstrap uses the following C signature.
 
 ```c
 uint32_t query(const uint8_t *request, size_t request_len,
@@ -204,6 +204,17 @@ function pointers. Permit only zero alignment padding before the slots.
 The table ends exactly at written. Only validated callable records may select
 typed slots. Never persist process addresses. Unsupported pointer representations
 require a negotiated target mapping.
+
+The current closed-export implementation uses domain record kind 1 and
+callable record kind 2, both with flags zero. The domain payload contains the
+library identity, target, and compiler build digest. Each callable payload
+contains the export name and its complete closed signature, including the
+nominal definitions reachable from that entry. Each string starts with a
+little-endian u32 byte length. Request callables appear in export-name order.
+The provider validates every requested record before writing the reply. The
+reply repeats the records and appends the native addresses in the same order.
+The generated binding checks the header, records, padding and every address
+before using any slot. Static and shared libraries use the same format.
 
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same

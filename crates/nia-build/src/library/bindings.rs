@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Generate the typed call boundary for native Nia libraries.
+use nia_package_metadata::library::{Export, Library, Value, query};
+use std::fmt::Write;
+
+const COMMON: &str = include_str!("query_common.nia");
+const PROVIDER: &str = include_str!("query_provider.nia");
+const CLIENT: &str = include_str!("query_client.nia");
+
+fn pointer(export: &Export) -> String {
+    let types = export
+        .parameters
+        .iter()
+        .map(Value::spelling)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("&fun({types}) {}", export.result.spelling())
+}
+
+fn literal(bytes: &[u8]) -> String {
+    let mut result = String::from("b\"");
+    for &byte in bytes {
+        match byte {
+            b' '..=b'~' if !matches!(byte, b'"' | b'\\') => result.push(char::from(byte)),
+            _ => write!(result, "\\x{byte:02x}").unwrap(),
+        }
+    }
+    result.push('"');
+    result
+}
+
+pub(super) fn provider(library: &Library) -> Result<String, String> {
+    let mut code = String::from("using niaProvider;\n");
+    for name in library.interface.records()?.keys() {
+        writeln!(code, "using niaProvider::{{{name}}};").unwrap();
+    }
+    writeln!(
+        code,
+        r#"
+const nia_query_magic = {};
+const nia_query_domain = {};
+const nia_query_epoch: u32 = {};
+const nia_query_domain_kind: u32 = {};
+const nia_query_callable_kind: u32 = {};
+const nia_query_header_size: usize = {};
+const nia_query_record_header_size: usize = {};
+const nia_query_max_slots: usize = {};
+const nia_query_max_request_size: usize = {};
+"#,
+        literal(query::MAGIC),
+        literal(&query::domain(library)),
+        nia_compat::PROTOCOL_EPOCH,
+        query::DOMAIN,
+        query::CALLABLE,
+        query::HEADER_SIZE,
+        query::RECORD_HEADER_SIZE,
+        query::MAX_SLOTS,
+        query::MAX_REQUEST_SIZE,
+    )
+    .unwrap();
+    code.push_str(COMMON);
+    code.push_str(&PROVIDER.replace("nia_query_symbol", &library.symbol()));
+    code.push_str("\nfun nia_query_find_entry(payload: usize, size: usize) (usize, usize) {\n");
+    for (index, export) in library.interface.exports.iter().enumerate() {
+        let payload = query::callable(library, export);
+        writeln!(
+            code,
+            r#"    if size == {} and nia_query_matches(payload, &{}[0], size) {{
+        let entry: {} = &niaProvider::{};
+        return ({}, entry as usize);
+    }}"#,
+            payload.len(),
+            literal(&payload),
+            pointer(export),
+            export.name,
+            index + 1,
+        )
+        .unwrap();
+    }
+    code.push_str("    (0, 0)\n}\n");
+    Ok(code)
+}
+
+fn reply(
+    code: &mut String,
+    library: &Library,
+    exports: &[Export],
+) -> Result<(String, usize), String> {
+    let request = query::Query::new(library, exports)?;
+    let word = (library.target.pointer_width() / 8) as usize;
+    let words = request.reply_size().div_ceil(word);
+    let prefix = request.reply_prefix();
+    writeln!(
+        code,
+        "    let mut response: [usize; {words}] = [0; {words}];"
+    )
+    .unwrap();
+    let call = format!(
+        "nia_query_read_reply(&{}, &{}[0], {}, &{}[0], {}, &mut response[0] as usize, {}, {})",
+        library.symbol(),
+        literal(request.request()),
+        request.request().len(),
+        literal(prefix),
+        prefix.len(),
+        request.reply_size(),
+        exports.len(),
+    );
+    Ok((call, prefix.len() / word))
+}
+
+pub(super) fn bindings(library: &Library) -> Result<String, String> {
+    let symbol = library.symbol();
+    let mut code = format!(
+        "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;\n"
+    );
+    code.push_str(COMMON);
+    code.push_str(CLIENT);
+    for (name, body) in library.interface.records()? {
+        writeln!(code, "pub struct {name} {{ {body} }}").unwrap();
+    }
+    for (index, export) in library.interface.exports.iter().enumerate() {
+        let args = (0..export.parameters.len())
+            .map(|i| format!("arg{i}"))
+            .collect::<Vec<_>>();
+        let params = args
+            .iter()
+            .zip(&export.parameters)
+            .map(|(name, ty)| format!("{name}: {}", ty.spelling()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(
+            code,
+            r#"static mut nia_query_slot{index}: usize = 0;
+pub fun {}({params}) {} {{
+    let mut slot = std::builtin::atomicLoad[usize](nia_query_slot{index}, std::atomic::Acquire);
+    if slot == 0 {{
+        slot = nia_query_bind{index}();
+        if slot == 0 {{ std::builtin::trap(); }}
+        std::builtin::atomicStore[usize](nia_query_slot{index}, slot, std::atomic::Release);
+    }}
+    let ptr = &slot as &{};
+    (ptr.*)({})
+}}
+fun nia_query_bind{index}() usize {{"#,
+            export.name,
+            export.result.spelling(),
+            pointer(export),
+            args.join(", "),
+        )
+        .unwrap();
+        let (call, slot) = reply(&mut code, library, std::slice::from_ref(export))?;
+        writeln!(
+            code,
+            "    if {call} {{ response[{slot}] }} else {{ 0 }}\n}}"
+        )
+        .unwrap();
+    }
+    code.push_str("pub fun isCompatible() bool {\n");
+    let (call, _) = reply(&mut code, library, &library.interface.exports)?;
+    writeln!(code, "    {call}\n}}").unwrap();
+    Ok(code)
+}
