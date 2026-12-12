@@ -15,14 +15,14 @@ fn signature_item_set_stats_category(set: nia_item_tree::SignatureItemSet) -> &'
 pub(super) struct FrontendProgramSourcesQuery;
 
 impl QueryKey<CompilerContext> for FrontendProgramSourcesQuery {
-    type Value = Option<FrontendProgramSources>;
+    type Value = Option<Arc<FrontendProgramSources>>;
 
     fn name() -> &'static str {
         "frontend_program_sources"
     }
 
     fn execute_result(&self, db: &QueryDb<CompilerContext>) -> QueryResult<Self::Value> {
-        db.context().frontend_program_sources(db)
+        Ok(db.context().frontend_program_sources(db)?.map(Arc::new))
     }
 }
 

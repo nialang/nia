@@ -167,7 +167,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
 }
 
-fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) {
+fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) -> serde_json::Value {
     let output = support::nia_command()
         .arg("check")
         .arg(root.join("app.nia"))
@@ -179,7 +179,7 @@ fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) {
         .output_timeout_in_session("check interface in another process");
     let log = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.success(), success, "{log}");
-    let record = log
+    let mut record = log
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .find(|record| record["counters"].is_object())
@@ -195,6 +195,55 @@ fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) {
         u64::from(!hit),
         "{counters}"
     );
+    record["counters"].take()
+}
+
+fn signature_hits(counters: &serde_json::Value) -> u64 {
+    counters["frontend.signature_item_signatures_reuse_hits"]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+#[test]
+fn source_dependency_signatures_survive_runtime_edits_but_not_interface_edits() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
+    let root = nia_test_support::test_dir("source-signature-reuse");
+    let provider = root.join("frames.nia");
+    let entry = root.join("app.nia");
+    fs::write(&provider, "pub fun value() i32 { 42 }").unwrap();
+    fs::write(&entry, "using frames; fun main() i32 { frames::value() }").unwrap();
+    let first = cached_check(&root, &provider, false, true);
+    assert_eq!(signature_hits(&first), 0, "{first}");
+
+    fs::write(
+        &entry,
+        "using frames; fun main() i32 { frames::value() + 1 }",
+    )
+    .unwrap();
+    let edited = cached_check(&root, &provider, false, true);
+    assert!(signature_hits(&edited) > 0, "{edited}");
+    fs::write(
+        &entry,
+        "using frames; fun main() i32 { frames::value() + true }",
+    )
+    .unwrap();
+    let invalid = cached_check(&root, &provider, false, false);
+    assert!(signature_hits(&invalid) > 0, "{invalid}");
+
+    fs::write(&entry, "using frames; fun main() i32 { frames::value( }").unwrap();
+    let broken = cached_check(&root, &provider, false, false);
+    assert_eq!(signature_hits(&broken), 0, "{broken}");
+
+    fs::write(
+        &entry,
+        "using frames; fun main() i32 { frames::value() + 2 }",
+    )
+    .unwrap();
+    fs::write(&provider, "pub fun value() bool { true }").unwrap();
+    let changed = cached_check(&root, &provider, false, false);
+    assert_eq!(signature_hits(&changed), 0, "{changed}");
+    fs::write(&provider, "pub fun value() i32 { 42 }").unwrap();
+    cached_check(&root, &provider, false, true);
 }
 
 #[test]
@@ -220,6 +269,13 @@ fn check_reuses_only_matching_interfaces_without_installed_images() {
     cached_check(&root, &relocated, true, true);
     update("replacement", "i32", 3);
     cached_check(&root, &index, true, true);
+    fs::write(
+        root.join("app.nia"),
+        "using frames; fun main() i32 { frames::swap((12i32, 34i32)).1 + 1 }",
+    )
+    .unwrap();
+    let counters = cached_check(&root, &index, false, true);
+    assert!(signature_hits(&counters) > 0, "{counters}");
     update("different", "u32", 3);
     cached_check(&root, &index, false, false);
 }

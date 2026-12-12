@@ -50,6 +50,8 @@ const MODULE_ROOT_NAMES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.module-root-names");
 const LOSSLESS_SYNTAX_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.lossless-syntax");
+const DEPENDENCY_SIGNATURE_ENTRY_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.frontend.dependency-signature-entry");
 const ITEM_SIGNATURE_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.item-signature");
 
@@ -602,6 +604,33 @@ pub fn syntax_fingerprint(source: &str) -> SyntaxFingerprint {
     let mut builder = QueryFingerprintBuilder::new(LOSSLESS_SYNTAX_DOMAIN);
     builder.write_bytes(source.as_bytes());
     SyntaxFingerprint(builder.finish())
+}
+
+/// Identity of the entry text visible to other modules' declaration queries.
+/// Omit only a trailing runtime body: an earlier edit can shift declaration
+/// spans or expression IDs, and a const body can contribute to a type.
+pub fn dependency_signature_entry_fingerprint(
+    source: &str,
+    tree: &ModuleItemTree,
+) -> Option<(SourceContentFingerprint, usize)> {
+    let ItemTreeNodeKind::Function(function) = &tree.items.iter().last()?.kind else {
+        return None;
+    };
+    if function.is_const {
+        return None;
+    }
+    let span = function.body.as_ref()?.span;
+    let body = source.get(span.start..span.end)?;
+    if !body.starts_with('{') || !body.ends_with('}') {
+        return None;
+    }
+    let mut builder = QueryFingerprintBuilder::new(DEPENDENCY_SIGNATURE_ENTRY_DOMAIN);
+    builder.write_str(&source[..span.start]);
+    builder.write_str(&source[span.end..]);
+    Some((
+        SourceContentFingerprint(builder.finish()),
+        source.len() - body.len(),
+    ))
 }
 
 /// Fingerprints module syntax while excluding function body ranges.
@@ -1264,6 +1293,27 @@ extend Value {
         assert_eq!(
             std::mem::size_of::<FrontendModuleDependenciesCacheKey>(),
             16
+        );
+    }
+
+    #[test]
+    fn dependency_signature_key_keeps_const_bodies_and_declaration_positions() {
+        let key = |source: &str| {
+            let (module, errors) = nia_parser::parse_module(source);
+            assert!(errors.is_empty(), "{errors:?}");
+            dependency_signature_entry_fingerprint(source, &ModuleItemTree::from_module(&module))
+        };
+        let original = key("fun main() i32 { 1 }").unwrap();
+        assert_eq!(Some(original), key("fun main() i32 { 123 + 4 }"));
+        assert_ne!(Some(original), key("fun main() u32 { 1 }"));
+        assert_eq!(key("const fun size() usize { 3 }"), None);
+        assert_ne!(
+            key("const fun n() usize { 1 } fun main() i32 { 0 }"),
+            key("const fun n() usize { 2 } fun main() i32 { 0 }")
+        );
+        assert_ne!(
+            key("fun f() i32 { 1 } fun main() i32 { 0 }"),
+            key("fun f() i32 { 123 } fun main() i32 { 0 }")
         );
     }
 

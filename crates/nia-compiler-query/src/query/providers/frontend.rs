@@ -1,22 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-fn frontend_cache_program_sources(
-    db: &QueryDb<CompilerContext>,
-) -> QueryResult<Option<Arc<FrontendProgramSources>>> {
-    if db.context().signature_cache.is_none() {
-        return Ok(None);
-    }
-    if let Some(sources) = db.context().observed_frontend_program_sources() {
-        return Ok(Some(sources));
-    }
-    let sources = db.get(FrontendProgramSourcesQuery)?;
-    Ok(sources
-        .as_ref()
-        .as_ref()
-        .map(|sources| Arc::new(sources.clone())))
-}
-
 pub(super) fn provide_analyzable_module_ids(
     db: &QueryDb<CompilerContext>,
 ) -> QueryResult<StableModuleSequence> {
@@ -382,7 +366,7 @@ pub(super) fn provide_signature_type_resolution(
     set: nia_item_tree::SignatureItemSet,
 ) -> QueryResult<SignatureTypeResolution> {
     time_module_provider(db, "signature_type_resolution", module_id, || {
-        let program_sources = frontend_cache_program_sources(db)?;
+        let program_sources = db.context().signature_program_sources(db)?;
         let cache_input = program_sources.and_then(|program_sources| {
             let source = program_sources.by_module.get(&module_id)?.clone();
             let namespace = db.context().frontend_cache_namespace();
@@ -390,16 +374,16 @@ pub(super) fn provide_signature_type_resolution(
                 namespace,
                 &source.module,
                 set,
-                program_sources.fingerprint,
+                source.signature_fingerprint,
             );
             Some((program_sources, source, namespace, key))
         });
         if !db.context().verify_frontend_cache
-            && let Some((program_sources, source, _, _)) = cache_input.as_ref()
+            && let Some((_, source, _, _)) = cache_input.as_ref()
             && let Some(semantic) = db.context().deferred_signature_type_resolution(
                 &source.module,
                 set,
-                program_sources.fingerprint,
+                source.signature_fingerprint,
             )
         {
             nia_timing::emit_counter("frontend.signature_type_resolution_reuse_session_hits", 1);
@@ -419,7 +403,7 @@ pub(super) fn provide_signature_type_resolution(
                     namespace: *namespace,
                     module: &source.module,
                     set,
-                    program_sources: program_sources.fingerprint,
+                    program_sources: source.signature_fingerprint,
                     source_version: source.version,
                     source_len: source.len,
                 },
@@ -485,7 +469,7 @@ pub(super) fn provide_signature_type_resolution(
             let deferral = db.context().defer_signature_type_resolution(
                 source.module.clone(),
                 set,
-                program_sources.fingerprint,
+                source.signature_fingerprint,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(
@@ -503,7 +487,7 @@ pub(super) fn provide_signature_type_resolution(
                         namespace: *namespace,
                         module: &source.module,
                         set,
-                        program_sources: program_sources.fingerprint,
+                        program_sources: source.signature_fingerprint,
                         source_version: source.version,
                         source_len: source.len,
                     },
@@ -677,7 +661,7 @@ pub(super) fn provide_signature_type_lowering(
     module_id: ModuleId,
     set: nia_item_tree::SignatureItemSet,
 ) -> QueryResult<SignatureTypeLowering> {
-    let program_sources = frontend_cache_program_sources(db)?;
+    let program_sources = db.context().signature_program_sources(db)?;
     let cache_input = program_sources.and_then(|program_sources| {
         let source = program_sources.by_module.get(&module_id)?.clone();
         let namespace = db.context().frontend_cache_namespace();
@@ -685,16 +669,16 @@ pub(super) fn provide_signature_type_lowering(
             namespace,
             &source.module,
             set,
-            program_sources.fingerprint,
+            source.signature_fingerprint,
         );
         Some((program_sources, source, namespace, key))
     });
     if !db.context().verify_frontend_cache
-        && let Some((program_sources, source, _, _)) = cache_input.as_ref()
+        && let Some((_, source, _, _)) = cache_input.as_ref()
         && let Some(semantic) = db.context().deferred_signature_type_lowering(
             &source.module,
             set,
-            program_sources.fingerprint,
+            source.signature_fingerprint,
         )
     {
         nia_timing::emit_counter("frontend.signature_type_lowering_reuse_session_hits", 1);
@@ -714,7 +698,7 @@ pub(super) fn provide_signature_type_lowering(
                 namespace: *namespace,
                 module: &source.module,
                 set,
-                program_sources: program_sources.fingerprint,
+                program_sources: source.signature_fingerprint,
                 source_version: source.version,
                 source_len: source.len,
             },
@@ -783,7 +767,7 @@ pub(super) fn provide_signature_type_lowering(
             let deferral = db.context().defer_signature_type_lowering(
                 source.module.clone(),
                 set,
-                program_sources.fingerprint,
+                source.signature_fingerprint,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(
@@ -801,7 +785,7 @@ pub(super) fn provide_signature_type_lowering(
                         namespace: *namespace,
                         module: &source.module,
                         set,
-                        program_sources: program_sources.fingerprint,
+                        program_sources: source.signature_fingerprint,
                         source_version: source.version,
                         source_len: source.len,
                     },
@@ -919,7 +903,7 @@ pub(super) fn provide_signature_item_signatures(
     module_id: ModuleId,
     set: nia_item_tree::SignatureItemSet,
 ) -> QueryResult<SignatureItemSignatures> {
-    let program_sources = frontend_cache_program_sources(db)?;
+    let program_sources = db.context().signature_program_sources(db)?;
     let cache_input = program_sources.and_then(|program_sources| {
         let source = program_sources.by_module.get(&module_id)?.clone();
         let namespace = db.context().frontend_cache_namespace();
@@ -927,16 +911,16 @@ pub(super) fn provide_signature_item_signatures(
             namespace,
             &source.module,
             set,
-            program_sources.fingerprint,
+            source.signature_fingerprint,
         );
         Some((program_sources, source, namespace, key))
     });
     if !db.context().verify_frontend_cache
-        && let Some((program_sources, source, _, _)) = cache_input.as_ref()
+        && let Some((_, source, _, _)) = cache_input.as_ref()
         && let Some(semantic) = db.context().deferred_signature_item_signatures(
             &source.module,
             set,
-            program_sources.fingerprint,
+            source.signature_fingerprint,
         )
     {
         nia_timing::emit_counter("frontend.signature_item_signatures_reuse_session_hits", 1);
@@ -957,7 +941,7 @@ pub(super) fn provide_signature_item_signatures(
                 namespace: *namespace,
                 module: &source.module,
                 set,
-                program_sources: program_sources.fingerprint,
+                program_sources: source.signature_fingerprint,
                 source_len: source.len,
             },
             &program_sources.module_by_path,
@@ -1026,7 +1010,7 @@ pub(super) fn provide_signature_item_signatures(
             let deferral = db.context().defer_signature_item_signatures(
                 source.module.clone(),
                 set,
-                program_sources.fingerprint,
+                source.signature_fingerprint,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(
@@ -1044,7 +1028,7 @@ pub(super) fn provide_signature_item_signatures(
                         namespace: *namespace,
                         module: &source.module,
                         set,
-                        program_sources: program_sources.fingerprint,
+                        program_sources: source.signature_fingerprint,
                         source_len: source.len,
                     },
                     &fresh.semantic,

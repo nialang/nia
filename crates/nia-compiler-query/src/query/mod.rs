@@ -883,18 +883,6 @@ impl CompilerDatabase {
         )
     }
 
-    fn refresh_frontend_program_sources_snapshot(&self) -> QueryResult<()> {
-        if self.db.context().signature_cache.is_none() {
-            return Ok(());
-        }
-        if let Some(program_sources) = self.db.get(FrontendProgramSourcesQuery)?.as_ref().as_ref() {
-            self.db
-                .context()
-                .observe_frontend_program_sources(program_sources);
-        }
-        Ok(())
-    }
-
     fn update_provider_demands_with_telemetry(
         &self,
         round: u64,

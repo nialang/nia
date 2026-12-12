@@ -321,10 +321,10 @@ impl CompilerContext {
     ) -> QueryResult<Option<FrontendProgramSources>> {
         let modules = db.get(LoadedModulesQuery)?;
         let module_ids = resolve_stable_module_sequence_from_current_inputs(db, &modules)?;
-        let mut by_module = HashMap::new();
+        let mut inputs = Vec::with_capacity(module_ids.len());
         let mut module_by_path = HashMap::new();
         let mut path_by_module = HashMap::new();
-        let mut fingerprint_inputs = Vec::new();
+        let entry = db.get(super::ModuleGraphQuery)?.entry();
         for module_id in module_ids {
             let path = db.get(ModulePathQuery(module_id))?;
             // A program with an unreadable module has a load error and no
@@ -344,28 +344,61 @@ impl CompilerContext {
             {
                 return Ok(None);
             }
-            fingerprint_inputs.push((module.clone(), source, len));
-            by_module.insert(
-                module_id,
-                FrontendProgramSource {
-                    module,
-                    version,
-                    len,
-                },
-            );
+            inputs.push((module_id, module, version, source, len));
         }
         let fingerprint = crate::frontend_program_source_fingerprint(
-            fingerprint_inputs
+            inputs
                 .iter()
-                .map(|(module, source, len)| (module, *source, *len)),
+                .map(|(_, module, _, source, len)| (module, *source, *len)),
         );
+        // Only dependency declarations may exclude the entry's trailing runtime
+        // body. Whole-program reports and executable edges use complete text.
+        let dependency_fingerprint = if self.signature_cache.is_some()
+            && inputs.len() > 1
+            && path_by_module.contains_key(&entry)
+            && db.get(ModuleParseErrorsQuery(entry))?.is_empty()
+            && let Some(text) = self.loader_facts.module_source_text(entry)?
+            && let Some(tree) = self.loader_facts.module_item_tree(entry)?
+            && let Some(header) =
+                nia_loader_contract::dependency_signature_entry_fingerprint(&text, &tree)
+        {
+            crate::frontend_program_source_fingerprint(inputs.iter().map(
+                |(id, module, _, source, len)| {
+                    if *id == entry {
+                        (module, header.0, header.1)
+                    } else {
+                        (module, *source, *len)
+                    }
+                },
+            ))
+        } else {
+            fingerprint
+        };
+        let by_module = inputs
+            .into_iter()
+            .map(|(id, module, version, _, len)| {
+                let signature_fingerprint = if id == entry {
+                    fingerprint
+                } else {
+                    dependency_fingerprint
+                };
+                (
+                    id,
+                    FrontendProgramSource {
+                        module,
+                        version,
+                        len,
+                        signature_fingerprint,
+                    },
+                )
+            })
+            .collect();
         let sources = FrontendProgramSources {
             fingerprint,
             by_module,
             module_by_path,
             path_by_module,
         };
-        self.observe_frontend_program_sources(&sources);
         Ok(Some(sources))
     }
 
@@ -442,6 +475,7 @@ pub(super) struct FrontendProgramSource {
     pub(super) module: StableModuleKey,
     pub(super) version: SourceVersion,
     pub(super) len: usize,
+    pub(super) signature_fingerprint: crate::FrontendProgramSourceFingerprint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

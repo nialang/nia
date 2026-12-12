@@ -9,7 +9,7 @@ pub(super) enum FrontendCachePublication {
 
 #[derive(Default)]
 pub(super) struct PendingFrontendCachePublications {
-    program_sources: Option<Arc<FrontendProgramSources>>,
+    round_sources: Option<Arc<FrontendProgramSources>>,
     type_resolutions: HashMap<
         (StableModuleKey, nia_item_tree::SignatureItemSet),
         PendingFrontendCacheProduct<TypeResolution>,
@@ -30,27 +30,18 @@ struct PendingFrontendCacheProduct<T> {
 }
 
 impl CompilerContext {
-    pub(super) fn observe_frontend_program_sources(&self, sources: &FrontendProgramSources) {
-        let mut publications = self.frontend_cache_publications.lock();
-        let Some(publications) = publications.as_mut() else {
-            return;
-        };
-        if publications
-            .program_sources
-            .as_ref()
-            .is_none_or(|observed| observed.fingerprint != sources.fingerprint)
-        {
-            publications.program_sources = Some(Arc::new(sources.clone()));
+    pub(super) fn signature_program_sources(
+        &self,
+        db: &QueryDb<CompilerContext>,
+    ) -> QueryResult<Option<Arc<FrontendProgramSources>>> {
+        if self.signature_cache.is_none() {
+            return Ok(None);
         }
-    }
-
-    pub(super) fn observed_frontend_program_sources(&self) -> Option<Arc<FrontendProgramSources>> {
-        self.frontend_cache_publications
-            .lock()
-            .as_ref()?
-            .program_sources
-            .as_ref()
-            .map(Arc::clone)
+        // Avoid adding a dependency on every source to each signature query.
+        if let Some(session) = self.frontend_cache_publications.lock().as_ref() {
+            return Ok(session.round_sources.clone());
+        }
+        Ok(db.get(FrontendProgramSourcesQuery)?.as_ref().clone())
     }
 
     pub(super) fn begin_frontend_cache_publications(&self) -> QueryResult<()> {
@@ -190,6 +181,18 @@ impl CompilerContext {
 }
 
 impl CompilerDatabase {
+    pub(super) fn refresh_frontend_program_sources_snapshot(&self) -> QueryResult<()> {
+        let context = self.db.context();
+        if context.signature_cache.is_some() {
+            let current = self.db.get(FrontendProgramSourcesQuery)?;
+            if let Some(session) = context.frontend_cache_publications.lock().as_mut() {
+                // Missing inputs invalidate the previous round's snapshot too.
+                session.round_sources = current.as_ref().clone();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn flush_frontend_cache_publications(
         &self,
         publications: PendingFrontendCachePublications,
@@ -199,7 +202,7 @@ impl CompilerDatabase {
             return Ok(());
         }
         let PendingFrontendCachePublications {
-            program_sources,
+            round_sources: _,
             type_resolutions,
             type_lowerings,
             item_signatures,
@@ -207,7 +210,10 @@ impl CompilerDatabase {
         if type_resolutions.is_empty() && type_lowerings.is_empty() && item_signatures.is_empty() {
             return Ok(());
         }
-        let Some(program_sources) = program_sources else {
+        // Settlement may expand the graph or encounter a missing source.
+        // Publish only products whose inputs still match the final query.
+        let sources = self.db.get(FrontendProgramSourcesQuery)?;
+        let Some(program_sources) = sources.as_ref() else {
             nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
             return Ok(());
         };
@@ -229,11 +235,12 @@ impl CompilerDatabase {
         // executor so sibling build actions share the same process budget.
         self.query_session().run_tasks_bounded(
             products.filter_map(|((module, set), product)| {
-                if !product.matches_program_sources(program_sources.fingerprint) {
+                let source = final_program_source(program_sources, &module)?;
+                if !product.matches_program_sources(source.signature_fingerprint) {
                     return None;
                 }
                 let database = self.clone();
-                let program_sources = Arc::clone(&program_sources);
+                let program_sources = Arc::clone(program_sources);
                 Some(move || {
                     database.publish_final_signature_product(
                         &program_sources,
@@ -266,7 +273,7 @@ impl CompilerDatabase {
         };
         let namespace = context.frontend_cache_namespace();
         let symbols = context.symbols();
-        let fingerprint = program_sources.fingerprint;
+        let fingerprint = source.signature_fingerprint;
         match product {
             PendingSignatureProduct::Resolution(resolution) => {
                 nia_timing::emit_counter(
