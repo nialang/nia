@@ -1479,7 +1479,7 @@ fn rename_uses_bindings_from_the_library_for_unreached_dependency_bodies() {
         concat!(
             "[package]\nname = \"example\"\nversion = \"0.1.0\"\n",
             "[library]\npath = \"lib.nia\"\n",
-            "[[executable]]\nname = \"main\"\npath = \"main.nia\"\n",
+            "[[executable]]\nname = \"app\"\npath = \"main.nia\"\n",
         ),
     )
     .unwrap();
