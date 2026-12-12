@@ -4265,39 +4265,63 @@ fn package_graph_rejects_library_paths_through_junctioned_directories() {
 }
 
 #[test]
-fn encode_type_graph_golden_bytes() {
-    // Minimal graph: two nodes (Primitive(3), Unit), two roots.
-    // Any change to the magic, schema constant, node tag assignments,
-    // list-length encoding, or u32 byte order will fail this test.
-    // Update the expected bytes and bump PROTOCOL_EPOCH in the same commit.
+fn type_graph_wire_fields_follow_the_protocol() {
     let graph = StableTypeGraph {
         nodes: vec![
-            StableTypeNode::Primitive(3),
+            StableTypeNode::Primitive(7),
             StableTypeNode::Unit,
+            StableTypeNode::Tuple(vec![1, 0]),
         ],
-        roots: vec![0, 1],
+        roots: vec![0, 2],
+    };
+    let encoded = encode_type_graph(&graph).unwrap();
+    // Inspect the wire fields independently of the production decoder.
+    let mut input = encoded.as_slice();
+    fn word(input: &mut &[u8]) -> u32 {
+        u32::from_le_bytes(input.split_off(..4).unwrap().try_into().unwrap())
+    }
+    assert_eq!(input.split_off(..8).unwrap(), b"NIATYP\0\0");
+    assert_eq!(word(&mut input), nia_compat::PROTOCOL_EPOCH, "schema");
+    assert_eq!(word(&mut input), 3, "node count");
+    assert_eq!(word(&mut input), 2, "root count");
+    for root in graph.roots {
+        assert_eq!(word(&mut input), root, "root index");
+    }
+    assert_eq!(input.split_off_first(), Some(&1), "primitive tag");
+    assert_eq!(input.split_off_first(), Some(&7), "primitive payload");
+    assert_eq!(input.split_off_first(), Some(&3), "unit tag");
+    assert_eq!(input.split_off_first(), Some(&5), "tuple tag");
+    assert_eq!(word(&mut input), 2, "tuple length");
+    assert_eq!(word(&mut input), 1, "first element");
+    assert_eq!(word(&mut input), 0, "second element");
+    assert!(input.is_empty());
+}
+
+#[test]
+fn type_graph_decoder_rejects_incomplete_and_incompatible_records() {
+    let graph = StableTypeGraph {
+        nodes: vec![StableTypeNode::Unit],
+        roots: vec![0],
     };
     let bytes = encode_type_graph(&graph).unwrap();
+    for end in 0..bytes.len() {
+        assert_eq!(
+            decode_type_graph(&bytes[..end]),
+            Err(MetadataError::Truncated),
+            "prefix {end}"
+        );
+    }
+    let mut bad = bytes.clone();
+    bad[0] ^= 1;
+    assert_eq!(decode_type_graph(&bad), Err(MetadataError::BadMagic));
+    let mut bad = bytes.clone();
+    let incompatible = nia_compat::PROTOCOL_EPOCH.wrapping_add(1);
+    bad[8..12].copy_from_slice(&incompatible.to_le_bytes());
     assert_eq!(
-        bytes,
-        &[
-            // magic: "NIATYP\0\0"
-            0x4e, 0x49, 0x41, 0x54, 0x59, 0x50, 0x00, 0x00,
-            // schema (PROTOCOL_EPOCH = 4), little-endian u32
-            0x04, 0x00, 0x00, 0x00,
-            // node count = 2, u32
-            0x02, 0x00, 0x00, 0x00,
-            // root count = 2, u32
-            0x02, 0x00, 0x00, 0x00,
-            // roots: 0u32, 1u32
-            0x00, 0x00, 0x00, 0x00,
-            0x01, 0x00, 0x00, 0x00,
-            // node[0]: tag=1 (Primitive), payload=3
-            0x01, 0x03,
-            // node[1]: tag=3 (Unit)
-            0x03,
-        ]
+        decode_type_graph(&bad),
+        Err(MetadataError::Schema(incompatible))
     );
-    // Round-trip must recover the same graph.
-    assert_eq!(decode_type_graph(&bytes).unwrap(), graph);
+    let mut bad = bytes;
+    *bad.last_mut().unwrap() = u8::MAX;
+    assert_eq!(decode_type_graph(&bad), Err(MetadataError::InvalidManifest));
 }

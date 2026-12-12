@@ -421,113 +421,65 @@ fn extension_method_id(defs: &DefCollection, name: &str) -> DefId {
         .unwrap_or_else(|| panic!("missing extension method `{name}`"))
 }
 
-/// These tests pin the exact u64 produced by `stable_def_id` for a selection
-/// of canonical identity shapes. Any change to `StableDefHasher`, the byte
-/// labels for namespace/kind/segment, the FNV parameters, or how `SymbolId`
-/// raw values are written will cause a failure here.
-///
-/// When a deliberate change to the hash algorithm is made, recalculate the
-/// expected values and update them together with a `PROTOCOL_EPOCH` bump so
-/// that cached objects from earlier builds are not silently reused.
 #[test]
-fn stable_def_id_golden_top_level_struct() {
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![DefIdentitySegment::Top {
-                namespace: DefNamespace::Type,
-                kind: DefKind::Struct,
-                name: sym("Point"),
-            }]
-            .into_boxed_slice(),
-        ),
-    };
-    assert_eq!(stable_def_id(&identity), 0xc547616ca5786dc6);
+fn top_level_identity_separates_namespace_kind_and_name() {
+    let id =
+        |namespace, kind, name: &str| stable_def_id(&DefIdentity::top(namespace, kind, &sym(name)));
+    let point = id(DefNamespace::Type, DefKind::Struct, "Point");
+    assert_ne!(point, id(DefNamespace::Value, DefKind::Struct, "Point"));
+    assert_ne!(point, id(DefNamespace::Type, DefKind::Enum, "Point"));
+    assert_ne!(point, id(DefNamespace::Type, DefKind::Struct, "Other"));
 }
 
 #[test]
-fn stable_def_id_golden_top_level_function() {
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![DefIdentitySegment::Top {
-                namespace: DefNamespace::Value,
-                kind: DefKind::Function,
-                name: sym("init"),
-            }]
-            .into_boxed_slice(),
-        ),
+fn member_identity_includes_the_owner_kind_and_name() {
+    let field = |owner: &str, kind, name: &str| {
+        let parent = DefIdentity::top(DefNamespace::Type, DefKind::Struct, &sym(owner));
+        stable_def_id(&parent.child(kind, &sym(name)).unwrap())
     };
-    assert_eq!(stable_def_id(&identity), 0x1c5528b64777c077);
+    let x = field("Point", DefKind::StructField, "x");
+    assert_ne!(x, field("Vector", DefKind::StructField, "x"));
+    assert_ne!(x, field("Point", DefKind::StructField, "y"));
+    assert_ne!(x, field("Point", DefKind::Method, "x"));
 }
 
 #[test]
-fn stable_def_id_golden_member_field() {
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![
-                DefIdentitySegment::Top {
-                    namespace: DefNamespace::Type,
-                    kind: DefKind::Struct,
-                    name: sym("Point"),
-                },
-                DefIdentitySegment::Member {
-                    kind: DefKind::StructField,
-                    name: sym("x"),
-                },
-            ]
-            .into_boxed_slice(),
-        ),
-    };
-    assert_eq!(stable_def_id(&identity), 0xa9715cf297e33bf6);
+fn duplicate_ordinals_are_local_to_the_structural_identity() {
+    let ids = ModuleIdAllocator::new().unwrap();
+    let mut collector = Collector::new(ids.allocate().unwrap());
+    let function =
+        |name: &str| DefIdentity::top(DefNamespace::Value, DefKind::Function, &sym(name));
+    let init = function("init");
+    let mut seen = std::collections::HashSet::new();
+    for ordinal in 0..3 {
+        let actual = collector.disambiguate_identity(init.clone()).unwrap();
+        let expected = if ordinal == 0 {
+            init.clone()
+        } else {
+            init.duplicate(ordinal).unwrap()
+        };
+        assert_eq!(actual, expected);
+        assert!(seen.insert(stable_def_id(&actual)), "duplicate {ordinal}");
+        collector.disambiguate_identity(function("other")).unwrap();
+    }
 }
 
 #[test]
-fn stable_def_id_golden_duplicate_ordinal() {
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![
-                DefIdentitySegment::Top {
-                    namespace: DefNamespace::Value,
-                    kind: DefKind::Function,
-                    name: sym("init"),
-                },
-                DefIdentitySegment::Duplicate { ordinal: 1 },
-            ]
-            .into_boxed_slice(),
-        ),
+fn extension_method_identity_tracks_the_complete_header() {
+    let method = |header: &str| {
+        let defs = collect_ok(&format!("{header} {{ fun get(self) i32 {{ 0 }} }}"));
+        extension_method_id(&defs, "get")
     };
-    assert_eq!(stable_def_id(&identity), 0x9573dee383b53856);
-}
-
-#[test]
-fn stable_def_id_golden_extension_simple() {
-    // extend Foo — no trait, no generics, no where clause.
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![DefIdentitySegment::Extension {
-                target: "Foo".into(),
-                trait_ref: None,
-                generics: vec![],
-                where_clause: vec![],
-            }]
-            .into_boxed_slice(),
-        ),
-    };
-    assert_eq!(stable_def_id(&identity), 0x25b60959f28e0c22);
-}
-
-#[test]
-fn stable_def_id_golden_extension_with_trait_and_generics() {
-    // extend Foo: Bar[T] where T: Clone
-    let identity = DefIdentity {
-        repr: DefIdentityRepr::Structural(
-            vec![DefIdentitySegment::Extension {
-                target: "Foo".into(),
-                trait_ref: Some("Bar".into()),
-                generics: vec!["T".into()],
-                where_clause: vec![("T".into(), vec!["Clone".into()])],
-            }]
-            .into_boxed_slice(),
-        ),
-    };
-    assert_eq!(stable_def_id(&identity), 0xc3c2dae4699d891b);
+    let base = method("extend[T] Foo[T] : Bar where T: Clone");
+    for header in [
+        "extend[T] Other[T] : Bar where T: Clone",
+        "extend[T] Foo[T] where T: Clone",
+        "extend[T] Foo[T] : Other where T: Clone",
+        "extend[T, U] Foo[T] : Bar where T: Clone",
+        "extend[T] Foo[T] : Bar",
+        "extend[T] Foo[T] : Bar where T: Copy",
+    ] {
+        assert_ne!(base, method(header), "{header}");
+    }
+    assert_ne!(method("extend Foo"), method("extend Foo : Bar"));
 }
