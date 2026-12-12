@@ -12,13 +12,14 @@ impl Driver {
     pub fn restore_executable_cache(
         &self,
         reference: ExecutableCacheReference,
+        link_options: &LinkOptions,
         output: &Path,
     ) -> ExecutableCacheRestore {
         let Some(cache) = &self.link_cache else {
             return ExecutableCacheRestore::Disabled;
         };
         // The environment is described exactly as a link prepares it.
-        let Ok((options, _)) = self.prepare_link_options(LinkOptions::default(), Path::new(""))
+        let Ok((options, _)) = self.prepare_link_options(link_options.clone(), Path::new(""))
         else {
             return ExecutableCacheRestore::Invalidated;
         };

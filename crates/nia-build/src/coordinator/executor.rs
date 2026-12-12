@@ -1022,21 +1022,22 @@ impl DriverActionExecutor {
                         self.observe_cache_decision(action, ActionCacheOutcome::Hit);
                         return Ok(Some(ActionCacheOutcome::Hit));
                     }
-                    let reason = match driver.restore_executable_cache(reference, &output) {
-                        ExecutableCacheRestore::Hit => {
-                            self.observe_cache_decision(action, ActionCacheOutcome::Hit);
-                            return Ok(Some(ActionCacheOutcome::Hit));
-                        }
-                        ExecutableCacheRestore::NotFound => ActionCacheMissReason::NotFound,
-                        ExecutableCacheRestore::Invalidated => {
-                            ActionCacheMissReason::Invalidated(vec![
-                                crate::ActionCacheInvalidation::Linker,
-                            ])
-                        }
-                        ExecutableCacheRestore::Corrupt => ActionCacheMissReason::Corrupt,
-                        ExecutableCacheRestore::ReadError => ActionCacheMissReason::ReadError,
-                        ExecutableCacheRestore::Disabled => ActionCacheMissReason::Uncacheable,
-                    };
+                    let reason =
+                        match driver.restore_executable_cache(reference, &link_options, &output) {
+                            ExecutableCacheRestore::Hit => {
+                                self.observe_cache_decision(action, ActionCacheOutcome::Hit);
+                                return Ok(Some(ActionCacheOutcome::Hit));
+                            }
+                            ExecutableCacheRestore::NotFound => ActionCacheMissReason::NotFound,
+                            ExecutableCacheRestore::Invalidated => {
+                                ActionCacheMissReason::Invalidated(vec![
+                                    crate::ActionCacheInvalidation::Linker,
+                                ])
+                            }
+                            ExecutableCacheRestore::Corrupt => ActionCacheMissReason::Corrupt,
+                            ExecutableCacheRestore::ReadError => ActionCacheMissReason::ReadError,
+                            ExecutableCacheRestore::Disabled => ActionCacheMissReason::Uncacheable,
+                        };
                     if cache.retire(identity, reference).is_err() {
                         ActionCacheMissReason::ReadError
                     } else {
@@ -1088,7 +1089,11 @@ impl DriverActionExecutor {
             if precheck_cacheable && let Some(identity) = exact_identity {
                 miss_reason = match cache.lookup(&identity) {
                     Ok(CompilerEmitCacheLookup::Hit(reference)) => {
-                        let reason = match driver.restore_executable_cache(reference, &output) {
+                        let reason = match driver.restore_executable_cache(
+                            reference,
+                            &link_options,
+                            &output,
+                        ) {
                             ExecutableCacheRestore::Hit => {
                                 self.observe_cache_decision(action, ActionCacheOutcome::Hit);
                                 return Ok(Some(ActionCacheOutcome::Hit));
