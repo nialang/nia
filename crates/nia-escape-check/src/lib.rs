@@ -375,6 +375,25 @@ pub fn check_closure_safety_with_support(
     support_functions: &[ClosureCheckFunction<'_>],
     type_store: &TypeStore,
 ) -> Result<ClosureCheck, Ice> {
+    let analysis = analyze_closures(functions, support_functions, type_store)?;
+    analysis.check(functions.iter().map(|function| function.def_id))
+}
+
+/// Converged transfer facts bound to the bodies and type store that produced them.
+/// Replaying diagnostics never feeds the public, channel-merged summary back
+/// into the solver.
+pub struct ClosureAnalysis<'a> {
+    type_store: &'a TypeStore,
+    callables: HashMap<CallableKey, CallableBody<'a>>,
+    summaries: HashMap<CallableKey, CallableSummary>,
+}
+
+/// Solves the reachable graph once. Unreachable support functions are absent.
+pub fn analyze_closures<'a>(
+    functions: &[ClosureCheckFunction<'a>],
+    support_functions: &[ClosureCheckFunction<'a>],
+    type_store: &'a TypeStore,
+) -> Result<ClosureAnalysis<'a>, Ice> {
     // Build a cheap index of all bodies, then restrict the expensive summary
     // analysis to callables reachable from the diagnostic roots. This keeps
     // support modules available for precise interprocedural calls without
@@ -396,11 +415,6 @@ pub fn check_closure_safety_with_support(
             },
         );
     }
-
-    let diagnostic_owners = functions
-        .iter()
-        .map(|function| function.def_id)
-        .collect::<HashSet<_>>();
 
     let mut callables = HashMap::with_capacity(functions.len());
     let mut worklist = Vec::with_capacity(functions.len());
@@ -504,78 +518,87 @@ pub fn check_closure_safety_with_support(
         }
     }
 
-    let mut diagnostics = Vec::new();
-    let mut reported = HashSet::new();
-    let mut callable_keys = callables.keys().copied().collect::<Vec<_>>();
-    callable_keys.sort_unstable();
-    for key in callable_keys {
-        let diagnostic_root = match key {
-            CallableKey::Function(def_id) => diagnostic_owners.contains(&def_id),
-            CallableKey::Closure(closure_id) => diagnostic_owners.contains(&closure_id.owner),
-        };
-        if !diagnostic_root {
-            continue;
-        }
-        let Some(callable) = callables.get(&key) else {
-            return Err(Ice::new("closure callable index lost a collected body"));
-        };
-        Analyzer::new(
-            type_store,
-            &summaries,
-            Some(DiagnosticSink {
-                owner: match key {
-                    CallableKey::Function(def_id) => def_id,
-                    CallableKey::Closure(closure_id) => closure_id.owner,
-                },
-                diagnostics: &mut diagnostics,
-                reported: &mut reported,
-            }),
-        )
-        .summarize(callable)?;
-    }
-
-    Ok(ClosureCheck {
-        summaries: summaries
-            .into_iter()
-            .filter_map(|(key, summary)| match key {
-                CallableKey::Function(def_id) if diagnostic_owners.contains(&def_id) => {
-                    Some((def_id, summary))
-                }
-                _ => None,
-            })
-            .map(|(def_id, summary)| {
-                (
-                    def_id,
-                    ClosureEscapeSummary {
-                        returned_parameters: summary
-                            .returned_inputs
-                            .into_iter()
-                            .chain(summary.returned_error_inputs)
-                            .filter_map(|origin| input_source(&origin))
-                            .filter_map(parameter_source)
-                            .collect(),
-                        escaping_parameters: summary
-                            .escaping_inputs
-                            .into_iter()
-                            .filter_map(|origin| input_source(&origin))
-                            .filter_map(parameter_source)
-                            .collect(),
-                        returned_captured_address_parameters: parameter_sources(
-                            summary
-                                .returned_captured_addresses
-                                .into_iter()
-                                .chain(summary.returned_error_captured_addresses)
-                                .collect(),
-                        ),
-                        escaping_captured_address_parameters: parameter_sources(
-                            summary.escaping_captured_addresses,
-                        ),
-                    },
-                )
-            })
-            .collect(),
-        diagnostics,
+    Ok(ClosureAnalysis {
+        type_store,
+        callables,
+        summaries,
     })
+}
+
+impl ClosureAnalysis<'_> {
+    /// Replays only the requested owners and their nested closures.
+    pub fn check(
+        &self,
+        owners: impl IntoIterator<Item = GlobalDefId>,
+    ) -> Result<ClosureCheck, Ice> {
+        let owners = owners.into_iter().collect::<HashSet<_>>();
+        let mut summaries = HashMap::with_capacity(owners.len());
+        for &owner in &owners {
+            let summary = self
+                .summaries
+                .get(&CallableKey::Function(owner))
+                .ok_or_else(|| Ice::new("closure diagnostic root was not analyzed"))?;
+            summaries.insert(owner, summary.public_summary());
+        }
+        let mut diagnostics = Vec::new();
+        let mut reported = HashSet::new();
+        let mut roots = self
+            .callables
+            .iter()
+            .filter_map(|(&key, body)| {
+                let owner = match key {
+                    CallableKey::Function(id) => id,
+                    CallableKey::Closure(id) => id.owner,
+                };
+                owners.contains(&owner).then_some((key, owner, body))
+            })
+            .collect::<Vec<_>>();
+        roots.sort_unstable_by_key(|(key, _, _)| *key);
+        for (_, owner, callable) in roots {
+            Analyzer::new(
+                self.type_store,
+                &self.summaries,
+                Some(DiagnosticSink {
+                    owner,
+                    diagnostics: &mut diagnostics,
+                    reported: &mut reported,
+                }),
+            )
+            .summarize(callable)?;
+        }
+        Ok(ClosureCheck {
+            summaries,
+            diagnostics,
+        })
+    }
+}
+
+impl CallableSummary {
+    fn public_summary(&self) -> ClosureEscapeSummary {
+        ClosureEscapeSummary {
+            returned_parameters: self
+                .returned_inputs
+                .iter()
+                .chain(&self.returned_error_inputs)
+                .filter_map(input_source)
+                .filter_map(parameter_source)
+                .collect(),
+            escaping_parameters: self
+                .escaping_inputs
+                .iter()
+                .filter_map(input_source)
+                .filter_map(parameter_source)
+                .collect(),
+            returned_captured_address_parameters: parameter_sources(
+                self.returned_captured_addresses
+                    .iter()
+                    .chain(&self.returned_error_captured_addresses),
+            ),
+            escaping_captured_address_parameters: parameter_sources(
+                &self.escaping_captured_addresses,
+            ),
+        }
+    }
 }
 
 fn update_dependency_edges(
@@ -1947,9 +1970,9 @@ fn input_provenance(origin: &Provenance, captured: bool) -> Provenances {
     }
 }
 
-fn parameter_sources(origins: Provenances) -> BTreeSet<usize> {
+fn parameter_sources<'a>(origins: impl IntoIterator<Item = &'a Provenance>) -> BTreeSet<usize> {
     origins
-        .iter()
+        .into_iter()
         .filter_map(|origin| input_source(origin).or_else(|| captured_input_source(origin)))
         .filter_map(parameter_source)
         .collect()
@@ -2454,6 +2477,36 @@ mod tests {
             body: &body,
         };
         assert!(!contains_closure_constructs(&[function]));
+    }
+
+    #[test]
+    fn diagnostic_roots_can_share_one_fixed_point() {
+        let types = TypeStore::new().unwrap();
+        let module_id = ModuleIdAllocator::new().unwrap().allocate().unwrap();
+        let body = TypedBody {
+            span: Span::default(),
+            locals: Vec::new(),
+            stmts: Vec::new(),
+            tail: None,
+            ty: types
+                .append_for_module(module_id)
+                .test_intern(TyKind::Tuple(vec![])),
+        };
+        let functions = [0, 1, 2].map(|id| ClosureCheckFunction {
+            def_id: GlobalDefId {
+                module_id,
+                def_id: DefId(id),
+            },
+            body: &body,
+        });
+        let analysis = analyze_closures(&functions[..2], &functions[2..], &types).unwrap();
+        for root in &functions[..2] {
+            let separate = check_closure_safety(std::slice::from_ref(root), &types).unwrap();
+            let replay = analysis.check([root.def_id, root.def_id]).unwrap();
+            assert_eq!(replay, separate);
+            assert_eq!(replay.summaries.len(), 1);
+        }
+        assert!(analysis.check([functions[2].def_id]).is_err());
     }
 
     #[test]
