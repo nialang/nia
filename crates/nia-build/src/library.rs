@@ -185,7 +185,9 @@ pub fn publish(
     destination: &Path,
 ) -> Result<(), String> {
     let target = driver.config().artifact_target;
-    let library = Library::declaration(declaration, target)?;
+    let library = Library::declaration(declaration, target, |names| {
+        driver.library_exports(&request, names)
+    })?;
     let root = std::path::absolute(destination).map_err(|e| e.to_string())?;
     if root.try_exists().map_err(|e| e.to_string())? {
         return Err(format!("library output {} already exists", root.display()));

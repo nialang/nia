@@ -196,11 +196,7 @@ by describing the closed boundary in `exports.toml`.
 publisher = "example"
 name = "math"
 series = "stable"
-
-[[exports]]
-name = "add"
-parameters = ["i32", "i32"]
-result = "i32"
+exports = ["add"]
 ```
 
 ```sh
@@ -222,8 +218,8 @@ in the imported index before calling. Replacing the image takes effect on
 the next start. Content hashes detect damage during compilation. Distribution
 and installation must authenticate the publisher separately.
 
-The declaration accepts primitive integers, floats, bool, char, unit (`[]`)
-and flat tuples of scalars (for example `["i32", "u64"]` as a result).
+The compiler derives the signature from each selected public function.
+It accepts primitive integers, floats, bool, char, unit and flat tuples of scalars.
 Use ASCII identifiers starting with a letter. The names `isCompatible`,
 `niaSlot*` and `nia_query_*` are reserved for bindings. The compiler checks
 each declaration against a visible function. This path has no template,

@@ -14,20 +14,11 @@ fn publish(root: &Path, name: &str, ty: &str, delta: i32) {
     .unwrap();
     fs::write(
         root.join("exports.toml"),
-        format!(
-            r#"publisher="example"
+        r#"publisher="example"
 name="frames"
 series="stable"
-[[exports]]
-name="answer"
-parameters=[]
-result="i32"
-[[exports]]
-name="swap"
-parameters=[["{ty}","{ty}"]]
-result=["{ty}","{ty}"]
-"#
-        ),
+exports=["answer","swap"]
+"#,
     )
     .unwrap();
     let output = support::nia_command()
@@ -46,6 +37,43 @@ result=["{ty}","{ty}"]
     );
     fs::remove_file(root.join("provider.nia")).unwrap();
     fs::remove_file(root.join("exports.toml")).unwrap();
+}
+
+#[test]
+fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-library-invalid");
+    fs::create_dir_all(&root).unwrap();
+    let spec = root.join("exports.toml");
+    let source = root.join("provider.nia");
+    let output = root.join("dist");
+    fs::write(
+        &spec,
+        "publisher='example'\nname='frames'\nseries='stable'\nexports=['read']\n",
+    )
+    .unwrap();
+    for (body, reason) in [
+        ("pub fun other() i32 { 0 }", "missing library function"),
+        ("fun read() i32 { 1 }", "must be public"),
+        ("pub fun read[T](x: T) T { x }", "requires a closed"),
+        ("pub fun read(x: &i32) i32 { x.* }", "parameter 1"),
+    ] {
+        fs::write(&source, body).unwrap();
+        let result = support::nia_command()
+            .args(["emit", "--obj"])
+            .arg(&source)
+            .arg("--shared")
+            .arg(&spec)
+            .arg("--out-dir")
+            .arg(&output)
+            .output_timeout_in_session("reject invalid library export");
+        let log = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && log.contains(reason),
+            "{body}: {log}"
+        );
+        assert!(!output.exists());
+    }
 }
 
 #[test]

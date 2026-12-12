@@ -5,6 +5,20 @@ use super::*;
 use nia_query::with_compiler_stack;
 
 impl Driver {
+    /// Resolves selected declarations before generating the native query root.
+    pub fn library_exports(
+        &self,
+        request: &CheckRequest,
+        names: &[String],
+    ) -> Result<Vec<nia_package_metadata::library::Export>, String> {
+        with_compiler_stack(|| {
+            let database = self
+                .compiler_database(request, RootScope::Tree)
+                .map_err(|e| e.to_string())?;
+            database.library_exports(names).map_err(|e| e.to_string())?
+        })
+    }
+
     /// Installs or replaces an in-memory source for subsequent requests.
     pub fn set_source(
         &self,

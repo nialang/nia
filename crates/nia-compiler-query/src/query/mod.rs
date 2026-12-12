@@ -122,6 +122,7 @@ mod function_body_queries;
 mod identity;
 mod invalidation;
 mod lexical_usings;
+mod library;
 mod program;
 mod program_signature_queries;
 mod providers;

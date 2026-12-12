@@ -10,6 +10,15 @@ const MAX_RECORD: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub publisher: String,
+    pub name: String,
+    pub series: String,
+    pub exports: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Interface {
     pub publisher: String,
     pub name: String,
@@ -183,10 +192,24 @@ impl Library {
         })
     }
 
-    pub fn declaration(path: &Path, target: TargetConfig) -> Result<Self, String> {
+    pub fn declaration(
+        path: &Path,
+        target: TargetConfig,
+        resolve: impl FnOnce(&[String]) -> Result<Vec<Export>, String>,
+    ) -> Result<Self, String> {
+        let selection: Selection = toml::from_str(&read(path)?)
+            .map_err(|e| format!("invalid library declaration: {e}"))?;
+        if selection.exports.is_empty() || selection.exports.len() > 256 {
+            return Err("invalid library export count".into());
+        }
+        let exports = resolve(&selection.exports)?;
         Self::new(
-            toml::from_str(&read(path)?)
-                .map_err(|e| format!("invalid library declaration: {e}"))?,
+            Interface {
+                publisher: selection.publisher,
+                name: selection.name,
+                series: selection.series,
+                exports,
+            },
             target,
         )
     }
