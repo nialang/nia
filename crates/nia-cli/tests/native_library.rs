@@ -223,3 +223,87 @@ fn check_reuses_only_matching_interfaces_without_installed_images() {
     update("different", "u32", 3);
     cached_check(&root, &index, false, false);
 }
+
+#[test]
+fn native_values_round_trip_through_callbacks_and_indirect_returns() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("library-value-abi");
+    let source = root.join("ops.nia");
+    let selection = root.join("exports.toml");
+    let package = root.join("dist");
+    fs::write(
+        &source,
+        r#"
+pub fun apply(f: &fun(i32) i32, value: i32) i32 { f(value) }
+pub fun reverse(value: ((i32, i32), [i32; 3 + 1])) ((i32, i32), [i32; 4]) {
+    ((value.0.1, value.0.0), value.1)
+}
+pub fun double(v: u8x32) u8x32 { v + v }
+pub fun maybe(v: ?i32) ?i32 { v }
+pub fun discard(v: ()) () { _ = v; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &selection,
+        r#"publisher="example"
+name="ops"
+series="stable"
+exports=["apply","reverse","double","maybe","discard"]
+"#,
+    )
+    .unwrap();
+    let publish = support::nia_command()
+        .args(["emit", "--obj", "--release"])
+        .arg(&source)
+        .arg("--shared")
+        .arg(&selection)
+        .arg("--out-dir")
+        .arg(&package)
+        .output_timeout_in_session("publish structured native signatures");
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    fs::remove_file(&source).unwrap();
+    fs::remove_file(&selection).unwrap();
+    let client = root.join("main.nia");
+    fs::write(&client, r#"
+using ops;
+using std::process;
+using std::builtin;
+fun increment(n: i32) i32 { n + 1 }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if not ops::isCompatible() { return process::ExitCode(1)!; }
+    let pair = ops::reverse(((11, 19), [2, 3, 5, 7]));
+    if pair.0.0 != 19 or pair.0.1 != 11 or pair.1[3] != 7 { return process::ExitCode(2)!; }
+    if builtin::extract(ops::double(builtin::splat[u8x32](9u8)), 31) != 18 { return process::ExitCode(3)!; }
+    let present = match ops::maybe(?41i32) { ?n => n, null => 0, };
+    let absent = match ops::maybe(null) { ?n => n, null => 7, };
+    if present != 41 or absent != 7 { return process::ExitCode(4)!; }
+    ops::discard(());
+    process::ExitCode(ops::apply(increment, 41))!
+}
+"#).unwrap();
+    let exe = package.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let build = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&client)
+        .arg("-M")
+        .arg(format!(
+            "ops={}",
+            package.join("interface.nialib").display()
+        ))
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_in_session("compile client without provider source");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = Command::new(&exe).output_timeout_in_session("run native value client");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+}

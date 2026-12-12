@@ -34,14 +34,28 @@ pub struct Export {
     pub result: Value,
 }
 
-/// Closed value types with no caller-owned pointers or escaping state.
-/// Tuple elements use the same representation as independent arguments.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum Value {
-    Scalar(Scalar),
-    Tuple(Vec<Scalar>),
+/// Prefix order keeps decoding independent of the host call stack. Arity
+/// determines each subtree, so no session-local type IDs cross the boundary.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ValuePart {
+    Scalar { ty: Scalar },
+    Vector { elem: Scalar, lanes: u32 },
+    Tuple { fields: u32 },
+    Array { length: u64 },
+    Optional,
+    Callback { parameters: u32 },
 }
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Value {
+    parts: Vec<ValuePart>,
+    #[serde(skip)]
+    spelling: String,
+}
+
+pub const MAX_VALUE_PARTS: usize = 256;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -88,18 +102,64 @@ impl Scalar {
 }
 
 impl Value {
-    pub fn spelling(&self) -> String {
-        match self {
-            Self::Scalar(ty) => ty.spelling().into(),
-            Self::Tuple(fields) => format!(
-                "({})",
-                fields
-                    .iter()
-                    .map(|ty| ty.spelling())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+    pub fn spelling(&self) -> &str {
+        &self.spelling
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::try_from(Vec::<ValuePart>::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<Vec<ValuePart>> for Value {
+    type Error = String;
+
+    fn try_from(parts: Vec<ValuePart>) -> Result<Self, String> {
+        if parts.len() > MAX_VALUE_PARTS {
+            return Err("library value exceeds type size limit".into());
         }
+        let mut stack: Vec<(String, usize)> = Vec::new();
+        for part in parts.iter().rev() {
+            let mut depth = 0;
+            let mut child = || {
+                let (text, nested) = stack.pop().ok_or("missing library type operand")?;
+                depth = depth.max(nested);
+                Ok::<_, String>(text)
+            };
+            let text = match *part {
+                ValuePart::Scalar { ty } => ty.spelling().to_owned(),
+                ValuePart::Vector { elem, lanes } if elem != Scalar::Char && lanes != 0 => {
+                    format!("{}x{lanes}", elem.spelling())
+                }
+                ValuePart::Tuple { fields } if fields != 1 && fields <= 64 => {
+                    let fields = (0..fields)
+                        .map(|_| child())
+                        .collect::<Result<Vec<_>, _>>()?;
+                    format!("({})", fields.join(", "))
+                }
+                ValuePart::Array { length } => format!("[{}; {length}]", child()?),
+                ValuePart::Optional => format!("?{}", child()?),
+                ValuePart::Callback { parameters } if parameters <= 64 => {
+                    let args = (0..parameters)
+                        .map(|_| child())
+                        .collect::<Result<Vec<_>, _>>()?;
+                    format!("&fun({}) {}", args.join(", "), child()?)
+                }
+                _ => return Err("invalid library type shape".into()),
+            };
+            if depth >= 32 {
+                return Err("library value exceeds type nesting limit".into());
+            }
+            stack.push((text, depth + 1));
+        }
+        if stack.len() != 1 {
+            return Err("expected one complete library value".into());
+        }
+        let (spelling, _) = stack.pop().unwrap();
+        Ok(Self { parts, spelling })
     }
 }
 
@@ -190,11 +250,7 @@ impl Interface {
                     export.name
                 ));
             }
-            if export.parameters.len() > 64
-                || export.parameters.iter().chain([&export.result]).any(
-                    |v| matches!(v,Value::Tuple(fields) if fields.len() == 1 || fields.len() > 64),
-                )
-            {
+            if export.parameters.len() > 64 {
                 return Err(format!("unsupported arity in {}", export.name));
             }
         }
@@ -364,14 +420,54 @@ impl Library {
 mod tests {
     use super::*;
     #[test]
+    fn value_records_require_one_bounded_complete_type() {
+        use ValuePart::*;
+        let int = ValuePart::Scalar {
+            ty: super::Scalar::I32,
+        };
+        let pair = Tuple { fields: 2 };
+        let callback = Callback { parameters: 1 };
+        for parts in [
+            vec![],
+            vec![int, int],
+            vec![pair, int],
+            vec![callback, int],
+            vec![Tuple { fields: 1 }, int],
+            vec![Optional; 40],
+            vec![Vector {
+                elem: super::Scalar::U8,
+                lanes: 0,
+            }],
+            vec![Array { length: 3 }],
+            vec![int; MAX_VALUE_PARTS + 1],
+        ] {
+            assert!(Value::try_from(parts).is_err());
+        }
+        let mut deep = vec![Optional; 32];
+        deep.push(int);
+        assert!(Value::try_from(deep).is_err());
+        let value = Value::try_from(vec![
+            callback,
+            pair,
+            int,
+            int,
+            Optional,
+            Array { length: 3 },
+            int,
+        ])
+        .unwrap();
+        assert_eq!(value.spelling(), "&fun((i32, i32)) ?[i32; 3]");
+    }
+
+    #[test]
     fn declarations_are_closed_and_unambiguous() {
         let text = r#"publisher="example"
 name="frames"
 series="stable"
 [[exports]]
 name="swap"
-parameters=[["i32","i32"]]
-result=["i32","i32"]"#;
+parameters=[[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]]
+result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]"#;
         let mut spec: Interface = toml::from_str(text).unwrap();
         spec.validate().unwrap();
         spec.exports.push(spec.exports[0].clone());

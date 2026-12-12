@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Translate selected entry declarations while the type store is live.
-use super::{CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery};
-use nia_package_metadata::library::{Export, Scalar, Value};
+use super::{
+    CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery, checks::ConstArrayLengthsQuery,
+};
+use nia_package_metadata::library::{Export, MAX_VALUE_PARTS, Scalar, Value, ValuePart};
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
-use nia_ty::{PrimitiveTy, TyKind};
+use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind};
 
-fn scalar(kind: Option<&TyKind>) -> Option<Scalar> {
-    let TyKind::Primitive(primitive) = kind? else {
-        return None;
-    };
+fn scalar(primitive: PrimitiveTy) -> Option<Scalar> {
     Some(match primitive {
         PrimitiveTy::Bool => Scalar::Bool,
         PrimitiveTy::Char => Scalar::Char,
@@ -40,60 +39,114 @@ impl CompilerDatabase {
         let normalized = self.db.get(TypeNormalizationQuery(module))?;
         let store = self.type_store();
         let kind = |ty| store.get(normalized.semantic.normalize(ty));
-        let value = |ty| match kind(ty) {
-            Some(TyKind::Tuple(fields)) => fields
-                .iter()
-                .map(|&field| scalar(kind(field)))
-                .collect::<Option<Vec<_>>>()
-                .map(Value::Tuple),
-            other => scalar(other).map(Value::Scalar),
+        let value = |ty| -> QueryResult<Option<Value>> {
+            let mut pending = vec![ty];
+            let mut parts = Vec::new();
+            while let Some(ty) = pending.pop() {
+                if parts.len() >= MAX_VALUE_PARTS {
+                    return Ok(None);
+                }
+                let part = match kind(ty) {
+                    Some(TyKind::Primitive(ty)) => {
+                        let Some(ty) = scalar(*ty) else {
+                            return Ok(None);
+                        };
+                        ValuePart::Scalar { ty }
+                    }
+                    Some(TyKind::Vector { elem, lanes }) => {
+                        let Some(elem) = scalar(*elem) else {
+                            return Ok(None);
+                        };
+                        ValuePart::Vector {
+                            elem,
+                            lanes: *lanes,
+                        }
+                    }
+                    Some(TyKind::Tuple(fields)) if fields.len() <= 64 => {
+                        pending.extend(fields.iter().rev().copied());
+                        ValuePart::Tuple {
+                            fields: fields.len() as u32,
+                        }
+                    }
+                    Some(TyKind::Optional { elem }) => {
+                        pending.push(*elem);
+                        ValuePart::Optional
+                    }
+                    Some(TyKind::Array { elem, len }) => {
+                        let length = match len {
+                            ArrayLenTy::ConstValue(n) => *n,
+                            ArrayLenTy::ConstExpr(id) => {
+                                let lengths = self.db.get(ConstArrayLengthsQuery(id.module_id))?;
+                                let Some(n) = lengths.values.get(id) else {
+                                    return Ok(None);
+                                };
+                                *n
+                            }
+                            _ => return Ok(None),
+                        };
+                        pending.push(*elem);
+                        ValuePart::Array { length }
+                    }
+                    Some(TyKind::FunctionPointer {
+                        params,
+                        return_type,
+                        is_variadic: false,
+                        abi: FunctionPointerAbi::Nia,
+                    }) if params.len() <= 64 => {
+                        pending.push(*return_type);
+                        pending.extend(params.iter().rev().copied());
+                        ValuePart::Callback {
+                            parameters: params.len() as u32,
+                        }
+                    }
+                    _ => return Ok(None),
+                };
+                parts.push(part);
+            }
+            Ok(Value::try_from(parts).ok())
         };
-        Ok(names
-            .iter()
-            .map(|name| {
-                let symbol = SymbolId::from_stable_hash(stable_hash(name));
-                let (def, signature) = defs
-                    .module_scope
-                    .values
-                    .get(&symbol)
-                    .and_then(|id| {
-                        defs.defs
-                            .get(id)
-                            .zip(signatures.semantic.functions.get(&id))
-                    })
-                    .ok_or_else(|| format!("missing library function `{name}`"))?;
-                if def.visibility != nia_ids::Visibility::Public {
-                    return Err(format!("library function `{name}` must be public"));
-                }
-                if !signature.generic_params.is_empty()
-                    || !signature.has_body
-                    || signature.is_extern
-                    || signature.is_variadic
-                    || signature.tracks_caller()
-                {
-                    return Err(format!(
-                        "library function `{name}` requires a closed, untracked Nia definition"
-                    ));
-                }
-                Ok(Export {
-                    name: name.clone(),
-                    parameters: signature
-                        .params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, param)| {
-                            value(param.ty).ok_or_else(|| {
-                                format!(
-                                    "unsupported library type in `{name}` parameter {}",
-                                    index + 1
-                                )
-                            })
-                        })
-                        .collect::<Result<_, _>>()?,
-                    result: value(signature.return_type)
-                        .ok_or_else(|| format!("unsupported library type in `{name}` result"))?,
-                })
-            })
-            .collect())
+        let mut exports = Vec::new();
+        for name in names {
+            let symbol = SymbolId::from_stable_hash(stable_hash(name));
+            let Some((def, signature)) = defs.module_scope.values.get(&symbol).and_then(|id| {
+                defs.defs
+                    .get(id)
+                    .zip(signatures.semantic.functions.get(&id))
+            }) else {
+                return Ok(Err(format!("missing library function `{name}`")));
+            };
+            if def.visibility != nia_ids::Visibility::Public {
+                return Ok(Err(format!("library function `{name}` must be public")));
+            }
+            if !signature.generic_params.is_empty()
+                || !signature.has_body
+                || signature.is_extern
+                || signature.is_variadic
+                || signature.tracks_caller()
+            {
+                return Ok(Err(format!(
+                    "library function `{name}` requires a closed, untracked Nia definition"
+                )));
+            }
+            let mut parameters = Vec::new();
+            for (index, param) in signature.params.iter().enumerate() {
+                let Some(parameter) = value(param.ty)? else {
+                    return Ok(Err(format!(
+                        "unsupported library type in `{name}` parameter {}",
+                        index + 1
+                    )));
+                };
+                parameters.push(parameter);
+            }
+            let Some(result) = value(signature.return_type)? else {
+                return Ok(Err(format!("unsupported library type in `{name}` result")));
+            };
+            exports.push(Export {
+                name: name.clone(),
+                parameters,
+                result,
+            });
+        }
+        Ok(Ok(exports))
     }
 }

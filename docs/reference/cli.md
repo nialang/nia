@@ -227,7 +227,12 @@ the same exported signatures preserves that input. Changing a signature
 invalidates the report. An edited client still requires a new check.
 
 The compiler derives the signature from each selected public function.
-It accepts primitive integers, floats, bool, char, unit and flat tuples of scalars.
+It accepts primitive integers, floats, bool, char, unit, fixed vectors,
+tuples, fixed arrays with resolved lengths, optionals and non-variadic Nia
+function pointers. These types can nest. Callback arguments and results
+follow the same restrictions. The compiler checks the complete shape
+before binding a call. Each value permits up to 256 type nodes and 32
+levels. Tuples and parameter lists permit up to 64 members.
 Use ASCII identifiers starting with a letter. The names `isCompatible`,
 `niaSlot*` and `nia_query_*` are reserved for bindings. The compiler checks
 each declaration against a visible function. This path has no template,
