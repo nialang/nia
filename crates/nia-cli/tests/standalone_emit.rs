@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use nia_test_support::{CommandExt, TestWorkload};
+use std::{fs, path::Path, process::Command};
+
+mod support;
+
+fn emit(root: &Path, extra: &[&str]) -> serde_json::Value {
+    let output = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(root.join("main.nia"))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .arg("-o")
+        .arg(root.join("app.exe"))
+        .args(["--timings=detail", "--timings-format=json"])
+        .args(extra)
+        .output_timeout_in_session("standalone executable");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{log}");
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["counters"].is_object())
+        .expect("structured timing record")
+}
+
+fn hit(record: &serde_json::Value) -> bool {
+    record["counters"]["build.standalone_emit_hits"] == 1
+}
+
+fn run(root: &Path) -> Option<i32> {
+    Command::new(root.join("app.exe"))
+        .output_timeout_in_session("run executable")
+        .status
+        .code()
+}
+
+#[test]
+fn standalone_restores_only_complete_matching_actions() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("standalone-emit");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("main.nia"),
+        r#"
+module value;
+using root::value;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(value::get() as i32)!
+}
+"#,
+    )
+    .unwrap();
+    let dep = root.join("value.nia");
+    fs::write(&dep, "pub fun get() u8 { 7 }").unwrap();
+    assert!(!hit(&emit(&root, &[])));
+    let path = root.join("app.exe");
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let warm = emit(&root, &[]);
+    assert!(hit(&warm));
+    assert!(
+        !warm["timings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|stage| stage["name"] == "native_codegen_preparation")
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(run(&root), Some(7));
+    assert!(!hit(&emit(&root, &["--opt-report"])));
+    assert!(!hit(&emit(&root, &["--release"])));
+    fs::write(&dep, "pub fun get() u8 { 9 }").unwrap();
+    assert!(!hit(&emit(&root, &[])));
+    assert_eq!(run(&root), Some(9));
+    fs::write(
+        &dep,
+        r#"
+const payload = std::builtin::embed("payload.bin");
+pub fun get() u8 { payload[0] }
+"#,
+    )
+    .unwrap();
+    for byte in [11u8, 12] {
+        fs::write(root.join("payload.bin"), [byte]).unwrap();
+        assert!(!hit(&emit(&root, &[])));
+        assert_eq!(run(&root), Some(i32::from(byte)));
+    }
+}

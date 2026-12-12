@@ -35,6 +35,7 @@ pub(crate) use compiler_check::{
     CompilerCheckCache, CompilerCheckCacheIdentity, CompilerCheckCacheIdentityInput,
     CompilerCheckCacheLookup,
 };
+pub use compiler_emit::emit_executable;
 pub(crate) use compiler_emit::{
     CompilerEmitCache, CompilerEmitCacheIdentity, CompilerEmitCacheIdentityInput,
     CompilerEmitCacheLinkInput, CompilerEmitCacheLookup,

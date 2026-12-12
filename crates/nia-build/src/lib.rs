@@ -76,6 +76,7 @@ use process_output::{
 
 pub use action_cache::{
     ActionCacheInvalidation, ActionCacheMissReason, ActionCacheOutcome, ActionCacheReport,
+    emit_executable,
 };
 pub use configure_cache::{
     BuildInvocationIdentity, ConfigureCache, ConfigureCacheCandidate, ConfigureCacheLookup,

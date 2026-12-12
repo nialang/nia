@@ -208,11 +208,20 @@ pub(crate) struct CompilerCheckCacheIdentityInput<'a> {
     pub(crate) cpu: &'a str,
 }
 
+pub(super) struct CompilerInputs {
+    pub(super) action: Vec<u8>,
+    pub(super) module: Vec<u8>,
+    pub(super) package_roots: Vec<u8>,
+    pub(super) target: Vec<u8>,
+    pub(super) profile: u8,
+    pub(super) compilation_mode: u8,
+    pub(super) optimization: u8,
+    pub(super) runtime: u8,
+    pub(super) configuration: Vec<u8>,
+}
+
 impl CompilerCheckCacheIdentity {
     pub(crate) fn new(input: CompilerCheckCacheIdentityInput<'_>) -> Option<Self> {
-        let sources = source_records(input.manifest)?;
-        let source_fingerprint =
-            QueryFingerprint::from_parts(input.manifest.fingerprint()?.parts());
         let module_identity = module_identity(input.module);
         let mut package_roots = package_roots_identity(
             input.packages,
@@ -240,30 +249,63 @@ impl CompilerCheckCacheIdentity {
                 configuration: input.configuration.clone(),
             },
         );
-        Some(Self {
-            fingerprints: FingerprintSet::new(FingerprintSetInput {
-                action_identity: &action_identity,
-                module: &module_identity,
-                package_roots: &package_roots,
-                target: &target_identity,
+        Self::from_inputs(
+            CompilerInputs {
+                action: action_identity,
+                module: module_identity,
+                package_roots,
+                target: target_identity,
                 profile,
                 compilation_mode,
                 optimization,
                 runtime,
-                configuration: &configuration,
-                sources: source_fingerprint,
-                toolchain: ToolchainComponents::new(input.toolchain),
-            }),
-            action: action_identity,
-            module: module_identity,
+                configuration,
+            },
+            input.manifest,
+            input.toolchain,
+        )
+    }
+
+    pub(super) fn from_inputs(
+        inputs: CompilerInputs,
+        manifest: &SourceInputManifest,
+        toolchain: &ToolchainIdentity,
+    ) -> Option<Self> {
+        let CompilerInputs {
+            action,
+            module,
             package_roots,
-            target: target_identity,
+            target,
             profile,
             compilation_mode,
             optimization,
             runtime,
             configuration,
-            sources,
+        } = inputs;
+        Some(Self {
+            fingerprints: FingerprintSet::new(FingerprintSetInput {
+                action_identity: &action,
+                module: &module,
+                package_roots: &package_roots,
+                target: &target,
+                profile,
+                compilation_mode,
+                optimization,
+                runtime,
+                configuration: &configuration,
+                sources: QueryFingerprint::from_parts(manifest.fingerprint()?.parts()),
+                toolchain: ToolchainComponents::new(toolchain),
+            }),
+            action,
+            module,
+            package_roots,
+            target,
+            profile,
+            compilation_mode,
+            optimization,
+            runtime,
+            configuration,
+            sources: source_records(manifest)?,
         })
     }
 }
@@ -874,7 +916,7 @@ fn module_identity(module: &PlanModule) -> Vec<u8> {
     encoded
 }
 
-fn target_identity(target: &TargetConfig, cpu: &str) -> Vec<u8> {
+pub(super) fn target_identity(target: &TargetConfig, cpu: &str) -> Vec<u8> {
     // The canonical name determines every derived target fact. The CPU is the
     // model and features code generation uses, never a level name: an
     // unselected level follows the invocation, and `native` names whichever
@@ -885,7 +927,7 @@ fn target_identity(target: &TargetConfig, cpu: &str) -> Vec<u8> {
     encoded
 }
 
-fn profile_tag(profile: BuildProfile) -> u8 {
+pub(super) fn profile_tag(profile: BuildProfile) -> u8 {
     match profile {
         BuildProfile::Debug => 0,
         BuildProfile::Release => 1,
@@ -899,7 +941,7 @@ fn compilation_mode_tag(mode: CompilationMode) -> u8 {
     }
 }
 
-fn optimization_tag(optimization: OptimizationMode) -> u8 {
+pub(super) fn optimization_tag(optimization: OptimizationMode) -> u8 {
     match optimization {
         OptimizationMode::O0 => 0,
         OptimizationMode::O1 => 1,

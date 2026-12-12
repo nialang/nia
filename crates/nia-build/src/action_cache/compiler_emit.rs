@@ -45,6 +45,9 @@ use crate::{
 };
 use nia_target::TargetConfig;
 
+mod standalone;
+pub use standalone::emit_executable;
+
 const COMPILER_EMIT_LINK_INPUT_CONTENT_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.build.compiler-emit.link-input-content");
 const COMPILER_EMIT_ARTIFACT_DOMAIN: FingerprintDomain =
@@ -202,8 +205,26 @@ impl CompilerEmitCacheIdentity {
                 configuration: input.configuration.clone(),
             },
         );
-        let link_environment = input.link_environment.encode().to_vec();
-        let link_inputs = link_inputs_identity(input.link_inputs);
+        Self::from_components(
+            compiler,
+            action_identity,
+            artifact,
+            output,
+            input.link_environment,
+            input.link_inputs,
+        )
+    }
+
+    fn from_components(
+        compiler: CompilerCheckCacheIdentity,
+        action_identity: Vec<u8>,
+        artifact: Vec<u8>,
+        output: Vec<u8>,
+        environment: ExecutableCacheEnvironment,
+        archives: &[CompilerEmitCacheLinkInput],
+    ) -> Option<Self> {
+        let link_environment = environment.encode().to_vec();
+        let link_inputs = link_inputs_identity(archives);
         let components = EmitFingerprintComponents {
             compiler: compiler.fingerprints.components,
             artifact: bytes_fingerprint(COMPILER_EMIT_ARTIFACT_DOMAIN, &artifact),

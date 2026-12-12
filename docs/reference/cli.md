@@ -168,7 +168,7 @@ Each option below is accepted by `nia check` and by the emit kinds listed:
 | `--runtime <bare\|freestanding>` | all but `--tokens` and `--ast` | `bare` (the default) checks the tree with no entry point; `freestanding` also checks the standard `main` entry and the runtime that calls it. `--exe` accepts only `freestanding`, its default. |
 | `--cpu <level>` | all but `--tokens` and `--ast` | Select a [CPU level](platform-support.md#cpu-levels): it decides which [`hasFeature`](language.md#conditional-compilation) conditions hold and which instructions generated code uses. |
 | `--opt-report` | `--backend`, `--llvm`, `--obj`, `--exe` | Print the optimization report to stderr. |
-| `--cache-dir <path>` | `--obj`, `--exe` | Reuse compiler products from this directory. |
+| `--cache-dir <path>` | `check`, `--obj`, `--exe` | Reuse compiler products from this directory. A matching executable action can restore its output before code generation. Requesting `--opt-report` runs the optimizer. |
 
 `--exe` also accepts the linking options: `-L <dir>` (`--library-path`) and
 `-l <name>` (`--library`) for native libraries, `--link-arg <arg>`,

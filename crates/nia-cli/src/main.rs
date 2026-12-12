@@ -1322,10 +1322,11 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
         if let Some(policy) = options.link_time_optimization {
             link = link.with_link_time_optimization(policy);
         }
-        driver.link_executable(link)
+        nia_build::emit_executable(&driver, link, context.opt_report)
     });
-    let executable = match output.result {
-        Ok(executable) => executable,
+    let executable = match output {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(executable)) => executable,
         Err(error) => {
             entry.report_driver_error(&error, format);
             return ExitCode::FAILURE;
