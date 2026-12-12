@@ -17,11 +17,11 @@ pub fn emit_executable(
     optimization_report: bool,
 ) -> Result<Option<ExecutableArtifact>, DriverError> {
     let config = driver.config();
-    let Some(root) = config.artifact_cache_dir.as_ref().filter(|_| {
-        !optimization_report
-            && !config.verify_frontend_cache
-            && request.link_options.static_archives.is_empty()
-    }) else {
+    let Some(root) = config
+        .artifact_cache_dir
+        .as_ref()
+        .filter(|_| !optimization_report && !config.verify_frontend_cache)
+    else {
         return driver.link_executable(request).result.map(Some);
     };
     if let Some(runtime) = request.check.runtime.source() {
@@ -159,6 +159,12 @@ fn standalone_identity(
             write_text(&mut configuration, export.module_identity());
             write_text(&mut configuration, export.definition_name());
         }
+    }
+    if let Some(archives) = request.link_options.static_archive_inputs_fingerprint() {
+        write_fingerprint(
+            &mut configuration,
+            QueryFingerprint::from_parts(archives.parts()),
+        );
     }
     let compiler = CompilerCheckCacheIdentity::from_inputs(
         CompilerInputs {

@@ -170,7 +170,7 @@ pub(crate) enum EmitTarget {
 
 #[derive(Debug)]
 pub(crate) struct EmitObjOptions {
-    pub(crate) shared: Option<PathBuf>,
+    pub(crate) publish_library: Option<PathBuf>,
     /// Receives one object file per codegen unit.
     pub(crate) out_dir: PathBuf,
     pub(crate) runtime: RuntimeMode,
@@ -1068,8 +1068,8 @@ fn parse_emit_obj(scanned: &Scanned, topic: HelpTopic) -> CliResult<EmitObjOptio
         ));
     };
     Ok(EmitObjOptions {
-        shared: scanned
-            .last(OptionId::Shared)
+        publish_library: scanned
+            .last(OptionId::PublishLibrary)
             .map(|occurrence| PathBuf::from(value(occurrence))),
         out_dir: PathBuf::from(value(out_dir)),
         runtime: runtime(scanned, RuntimeMode::Bare, topic)?,

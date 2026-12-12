@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native library publication and source-free bindings.
 use nia_driver::{CheckRequest, Driver, SourcePath};
-use nia_linker::{ExecutableForm, ExecutableLinker, Interpreter, LinkOptions};
-use nia_package_metadata::library::{Export, Import, Library, Value};
+use nia_linker::{
+    ArchiveOptions, ExecutableForm, ExecutableLinker, Interpreter, LinkOptions,
+    StaticArchiveLinkInput,
+};
+use nia_package_metadata::library::{
+    ArtifactPaths, Export, Import, Library, NativeLinkInput, Value,
+};
 use nia_target::{Os, TargetConfig};
 use std::{
     collections::BTreeSet,
@@ -158,7 +163,15 @@ impl Imports {
             let root = Path::new(path.as_str())
                 .parent()
                 .ok_or("missing library root")?;
-            let input = import.verified_link_input(root)?;
+            let input = match import.verified_link_input(root)? {
+                NativeLinkInput::Archive(path) => {
+                    options
+                        .static_archives
+                        .push(archive_link_input(&import.library, path)?);
+                    continue;
+                }
+                NativeLinkInput::Shared(path) => path,
+            };
             options.raw_args.push(input.to_string_lossy().into_owned());
             match import.library.target.os() {
                 Os::Linux => {
@@ -185,6 +198,21 @@ impl Imports {
         }
         Ok(())
     }
+}
+
+fn archive_link_input(library: &Library, path: PathBuf) -> Result<StaticArchiveLinkInput, String> {
+    let read = || -> std::io::Result<StaticArchiveLinkInput> {
+        let mut file = fs::File::open(&path)?;
+        let length = file.metadata()?.len();
+        StaticArchiveLinkInput::from_reader(
+            library.identity(),
+            &library.interface.name,
+            path.clone(),
+            &mut file,
+            length,
+        )
+    };
+    read().map_err(|error| format!("cannot read library archive {}: {error}", path.display()))
 }
 
 /// Keep unsealed records and intermediate objects out of the published tree.
@@ -219,23 +247,51 @@ pub fn publish(
     request
         .module_map
         .try_insert("niaProvider", request.entry_path.clone())?;
-    request.entry_path = SourcePath::new(stage.0.join("query.nia").to_string_lossy());
+    request.entry_path = SourcePath::with_identity(
+        stage.0.join("query.nia").to_string_lossy(),
+        format!("@nialib/{}/query.nia", library.identity()),
+    );
     driver
         .set_source_path(request.entry_path.clone(), provider(&library)?)
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
-    let objects = driver
-        .emit_native_objects(nia_driver::EmitObjectRequest::new(request))
-        .result
-        .map_err(|e| nia_driver::render_driver_error(&e, None, None))?;
+    let request = nia_driver::EmitObjectRequest::new(request);
+    let render = |error| nia_driver::render_driver_error(&error, None, None);
+    match library.artifact_paths(&output) {
+        ArtifactPaths::Static { archive } => {
+            let objects = driver
+                .emit_native_library_objects(request, &library.symbol())
+                .result
+                .map_err(render)?;
+            driver
+                .archive_static_library_from_objects(&objects, archive, ArchiveOptions::default())
+                .result
+                .map_err(render)?;
+        }
+        ArtifactPaths::Shared { image, .. } => {
+            let objects = driver.emit_native_objects(request).result.map_err(render)?;
+            link_shared(driver, &objects, &library, &stage.0, &image)?;
+        }
+    }
+    library.seal(&output)?;
+    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+}
+
+fn link_shared(
+    driver: &Driver,
+    objects: &nia_driver::ObjectArtifact,
+    library: &Library,
+    stage: &Path,
+    image: &Path,
+) -> Result<(), String> {
     let written = driver
-        .write_native_objects(&objects, &stage.0.join("objects"))
+        .write_native_objects(objects, &stage.join("objects"))
         .result
         .map_err(|e| format!("cannot write objects: {e:?}"))?;
     let mut linker = ExecutableLinker::default();
     if let Some(path) = driver.config().toolchain.bundled_lld() {
         linker = linker.with_bundled_program(path.to_string_lossy());
     }
-    let image = output.join(library.image());
+    let target = library.target;
     let symbol = library.symbol();
     let map = image.with_extension("map");
     if target.os() == Os::Linux {
@@ -243,7 +299,7 @@ pub fn publish(
             .map_err(|e| e.to_string())?;
     }
     let invocation = linker
-        .shared_invocation(target, &image, &symbol, &written.link_inputs)
+        .shared_invocation(target, image, &symbol, &written.link_inputs)
         .map_err(|e| e.to_string())?;
     let result = Command::new(&invocation.program)
         .args(invocation.args)
@@ -260,6 +316,5 @@ pub fn publish(
     if target.os() == Os::Linux {
         fs::remove_file(map).map_err(|e| e.to_string())?;
     }
-    library.seal(&output)?;
-    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+    Ok(())
 }

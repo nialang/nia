@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_RECORD: usize = 256 * 1024;
@@ -20,6 +20,15 @@ pub struct Selection {
     pub name: String,
     pub series: String,
     pub exports: Vec<String>,
+    pub linkage: Linkage,
+}
+
+/// Native delivery policy. Both modes use the same semantic interface.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Linkage {
+    Static,
+    Shared,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,14 +214,76 @@ struct Manifest {
     compiler: String,
     target: String,
     interface: Interface,
-    image: String,
-    imports: Option<String>,
+    artifacts: ArtifactDigests,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ArtifactDigests {
+    Static {
+        archive: String,
+    },
+    Shared {
+        image: String,
+        imports: Option<String>,
+    },
+}
+
+impl ArtifactDigests {
+    fn linkage(&self) -> Linkage {
+        match self {
+            Self::Static { .. } => Linkage::Static,
+            Self::Shared { .. } => Linkage::Shared,
+        }
+    }
+
+    fn validate(&self, target: TargetConfig) -> Result<(), String> {
+        let valid = |hash: &str| blake3::Hash::from_hex(hash).is_ok();
+        let valid = match self {
+            Self::Static { archive } => valid(archive),
+            Self::Shared { image, imports } => {
+                valid(image)
+                    && imports.is_some() == (target.os() == Os::Windows)
+                    && imports.as_deref().is_none_or(valid)
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err("invalid library artifact digests".into())
+        }
+    }
+}
+
+pub enum ArtifactPaths {
+    Static {
+        archive: PathBuf,
+    },
+    Shared {
+        image: PathBuf,
+        imports: Option<PathBuf>,
+    },
+}
+
+impl ArtifactPaths {
+    fn digests(&self) -> Result<ArtifactDigests, String> {
+        Ok(match self {
+            Self::Static { archive } => ArtifactDigests::Static {
+                archive: digest(archive)?,
+            },
+            Self::Shared { image, imports } => ArtifactDigests::Shared {
+                image: digest(image)?,
+                imports: imports.as_deref().map(digest).transpose()?,
+            },
+        })
+    }
 }
 
 #[derive(Debug)]
 pub struct Library {
     pub interface: Interface,
     pub target: TargetConfig,
+    linkage: Linkage,
     compiler: String,
 }
 
@@ -220,20 +291,29 @@ pub struct Library {
 #[derive(Debug)]
 pub struct Import {
     pub library: Library,
-    image: String,
-    imports: Option<String>,
+    artifacts: ArtifactDigests,
+}
+
+pub enum NativeLinkInput {
+    Archive(PathBuf),
+    Shared(PathBuf),
 }
 
 impl Import {
-    pub fn verified_link_input(&self, root: &Path) -> Result<std::path::PathBuf, String> {
-        let (image, imports) = self.library.hashes(root)?;
-        if image != self.image || imports != self.imports {
+    pub fn verified_link_input(&self, root: &Path) -> Result<NativeLinkInput, String> {
+        let paths = self.library.artifact_paths(root);
+        if paths.digests()? != self.artifacts {
             return Err(format!(
                 "library content mismatch: {}",
                 self.library.identity()
             ));
         }
-        Ok(root.join(self.library.link_input()))
+        Ok(match paths {
+            ArtifactPaths::Static { archive } => NativeLinkInput::Archive(archive),
+            ArtifactPaths::Shared { image, imports } => {
+                NativeLinkInput::Shared(imports.unwrap_or(image))
+            }
+        })
     }
 }
 
@@ -316,7 +396,11 @@ impl Interface {
 }
 
 impl Library {
-    fn new(mut interface: Interface, target: TargetConfig) -> Result<Self, String> {
+    fn new(
+        mut interface: Interface,
+        target: TargetConfig,
+        linkage: Linkage,
+    ) -> Result<Self, String> {
         interface.validate()?;
         // Export selection order must not affect binding source or slot numbering.
         interface.exports.sort_by(|a, b| a.name.cmp(&b.name));
@@ -324,6 +408,7 @@ impl Library {
         Ok(Self {
             interface,
             target,
+            linkage,
             compiler,
         })
     }
@@ -347,6 +432,7 @@ impl Library {
                 exports,
             },
             target,
+            selection.linkage,
         )
     }
 
@@ -392,41 +478,38 @@ impl Library {
         )
     }
 
-    pub fn image(&self) -> String {
+    pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {
         let name = self.symbol();
-        match self.target.os() {
-            Os::Windows => format!("{name}.dll"),
-            Os::Linux => format!("lib{name}.so"),
-            Os::Macos => format!("lib{name}.dylib"),
+        match self.linkage {
+            Linkage::Static => ArtifactPaths::Static {
+                archive: root.join(format!("lib{name}.a")),
+            },
+            Linkage::Shared => match self.target.os() {
+                Os::Windows => ArtifactPaths::Shared {
+                    image: root.join(format!("{name}.dll")),
+                    imports: Some(root.join(format!("{name}.lib"))),
+                },
+                Os::Linux => ArtifactPaths::Shared {
+                    image: root.join(format!("lib{name}.so")),
+                    imports: None,
+                },
+                Os::Macos => ArtifactPaths::Shared {
+                    image: root.join(format!("lib{name}.dylib")),
+                    imports: None,
+                },
+            },
         }
-    }
-
-    pub fn link_input(&self) -> String {
-        if self.target.os() == Os::Windows {
-            format!("{}.lib", self.symbol())
-        } else {
-            self.image()
-        }
-    }
-
-    fn hashes(&self, root: &Path) -> Result<(String, Option<String>), String> {
-        let image = digest(&root.join(self.image()))?;
-        let imports = (self.target.os() == Os::Windows)
-            .then(|| digest(&root.join(self.link_input())))
-            .transpose()?;
-        Ok((image, imports))
     }
 
     /// Write the index last in an unpublished staging directory.
     pub fn seal(self, root: &Path) -> Result<(), String> {
-        let (image, imports) = self.hashes(root)?;
+        let artifacts = self.artifact_paths(root).digests()?;
         let manifest = Manifest {
             epoch: nia_compat::PROTOCOL_EPOCH,
             compiler: self.compiler,
             target: self.target.name(),
             interface: self.interface,
-            image,
-            imports,
+            artifacts,
         };
         let text = toml::to_string(&manifest).map_err(|e| e.to_string())?;
         if text.len() > MAX_RECORD {
@@ -460,21 +543,14 @@ impl Library {
                 m.epoch, m.target
             ));
         }
-        let lib = Self::new(m.interface, target)?;
+        m.artifacts.validate(target)?;
+        let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
         }
-        if m.imports.is_some() != (target.os() == Os::Windows)
-            || std::iter::once(&m.image)
-                .chain(&m.imports)
-                .any(|hash| blake3::Hash::from_hex(hash).is_err())
-        {
-            return Err("invalid library artifact digests".into());
-        }
         Ok(Import {
             library: lib,
-            image: m.image,
-            imports: m.imports,
+            artifacts: m.artifacts,
         })
     }
 }
@@ -553,6 +629,7 @@ mod tests {
                     ],
                 },
                 target: TargetConfig::parse("x86_64-pc-windows-msvc").unwrap(),
+                linkage: Linkage::Static,
                 compiler: "same".into(),
             };
             let exports = &library.interface.exports;

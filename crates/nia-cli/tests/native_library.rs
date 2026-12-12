@@ -5,6 +5,14 @@ use std::{fs, path::Path, process::Command};
 mod support;
 
 fn publish(root: &Path, name: &str, ty: &str, delta: i32) {
+    publish_with_linkage(root, name, ty, delta, "shared");
+}
+
+fn publish_with_linkage(root: &Path, name: &str, ty: &str, delta: i32, linkage: &str) {
+    publish_series(root, name, ty, delta, linkage, "stable");
+}
+
+fn publish_series(root: &Path, name: &str, ty: &str, delta: i32, linkage: &str, series: &str) {
     fs::write(
         root.join("provider.nia"),
         format!(
@@ -14,17 +22,20 @@ fn publish(root: &Path, name: &str, ty: &str, delta: i32) {
     .unwrap();
     fs::write(
         root.join("exports.toml"),
-        r#"publisher="example"
+        format!(
+            r#"publisher="example"
 name="frames"
-series="stable"
+series="{series}"
+linkage="{linkage}"
 exports=["answer","swap"]
-"#,
+"#
+        ),
     )
     .unwrap();
     let output = support::nia_command()
         .args(["emit", "--obj"])
         .arg(root.join("provider.nia"))
-        .arg("--shared")
+        .arg("--publish-library")
         .arg(root.join("exports.toml"))
         .arg("--out-dir")
         .arg(root.join(name))
@@ -49,7 +60,7 @@ fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
     let output = root.join("dist");
     fs::write(
         &spec,
-        "publisher='example'\nname='frames'\nseries='stable'\nexports=['read']\n",
+        "publisher='example'\nname='frames'\nseries='stable'\nlinkage='shared'\nexports=['read']\n",
     )
     .unwrap();
     for (body, reason) in [
@@ -70,7 +81,7 @@ fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
         let result = support::nia_command()
             .args(["emit", "--obj"])
             .arg(&source)
-            .arg("--shared")
+            .arg("--publish-library")
             .arg(&spec)
             .arg("--out-dir")
             .arg(&output)
@@ -329,6 +340,138 @@ fn check_reuses_only_matching_interfaces_without_installed_images() {
 }
 
 #[test]
+fn static_library_supports_interface_only_checks_and_source_free_relinking() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("source-free-static-library");
+    publish_with_linkage(&root, "original", "i32", 2, "static");
+    let package = root.join("relocated");
+    fs::rename(root.join("original"), &package).unwrap();
+    let index = package.join("interface.nialib");
+    let archive = fs::read_dir(&package)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "a"))
+        .expect("published static library archive");
+    let contents = fs::read(&archive).unwrap();
+    fs::remove_file(&archive).unwrap();
+    let app = root.join("app.nia");
+    fs::write(
+        &app,
+        r#"
+using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if not frames::isCompatible() { return process::ExitCode(1)!; }
+    process::ExitCode(frames::swap((3, 40)).0)!
+}
+"#,
+    )
+    .unwrap();
+    cached_check(&root, &index, false, true);
+    cached_check(&root, &index, true, true);
+
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let link = || {
+        support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&app)
+            .arg("-M")
+            .arg(format!("frames={}", index.display()))
+            .arg("--cache-dir")
+            .arg(root.join("cache"))
+            .arg("-o")
+            .arg(&executable)
+            .args(["--timings=detail", "--timings-format=json"])
+            .output_timeout_in_session("link source-free static library")
+    };
+    let assert_link = |output: std::process::Output, hit| {
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        let record = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|record| record["counters"].is_object())
+            .expect("structured timing record");
+        assert_eq!(
+            record["counters"]["build.standalone_emit_hits"],
+            u64::from(hit),
+            "{log}"
+        );
+    };
+    let run =
+        || Command::new(&executable).output_timeout_in_session("run statically linked client");
+    let missing = link();
+    assert!(!missing.status.success());
+    assert!(!executable.exists());
+    fs::write(&archive, b"corrupt").unwrap();
+    let corrupt = link();
+    assert!(!corrupt.status.success());
+    assert!(String::from_utf8_lossy(&corrupt.stderr).contains("content mismatch"));
+    fs::write(&archive, contents).unwrap();
+    assert_link(link(), false);
+    fs::remove_file(&executable).unwrap();
+    assert_link(link(), true);
+
+    fs::remove_file(&archive).unwrap();
+    assert_eq!(run().status.code(), Some(42));
+    publish_with_linkage(&root, "updated", "i32", 3, "static");
+    for path in [&index, &archive] {
+        fs::copy(root.join("updated").join(path.file_name().unwrap()), path).unwrap();
+    }
+    cached_check(&root, &index, true, true);
+    assert_eq!(run().status.code(), Some(42));
+    assert_link(link(), false);
+    assert_eq!(run().status.code(), Some(43));
+}
+
+#[test]
+fn two_static_library_series_can_own_distinct_code_from_the_same_source_path() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("static-library-series");
+    publish_with_linkage(&root, "original", "i32", 2, "static");
+    publish_series(&root, "alternate", "i32", 3, "static", "alternate");
+    let app = root.join("app.nia");
+    fs::write(
+        &app,
+        r#"
+using first;
+using second;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(first::swap((0, 40)).0 + second::swap((0, 40)).0)!
+}
+"#,
+    )
+    .unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let output = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&app)
+        .arg("-M")
+        .arg(format!(
+            "first={}",
+            root.join("original/interface.nialib").display()
+        ))
+        .arg("-M")
+        .arg(format!(
+            "second={}",
+            root.join("alternate/interface.nialib").display()
+        ))
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_in_session("link two static library series");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = Command::new(exe).output_timeout_in_session("run both static implementations");
+    assert_eq!(run.status.code(), Some(85), "{run:?}");
+}
+
+#[test]
 fn native_values_round_trip_through_callbacks_and_indirect_returns() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("library-value-abi");
@@ -356,6 +499,7 @@ pub fun discard(v: ()) () { _ = v; }
         r#"publisher="example"
 name="ops"
 series="stable"
+linkage="shared"
 exports=["flip","apply","reverse","double","maybe","discard"]
 "#,
     )
@@ -363,7 +507,7 @@ exports=["flip","apply","reverse","double","maybe","discard"]
     let publish = support::nia_command()
         .args(["emit", "--obj", "--release"])
         .arg(&source)
-        .arg("--shared")
+        .arg("--publish-library")
         .arg(&selection)
         .arg("--out-dir")
         .arg(&package)

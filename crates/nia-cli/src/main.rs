@@ -1300,13 +1300,13 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
     if let Err(message) = context.settings.imports.install(&driver) {
         return library_error(message, format);
     }
-    if let Some(path) = options.shared {
+    if let Some(path) = options.publish_library {
         if options.runtime != RuntimeMode::Bare
             || context.settings.cpu.unwrap_or_default() != nia_target::CpuLevel::Baseline
             || context.opt_report
         {
             return library_error(
-                "shared libraries require bare runtime, baseline CPU and no optimization report"
+                "native libraries require bare runtime, baseline CPU and no optimization report"
                     .into(),
                 format,
             );

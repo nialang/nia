@@ -196,28 +196,36 @@ by describing the closed boundary in `exports.toml`.
 publisher = "example"
 name = "math"
 series = "stable"
+linkage = "shared"
 exports = ["add"]
 ```
 
 ```sh
-nia emit --obj math.nia --release --shared exports.toml --out-dir dist
+nia emit --obj math.nia --release --publish-library exports.toml --out-dir dist
 nia check client.nia -M math=dist/interface.nialib
 nia emit --exe client.nia -M math=dist/interface.nialib -o app
 ```
 
 Choose a new output directory. Publish with the bare runtime and baseline
-CPU. The package contains the checked index, a target shared image and,
-on Windows, an import library. Checking a client requires only the index.
-Linking an executable requires the native files alongside the index. Install
-the image alongside the executable in a trusted directory. The native loader
-loads it at startup. A missing library or query symbol can prevent startup.
+CPU. Checking a client requires only the index. Linking requires the native
+files alongside the index.
+
+* With `linkage = "static"`, publication writes a native archive. The linker
+  copies the required code into the executable. Each library keeps its
+  internal Nia definitions private to its own linkage unit. Updating the
+  library requires relinking. If the archive calls another native Nia
+  library, include that library's index in the final link using `-M`.
+* With `linkage = "shared"`, publication writes a shared image and, on
+  Windows, an import library. Install the image beside the executable in a
+  trusted directory. The native loader loads it at startup. A missing image
+  or query symbol can prevent startup.
 
 The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An
 incompatible call traps. Use `math::isCompatible()` to probe all entries
-in the imported index before calling. Replacing the image takes effect on
-the next start. Index integrity is checked on import. Image and import library
-hashes are checked before linking. Distribution and installation must
+in the imported index before calling. Replacing a shared image takes effect
+on the next start. The compiler checks index integrity on import and verifies
+the native artifact digests before linking. Distribution and installation must
 authenticate the publisher separately.
 
 Pass the same `--cache-dir` to consecutive `nia check` processes to reuse

@@ -222,6 +222,26 @@ impl Driver {
             .map(|output| output.artifact)
     }
 
+    /// Emits a library linkage unit. Full LTO internalizes Nia definitions so
+    /// a static consumer can link distinct copies of a library's implementation.
+    pub fn emit_native_library_objects(
+        &self,
+        request: EmitObjectRequest,
+        query_symbol: &str,
+    ) -> DriverOutput<ObjectArtifact> {
+        let linkage_source_identity = request.check.entry_path.identity();
+        let mode = ObjectEmissionMode::Lto {
+            lto_mode: nia_codegen_llvm::LtoMode::Full,
+            linkage_source_identity: &linkage_source_identity,
+            preserved_symbols: &[query_symbol],
+            backend_cache_directory: None,
+            // LLVM externalizes locals when it splits the combined module.
+            max_native_partitions: Some(1),
+        };
+        self.emit_objects_with_source_manifest(request, mode)
+            .map(|output| output.artifact)
+    }
+
     pub(super) fn emit_objects_with_source_manifest(
         &self,
         request: EmitObjectRequest,
@@ -570,6 +590,7 @@ pub(super) enum ObjectEmissionMode<'a> {
         linkage_source_identity: &'a SourceIdentity,
         preserved_symbols: &'a [&'a str],
         backend_cache_directory: Option<&'a Path>,
+        max_native_partitions: Option<usize>,
     },
 }
 
@@ -710,7 +731,7 @@ impl ObjectReadinessEmitter<'_> {
                     linkage_source_identity,
                     preserved_symbols,
                     backend_cache_directory,
-                    ..
+                    max_native_partitions,
                 },
             ) => {
                 let modules = emitter.finish()?;
@@ -729,7 +750,8 @@ impl ObjectReadinessEmitter<'_> {
                         options,
                         nia_codegen_llvm::FullLtoCodegenConfig {
                             linkage_source_identity,
-                            parallelism,
+                            parallelism: max_native_partitions
+                                .map_or(parallelism, |limit| parallelism.min(limit)),
                             preserved_symbols,
                         },
                     ),

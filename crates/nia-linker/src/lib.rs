@@ -58,6 +58,8 @@ const ARCHIVE_INPUTS_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.archive-result-inputs");
 const STATIC_ARCHIVE_LINK_INPUT_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.static-archive-link-input");
+const STATIC_ARCHIVE_LINK_INPUTS_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.static-archive-link-inputs");
 const SYSTEM_IMPORT_LIBRARY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.system-import-library");
 const LINK_RESULT_CACHE_KEY_DOMAIN: FingerprintDomain =
@@ -1022,17 +1024,8 @@ impl LinkOptions {
                 input_component.write_u64(part);
             }
         }
-        cache_key.write_u64(self.static_archives.len() as u64);
-        input_component.write_u64(self.static_archives.len() as u64);
-        for archive in &self.static_archives {
-            cache_key.write_str(&archive.package);
-            cache_key.write_str(&archive.name);
-            input_component.write_str(&archive.package);
-            input_component.write_str(&archive.name);
-            for part in archive.fingerprint.parts() {
-                input_component.write_u64(part);
-            }
-        }
+        self.write_static_archive_inputs(&mut cache_key, false);
+        self.write_static_archive_inputs(&mut input_component, true);
 
         Ok(Some(LinkResultFingerprintSet::new(
             LinkResultCacheKey::from_parts(cache_key.finish().parts()),
@@ -1044,6 +1037,30 @@ impl LinkOptions {
                 options: environment.options,
             },
         )))
+    }
+
+    /// Fingerprints the ordered static archive inputs independently of objects
+    /// for callers restoring a link result before preparing code generation.
+    pub fn static_archive_inputs_fingerprint(&self) -> Option<LinkResultFingerprint> {
+        if self.static_archives.is_empty() {
+            return None;
+        }
+        let mut builder = QueryFingerprintBuilder::new(STATIC_ARCHIVE_LINK_INPUTS_DOMAIN);
+        self.write_static_archive_inputs(&mut builder, true);
+        Some(finish_link_fingerprint(builder))
+    }
+
+    fn write_static_archive_inputs(&self, builder: &mut QueryFingerprintBuilder, contents: bool) {
+        builder.write_u64(self.static_archives.len() as u64);
+        for archive in &self.static_archives {
+            builder.write_str(&archive.package);
+            builder.write_str(&archive.name);
+            if contents {
+                for part in archive.fingerprint.parts() {
+                    builder.write_u64(part);
+                }
+            }
+        }
     }
 
     /// Tests whether cached non-input components still match the current environment.

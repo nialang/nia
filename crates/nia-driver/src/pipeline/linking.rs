@@ -306,12 +306,14 @@ impl Driver {
                 linkage_source_identity: &linkage_source_identity,
                 preserved_symbols: &preserved_symbols,
                 backend_cache_directory: thin_lto_backend_cache_directory,
+                max_native_partitions: None,
             },
             LinkTimeOptimization::Full => ObjectEmissionMode::Lto {
                 lto_mode: nia_codegen_llvm::LtoMode::Full,
                 linkage_source_identity: &linkage_source_identity,
                 preserved_symbols: &preserved_symbols,
                 backend_cache_directory: None,
+                max_native_partitions: None,
             },
         };
         let emission_stage = match request.link_time_optimization {
