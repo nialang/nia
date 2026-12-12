@@ -10,33 +10,14 @@ use nia_opt::NiaOptimizationLevel;
 use nia_symbol::{SymbolId, stable_hash};
 use std::{
     fs,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    path::Path,
+    sync::{Arc, OnceLock},
 };
 
-static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+pub(super) use nia_test_support::test_dir as temp_dir;
 
 pub(super) fn sym(text: &str) -> SymbolId {
     SymbolId::from_stable_hash(stable_hash(text))
-}
-
-pub(super) fn temp_dir(name: &str) -> PathBuf {
-    loop {
-        let id = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "nia-driver-{name}-{}-{:?}-{id}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        match fs::create_dir(&dir) {
-            Ok(()) => return dir,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create temp dir {}: {error}", dir.display()),
-        }
-    }
 }
 
 pub(super) fn write(path: &Path, source: &str) {

@@ -18,7 +18,7 @@ fn qualified_callable_visibility_matrix() {
             let package = if external {
                 root.join("dep")
             } else {
-                root.clone()
+                root.to_path_buf()
             };
             fs::create_dir_all(package.join("api")).expect("package modules");
             let entry = root.join("main.nia");
