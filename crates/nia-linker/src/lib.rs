@@ -386,6 +386,79 @@ impl Default for ExecutableLinker {
 }
 
 impl ExecutableLinker {
+    /// Links a freestanding Nia image with a single public bootstrap symbol.
+    pub fn shared_invocation(
+        &self,
+        target: TargetConfig,
+        output: &Path,
+        query: &str,
+        objects: &IncrementalLinkInputs<PathBuf>,
+    ) -> Result<LinkerInvocation, LinkerConfigError> {
+        let resolved = self.resolve(target)?;
+        let mut args = resolved.driver_args;
+        let name = output.file_name().unwrap_or_default().to_string_lossy();
+        let path = output.to_string_lossy();
+        match target.os() {
+            Os::Windows => args.extend([
+                "/dll".into(),
+                "/noentry".into(),
+                "/nodefaultlib".into(),
+                format!("/export:{query}"),
+                format!("/out:{path}"),
+                format!("/implib:{}", output.with_extension("lib").display()),
+            ]),
+            Os::Linux => args.extend([
+                "-shared".into(),
+                "-z".into(),
+                "defs".into(),
+                "-soname".into(),
+                name.into_owned(),
+                format!(
+                    "--version-script={}",
+                    output.with_extension("map").display()
+                ),
+                "-o".into(),
+                path.into_owned(),
+            ]),
+            Os::Macos => {
+                let version = target
+                    .minimum_os_version()
+                    .expect("Darwin minimum")
+                    .to_string();
+                args.extend([
+                    "-dylib".into(),
+                    "-arch".into(),
+                    if target.arch() == Arch::Aarch64 {
+                        "arm64"
+                    } else {
+                        "x86_64"
+                    }
+                    .into(),
+                    "-platform_version".into(),
+                    "macos".into(),
+                    version.clone(),
+                    version,
+                    "-install_name".into(),
+                    format!("@rpath/{name}"),
+                    "-exported_symbol".into(),
+                    format!("_{query}"),
+                    "-o".into(),
+                    path.into_owned(),
+                ]);
+            }
+        }
+        args.extend(
+            objects
+                .as_slice()
+                .iter()
+                .map(|input| input.object.to_string_lossy().into_owned()),
+        );
+        Ok(LinkerInvocation {
+            program: resolved.program,
+            args,
+        })
+    }
+
     /// Selects an explicit program using its target's system argument
     /// contract: GNU for ELF, `lld-link` for COFF, `ld64.lld` for Mach-O.
     pub fn with_program(program: impl Into<String>) -> Self {
