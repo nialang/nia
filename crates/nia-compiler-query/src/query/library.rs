@@ -68,6 +68,46 @@ impl CompilerDatabase {
                             fields: fields.len() as u32,
                         }
                     }
+                    Some(TyKind::Nominal {
+                        def_id,
+                        args,
+                        const_args,
+                    }) if def_id.module_id == module
+                        && args.is_empty()
+                        && const_args.is_empty() =>
+                    {
+                        let id = def_id.def_id;
+                        let Some((def, record)) =
+                            defs.defs.get(id).zip(signatures.semantic.structs.get(&id))
+                        else {
+                            return Ok(None);
+                        };
+                        if def.visibility != nia_ids::Visibility::Public
+                            || record.is_tuple
+                            || record.is_extern
+                            || !record.generic_params.is_empty()
+                            || !record.where_predicates.is_empty()
+                            || record.fields.len() > 64
+                        {
+                            return Ok(None);
+                        }
+                        let Some(name) = self.source_symbol_text(def.name) else {
+                            return Ok(None);
+                        };
+                        let Some(fields) = record
+                            .fields
+                            .iter()
+                            .map(|field| self.source_symbol_text(field.name).map(|s| s.to_string()))
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            return Ok(None);
+                        };
+                        pending.extend(record.fields.iter().rev().map(|field| field.ty));
+                        ValuePart::Record {
+                            name: name.to_string(),
+                            fields,
+                        }
+                    }
                     Some(TyKind::Optional { elem }) => {
                         pending.push(*elem);
                         ValuePart::Optional

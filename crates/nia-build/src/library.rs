@@ -24,9 +24,13 @@ fn pointer(export: &Export) -> String {
 
 // Bind exactly one requested entry. Compare the complete record even when
 // multiple entries have the same machine representation or hash.
-fn provider(lib: &Library) -> String {
+fn provider(lib: &Library) -> Result<String, String> {
+    let mut imports = String::from("using niaProvider;\n");
+    for name in lib.interface.records()?.keys() {
+        writeln!(imports, "using niaProvider::{{{name}}};").unwrap();
+    }
     let mut code = format!(
-        "using niaProvider;\nextern fun {}(key: &u8, length: usize, slot: &mut usize) u32 {{\n",
+        "{imports}extern fun {}(key: &u8, length: usize, slot: &mut usize) u32 {{\n",
         lib.symbol()
     );
     for export in &lib.interface.exports {
@@ -55,12 +59,15 @@ fn provider(lib: &Library) -> String {
         .unwrap();
     }
     code.push_str("    3\n}\n");
-    code
+    Ok(code)
 }
 
-fn bindings(lib: &Library) -> String {
+fn bindings(lib: &Library) -> Result<String, String> {
     let query = lib.symbol();
     let mut code = format!("extern fun {query}(key: &u8, length: usize, slot: &mut usize) u32;\n");
+    for (name, body) in lib.interface.records()? {
+        writeln!(code, "pub struct {name} {{ {body} }}").unwrap();
+    }
     let mut probes = Vec::new();
     for (index, export) in lib.interface.exports.iter().enumerate() {
         let args = (0..export.parameters.len())
@@ -102,7 +109,7 @@ pub fun {}({params}) {} {{
         probes.join("\n")
     )
     .unwrap();
-    code
+    Ok(code)
 }
 
 pub struct Imports(Vec<(SourcePath, Import)>);
@@ -140,7 +147,7 @@ impl Imports {
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
         for (path, import) in &self.0 {
             driver
-                .set_source_path(path.clone(), bindings(&import.library))
+                .set_source_path(path.clone(), bindings(&import.library)?)
                 .map_err(|e| format!("cannot install library bindings: {e:?}"))?;
         }
         Ok(())
@@ -214,7 +221,7 @@ pub fn publish(
         .try_insert("niaProvider", request.entry_path.clone())?;
     request.entry_path = SourcePath::new(stage.0.join("query.nia").to_string_lossy());
     driver
-        .set_source_path(request.entry_path.clone(), provider(&library))
+        .set_source_path(request.entry_path.clone(), provider(&library)?)
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let objects = driver
         .emit_native_objects(nia_driver::EmitObjectRequest::new(request))

@@ -4,7 +4,12 @@
 use nia_compat::formats::LIBRARY_INTERFACE;
 use nia_target::{Os, TargetConfig};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+};
 
 const MAX_RECORD: usize = 256 * 1024;
 
@@ -36,13 +41,14 @@ pub struct Export {
 
 /// Prefix order keeps decoding independent of the host call stack. Arity
 /// determines each subtree, so no session-local type IDs cross the boundary.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValuePart {
     Scalar { ty: Scalar },
     Vector { elem: Scalar, lanes: u32 },
     Tuple { fields: u32 },
     Array { length: u64 },
+    Record { name: String, fields: Vec<String> },
     Optional,
     Callback { parameters: u32 },
 }
@@ -53,6 +59,8 @@ pub struct Value {
     parts: Vec<ValuePart>,
     #[serde(skip)]
     spelling: String,
+    #[serde(skip)]
+    records: BTreeMap<String, String>,
 }
 
 pub const MAX_VALUE_PARTS: usize = 256;
@@ -121,6 +129,7 @@ impl TryFrom<Vec<ValuePart>> for Value {
         if parts.len() > MAX_VALUE_PARTS {
             return Err("library value exceeds type size limit".into());
         }
+        let mut records = BTreeMap::new();
         let mut stack: Vec<(String, usize)> = Vec::new();
         for part in parts.iter().rev() {
             let mut depth = 0;
@@ -141,6 +150,28 @@ impl TryFrom<Vec<ValuePart>> for Value {
                     format!("({})", fields.join(", "))
                 }
                 ValuePart::Array { length } => format!("[{}; {length}]", child()?),
+                ValuePart::Record {
+                    ref name,
+                    ref fields,
+                } => {
+                    if !identifier(name) || name == "niaProvider" || fields.len() > 64 {
+                        return Err("invalid library record name or field count".into());
+                    }
+                    let mut seen = BTreeSet::new();
+                    let mut members = Vec::with_capacity(fields.len());
+                    for field in fields {
+                        if !identifier(field) || !seen.insert(field) {
+                            return Err(format!("invalid or duplicate field in {name}"));
+                        }
+                        members.push(format!("{field}: {}", child()?));
+                    }
+                    let body = members.join(", ");
+                    if records.get(name).is_some_and(|previous| previous != &body) {
+                        return Err(format!("conflicting definitions of {name}"));
+                    }
+                    records.insert(name.clone(), body);
+                    name.clone()
+                }
                 ValuePart::Optional => format!("?{}", child()?),
                 ValuePart::Callback { parameters } if parameters <= 64 => {
                     let args = (0..parameters)
@@ -159,7 +190,11 @@ impl TryFrom<Vec<ValuePart>> for Value {
             return Err("expected one complete library value".into());
         }
         let (spelling, _) = stack.pop().unwrap();
-        Ok(Self { parts, spelling })
+        Ok(Self {
+            parts,
+            spelling,
+            records,
+        })
     }
 }
 
@@ -227,7 +262,28 @@ fn identifier(s: &str) -> bool {
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
+impl Export {
+    fn records(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.parameters
+            .iter()
+            .chain([&self.result])
+            .flat_map(|value| &value.records)
+            .map(|(name, fields)| (name.as_str(), fields.as_str()))
+    }
+}
+
 impl Interface {
+    /// One definition per nominal identity in this library series.
+    pub fn records(&self) -> Result<BTreeMap<&str, &str>, String> {
+        let mut records = BTreeMap::new();
+        for (name, body) in self.exports.iter().flat_map(Export::records) {
+            if records.insert(name, body).is_some_and(|old| old != body) {
+                return Err(format!("conflicting definitions of {name}"));
+            }
+        }
+        Ok(records)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if ![&self.publisher, &self.name, &self.series]
             .into_iter()
@@ -237,6 +293,7 @@ impl Interface {
         {
             return Err("invalid library identity or export count".into());
         }
+        self.records()?;
         let mut seen = BTreeSet::new();
         for export in &self.exports {
             if !identifier(&export.name)
@@ -318,8 +375,14 @@ impl Library {
             .map(Value::spelling)
             .collect::<Vec<_>>()
             .join(",");
+        // Bind only the nominal closure of this entry. Adding an unrelated
+        // record must leave existing clients compatible.
+        let mut definitions = String::new();
+        for (name, body) in export.records().collect::<BTreeMap<_, _>>() {
+            definitions.push_str(&format!("|{name}{{{body}}}"));
+        }
         format!(
-            "{}:{}:{}:{}({})->{}",
+            "{}:{}:{}:{}({})->{}{definitions}",
             self.identity(),
             self.target.name(),
             self.compiler,
@@ -422,41 +485,133 @@ mod tests {
     #[test]
     fn value_records_require_one_bounded_complete_type() {
         use ValuePart::*;
-        let int = ValuePart::Scalar {
+        let int = || ValuePart::Scalar {
             ty: super::Scalar::I32,
         };
         let pair = Tuple { fields: 2 };
         let callback = Callback { parameters: 1 };
         for parts in [
             vec![],
-            vec![int, int],
-            vec![pair, int],
-            vec![callback, int],
-            vec![Tuple { fields: 1 }, int],
+            vec![int(), int()],
+            vec![pair.clone(), int()],
+            vec![callback.clone(), int()],
+            vec![Tuple { fields: 1 }, int()],
             vec![Optional; 40],
             vec![Vector {
                 elem: super::Scalar::U8,
                 lanes: 0,
             }],
             vec![Array { length: 3 }],
-            vec![int; MAX_VALUE_PARTS + 1],
+            vec![int(); MAX_VALUE_PARTS + 1],
         ] {
             assert!(Value::try_from(parts).is_err());
         }
         let mut deep = vec![Optional; 32];
-        deep.push(int);
+        deep.push(int());
         assert!(Value::try_from(deep).is_err());
         let value = Value::try_from(vec![
             callback,
             pair,
-            int,
-            int,
+            int(),
+            int(),
             Optional,
             Array { length: 3 },
-            int,
+            int(),
         ])
         .unwrap();
         assert_eq!(value.spelling(), "&fun((i32, i32)) ?[i32; 3]");
+    }
+
+    #[test]
+    fn field_renames_change_only_contracts_that_use_the_record() {
+        let contracts = |field: &str| {
+            let int = ValuePart::Scalar { ty: Scalar::I32 };
+            let point = Value::try_from(vec![
+                ValuePart::Record {
+                    name: "Point".into(),
+                    fields: vec![field.into()],
+                },
+                int.clone(),
+            ])
+            .unwrap();
+            let library = Library {
+                interface: Interface {
+                    publisher: "example".into(),
+                    name: "geometry".into(),
+                    series: "stable".into(),
+                    exports: vec![
+                        Export {
+                            name: "make".into(),
+                            parameters: vec![],
+                            result: point,
+                        },
+                        Export {
+                            name: "count".into(),
+                            parameters: vec![],
+                            result: Value::try_from(vec![int]).unwrap(),
+                        },
+                    ],
+                },
+                target: TargetConfig::parse("x86_64-pc-windows-msvc").unwrap(),
+                compiler: "same".into(),
+            };
+            let exports = &library.interface.exports;
+            (library.contract(&exports[0]), library.contract(&exports[1]))
+        };
+        let (old_make, old_count) = contracts("x");
+        let (new_make, new_count) = contracts("y");
+        assert_ne!(old_make, new_make);
+        assert_eq!(old_count, new_count);
+    }
+
+    #[test]
+    fn record_identity_requires_consistent_fields_across_exports() {
+        let point = |field: &str| {
+            Value::try_from(vec![
+                ValuePart::Record {
+                    name: "Point".into(),
+                    fields: vec![field.into()],
+                },
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ])
+        };
+        let x = point("x").unwrap();
+        let y = point("y").unwrap();
+        let mut interface = Interface {
+            publisher: "example".into(),
+            name: "geometry".into(),
+            series: "stable".into(),
+            exports: vec![
+                Export {
+                    name: "make".into(),
+                    parameters: vec![],
+                    result: x.clone(),
+                },
+                Export {
+                    name: "movePoint".into(),
+                    parameters: vec![x.clone()],
+                    result: x,
+                },
+            ],
+        };
+        assert_eq!(interface.records().unwrap().len(), 1);
+        interface.exports[1].result = y;
+        assert!(interface.validate().is_err());
+        assert!(point("x, y").is_err());
+        let field = ValuePart::Scalar { ty: Scalar::I32 };
+        for fields in [vec!["x".into(), "x".into()], vec!["x".into()]] {
+            assert!(
+                Value::try_from(vec![
+                    ValuePart::Record {
+                        name: "Point".into(),
+                        fields
+                    },
+                    field.clone(),
+                    field.clone(),
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]

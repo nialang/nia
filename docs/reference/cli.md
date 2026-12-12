@@ -225,6 +225,9 @@ a matching check report. The generated module has a logical identity based
 on the library series. Moving the index or replacing an implementation with
 the same exported signatures preserves that input. Changing a signature
 invalidates the report. An edited client still requires a new check.
+When only the last top-level runtime function body in the entry file
+changes, dependency signature queries can reuse their previous results.
+The entry and executable body checks still use the complete source.
 
 The compiler derives the signature from each selected public function.
 It accepts primitive integers, floats, bool, char, unit, fixed vectors,
@@ -232,11 +235,19 @@ tuples, fixed arrays with resolved lengths, optionals and non-variadic Nia
 function pointers. These types can nest. Callback arguments and results
 follow the same restrictions. The compiler checks the complete shape
 before binding a call. Each value permits up to 256 type nodes and 32
-levels. Tuples and parameter lists permit up to 64 members.
+levels. Tuples, record fields and parameter lists permit up to 64 members.
+
+An exported signature can refer to a public, non-generic struct with named
+fields defined in the library entry module. Clients use the imported name,
+for example `math::Point { x: 1, y: 2 }`. Each entry binds the library series,
+type names and ordered field names and types of all records it uses.
+Renaming a field breaks compatibility even when the layout stays the same.
+Tuple structs, extern structs and types owned by other modules are excluded.
+
 Use ASCII identifiers starting with a letter. The names `isCompatible`,
 `niaSlot*` and `nia_query_*` are reserved for bindings. The compiler checks
 each declaration against a visible function. This path has no template,
-named type, arbitrary pointer or runtime service import support. It uses
+arbitrary pointer or runtime service import support. It uses
 an internal single-entry query protocol and carries no cross-build stability
 guarantee. See the [library design](../dev/library-abi.md).
 

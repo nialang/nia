@@ -56,6 +56,14 @@ fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
         ("pub fun other() i32 { 0 }", "missing library function"),
         ("fun read() i32 { 1 }", "must be public"),
         ("pub fun read[T](x: T) T { x }", "requires a closed"),
+        (
+            "struct Hidden { x: i32 } pub fun read(x: Hidden) i32 { x.x }",
+            "parameter 1",
+        ),
+        (
+            "pub struct Box[T] { x: T } pub fun read(x: Box[i32]) i32 { x.x }",
+            "parameter 1",
+        ),
         ("pub fun read(x: &i32) i32 { x.* }", "parameter 1"),
     ] {
         fs::write(&source, body).unwrap();
@@ -290,6 +298,9 @@ fn native_values_round_trip_through_callbacks_and_indirect_returns() {
     fs::write(
         &source,
         r#"
+pub struct Point { x: i32, y: i32 }
+pub struct Segment { start: Point, end: Point, tag: u8 }
+pub fun flip(v: Segment) Segment { Segment { start: v.end, end: v.start, tag: v.tag } }
 pub fun apply(f: &fun(i32) i32, value: i32) i32 { f(value) }
 pub fun reverse(value: ((i32, i32), [i32; 3 + 1])) ((i32, i32), [i32; 4]) {
     ((value.0.1, value.0.0), value.1)
@@ -305,7 +316,7 @@ pub fun discard(v: ()) () { _ = v; }
         r#"publisher="example"
 name="ops"
 series="stable"
-exports=["apply","reverse","double","maybe","discard"]
+exports=["flip","apply","reverse","double","maybe","discard"]
 "#,
     )
     .unwrap();
@@ -325,6 +336,33 @@ exports=["apply","reverse","double","maybe","discard"]
     fs::remove_file(&source).unwrap();
     fs::remove_file(&selection).unwrap();
     let client = root.join("main.nia");
+    fs::write(
+        &client,
+        r#"
+using ops;
+struct Point { x: i32, y: i32 }
+fun main() i32 {
+    let point = Point { x: 1, y: 2 };
+    let segment = ops::Segment { start: point, end: point, tag: 0 };
+    ops::flip(segment).start.x
+}
+"#,
+    )
+    .unwrap();
+    let mismatch = support::nia_command()
+        .arg("check")
+        .arg(&client)
+        .arg("-M")
+        .arg(format!(
+            "ops={}",
+            package.join("interface.nialib").display()
+        ))
+        .output_timeout_in_session("reject a distinct nominal type with identical fields");
+    let diagnostic = String::from_utf8_lossy(&mismatch.stderr);
+    assert!(
+        !mismatch.status.success() && diagnostic.contains("Point"),
+        "{diagnostic}"
+    );
     fs::write(&client, r#"
 using ops;
 using std::process;
@@ -333,6 +371,10 @@ fun increment(n: i32) i32 { n + 1 }
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
     if not ops::isCompatible() { return process::ExitCode(1)!; }
+    let start = ops::Point { x: 1, y: 2 };
+    let end = ops::Point { x: 3, y: 4 };
+    let segment = ops::flip(ops::Segment { start, end, tag: 9 });
+    if segment.start.x != 3 or segment.end.y != 2 or segment.tag != 9 { return process::ExitCode(5)!; }
     let pair = ops::reverse(((11, 19), [2, 3, 5, 7]));
     if pair.0.0 != 19 or pair.0.1 != 11 or pair.1[3] != 7 { return process::ExitCode(2)!; }
     if builtin::extract(ops::double(builtin::splat[u8x32](9u8)), 31) != 18 { return process::ExitCode(3)!; }
