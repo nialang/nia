@@ -27,7 +27,57 @@ fn run_failing(root: &std::path::Path, name: &str, body: &str, options: &[&str])
         "{name}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let output = Command::new(&exe).output_timeout_for_runtime("run failing check");
+    run_trap(&mut Command::new(&exe), name)
+}
+
+// Each case keeps its own display path and line numbers. Only the dispatcher
+// and the runtime are shared. A trap still terminates a fresh process.
+fn run_batch(
+    root: &std::path::Path,
+    cases: &[(&str, &str, &str)],
+    options: &[&str],
+    verify: impl Fn(&str, &str, &str) + Sync,
+) {
+    use std::fmt::Write;
+    let mut modules = String::from("using std::process;\n");
+    let mut dispatch = String::from("pub fun main(init: process::Init) process::ExitCode!() {\n");
+    for (i, &(name, body, _)) in cases.iter().enumerate() {
+        std::fs::write(root.join(format!("{name}.nia")), format!("{PRELUDE}{body}")).unwrap();
+        writeln!(modules, "module {name};").unwrap();
+        writeln!(
+            dispatch,
+            "    if init.args().len() == {} {{ return root::{name}::main(init); }}",
+            i + 1
+        )
+        .unwrap();
+    }
+    let source = root.join("dispatch.nia");
+    std::fs::write(&source, format!("{modules}{dispatch}    !()\n}}\n")).unwrap();
+    let exe = root.join(format!("dispatch{}", std::env::consts::EXE_SUFFIX));
+    let output = support::nia_command()
+        .args(["emit", "--exe"])
+        .args(options)
+        .arg(source)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("build trap cases");
+    assert!(
+        output.status.success(),
+        "{options:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let indexed = cases.iter().copied().enumerate().collect::<Vec<_>>();
+    nia_test_support::for_each_runtime_case(&indexed, |&(i, (name, _, report))| {
+        let stderr = run_trap(
+            Command::new(&exe).args(std::iter::repeat_n("case", i)),
+            name,
+        );
+        verify(name, report, &stderr);
+    });
+}
+
+fn run_trap(command: &mut Command, name: &str) -> String {
+    let output = command.output_timeout_for_runtime(name);
     assert!(!output.status.success(), "{name} did not trap");
     // The report adds output; the program ends as an unreported trap does.
     #[cfg(windows)]
@@ -59,10 +109,8 @@ fn reports(stderr: &str, report: &str) -> bool {
 
 #[test]
 fn every_failed_check_reports_cause_operands_and_location() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
     let root = test_dir("trap_reports");
-    for (name, body, report) in [
+    let cases = [
         (
             "add",
             "    let x: u8 = id(250u8) + id(10u8);\n    _ = x;\n    !()\n}\n",
@@ -128,10 +176,10 @@ fn every_failed_check_reports_cause_operands_and_location() {
             "    if id(true) { std::builtin::trap(); }\n    !()\n}\n",
             "explicit.nia:5:19: explicit trap",
         ),
-    ] {
-        let stderr = run_failing(&root, name, body, &[]);
-        assert!(reports(&stderr, report), "{name}: {stderr}");
-    }
+    ];
+    run_batch(&root, &cases, &[], |name, report, stderr| {
+        assert!(reports(stderr, report), "{name}: {stderr}");
+    });
 }
 
 #[test]
@@ -175,10 +223,8 @@ pub fun main(init: std::process::Init) std::process::ExitCode!() {\n\
 /// explicit trap that ends its report adds no runtime report of its own.
 #[test]
 fn std_trap_reports_once_in_every_profile() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
     let root = test_dir("trap_reports_std_trap");
-    for (name, body, report) in [
+    let cases = [
         (
             "assert",
             "    std::trap::assert(id(false));\n    !()\n}\n",
@@ -194,10 +240,10 @@ fn std_trap_reports_once_in_every_profile() {
             "    if id(true) { std::trap::unreachable(); }\n    !()\n}\n",
             "unreachable.nia:5:19: entered unreachable code",
         ),
-    ] {
-        for options in [&["--debug"][..], &["--release"]] {
-            let stderr = run_failing(&root, name, body, options);
-            assert!(reports(&stderr, report), "{name} {options:?}: {stderr}");
+    ];
+    for options in [&["--debug"][..], &["--release"]] {
+        run_batch(&root, &cases, options, |name, report, stderr| {
+            assert!(reports(stderr, report), "{name} {options:?}: {stderr}");
             assert_eq!(
                 stderr
                     .lines()
@@ -206,7 +252,7 @@ fn std_trap_reports_once_in_every_profile() {
                 1,
                 "{name} {options:?}: {stderr}"
             );
-        }
+        });
     }
 }
 
@@ -236,31 +282,30 @@ extend Inner : std::fmt::Format {\n\
 
 #[test]
 fn debug_builds_report_at_every_optimization_and_lto_mode() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
-    let root = test_dir("trap_reports_profiles");
     let body = "    let x: u8 = id(250u8) + id(10u8);\n    _ = x;\n    !()\n}\n";
-    for options in [
+    let profiles = [
         &["--debug", "-O0"][..],
         &["--debug", "-O2"],
         &["--debug", "-O2", "--lto", "thin"],
         &["--debug", "-O2", "--lto", "full"],
-    ] {
+        &["--release"],
+        &["--release", "--lto", "full"],
+    ];
+    nia_test_support::for_each_build_case(&profiles, |&options| {
+        let root = test_dir("trap_reports_profiles");
         let stderr = run_failing(&root, "add", body, options);
-        assert!(
-            reports(
-                &stderr,
-                "add.nia:5:17: integer overflow: 250 + 10 does not fit in u8"
-            ),
-            "{options:?}: {stderr}"
-        );
-    }
-    // A release build traps the same way without a report, and links no
-    // reporter: reports at every check grew release code by about 28%.
-    for options in [&["--release"][..], &["--release", "--lto", "full"]] {
-        let stderr = run_failing(&root, "add", body, options);
-        assert!(!stderr.contains("nia: "), "{options:?}: {stderr}");
-    }
+        if options[0] == "--debug" {
+            assert!(
+                reports(
+                    &stderr,
+                    "add.nia:5:17: integer overflow: 250 + 10 does not fit in u8"
+                ),
+                "{options:?}: {stderr}"
+            );
+        } else {
+            assert!(!stderr.contains("nia: "), "{options:?}: {stderr}");
+        }
+    });
 }
 
 #[test]
@@ -368,11 +413,9 @@ fn discarded_operations_are_still_checked() {
 /// pointer bases are not.
 #[test]
 fn array_and_slice_bounds_are_checked() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
     let root = test_dir("trap_reports_bounds");
     let setup = "    let xs: [u8; 3] = [1, 2, 3];\n    let s = &xs[..];\n";
-    for (name, statement, report) in [
+    let cases = [
         (
             "array",
             "_ = xs[id(3usize)];",
@@ -418,17 +461,22 @@ fn array_and_slice_bounds_are_checked() {
             "_ = &xs[1..id(9usize)];",
             "7:9: slice end 9 is out of bounds for length 3",
         ),
-    ] {
-        let body = format!("{setup}    {statement}\n    !()\n}}\n");
-        let stderr = run_failing(&root, name, &body, &[]);
+    ];
+    let bodies = cases.map(|(_, statement, _)| format!("{setup}    {statement}\n    !()\n}}\n"));
+    let checks = cases
+        .iter()
+        .zip(&bodies)
+        .map(|(&(name, _, report), body)| (name, body.as_str(), report))
+        .collect::<Vec<_>>();
+    run_batch(&root, &checks, &[], |name, report, stderr| {
         assert!(
-            reports(&stderr, &format!("{name}.nia:{report}")),
+            reports(stderr, &format!("{name}.nia:{report}")),
             "{name}: {stderr}"
         );
-        // Release builds check too, and trap without a report.
-        let stderr = run_failing(&root, name, &body, &["--release"]);
+    });
+    run_batch(&root, &checks, &["--release"], |name, _, stderr| {
         assert!(!stderr.contains("nia: "), "{name}: {stderr}");
-    }
+    });
     // Bounds that hold, including an empty inclusive range and indexing
     // through a pointer, which stays unchecked.
     let source = root.join("valid.nia");
