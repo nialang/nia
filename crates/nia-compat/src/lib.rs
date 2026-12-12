@@ -469,6 +469,10 @@ pub mod identities {
 pub mod formats {
     use super::{PersistedFormat, PersistedNamespace};
 
+    /// Native Nia library interface with a checked payload digest.
+    pub const LIBRARY_INTERFACE: PersistedFormat =
+        PersistedFormat::new("library-interface", b"NIALIBIF");
+
     /// Immutable action graph handed from a build runner to the coordinator.
     pub const BUILD_PLAN: PersistedFormat = PersistedFormat::new("build-plan", b"NIA-PLN\x05");
     /// Durable compiler configuration and plan published by the build coordinator.
@@ -609,6 +613,7 @@ pub mod formats {
         PersistedFormat::new("archive-result", b"NIAARC\0\0");
     /// Complete payload registry used for uniqueness checks and audits.
     pub const ALL: &[PersistedFormat] = &[
+        LIBRARY_INTERFACE,
         BUILD_PLAN,
         CONFIGURED_PLAN,
         RUNNER_CONFIG,

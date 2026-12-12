@@ -20,5 +20,6 @@
 //! The version, registry, lockfile, and source-identity contract is specified
 //! in this crate's `README.md`.
 
+pub mod library;
 mod package;
 pub use package::*;
