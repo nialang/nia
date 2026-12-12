@@ -467,9 +467,9 @@ pub(super) fn provide_signature_type_resolution(
                 cache.remove_type_resolution(*key);
             }
             let deferral = db.context().defer_signature_type_resolution(
-                source.module.clone(),
+                source,
                 set,
-                source.signature_fingerprint,
+                program_sources,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(
@@ -765,9 +765,9 @@ pub(super) fn provide_signature_type_lowering(
             && fresh.semantic.const_expr_summaries.is_empty()
         {
             let deferral = db.context().defer_signature_type_lowering(
-                source.module.clone(),
+                source,
                 set,
-                source.signature_fingerprint,
+                program_sources,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(
@@ -1008,9 +1008,9 @@ pub(super) fn provide_signature_item_signatures(
         }
         if fresh.cacheable {
             let deferral = db.context().defer_signature_item_signatures(
-                source.module.clone(),
+                source,
                 set,
-                source.signature_fingerprint,
+                program_sources,
                 Arc::clone(&fresh.semantic),
             );
             if !emit_frontend_cache_publication_deferral(

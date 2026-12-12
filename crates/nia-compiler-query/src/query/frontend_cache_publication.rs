@@ -25,7 +25,8 @@ pub(super) struct PendingFrontendCachePublications {
 }
 
 struct PendingFrontendCacheProduct<T> {
-    program_sources: crate::FrontendProgramSourceFingerprint,
+    program_sources: Arc<FrontendProgramSources>,
+    source: FrontendProgramSource,
     value: Arc<T>,
 }
 
@@ -64,9 +65,9 @@ impl CompilerContext {
 
     pub(super) fn defer_signature_type_resolution(
         &self,
-        module: StableModuleKey,
+        source: &FrontendProgramSource,
         set: nia_item_tree::SignatureItemSet,
-        program_sources: crate::FrontendProgramSourceFingerprint,
+        program_sources: &Arc<FrontendProgramSources>,
         value: Arc<TypeResolution>,
     ) -> FrontendCachePublication {
         let mut publications = self.frontend_cache_publications.lock();
@@ -76,9 +77,10 @@ impl CompilerContext {
         let replaced = publications
             .type_resolutions
             .insert(
-                (module, set),
+                (source.module.clone(), set),
                 PendingFrontendCacheProduct {
-                    program_sources,
+                    program_sources: Arc::clone(program_sources),
+                    source: source.clone(),
                     value,
                 },
             )
@@ -97,15 +99,15 @@ impl CompilerContext {
             .as_ref()?
             .type_resolutions
             .get(&(module.clone(), set))
-            .filter(|product| product.program_sources == program_sources)
+            .filter(|product| product.source.signature_fingerprint == program_sources)
             .map(|product| Arc::clone(&product.value))
     }
 
     pub(super) fn defer_signature_type_lowering(
         &self,
-        module: StableModuleKey,
+        source: &FrontendProgramSource,
         set: nia_item_tree::SignatureItemSet,
-        program_sources: crate::FrontendProgramSourceFingerprint,
+        program_sources: &Arc<FrontendProgramSources>,
         value: Arc<TypeLowering>,
     ) -> FrontendCachePublication {
         let mut publications = self.frontend_cache_publications.lock();
@@ -115,9 +117,10 @@ impl CompilerContext {
         let replaced = publications
             .type_lowerings
             .insert(
-                (module, set),
+                (source.module.clone(), set),
                 PendingFrontendCacheProduct {
-                    program_sources,
+                    program_sources: Arc::clone(program_sources),
+                    source: source.clone(),
                     value,
                 },
             )
@@ -136,15 +139,15 @@ impl CompilerContext {
             .as_ref()?
             .type_lowerings
             .get(&(module.clone(), set))
-            .filter(|product| product.program_sources == program_sources)
+            .filter(|product| product.source.signature_fingerprint == program_sources)
             .map(|product| Arc::clone(&product.value))
     }
 
     pub(super) fn defer_signature_item_signatures(
         &self,
-        module: StableModuleKey,
+        source: &FrontendProgramSource,
         set: nia_item_tree::SignatureItemSet,
-        program_sources: crate::FrontendProgramSourceFingerprint,
+        program_sources: &Arc<FrontendProgramSources>,
         value: Arc<ItemSignatures>,
     ) -> FrontendCachePublication {
         let mut publications = self.frontend_cache_publications.lock();
@@ -154,9 +157,10 @@ impl CompilerContext {
         let replaced = publications
             .item_signatures
             .insert(
-                (module, set),
+                (source.module.clone(), set),
                 PendingFrontendCacheProduct {
-                    program_sources,
+                    program_sources: Arc::clone(program_sources),
+                    source: source.clone(),
                     value,
                 },
             )
@@ -175,7 +179,7 @@ impl CompilerContext {
             .as_ref()?
             .item_signatures
             .get(&(module.clone(), set))
-            .filter(|product| product.program_sources == program_sources)
+            .filter(|product| product.source.signature_fingerprint == program_sources)
             .map(|product| Arc::clone(&product.value))
     }
 }
@@ -207,17 +211,6 @@ impl CompilerDatabase {
             type_lowerings,
             item_signatures,
         } = publications;
-        if type_resolutions.is_empty() && type_lowerings.is_empty() && item_signatures.is_empty() {
-            return Ok(());
-        }
-        // Settlement may expand the graph or encounter a missing source.
-        // Publish only products whose inputs still match the final query.
-        let sources = self.db.get(FrontendProgramSourcesQuery)?;
-        let Some(program_sources) = sources.as_ref() else {
-            nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
-            return Ok(());
-        };
-
         let products = type_resolutions
             .into_iter()
             .map(|(key, product)| (key, PendingSignatureProduct::Resolution(product)))
@@ -231,35 +224,25 @@ impl CompilerDatabase {
                     .into_iter()
                     .map(|(key, product)| (key, PendingSignatureProduct::Signatures(product))),
             );
-        // Products have independent cache keys. Use the compilation's bounded
-        // executor so sibling build actions share the same process budget.
+        // Each product carries the graph and module IDs it was computed with.
+        // Settlement can retain a valid query across graph growth. Publish it
+        // for its original inputs, never under a later round's key.
+        // Use the compilation's bounded executor to share the process budget.
         self.query_session().run_tasks_bounded(
-            products.filter_map(|((module, set), product)| {
-                let source = final_program_source(program_sources, &module)?;
-                if !product.matches_program_sources(source.signature_fingerprint) {
-                    return None;
-                }
+            products.map(|((_, set), product)| {
                 let database = self.clone();
-                let program_sources = Arc::clone(program_sources);
-                Some(move || {
-                    database.publish_final_signature_product(
-                        &program_sources,
-                        &module,
-                        set,
-                        product,
-                    );
+                move || {
+                    database.publish_signature_product(set, product);
                     Ok(())
-                })
+                }
             }),
             4,
         )?;
         Ok(())
     }
 
-    fn publish_final_signature_product(
+    fn publish_signature_product(
         &self,
-        program_sources: &FrontendProgramSources,
-        module: &StableModuleKey,
         set: nia_item_tree::SignatureItemSet,
         product: PendingSignatureProduct,
     ) {
@@ -267,15 +250,13 @@ impl CompilerDatabase {
         let Some(cache) = context.signature_cache.as_ref() else {
             return;
         };
-        let Some(source) = final_program_source(program_sources, module) else {
-            nia_timing::emit_counter("frontend.signature_reuse_flush_errors", 1);
-            return;
-        };
         let namespace = context.frontend_cache_namespace();
         let symbols = context.symbols();
-        let fingerprint = source.signature_fingerprint;
         match product {
-            PendingSignatureProduct::Resolution(resolution) => {
+            PendingSignatureProduct::Resolution(product) => {
+                let source = &product.source;
+                let module = &source.module;
+                let fingerprint = source.signature_fingerprint;
                 nia_timing::emit_counter(
                     "frontend.signature_type_resolution_reuse_publish_attempts",
                     1,
@@ -295,8 +276,8 @@ impl CompilerDatabase {
                         source_version: source.version,
                         source_len: source.len,
                     },
-                    &resolution.value,
-                    &program_sources.path_by_module,
+                    &product.value,
+                    &product.program_sources.path_by_module,
                     &symbols,
                     false,
                 );
@@ -306,7 +287,10 @@ impl CompilerDatabase {
                     "frontend.signature_type_resolution_reuse_publish_errors",
                 );
             }
-            PendingSignatureProduct::Lowering(lowering) => {
+            PendingSignatureProduct::Lowering(product) => {
+                let source = &product.source;
+                let module = &source.module;
+                let fingerprint = source.signature_fingerprint;
                 nia_timing::emit_counter(
                     "frontend.signature_type_lowering_reuse_publish_attempts",
                     1,
@@ -326,8 +310,8 @@ impl CompilerDatabase {
                         source_version: source.version,
                         source_len: source.len,
                     },
-                    &lowering.value,
-                    &program_sources.path_by_module,
+                    &product.value,
+                    &product.program_sources.path_by_module,
                     &symbols,
                     context.type_store(),
                     false,
@@ -338,7 +322,10 @@ impl CompilerDatabase {
                     "frontend.signature_type_lowering_reuse_publish_errors",
                 );
             }
-            PendingSignatureProduct::Signatures(signatures) => {
+            PendingSignatureProduct::Signatures(product) => {
+                let source = &product.source;
+                let module = &source.module;
+                let fingerprint = source.signature_fingerprint;
                 nia_timing::emit_counter(
                     "frontend.signature_item_signatures_reuse_publish_attempts",
                     1,
@@ -357,8 +344,8 @@ impl CompilerDatabase {
                         program_sources: fingerprint,
                         source_len: source.len,
                     },
-                    &signatures.value,
-                    &program_sources.path_by_module,
+                    &product.value,
+                    &product.program_sources.path_by_module,
                     &symbols,
                     context.type_store(),
                     false,
@@ -377,40 +364,6 @@ enum PendingSignatureProduct {
     Resolution(PendingFrontendCacheProduct<TypeResolution>),
     Lowering(PendingFrontendCacheProduct<TypeLowering>),
     Signatures(PendingFrontendCacheProduct<ItemSignatures>),
-}
-
-impl PendingSignatureProduct {
-    fn matches_program_sources(&self, sources: crate::FrontendProgramSourceFingerprint) -> bool {
-        let (recorded, stale_counter) = match self {
-            Self::Resolution(product) => (
-                product.program_sources,
-                "frontend.signature_type_resolution_reuse_publish_stale_skipped",
-            ),
-            Self::Lowering(product) => (
-                product.program_sources,
-                "frontend.signature_type_lowering_reuse_publish_stale_skipped",
-            ),
-            Self::Signatures(product) => (
-                product.program_sources,
-                "frontend.signature_item_signatures_reuse_publish_stale_skipped",
-            ),
-        };
-        if recorded == sources {
-            return true;
-        }
-        nia_timing::emit_counter(stale_counter, 1);
-        false
-    }
-}
-
-fn final_program_source<'a>(
-    program_sources: &'a FrontendProgramSources,
-    module: &StableModuleKey,
-) -> Option<&'a FrontendProgramSource> {
-    let module_id = program_sources
-        .module_by_path
-        .get(module.source_identity().normalized_path())?;
-    program_sources.by_module.get(module_id)
 }
 
 pub(super) fn emit_frontend_cache_publication_deferral(

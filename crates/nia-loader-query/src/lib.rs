@@ -959,6 +959,27 @@ impl LoaderFactProvider for LoaderDatabase {
         )))
     }
 
+    fn module_dependency_declarations_fingerprint(
+        &self,
+        module_id: nia_imports::ModuleId,
+    ) -> QueryResult<Option<(nia_loader_contract::SourceContentFingerprint, usize)>> {
+        let Some(source_id) = self.source_id_for_module(module_id)? else {
+            return Ok(None);
+        };
+        let source = self.db.get(queries::SourceTextQuery(source_id))?;
+        let Some(file) = source.file.as_ref() else {
+            return Ok(None);
+        };
+        let parsed = queries::source_parsed_module(&self.db, file.version())?;
+        if !parsed.semantic.parse_errors.is_empty() {
+            return Ok(None);
+        }
+        Ok(nia_loader_contract::dependency_declarations_fingerprint(
+            &file.text,
+            &parsed.semantic.item_tree,
+        ))
+    }
+
     fn module_source_text(
         &self,
         module_id: nia_imports::ModuleId,

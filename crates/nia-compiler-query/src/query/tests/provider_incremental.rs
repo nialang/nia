@@ -896,3 +896,38 @@ fn content_identical_input_replacement_keeps_executable_facts_green() {
         assert_query_executions_unchanged(&before_update, &after_reuse, name);
     }
 }
+
+#[test]
+fn persistent_module_resolution_observes_rebound_aliases() {
+    let mut fixture = LoadedProgramFixture::new("main.nia", "");
+    let entry = fixture.entry_id();
+    let left = fixture.add_child(entry, "left", "left.nia", "");
+    let right = fixture.add_child(entry, "right", "right.nia", "");
+    let mut graph = fixture.graph;
+    graph.bind_package_alias(entry, sym("dep"), left);
+    let before = persistent_module_resolution_graph_fingerprint(&graph.clone().into()).unwrap();
+    graph.bind_package_alias(entry, sym("dep"), right);
+    let after = persistent_module_resolution_graph_fingerprint(&graph.into()).unwrap();
+    assert_ne!(before, after);
+}
+
+#[test]
+fn persistent_module_resolution_ignores_provider_allocation_order() {
+    let fingerprint = |providers: [&str; 2]| {
+        let mut fixture = LoadedProgramFixture::new("main.nia", "");
+        let entry = fixture.entry_id();
+        for name in providers {
+            let provider = fixture.add_child(entry, name, &format!("{name}.nia"), "");
+            fixture.graph.add_provider_dependency(entry, provider);
+            fixture.graph.add_trait_impl_dependency(entry, provider);
+            fixture
+                .graph
+                .add_import_provider_dependency(entry, sym("dep"), provider);
+        }
+        persistent_module_resolution_graph_fingerprint(&fixture.graph.into()).unwrap()
+    };
+    assert_eq!(
+        fingerprint(["left", "right"]),
+        fingerprint(["right", "left"])
+    );
+}

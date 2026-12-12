@@ -5,7 +5,6 @@ use nia_imports::{ModuleMap, StableModuleKey};
 use nia_item_tree::{ItemTreeNodeKind, ModuleItemTree, SignatureItemSet};
 use nia_query::{FingerprintDomain, QueryFingerprint, QueryFingerprintBuilder};
 use nia_source::SourceIdentity;
-use nia_span::Span;
 use nia_symbol::SymbolSet;
 use nia_target::TargetConfig;
 
@@ -50,8 +49,10 @@ const MODULE_ROOT_NAMES_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.module-root-names");
 const LOSSLESS_SYNTAX_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.lossless-syntax");
-const DEPENDENCY_SIGNATURE_ENTRY_DOMAIN: FingerprintDomain =
-    FingerprintDomain::new("nia.frontend.dependency-signature-entry");
+const DEPENDENCY_DECLARATIONS_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.frontend.dependency-declarations");
+const SIGNATURE_INPUTS_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.frontend.signature-inputs");
 const ITEM_SIGNATURE_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.item-signature");
 
@@ -606,31 +607,31 @@ pub fn syntax_fingerprint(source: &str) -> SyntaxFingerprint {
     SyntaxFingerprint(builder.finish())
 }
 
-/// Identity of the entry text visible to other modules' declaration queries.
-/// Omit only a trailing runtime body: an earlier edit can shift declaration
-/// spans or expression IDs, and a const body can contribute to a type.
-pub fn dependency_signature_entry_fingerprint(
+/// Other modules refer to definitions by stable identity. Preserve const
+/// bodies because evaluating them can affect a declaration.
+pub fn dependency_declarations_fingerprint(
     source: &str,
     tree: &ModuleItemTree,
 ) -> Option<(SourceContentFingerprint, usize)> {
-    let ItemTreeNodeKind::Function(function) = &tree.items.iter().last()?.kind else {
-        return None;
-    };
-    if function.is_const {
-        return None;
-    }
-    let span = function.body.as_ref()?.span;
-    let body = source.get(span.start..span.end)?;
-    if !body.starts_with('{') || !body.ends_with('}') {
-        return None;
-    }
-    let mut builder = QueryFingerprintBuilder::new(DEPENDENCY_SIGNATURE_ENTRY_DOMAIN);
-    builder.write_str(&source[..span.start]);
-    builder.write_str(&source[span.end..]);
-    Some((
-        SourceContentFingerprint(builder.finish()),
-        source.len() - body.len(),
-    ))
+    let mut builder = QueryFingerprintBuilder::new(DEPENDENCY_DECLARATIONS_DOMAIN);
+    let len = write_declarations(&mut builder, source, tree, |function| !function.is_const)?;
+    Some((SourceContentFingerprint(builder.finish()), len))
+}
+
+/// A signature product contains positions in its own source. Combine the
+/// shared declaration manifest with its owner's exact bytes in constant time.
+pub fn signature_inputs_fingerprint(
+    declarations: FrontendProgramSourceFingerprint,
+    resolution_graph: QueryFingerprint,
+    owner: SourceContentFingerprint,
+    len: usize,
+) -> FrontendProgramSourceFingerprint {
+    let mut builder = QueryFingerprintBuilder::new(SIGNATURE_INPUTS_DOMAIN);
+    builder.write_fingerprint(declarations.0);
+    builder.write_fingerprint(resolution_graph);
+    builder.write_fingerprint(owner.0);
+    builder.write_u64(len as u64);
+    FrontendProgramSourceFingerprint(builder.finish())
 }
 
 /// Fingerprints module syntax while excluding function body ranges.
@@ -638,18 +639,38 @@ pub fn item_signature_fingerprint(
     source: &str,
     item_tree: &ModuleItemTree,
 ) -> ItemSignatureFingerprint {
+    let mut builder = QueryFingerprintBuilder::new(ITEM_SIGNATURE_DOMAIN);
+    if write_declarations(&mut builder, source, item_tree, |_| true).is_none() {
+        return recovered_item_signature_fingerprint(source);
+    }
+    ItemSignatureFingerprint(builder.finish())
+}
+
+fn write_declarations(
+    builder: &mut QueryFingerprintBuilder,
+    source: &str,
+    item_tree: &ModuleItemTree,
+    omit_body: impl Fn(&FunctionItem) -> bool,
+) -> Option<usize> {
     let mut body_spans = Vec::new();
+    let mut collect = |function: &FunctionItem| {
+        if omit_body(function)
+            && let Some(body) = &function.body
+        {
+            body_spans.push(body.span);
+        }
+    };
     for item in item_tree.items.iter() {
         match &item.kind {
-            ItemTreeNodeKind::Function(function) => push_body_span(function, &mut body_spans),
+            ItemTreeNodeKind::Function(function) => collect(function),
             ItemTreeNodeKind::Trait(item_trait) => {
                 for method in &item_trait.methods {
-                    push_body_span(&method.function, &mut body_spans);
+                    collect(&method.function);
                 }
             }
             ItemTreeNodeKind::Extend(extend) => {
                 for method in &extend.methods {
-                    push_body_span(&method.function, &mut body_spans);
+                    collect(&method.function);
                 }
             }
             ItemTreeNodeKind::Module(_)
@@ -663,30 +684,21 @@ pub fn item_signature_fingerprint(
     }
     body_spans.sort_unstable_by_key(|span| (span.start, span.end));
 
-    let mut builder = QueryFingerprintBuilder::new(ITEM_SIGNATURE_DOMAIN);
     let mut cursor = 0;
+    let mut len = source.len();
     for span in body_spans {
-        if cursor > span.start
-            || span.start > span.end
-            || span.end > source.len()
-            || !source.is_char_boundary(cursor)
-            || !source.is_char_boundary(span.start)
-            || !source.is_char_boundary(span.end)
-        {
-            return recovered_item_signature_fingerprint(source);
+        let prefix = source.get(cursor..span.start)?;
+        let body = source.get(span.start..span.end)?;
+        if !body.starts_with('{') || !body.ends_with('}') {
+            return None;
         }
-        let Some(prefix) = source.get(cursor..span.start) else {
-            return recovered_item_signature_fingerprint(source);
-        };
         builder.write_bytes(prefix.as_bytes());
         builder.write_u8(1);
         cursor = span.end;
+        len -= body.len();
     }
-    let Some(suffix) = source.get(cursor..) else {
-        return recovered_item_signature_fingerprint(source);
-    };
-    builder.write_bytes(suffix.as_bytes());
-    ItemSignatureFingerprint(builder.finish())
+    builder.write_bytes(source.get(cursor..)?.as_bytes());
+    Some(len)
 }
 
 fn recovered_item_signature_fingerprint(source: &str) -> ItemSignatureFingerprint {
@@ -698,16 +710,11 @@ fn recovered_item_signature_fingerprint(source: &str) -> ItemSignatureFingerprin
     ItemSignatureFingerprint(builder.finish())
 }
 
-fn push_body_span(function: &FunctionItem, spans: &mut Vec<Span>) {
-    if let Some(body) = &function.body {
-        spans.push(body.span);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use nia_imports::StableModuleKey;
+    use nia_span::Span;
 
     fn test_target() -> TargetConfig {
         TargetConfig::parse("x86_64-unknown-linux").unwrap()
@@ -807,6 +814,10 @@ extend Value {
         let mut out_of_bounds_module = malformed_module.clone();
         let item_tree = ModuleItemTree::from_owned_module(malformed_module);
         let recovered = item_signature_fingerprint(source, &item_tree);
+        assert_eq!(
+            dependency_declarations_fingerprint(source, &item_tree),
+            None
+        );
 
         if let ItemTreeNodeKind::Function(function) = &mut out_of_bounds_module.items[0].kind {
             let body = function.body.as_mut().expect("expected function body");
@@ -1297,21 +1308,24 @@ extend Value {
     }
 
     #[test]
-    fn dependency_signature_key_keeps_const_bodies_and_declaration_positions() {
+    fn dependency_declarations_keep_const_bodies_and_ignore_runtime_bodies() {
         let key = |source: &str| {
             let (module, errors) = nia_parser::parse_module(source);
             assert!(errors.is_empty(), "{errors:?}");
-            dependency_signature_entry_fingerprint(source, &ModuleItemTree::from_module(&module))
+            dependency_declarations_fingerprint(source, &ModuleItemTree::from_module(&module))
         };
         let original = key("fun main() i32 { 1 }").unwrap();
         assert_eq!(Some(original), key("fun main() i32 { 123 + 4 }"));
         assert_ne!(Some(original), key("fun main() u32 { 1 }"));
-        assert_eq!(key("const fun size() usize { 3 }"), None);
+        assert_ne!(
+            key("const fun size() usize { 3 }"),
+            key("const fun size() usize { 4 }")
+        );
         assert_ne!(
             key("const fun n() usize { 1 } fun main() i32 { 0 }"),
             key("const fun n() usize { 2 } fun main() i32 { 0 }")
         );
-        assert_ne!(
+        assert_eq!(
             key("fun f() i32 { 1 } fun main() i32 { 0 }"),
             key("fun f() i32 { 123 } fun main() i32 { 0 }")
         );

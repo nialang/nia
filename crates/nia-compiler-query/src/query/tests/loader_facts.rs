@@ -314,9 +314,11 @@ impl crate::LoaderFactProvider for TestLoaderFacts {
 
     fn module_source_fingerprint(
         &self,
-        _module_id: ModuleId,
+        module_id: ModuleId,
     ) -> QueryResult<Option<(crate::SourceContentFingerprint, usize)>> {
-        Ok(None)
+        Ok(self
+            .module_source_text(module_id)?
+            .map(|text| (crate::source_content_fingerprint(&text), text.len())))
     }
 
     fn module_provider_summary(

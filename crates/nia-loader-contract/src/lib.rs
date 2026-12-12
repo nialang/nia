@@ -238,6 +238,14 @@ pub trait LoaderFactProvider: Send + Sync {
         &self,
         module_id: nia_ids::ModuleId,
     ) -> QueryResult<Option<(SourceContentFingerprint, usize)>>;
+    /// Source identity with runtime bodies elided for consumers of foreign
+    /// declarations. Providers that lack clean syntax return no projection.
+    fn module_dependency_declarations_fingerprint(
+        &self,
+        _module_id: nia_ids::ModuleId,
+    ) -> QueryResult<Option<(SourceContentFingerprint, usize)>> {
+        Ok(None)
+    }
     fn module_source_text(&self, _module_id: nia_ids::ModuleId) -> QueryResult<Option<Arc<str>>> {
         Ok(None)
     }

@@ -50,6 +50,70 @@ fn provider_settlement_publishes_final_signature_products() {
 }
 
 #[test]
+fn deferred_signatures_use_their_own_graph_after_provider_growth() {
+    static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "nia-signature-publication-graph-growth-{}-{cache_id}",
+        std::process::id(),
+    ));
+    let revision = crate::ProviderFactRevision::default();
+    let mut fixture = LoadedProgramFixture::new("main.nia", "pub fun value() i32 { 42 }");
+    let module = fixture.entry_id();
+    let initial = fixture.program();
+    let loader = || {
+        TestLoaderFacts::new(
+            initial.clone(),
+            crate::ProviderFactSnapshot::empty(revision),
+            false,
+        )
+    };
+    let build = |facts| {
+        super::super::CompilerDatabase::new(
+            CompileRequest::new(facts).with_frontend_cache_dir(Some(root.clone())),
+        )
+        .unwrap()
+    };
+    let cold_facts = loader();
+    let cold = build(cold_facts.clone());
+    cold.db
+        .context()
+        .begin_frontend_cache_publications()
+        .unwrap();
+    cold.refresh_frontend_program_sources_snapshot().unwrap();
+    let query = SignatureItemSignaturesQuery(module, nia_item_tree::SignatureItemSet::Functions);
+    cold.db.expect_get(query);
+
+    fixture.add_child(module, "later", "later.nia", "pub struct Added {}");
+    cold_facts.replace_program(fixture.program());
+    cold.refresh_frontend_program_sources_snapshot().unwrap();
+    let pending = cold.db.context().finish_frontend_cache_publications();
+    cold.flush_frontend_cache_publications(pending).unwrap();
+
+    let warm = build(loader());
+    warm.db.expect_get(query);
+    assert_eq!(
+        query_executions(
+            &warm.query_trace().unwrap(),
+            "signature_item_signatures_semantic"
+        ),
+        0,
+    );
+    let grown_facts = loader();
+    grown_facts.replace_program(fixture.program());
+    let grown = build(grown_facts);
+    grown.db.expect_get(query);
+    assert_eq!(
+        query_executions(
+            &grown.query_trace().unwrap(),
+            "signature_item_signatures_semantic"
+        ),
+        1,
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
     static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

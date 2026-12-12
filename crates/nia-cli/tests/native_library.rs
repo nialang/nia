@@ -230,6 +230,15 @@ fn source_dependency_signatures_survive_runtime_edits_but_not_interface_edits() 
     .unwrap();
     let edited = cached_check(&root, &provider, false, true);
     assert!(signature_hits(&edited) > 0, "{edited}");
+
+    fs::write(&provider, "pub fun value() i32 { 40 + 2 }").unwrap();
+    let implementation = cached_check(&root, &provider, false, true);
+    assert!(signature_hits(&implementation) > 0, "{implementation}");
+
+    fs::write(&provider, "pub fun value() i32 { true }").unwrap();
+    let invalid_body = cached_check(&root, &provider, false, false);
+    assert!(signature_hits(&invalid_body) > 0, "{invalid_body}");
+    fs::write(&provider, "pub fun value() i32 { 42 }").unwrap();
     fs::write(
         &entry,
         "using frames; fun main() i32 { frames::value() + true }",
@@ -252,6 +261,37 @@ fn source_dependency_signatures_survive_runtime_edits_but_not_interface_edits() 
     assert_eq!(signature_hits(&changed), 0, "{changed}");
     fs::write(&provider, "pub fun value() i32 { 42 }").unwrap();
     cached_check(&root, &provider, false, true);
+}
+
+#[test]
+fn signature_reuse_tracks_foreign_const_bodies_and_stable_definitions() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
+    let root = nia_test_support::test_dir("foreign-signature-reuse");
+    let provider = root.join("frames.nia");
+    let entry = root.join("app.nia");
+    let write_provider = |body: &str, constant: u32| {
+        fs::write(&provider, format!(
+            "fun helper() i32 {{ {body} }} pub struct Frame {{ x: i32 }} pub const fun width() usize {{ {constant} }} pub fun get() Frame {{ Frame {{ x: helper() }} }}"
+        )).unwrap();
+    };
+    let write_client = |body: &str| {
+        fs::write(&entry, format!(
+            "using frames; fun read(f: frames::Frame) i32 {{ {body} }} fun main() i32 {{ read(frames::get()) }}"
+        )).unwrap();
+    };
+    write_provider("42", 1);
+    write_client("f.x");
+    let first = cached_check(&root, &provider, false, true);
+    assert_eq!(signature_hits(&first), 0, "{first}");
+    write_provider("20 + 22", 1);
+    let shifted = cached_check(&root, &provider, false, true);
+    assert!(signature_hits(&shifted) > 0, "{shifted}");
+    write_client("f.x + 1");
+    let edited = cached_check(&root, &provider, false, true);
+    assert!(signature_hits(&edited) > 0, "{edited}");
+    write_provider("20 + 22", 2);
+    let changed = cached_check(&root, &provider, false, true);
+    assert_eq!(signature_hits(&changed), 0, "{changed}");
 }
 
 #[test]

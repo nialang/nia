@@ -225,9 +225,11 @@ a matching check report. The generated module has a logical identity based
 on the library series. Moving the index or replacing an implementation with
 the same exported signatures preserves that input. Changing a signature
 invalidates the report. An edited client still requires a new check.
-When only the last top-level runtime function body in the entry file
-changes, dependency signature queries can reuse their previous results.
-The entry and executable body checks still use the complete source.
+Signature queries retain the complete source of their own module. Other
+modules can reuse signatures across runtime function and method body edits,
+including edits before a referenced declaration. Const function bodies
+remain part of the shared input. Executable checks and complete reports
+still depend on the full sources.
 
 The compiler derives the signature from each selected public function.
 It accepts primitive integers, floats, bool, char, unit, fixed vectors,

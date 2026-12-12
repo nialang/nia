@@ -321,10 +321,11 @@ impl CompilerContext {
     ) -> QueryResult<Option<FrontendProgramSources>> {
         let modules = db.get(LoadedModulesQuery)?;
         let module_ids = resolve_stable_module_sequence_from_current_inputs(db, &modules)?;
-        let mut inputs = Vec::with_capacity(module_ids.len());
+        let module_count = module_ids.len();
+        let mut inputs = Vec::with_capacity(module_count);
         let mut module_by_path = HashMap::new();
         let mut path_by_module = HashMap::new();
-        let entry = db.get(super::ModuleGraphQuery)?.entry();
+        let cache_signatures = self.signature_cache.is_some();
         for module_id in module_ids {
             let path = db.get(ModulePathQuery(module_id))?;
             // A program with an unreadable module has a load error and no
@@ -344,44 +345,45 @@ impl CompilerContext {
             {
                 return Ok(None);
             }
-            inputs.push((module_id, module, version, source, len));
+            let declarations = if cache_signatures && module_count > 1 {
+                self.loader_facts
+                    .module_dependency_declarations_fingerprint(module_id)?
+            } else {
+                None
+            };
+            inputs.push((module_id, module, version, source, len, declarations));
         }
         let fingerprint = crate::frontend_program_source_fingerprint(
             inputs
                 .iter()
-                .map(|(_, module, _, source, len)| (module, *source, *len)),
+                .map(|(_, module, _, source, len, _)| (module, *source, *len)),
         );
-        // Only dependency declarations may exclude the entry's trailing runtime
-        // body. Whole-program reports and executable edges use complete text.
-        let dependency_fingerprint = if self.signature_cache.is_some()
-            && inputs.len() > 1
-            && path_by_module.contains_key(&entry)
-            && db.get(ModuleParseErrorsQuery(entry))?.is_empty()
-            && let Some(text) = self.loader_facts.module_source_text(entry)?
-            && let Some(tree) = self.loader_facts.module_item_tree(entry)?
-            && let Some(header) =
-                nia_loader_contract::dependency_signature_entry_fingerprint(&text, &tree)
-        {
+        let declarations = cache_signatures.then(|| {
             crate::frontend_program_source_fingerprint(inputs.iter().map(
-                |(id, module, _, source, len)| {
-                    if *id == entry {
-                        (module, header.0, header.1)
-                    } else {
-                        (module, *source, *len)
-                    }
+                |(_, module, _, source, len, declarations)| {
+                    let (content, size) = declarations.unwrap_or((*source, *len));
+                    (module, content, size)
                 },
             ))
+        });
+        let resolution_graph = if cache_signatures {
+            let graph = db.get(super::ModuleGraphQuery)?;
+            Some(super::persistent_module_resolution_graph_fingerprint(
+                &graph,
+            )?)
         } else {
-            fingerprint
+            None
         };
+        let signature_inputs = declarations.zip(resolution_graph);
         let by_module = inputs
             .into_iter()
-            .map(|(id, module, version, _, len)| {
-                let signature_fingerprint = if id == entry {
-                    fingerprint
-                } else {
-                    dependency_fingerprint
-                };
+            .map(|(id, module, version, source, len, _)| {
+                let signature_fingerprint =
+                    signature_inputs.map_or(fingerprint, |(manifest, graph)| {
+                        nia_loader_contract::signature_inputs_fingerprint(
+                            manifest, graph, source, len,
+                        )
+                    });
                 (
                     id,
                     FrontendProgramSource {

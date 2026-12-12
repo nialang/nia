@@ -1036,7 +1036,7 @@ fn source_parsed_module_snapshot(
     borrowed_source_fact(db, version, |facts| &facts.parsed)
 }
 
-fn source_parsed_module(
+pub(crate) fn source_parsed_module(
     db: &QueryDb<LoaderContext>,
     version: SourceVersion,
 ) -> QueryResult<Arc<ParsedModuleValue>> {

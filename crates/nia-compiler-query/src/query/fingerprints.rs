@@ -9,6 +9,8 @@ pub(super) const PROVIDER_FACT_REVISION_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.provider-fact-revision");
 pub(super) const PROVIDER_DEMAND_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.provider-demand");
+const PERSISTENT_MODULE_RESOLUTION_GRAPH_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.compiler.persistent-module-resolution-graph");
 pub(super) const CHECK_CERTIFICATE_INPUT_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.compiler.check-certificate-input");
 pub(super) const MODULE_GRAPH_PATH_DOMAIN: FingerprintDomain =
@@ -175,6 +177,37 @@ pub(super) fn check_certificate_input_fingerprint(
 ) -> nia_ice::IceResult<FrontendCheckInputFingerprint> {
     let mut builder = QueryFingerprintBuilder::new(CHECK_CERTIFICATE_INPUT_DOMAIN);
     builder.write_fingerprint(QueryFingerprint::from_parts(program_sources.parts()));
+    builder.write_fingerprint(persistent_module_resolution_graph_fingerprint(graph)?);
+    let mut demands = provider_facts
+        .demands()
+        .iter()
+        .map(provider_demand_fingerprint)
+        .collect::<Vec<_>>();
+    demands.sort_unstable();
+    builder.write_u64(demands.len() as u64);
+    for demand in demands {
+        builder.write_fingerprint(demand);
+    }
+    Ok(FrontendCheckInputFingerprint::from_parts(
+        builder.finish().parts(),
+    ))
+}
+
+/// Stable identity of the graph used by cross-process semantic products.
+/// Source contents alone cannot distinguish two bindings of the same alias.
+pub(super) fn persistent_module_resolution_graph_fingerprint(
+    graph: &nia_imports::ModuleGraphSnapshot,
+) -> nia_ice::IceResult<QueryFingerprint> {
+    let mut builder = QueryFingerprintBuilder::new(PERSISTENT_MODULE_RESOLUTION_GRAPH_DOMAIN);
+    let path = |id| {
+        graph
+            .stable_key(id)
+            .map(|key| key.source_identity().normalized_path())
+            .ok_or_else(|| {
+                nia_ice::Ice::new(format!("module graph target {id:?} has no stable identity"))
+            })
+    };
+    builder.write_str(path(graph.entry())?);
     let mut modules = graph.modules().collect::<Vec<_>>();
     modules.sort_unstable_by(|left, right| {
         left.stable_key
@@ -192,12 +225,7 @@ pub(super) fn check_certificate_input_fingerprint(
         }
         if let Some(parent) = module.parent {
             builder.write_u8(1);
-            let parent = graph.stable_key(parent).ok_or_else(|| {
-                nia_ice::Ice::new(format!(
-                    "module graph parent {parent:?} has no stable identity"
-                ))
-            })?;
-            builder.write_str(parent.source_identity().normalized_path());
+            builder.write_str(path(parent)?);
         } else {
             builder.write_u8(0);
         }
@@ -206,16 +234,10 @@ pub(super) fn check_certificate_input_fingerprint(
             .declarations
             .iter()
             .map(|declaration| {
-                let target = graph.stable_key(declaration.target).ok_or_else(|| {
-                    nia_ice::Ice::new(format!(
-                        "module declaration target {:?} has no stable identity",
-                        declaration.target
-                    ))
-                })?;
                 Ok((
                     declaration.name.raw(),
                     visibility_tag(declaration.visibility),
-                    target.source_identity().normalized_path().to_owned(),
+                    path(declaration.target)?,
                 ))
             })
             .collect::<nia_ice::IceResult<Vec<_>>>()?;
@@ -224,22 +246,52 @@ pub(super) fn check_certificate_input_fingerprint(
         for (name, visibility, target) in declarations {
             builder.write_u64(name);
             builder.write_u8(visibility);
-            builder.write_str(&target);
+            builder.write_str(target);
+        }
+        let mut aliases = graph
+            .package_aliases(module.id)
+            .map(|(name, target)| Ok((name, path(target)?)))
+            .collect::<nia_ice::IceResult<Vec<_>>>()?;
+        aliases.sort_unstable();
+        builder.write_u64(aliases.len() as u64);
+        for (name, target) in aliases {
+            builder.write_u64(name.raw());
+            builder.write_str(target);
+        }
+        if let Some(root) = graph.current_package_root(module.id) {
+            builder.write_u8(1);
+            builder.write_str(path(root)?);
+        } else {
+            builder.write_u8(0);
+        }
+        for dependencies in [
+            &module.provider_dependencies,
+            &module.trait_impl_dependencies,
+        ] {
+            let mut dependencies = dependencies
+                .iter()
+                .copied()
+                .map(path)
+                .collect::<nia_ice::IceResult<Vec<_>>>()?;
+            dependencies.sort_unstable();
+            builder.write_u64(dependencies.len() as u64);
+            for dependency in dependencies {
+                builder.write_str(dependency);
+            }
+        }
+        let mut imported = module
+            .import_provider_dependencies
+            .iter()
+            .map(|&(name, target)| Ok((name, path(target)?)))
+            .collect::<nia_ice::IceResult<Vec<_>>>()?;
+        imported.sort_unstable();
+        builder.write_u64(imported.len() as u64);
+        for (name, target) in imported {
+            builder.write_u64(name.raw());
+            builder.write_str(target);
         }
     }
-    let mut demands = provider_facts
-        .demands()
-        .iter()
-        .map(provider_demand_fingerprint)
-        .collect::<Vec<_>>();
-    demands.sort_unstable();
-    builder.write_u64(demands.len() as u64);
-    for demand in demands {
-        builder.write_fingerprint(demand);
-    }
-    Ok(FrontendCheckInputFingerprint::from_parts(
-        builder.finish().parts(),
-    ))
+    Ok(builder.finish())
 }
 
 pub(super) fn visibility_tag(visibility: nia_ids::Visibility) -> u8 {
