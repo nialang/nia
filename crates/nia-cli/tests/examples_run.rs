@@ -102,7 +102,7 @@ fn run(mut command: Command, case: &str) -> String {
 #[test]
 fn examples_print_their_documented_output_on_the_host() {
     let root = temp_dir("examples_print_their_documented_output_on_the_host");
-    for (example, expected) in EXAMPLES {
+    nia_test_support::for_each_build_case(&EXAMPLES, |&(example, expected)| {
         let source = source(example);
         if !runs_on_host(example) {
             let checked = support::nia_command()
@@ -114,7 +114,7 @@ fn examples_print_their_documented_output_on_the_host() {
                 "{example}: {}",
                 String::from_utf8_lossy(&checked.stderr)
             );
-            continue;
+            return;
         }
         let exe = root
             .join(executable_name(example))
@@ -125,7 +125,7 @@ fn examples_print_their_documented_output_on_the_host() {
             mask_addresses(expected),
             "{example}"
         );
-    }
+    });
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn every_example_file_is_listed() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn examples_run_identically_on_every_linux_target() {
     let root = temp_dir("examples_run_identically_on_every_linux_target");
-    for (example, expected) in EXAMPLES {
+    nia_test_support::for_each_build_case(&EXAMPLES, |&(example, expected)| {
         let source = source(example);
         let name = executable_name(example);
         for target in nia_test_support::LINUX_TARGETS {
@@ -169,5 +169,5 @@ fn examples_run_identically_on_every_linux_target() {
                 "{example} on {target}"
             );
         }
-    }
+    });
 }

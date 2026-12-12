@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Vector calls keep their ABI across build levels and callable forms.
 
+#[path = "support/call_matrix.rs"]
+mod call_matrix;
 mod support;
 
 use nia_test_support::{CommandExt, test_dir};
-use std::process::Command;
 
 #[test]
 fn vector_signatures_use_the_architecture_baseline_at_every_cpu_level() {
@@ -92,11 +93,8 @@ pub fun wideMask(m: boolx32) boolx32 { m & m }
 
 #[test]
 fn wide_vectors_round_trip_through_calls_pointers_views_and_defer() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
     let root = test_dir("vector_abi_runtime");
     let source = root.join("main.nia");
-    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(
         &source,
         r#"
@@ -151,40 +149,5 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     )
     .expect("write runtime source");
-    for target in nia_target::SUPPORTED_TARGETS {
-        for optimization in ["-O0", "-O2"] {
-            for lto in ["off", "thin", "full"] {
-                let output = support::nia_command()
-                    .args([
-                        "--target",
-                        &target.name(),
-                        "emit",
-                        "--exe",
-                        optimization,
-                        "--lto",
-                        lto,
-                    ])
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&exe)
-                    .output_timeout_for_build("build vector ABI executable");
-                assert!(
-                    output.status.success(),
-                    "{target} {optimization} {lto}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                if Some(target) != nia_target::TargetConfig::host() {
-                    continue;
-                }
-                let output =
-                    Command::new(&exe).output_timeout_for_runtime("run vector ABI executable");
-                assert_eq!(
-                    output.status.code(),
-                    Some(0),
-                    "{target} {optimization} {lto}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-        }
-    }
+    call_matrix::run_call_matrix(&source, &["--debug"]);
 }

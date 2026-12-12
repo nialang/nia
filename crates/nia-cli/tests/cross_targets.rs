@@ -315,7 +315,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     )
     .expect("write source");
-    let mut failures = Vec::new();
+    let mut cases = Vec::new();
     for target in [
         "x86_64-unknown-linux",
         "x86-unknown-linux",
@@ -326,20 +326,26 @@ pub fun main(init: process::Init) process::ExitCode!() {
     ] {
         for level in ["-O0", "-O2"] {
             for lto in ["off", "thin", "full"] {
-                let output = support::nia_command()
-                    .args(["--target", target, level, "emit", "--exe"])
-                    .arg(&source)
-                    .args(["--lto", lto, "-o"])
-                    .arg(root.join(format!("{target}{level}-{lto}")))
-                    .output_timeout_for_build("cross-link executable");
-                if !output.status.success() {
-                    failures.push(format!(
-                        "{target} {level} --lto {lto}:\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    ));
-                }
+                cases.push((target, level, lto));
             }
         }
     }
+    let failures = std::sync::Mutex::new(Vec::new());
+    nia_test_support::for_each_build_case(&cases, |&(target, level, lto)| {
+        let output = support::nia_command()
+            .args(["--target", target, level, "emit", "--exe"])
+            .arg(&source)
+            .args(["--lto", lto, "-o"])
+            .arg(root.join(format!("{target}{level}-{lto}")))
+            .output_timeout_for_build("cross-link executable");
+        if !output.status.success() {
+            failures.lock().unwrap().push(format!(
+                "{target} {level} --lto {lto}:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Function-local instruction sets and their ABI and inlining boundaries.
+#[path = "support/call_matrix.rs"]
+mod call_matrix;
 mod support;
 
 use nia_test_support::{CommandExt, test_dir};
-use std::process::Command;
 
 #[test]
 fn function_feature_diagnostics_precede_codegen() {
@@ -168,11 +169,8 @@ pub fun buildCondition() i32 {
 
 #[test]
 fn feature_functions_round_trip_through_all_callable_forms() {
-    let _resources =
-        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
     let root = test_dir("cpu_feature_runtime");
     let source = root.join("main.nia");
-    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(
         &source,
         r#"
@@ -248,44 +246,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "@[cpuFeatures(\"avx2\")] @[inlineAlways] pub fun helper(v: u8x32) u8x32 { v + v }",
     )
     .expect("write specialized module");
-    for target in nia_target::SUPPORTED_TARGETS {
-        for profile in ["--debug", "--release"] {
-            for optimization in ["-O0", "-O2"] {
-                for lto in ["off", "thin", "full"] {
-                    let output = support::nia_command()
-                        .args([
-                            "--target",
-                            &target.name(),
-                            profile,
-                            "emit",
-                            "--exe",
-                            optimization,
-                            "--lto",
-                            lto,
-                        ])
-                        .arg(&source)
-                        .arg("-o")
-                        .arg(&exe)
-                        .output_timeout_for_build("build CPU feature callable paths");
-                    assert!(
-                        output.status.success(),
-                        "{target} {profile} {lto}: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    if Some(target) == nia_target::TargetConfig::host() {
-                        let output = Command::new(&exe)
-                            .output_timeout_for_runtime("run CPU feature callable paths");
-                        assert_eq!(
-                            output.status.code(),
-                            Some(0),
-                            "{profile} {lto}: {}",
-                            String::from_utf8_lossy(&output.stderr)
-                        );
-                    }
-                }
-            }
-        }
-    }
+    call_matrix::run_call_matrix(&source, &["--debug", "--release"]);
 }
 
 #[cfg(target_arch = "x86_64")]
