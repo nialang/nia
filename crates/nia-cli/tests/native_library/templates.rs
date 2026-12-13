@@ -100,6 +100,57 @@ pub fun at[T, N: usize](values: [T; N], i: usize) T {{ values[i] }}
 }
 
 #[test]
+fn layout_templates_resolve_symbolic_lengths_after_client_substitution() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-layout");
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+struct Client { a: u32, b: u32 }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let values: [u8; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let last = data::trailing[Client](values);
+    let empty = data::padded[()]();
+    let padded = data::padded[Client]();
+    let measure = data::measure[Client, 2](3);
+    process::ExitCode((empty + padded + measure + (last as usize)) as i32)!
+}
+"#,
+    )
+    .unwrap();
+    for (dir, query, expected) in [("size", "size", 40), ("align", "align", 36)] {
+        let source = format!(
+            r#"
+pub fun trailing[T](a: [u8; std::builtin::size[T]() + 1]) u8 where T: Sized {{
+    a[std::builtin::size[T]()]
+}}
+pub fun padded[T]() usize where T: Sized {{
+    std::builtin::size[[u8; std::builtin::size[T]() + 1]]()
+}}
+pub fun measure[T, N: usize](offset: usize) usize where T: Sized {{
+    std::builtin::size[[T; N]]() + std::builtin::{query}[T]() - offset
+}}
+"#
+        );
+        success(publish(
+            &root,
+            dir,
+            &source,
+            "linkage='interface'\ntemplates=['trailing','padded','measure']",
+        ));
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::copy(
+            root.join(dir).join("interface.nialib"),
+            root.join("dist/interface.nialib"),
+        )
+        .unwrap();
+        run(&root, expected);
+    }
+}
+
+#[test]
 fn templates_and_native_entries_share_an_index() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("mixed-templates");
@@ -129,6 +180,10 @@ fn unsupported_templates_do_not_publish_partial_indices() {
     let root = nia_test_support::test_dir("template-errors");
     for (source, reason) in [
         ("fun read[T](x:T) T { x }", "must be public"),
+        (
+            "pub fun read[T](x:T) T where T: Eq[T] { x }",
+            "only Sized bounds are supported",
+        ),
         (
             "pub fun read(x:i32) i32 { x }",
             "generic runtime definition",

@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use nia_body_ir::{TypedBody, TypedExprKind, TypedLocalKind, TypedStmtKind};
-use nia_ids::InternedTyId;
+use nia_body_ir::{
+    BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedLocalKind, TypedStmtKind,
+};
+use nia_ids::{BuiltinTraitMethod, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
-    template::{Binder, Op, Template, TypeOp},
+    template::{Arithmetic, Binder, Op, Template},
 };
-use nia_ty::{ArrayLenTy, ConstGenericValue, PrimitiveTy, TyKind};
+use nia_ty::{
+    BuiltinTrait, ConstBinaryOp, ConstComputationKind, ConstGenericValue, PrimitiveTy, TyKind,
+    const_generic_value_from_array_len,
+};
+
+enum Input<'a> {
+    Type(InternedTyId),
+    Const(ConstGenericValue),
+    Expr(&'a TypedExpr),
+}
 
 pub(super) fn extract<'a>(
     name: &str,
     sig: &FunctionSignature,
     body: &TypedBody,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
+    lengths: &nia_const_check::ConstArrayLengths,
 ) -> Result<Template, &'static str> {
     if sig.generic_params.is_empty()
         || !sig.has_body
@@ -20,9 +32,8 @@ pub(super) fn extract<'a>(
         || sig.is_extern
         || sig.is_variadic
         || !sig.attributes.is_empty()
-        || !sig.where_predicates.is_empty()
     {
-        return Err("expected an unconstrained generic runtime definition");
+        return Err("expected a generic runtime definition");
     }
     let binders = sig
         .generic_params
@@ -37,55 +48,6 @@ pub(super) fn extract<'a>(
             _ => Err("expected a type or usize binder"),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let binder = |key| {
-        sig.generic_params
-            .iter()
-            .position(|p| p.name == key)
-            .map(|i| i as u32)
-            .ok_or("unknown binder")
-    };
-    let encode = |root| {
-        let mut stack = vec![root];
-        let mut ops = Vec::new();
-        while let Some(ty) = stack.pop() {
-            if ops.len() >= MAX_VALUE_PARTS {
-                return Err("type too large");
-            }
-            ops.push(match kind(ty) {
-                Some(TyKind::GenericParam(name)) => TypeOp::Param {
-                    index: binder(*name)?,
-                },
-                Some(TyKind::Primitive(p)) => TypeOp::Primitive {
-                    ty: super::scalar(*p).ok_or("unsupported primitive")?,
-                },
-                Some(TyKind::Tuple(fields)) if fields.len() <= 64 => {
-                    stack.extend(fields.iter().copied());
-                    TypeOp::Tuple {
-                        fields: fields.len() as u32,
-                    }
-                }
-                Some(TyKind::Array { elem, len }) => {
-                    stack.push(*elem);
-                    match len {
-                        ArrayLenTy::ConstValue(length) => TypeOp::Array { length: *length },
-                        ArrayLenTy::GenericParam(name) => TypeOp::BoundArray {
-                            index: binder(*name)?,
-                        },
-                        _ => return Err("unsupported array length"),
-                    }
-                }
-                _ => return Err("unsupported parameter or result type"),
-            });
-        }
-        ops.reverse();
-        Ok(ops)
-    };
-    let parameters = sig
-        .params
-        .iter()
-        .map(|p| encode(p.ty))
-        .collect::<Result<Vec<_>, _>>()?;
-    let result = encode(sig.return_type)?;
     let params = body
         .locals
         .iter()
@@ -107,51 +69,225 @@ pub(super) fn extract<'a>(
         ) => expr,
         _ => return Err("expected a single result expression"),
     };
-    let mut stack = vec![expr];
-    let mut ops = Vec::new();
-    while let Some(expr) = stack.pop() {
-        if ops.len() >= MAX_VALUE_PARTS {
-            return Err("body too large");
+    let encoder = Encoder {
+        sig,
+        params,
+        lengths,
+        kind,
+    };
+    let mut sized = Vec::new();
+    for predicate in &sig.where_predicates {
+        let [bound] = predicate.bounds.as_slice() else {
+            return Err("expected a single Sized bound per predicate");
+        };
+        if !bound.associated_type_bindings.is_empty()
+            || bound.implied_by.is_some()
+            || !matches!((encoder.kind)(bound.trait_ty), Some(TyKind::BuiltinTrait { trait_id: BuiltinTrait::Sized, args }) if args.is_empty())
+        {
+            return Err("only Sized bounds are supported");
         }
-        ops.push(match &expr.kind {
+        sized.push(encoder.encode(Input::Type(predicate.ty))?);
+    }
+    Ok(Template {
+        name: name.into(),
+        binders,
+        sized,
+        parameters: sig
+            .params
+            .iter()
+            .map(|p| encoder.encode(Input::Type(p.ty)))
+            .collect::<Result<_, _>>()?,
+        result: encoder.encode(Input::Type(sig.return_type))?,
+        body: encoder.encode(Input::Expr(expr))?,
+    })
+}
+
+struct Encoder<'a, F> {
+    sig: &'a FunctionSignature,
+    params: Vec<&'a nia_body_ir::TypedLocal>,
+    lengths: &'a nia_const_check::ConstArrayLengths,
+    kind: F,
+}
+
+impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
+    fn binder(&self, key: nia_symbol::SymbolId) -> Result<u32, &'static str> {
+        self.sig
+            .generic_params
+            .iter()
+            .position(|p| p.name == key)
+            .map(|i| i as u32)
+            .ok_or("unknown binder")
+    }
+
+    fn is_usize(&self, ty: InternedTyId) -> bool {
+        matches!((self.kind)(ty), Some(TyKind::Primitive(PrimitiveTy::Usize)))
+    }
+
+    fn encode(&self, root: Input<'_>) -> Result<Vec<Op>, &'static str> {
+        let mut stack = vec![root];
+        let mut ops = Vec::new();
+        // Traverse right-to-left and reverse once to preserve operand order.
+        while let Some(node) = stack.pop() {
+            if ops.len() >= MAX_VALUE_PARTS {
+                return Err("template expression too large");
+            }
+
+            ops.push(match node {
+                Input::Type(ty) => self.ty(ty, &mut stack)?,
+                Input::Const(value) => self.constant(value, &mut stack)?,
+                Input::Expr(expr) => self.expression(expr, &mut stack)?,
+            });
+        }
+        ops.reverse();
+        Ok(ops)
+    }
+
+    fn ty(&self, ty: InternedTyId, stack: &mut Vec<Input<'_>>) -> Result<Op, &'static str> {
+        Ok(match (self.kind)(ty) {
+            Some(TyKind::GenericParam(name)) => Op::Param {
+                index: self.binder(*name)?,
+            },
+            Some(TyKind::Primitive(p)) => Op::Primitive {
+                ty: super::scalar(*p).ok_or("unsupported primitive")?,
+            },
+            Some(TyKind::Tuple(fields)) if fields.len() <= 64 => {
+                stack.extend(fields.iter().copied().map(Input::Type));
+                Op::TupleType {
+                    fields: fields.len() as u32,
+                }
+            }
+            Some(TyKind::Array { elem, len }) => {
+                stack.push(Input::Type(*elem));
+                let length = match len {
+                    nia_ty::ArrayLenTy::ConstExpr(id) => self.lengths.resolve(id),
+                    _ => const_generic_value_from_array_len(len),
+                };
+                stack.push(Input::Const(length.ok_or("unresolved array length")?));
+                Op::Array
+            }
+            _ => return Err("unsupported template type"),
+        })
+    }
+
+    fn constant(
+        &self,
+        value: ConstGenericValue,
+        stack: &mut Vec<Input<'_>>,
+    ) -> Result<Op, &'static str> {
+        Ok(match value {
+            ConstGenericValue::GenericParam(name) => Op::Constant {
+                index: self.binder(name)?,
+            },
+            ConstGenericValue::Int(n) => Op::Literal {
+                value: u64::try_from(n.bits()).map_err(|_| "invalid usize")?,
+            },
+            ConstGenericValue::Layout { builtin, ty } => {
+                stack.push(Input::Type(ty));
+                Op::Layout {
+                    builtin: builtin.stable_tag(),
+                }
+            }
+            ConstGenericValue::Computation(c) => {
+                let ConstComputationKind::Binary { op, lhs, rhs } = &c.kind else {
+                    return Err("unsupported const computation");
+                };
+                if !self.is_usize(lhs.ty) || !self.is_usize(rhs.ty) {
+                    return Err("expected usize const operands");
+                }
+                stack.push(Input::Const(lhs.value.clone()));
+                stack.push(Input::Const(rhs.value.clone()));
+                Op::Binary {
+                    op: match op {
+                        ConstBinaryOp::Add => Arithmetic::Add,
+                        ConstBinaryOp::Sub => Arithmetic::Sub,
+                        ConstBinaryOp::Mul => Arithmetic::Mul,
+                        ConstBinaryOp::Div => Arithmetic::Div,
+                        ConstBinaryOp::Rem => Arithmetic::Rem,
+                        _ => return Err("unsupported const operator"),
+                    },
+                }
+            }
+            _ => return Err("unsupported const expression"),
+        })
+    }
+
+    fn expression<'a>(
+        &self,
+        expr: &'a TypedExpr,
+        stack: &mut Vec<Input<'a>>,
+    ) -> Result<Op, &'static str> {
+        Ok(match &expr.kind {
             TypedExprKind::Local(id) => Op::Argument {
-                index: params
+                index: self
+                    .params
                     .iter()
                     .position(|p| p.id == *id)
                     .ok_or("missing argument")? as u32,
             },
-            TypedExprKind::ConstGeneric(arg) => match &arg.value {
-                ConstGenericValue::GenericParam(name) => Op::Constant {
-                    index: binder(*name)?,
-                },
-                _ => return Err("unsupported const expression"),
+            TypedExprKind::ConstGeneric(arg) if self.is_usize(arg.ty) => {
+                return self.constant(arg.value.clone(), stack);
+            }
+            TypedExprKind::BuiltinValue(value) if self.is_usize(expr.ty) => {
+                let value = match value {
+                    BuiltinConst::Layout { builtin, ty } => ConstGenericValue::Layout {
+                        builtin: *builtin,
+                        ty: *ty,
+                    },
+                    BuiltinConst::Usize(n) => {
+                        ConstGenericValue::Int(nia_ty::IntConst::unsigned((*n).into()))
+                    }
+                    BuiltinConst::Int(n) => ConstGenericValue::Int(*n),
+                    _ => return Err("unsupported builtin"),
+                };
+                return self.constant(value, stack);
+            }
+            TypedExprKind::Integer(text) if self.is_usize(expr.ty) => Op::Literal {
+                value: nia_literals::eval_int_literal(text)
+                    .ok()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or("invalid usize literal")?,
             },
+            TypedExprKind::Call {
+                callee: TypedCallee::BuiltinOperator(operator),
+                args,
+            } if self.is_usize(expr.ty) => {
+                let [lhs, rhs] = args.as_slice() else {
+                    return Err("expected binary operator");
+                };
+                if !self.is_usize(lhs.ty) || !self.is_usize(rhs.ty) {
+                    return Err("expected usize operands");
+                }
+                stack.push(Input::Expr(lhs));
+                stack.push(Input::Expr(rhs));
+                Op::Binary {
+                    op: match operator.method() {
+                        Some(BuiltinTraitMethod::Add) => Arithmetic::Add,
+                        Some(BuiltinTraitMethod::Sub) => Arithmetic::Sub,
+                        Some(BuiltinTraitMethod::Mul) => Arithmetic::Mul,
+                        Some(BuiltinTraitMethod::Div) => Arithmetic::Div,
+                        Some(BuiltinTraitMethod::Rem) => Arithmetic::Rem,
+                        _ => return Err("unsupported usize operator"),
+                    },
+                }
+            }
             TypedExprKind::Tuple(fields) if fields.len() <= 64 => {
-                stack.extend(fields);
+                stack.extend(fields.iter().map(Input::Expr));
                 Op::Tuple {
                     fields: fields.len() as u32,
                 }
             }
             TypedExprKind::TupleField { lhs, index } => {
-                stack.push(lhs);
+                stack.push(Input::Expr(lhs));
                 Op::Field {
                     index: *index as u32,
                 }
             }
             TypedExprKind::Index { lhs, index } => {
-                stack.push(lhs);
-                stack.push(index);
+                stack.push(Input::Expr(lhs));
+                stack.push(Input::Expr(index));
                 Op::Index
             }
             _ => return Err("unsupported expression or external dependency"),
-        });
+        })
     }
-    ops.reverse();
-    Ok(Template {
-        name: name.into(),
-        binders,
-        parameters,
-        result,
-        body: ops,
-    })
 }

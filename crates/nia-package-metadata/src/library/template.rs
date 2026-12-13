@@ -12,20 +12,39 @@ pub enum Binder {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum TypeOp {
-    Param { index: u32 },
-    Primitive { ty: Scalar },
-    Array { length: u64 },
-    BoundArray { index: u32 },
-    Tuple { fields: u32 },
+#[serde(rename_all = "snake_case")]
+pub enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl Arithmetic {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    Argument { index: u32 },
+    Param { index: u32 },
+    Primitive { ty: Scalar },
+    Array,
+    TupleType { fields: u32 },
     Constant { index: u32 },
+    Literal { value: u64 },
+    Layout { builtin: u32 },
+    Binary { op: Arithmetic },
+    Argument { index: u32 },
     Tuple { fields: u32 },
     Field { index: u32 },
     Index,
@@ -36,21 +55,50 @@ pub enum Op {
 pub struct Template {
     pub name: String,
     pub binders: Vec<Binder>,
-    pub parameters: Vec<Vec<TypeOp>>,
-    pub result: Vec<TypeOp>,
+    pub sized: Vec<Vec<Op>>,
+    pub parameters: Vec<Vec<Op>>,
+    pub result: Vec<Op>,
     pub body: Vec<Op>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
-    Atom(String),
+    Param(u32),
+    Primitive(Scalar),
     Tuple(Vec<Shape>),
-    Array(Box<Shape>, String),
+    Array(Box<Shape>, Length),
 }
-impl Shape {
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Length {
+    Param(u32),
+    Literal(u64),
+    Layout(nia_ids::LayoutBuiltin, Box<Shape>),
+    Binary(Arithmetic, Box<Length>, Box<Length>),
+}
+
+impl Length {
     fn spelling(&self) -> String {
         match self {
-            Self::Atom(s) => s.clone(),
+            Self::Param(i) => format!("G{i}"),
+            Self::Literal(n) => format!("{n}usize"),
+            Self::Layout(query, ty) => {
+                format!("std::builtin::{}[{}]()", query.name(), ty.spelling())
+            }
+            Self::Binary(op, lhs, rhs) => {
+                format!("({} {} {})", lhs.spelling(), op.symbol(), rhs.spelling())
+            }
+        }
+    }
+}
+
+impl Shape {
+    const USIZE: Self = Self::Primitive(Scalar::Usize);
+
+    fn spelling(&self) -> String {
+        match self {
+            Self::Param(i) => format!("G{i}"),
+            Self::Primitive(s) => s.spelling().into(),
             Self::Tuple(fields) => format!(
                 "({})",
                 fields
@@ -59,63 +107,170 @@ impl Shape {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Self::Array(elem, len) => format!("[{}; {len}]", elem.spelling()),
+            Self::Array(elem, len) => format!("[{}; {}]", elem.spelling(), len.spelling()),
         }
     }
 }
 
-fn take_fields<T>(stack: &mut Vec<T>, fields: u32) -> Result<Vec<T>, String> {
-    if fields == 1 || fields > 64 || fields as usize > stack.len() {
-        return Err("invalid tuple arity".into());
+// A symbolic usize may be used as a value, but even a usize argument
+// cannot flow back into a type through an array length.
+enum Term {
+    Type(Shape),
+    Const(Length),
+    Value(Shape, String),
+}
+
+impl Term {
+    fn into_type(self) -> Result<Shape, String> {
+        match self {
+            Self::Type(ty) => Ok(ty),
+            _ => Err("expected template type".into()),
+        }
     }
-    Ok(stack.split_off(stack.len() - fields as usize))
+
+    fn into_value(self) -> Result<(Shape, String), String> {
+        match self {
+            Self::Const(n) => Ok((Shape::USIZE, n.spelling())),
+            Self::Value(ty, text) => Ok((ty, text)),
+            Self::Type(_) => Err("expected template value".into()),
+        }
+    }
+
+    fn usize_value(self) -> Result<String, String> {
+        let (ty, value) = self.into_value()?;
+        if ty != Shape::USIZE {
+            return Err("expected usize operand".into());
+        }
+        Ok(value)
+    }
+
+    fn binary(op: Arithmetic, lhs: Self, rhs: Self) -> Result<Self, String> {
+        match (lhs, rhs) {
+            (Self::Const(l), Self::Const(r)) => {
+                Ok(Self::Const(Length::Binary(op, Box::new(l), Box::new(r))))
+            }
+            (l, r) => Ok(Self::Value(
+                Shape::USIZE,
+                format!(
+                    "({} {} {})",
+                    l.usize_value()?,
+                    op.symbol(),
+                    r.usize_value()?
+                ),
+            )),
+        }
+    }
+}
+
+fn pop(stack: &mut Vec<(Term, usize)>, depth: &mut usize) -> Result<Term, String> {
+    let (term, child) = stack.pop().ok_or("missing template operand")?;
+    *depth = (*depth).max(child + 1);
+    Ok(term)
 }
 
 impl Template {
-    fn binder(&self, index: u32, expected: Binder) -> Result<String, String> {
+    fn binder(&self, index: u32, expected: Binder) -> Result<u32, String> {
         if self.binders.get(index as usize) != Some(&expected) {
             return Err("invalid generic binder".into());
         }
-        Ok(format!("G{index}"))
+        Ok(index)
     }
-    fn shape(&self, ops: &[TypeOp]) -> Result<Shape, String> {
+
+    fn decode(&self, ops: &[Op], params: &[Shape]) -> Result<Term, String> {
         if ops.len() > MAX_VALUE_PARTS {
-            return Err("template type too large".into());
+            return Err("template expression too large".into());
         }
-        let mut stack: Vec<(Shape, usize)> = Vec::new();
-        for op in ops {
-            let (shape, depth) = match *op {
-                TypeOp::Param { index } => (Shape::Atom(self.binder(index, Binder::Type)?), 1),
-                TypeOp::Primitive { ty } => (Shape::Atom(ty.spelling().into()), 1),
-                TypeOp::Tuple { fields } => {
-                    let items = take_fields(&mut stack, fields)?;
-                    let depth = items.iter().map(|(_, d)| *d).max().unwrap_or(0) + 1;
-                    (
-                        Shape::Tuple(items.into_iter().map(|(s, _)| s).collect()),
-                        depth,
-                    )
+        let mut stack = Vec::new();
+        for &op in ops {
+            let mut depth = 1;
+            let term = match op {
+                Op::Param { index } => Term::Type(Shape::Param(self.binder(index, Binder::Type)?)),
+                Op::Primitive { ty } => Term::Type(Shape::Primitive(ty)),
+                Op::Constant { index } => {
+                    Term::Const(Length::Param(self.binder(index, Binder::Usize)?))
                 }
-                TypeOp::Array { length } => {
-                    let (elem, depth) = stack.pop().ok_or("missing array element")?;
-                    (Shape::Array(Box::new(elem), length.to_string()), depth + 1)
+                Op::Literal { value } => Term::Const(Length::Literal(value)),
+                Op::Array => {
+                    let Term::Const(len) = pop(&mut stack, &mut depth)? else {
+                        return Err("expected constant array length".into());
+                    };
+                    let elem = pop(&mut stack, &mut depth)?.into_type()?;
+                    Term::Type(Shape::Array(Box::new(elem), len))
                 }
-                TypeOp::BoundArray { index } => {
-                    let (elem, depth) = stack.pop().ok_or("missing array element")?;
-                    (
-                        Shape::Array(Box::new(elem), self.binder(index, Binder::Usize)?),
-                        depth + 1,
-                    )
+                Op::Layout { builtin } => {
+                    let query = nia_ids::LayoutBuiltin::from_stable_tag(builtin)
+                        .ok_or("invalid layout builtin")?;
+                    let ty = pop(&mut stack, &mut depth)?.into_type()?;
+                    Term::Const(Length::Layout(query, Box::new(ty)))
+                }
+                Op::Binary { op } => {
+                    let rhs = pop(&mut stack, &mut depth)?;
+                    let lhs = pop(&mut stack, &mut depth)?;
+                    Term::binary(op, lhs, rhs)?
+                }
+                Op::Argument { index } => Term::Value(
+                    params
+                        .get(index as usize)
+                        .ok_or("missing argument")?
+                        .clone(),
+                    format!("arg{index}"),
+                ),
+                Op::TupleType { fields } | Op::Tuple { fields } => {
+                    if fields == 1 || fields > 64 || fields as usize > stack.len() {
+                        return Err("invalid tuple arity".into());
+                    }
+                    let mut types = Vec::new();
+                    let mut values = Vec::new();
+                    for (term, child) in stack.drain(stack.len() - fields as usize..) {
+                        depth = depth.max(child + 1);
+                        if matches!(op, Op::TupleType { .. }) {
+                            types.push(term.into_type()?);
+                        } else {
+                            let (ty, value) = term.into_value()?;
+                            types.push(ty);
+                            values.push(value);
+                        }
+                    }
+                    let ty = Shape::Tuple(types);
+                    if matches!(op, Op::TupleType { .. }) {
+                        Term::Type(ty)
+                    } else {
+                        Term::Value(ty, format!("({})", values.join(", ")))
+                    }
+                }
+                Op::Field { index } => {
+                    let (Shape::Tuple(fields), lhs) = pop(&mut stack, &mut depth)?.into_value()?
+                    else {
+                        return Err("expected tuple".into());
+                    };
+                    let ty = fields
+                        .into_iter()
+                        .nth(index as usize)
+                        .ok_or("invalid tuple field")?;
+                    Term::Value(ty, format!("({lhs}).{index}"))
+                }
+                Op::Index => {
+                    let index = pop(&mut stack, &mut depth)?.usize_value()?;
+                    let (Shape::Array(elem, _), lhs) = pop(&mut stack, &mut depth)?.into_value()?
+                    else {
+                        return Err("expected array".into());
+                    };
+                    Term::Value(*elem, format!("({lhs})[{index}]"))
                 }
             };
             if depth > 32 {
-                return Err("template type too deep".into());
+                return Err("template expression too deep".into());
             }
-            stack.push((shape, depth));
+            stack.push((term, depth));
         }
         if stack.len() != 1 {
-            return Err("invalid template type".into());
+            return Err("invalid template expression".into());
         }
         Ok(stack.pop().unwrap().0)
+    }
+
+    fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
+        self.decode(ops, &[])?.into_type()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -128,7 +283,7 @@ impl Template {
             || reserved_binding_name(&self.name)
             || !(1..=64).contains(&self.binders.len())
             || self.parameters.len() > 64
-            || self.body.len() > MAX_VALUE_PARTS
+            || self.sized.len() > 64
         {
             return Err("invalid template name, arity or body size".into());
         }
@@ -154,68 +309,21 @@ impl Template {
             .collect::<Vec<_>>()
             .join(", ");
         let result = self.shape(&self.result)?;
-        let mut stack: Vec<(Shape, String, usize)> = Vec::new();
-        let usize_ty = Shape::Atom("usize".into());
-        for op in &self.body {
-            let (shape, text, depth) = match *op {
-                Op::Argument { index } => (
-                    params
-                        .get(index as usize)
-                        .ok_or("missing argument")?
-                        .clone(),
-                    format!("arg{index}"),
-                    1,
-                ),
-                Op::Constant { index } => (usize_ty.clone(), self.binder(index, Binder::Usize)?, 1),
-                Op::Tuple { fields } => {
-                    let items = take_fields(&mut stack, fields)?;
-                    let depth = items.iter().map(|(_, _, d)| *d).max().unwrap_or(0) + 1;
-                    let mut types = Vec::new();
-                    let mut values = Vec::new();
-                    for (ty, value, _) in items {
-                        types.push(ty);
-                        values.push(value)
-                    }
-                    (
-                        Shape::Tuple(types),
-                        format!("({})", values.join(", ")),
-                        depth,
-                    )
-                }
-                Op::Field { index } => {
-                    let Some((Shape::Tuple(fields), lhs, d)) = stack.pop() else {
-                        return Err("expected tuple".into());
-                    };
-                    let ty = fields
-                        .into_iter()
-                        .nth(index as usize)
-                        .ok_or("invalid tuple field")?;
-                    (ty, format!("({lhs}).{index}"), d + 1)
-                }
-                Op::Index => {
-                    let (index_ty, index, id) = stack.pop().ok_or("missing index")?;
-                    let Some((Shape::Array(elem, _), lhs, d)) = stack.pop() else {
-                        return Err("expected array".into());
-                    };
-                    if index_ty != usize_ty {
-                        return Err("expected usize index".into());
-                    }
-                    (*elem, format!("({lhs})[{index}]"), d.max(id) + 1)
-                }
-            };
-            if depth > 32 {
-                return Err("template body too deep".into());
-            }
-            stack.push((shape, text, depth));
+        let mut bounds = Vec::new();
+        for ty in &self.sized {
+            bounds.push(format!("{}: Sized", self.shape(ty)?.spelling()));
         }
-        let [(ty, body, _)] = stack.as_slice() else {
-            return Err("invalid template expression".into());
+        let clause = if bounds.is_empty() {
+            String::new()
+        } else {
+            format!(" where {}", bounds.join(", "))
         };
-        if ty != &result {
+        let (ty, body) = self.decode(&self.body, &params)?.into_value()?;
+        if ty != result {
             return Err("template result type mismatch".into());
         }
         Ok(format!(
-            "pub fun {}[{generics}]({arguments}) {} {{ {body} }}\n",
+            "pub fun {}[{generics}]({arguments}) {}{clause} {{ {body} }}\n",
             self.name,
             result.spelling()
         ))
@@ -227,13 +335,80 @@ mod tests {
     use super::*;
 
     fn identity() -> Template {
-        let param = vec![TypeOp::Param { index: 0 }];
+        let param = vec![Op::Param { index: 0 }];
         Template {
             name: "identity".into(),
             binders: vec![Binder::Type],
+            sized: vec![],
             parameters: vec![param.clone()],
             result: param,
             body: vec![Op::Argument { index: 0 }],
+        }
+    }
+
+    #[test]
+    fn layout_operands_remain_typed_and_ordered() {
+        let param = Op::Param { index: 0 };
+        let size = Op::Layout {
+            builtin: nia_ids::LayoutBuiltin::Size.stable_tag(),
+        };
+        let one = Op::Literal { value: 1 };
+        let sub = Op::Binary {
+            op: Arithmetic::Sub,
+        };
+        let array = vec![param, param, size, one, sub, Op::Array];
+        let mut template = Template {
+            sized: vec![vec![param]],
+            parameters: vec![array.clone()],
+            result: array,
+            ..identity()
+        };
+        let decoded: Template = toml::from_str(&toml::to_string(&template).unwrap()).unwrap();
+        assert_eq!(decoded, template);
+        decoded.validate().unwrap();
+        template.result = vec![param, one, param, size, sub, Op::Array];
+        assert_eq!(
+            template.validate().unwrap_err(),
+            "template result type mismatch"
+        );
+        template.result = template.parameters[0].clone();
+        template.sized = vec![vec![param, size]];
+        assert!(template.validate().is_err());
+    }
+
+    #[test]
+    fn layout_records_reject_wrong_operands_and_runtime_lengths() {
+        let ty = Op::Primitive { ty: Scalar::Usize };
+        let arg = Op::Argument { index: 0 };
+        let n = Op::Literal { value: 1 };
+        let size = Op::Layout {
+            builtin: nia_ids::LayoutBuiltin::Size.stable_tag(),
+        };
+        for body in [
+            vec![n, size],
+            vec![arg, size],
+            vec![ty, Op::Layout { builtin: u32::MAX }],
+            vec![ty, arg, Op::Array, size],
+            vec![
+                ty,
+                n,
+                Op::Binary {
+                    op: Arithmetic::Add,
+                },
+            ],
+            vec![ty, ty, Op::Array, size],
+            vec![ty, n, Op::Array],
+        ] {
+            assert!(
+                Template {
+                    parameters: vec![vec![ty]],
+                    result: vec![ty],
+                    body,
+                    ..identity()
+                }
+                .validate()
+                .is_err()
+            );
         }
     }
 
@@ -265,11 +440,11 @@ mod tests {
             );
         }
         for result in [
-            vec![TypeOp::Param { index: 1 }],
-            vec![TypeOp::Primitive { ty: Scalar::Usize }],
-            vec![TypeOp::Tuple { fields: 1 }],
-            vec![TypeOp::Array { length: 4 }],
-            vec![TypeOp::Param { index: 0 }, TypeOp::BoundArray { index: 0 }],
+            vec![Op::Param { index: 1 }],
+            vec![Op::Primitive { ty: Scalar::Usize }],
+            vec![Op::Tuple { fields: 1 }],
+            vec![Op::Array],
+            vec![Op::Param { index: 0 }, Op::Constant { index: 0 }, Op::Array],
         ] {
             assert!(
                 Template {
@@ -281,7 +456,9 @@ mod tests {
             );
         }
         let mut deep = identity();
-        deep.result.extend([TypeOp::Array { length: 1 }; 32]);
+        for _ in 0..32 {
+            deep.result.extend([Op::Literal { value: 1 }, Op::Array]);
+        }
         deep.parameters[0] = deep.result.clone();
         assert!(deep.validate().is_err());
     }

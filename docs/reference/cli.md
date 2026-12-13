@@ -312,13 +312,19 @@ in `exports` and optionally list client templates in `templates`.
 Templates are specialized at client compile time. Rebuild clients to pick
 up a changed template, including clients that use `--plugin`.
 
-Templates currently accept public, unconstrained generic runtime functions
-without attributes. Binders can be types or `usize` constants. Parameter
-and result types can use supported scalars, type parameters, tuples and
-arrays with fixed or parameter lengths. The body must be a single tail
-expression or return. It can read arguments and const parameters, construct
-and project tuples, and index arrays with a `usize`. Calls, private
-dependencies and general const computations are unsupported.
+Templates currently accept public generic runtime functions without
+attributes. Binders can be types or `usize` constants. Each `where`
+predicate can require `Sized`. Parameter and result types can use supported
+scalars, type parameters, tuples and arrays. Array lengths can combine
+`usize` literals and const parameters with `std::builtin::size`,
+`std::builtin::align` and the arithmetic operators `+`, `-`, `*`, `/` and `%`.
+For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
+for `T` when instantiated.
+
+The body must be a single tail expression or return. It can use the same
+layout queries and `usize` arithmetic, read arguments and const parameters,
+construct and project tuples, and index arrays with a `usize`. Other trait
+bounds, general calls and private dependencies are unsupported.
 
 #### Library contract and reuse
 

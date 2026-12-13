@@ -146,6 +146,21 @@ validated expression using compiler-owned names. The consumer checks this
 module and specializes it through ordinary compilation. No producer source,
 session-local type ID or process address is required.
 
+Each parameter, result, `Sized` predicate subject and body uses the same
+postfix language. A stack entry holds a type, a symbolic `usize` or a
+runtime value. An array consumes an element type and a symbolic length.
+A layout operation consumes a type and produces a symbolic `usize` using
+the stable size or alignment tag. Arithmetic preserves operand order and
+becomes a runtime value if either input is a runtime value. Only symbolic
+lengths can enter types. The reader compares structural types, including
+length expressions, before rendering the binding. The ordinary consumer
+checks bounds and evaluates open layouts after substitution.
+
+Each sequence allows up to 256 operations and depth 32. Tuples, binders,
+parameters and predicate lists each allow up to 64 entries. Republish
+older template indices that lack the predicate list or use the former
+array encoding.
+
 An interface-only library has no native artifact. In a mixed library only
 closed functions enter the native query table. Changes to a template affect
 the generated module and invalidate client code independently of runtime

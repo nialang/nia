@@ -1128,6 +1128,7 @@ dependencies = [
  "nia-item-signatures",
  "nia-item-tree",
  "nia-layout",
+ "nia-literals",
  "nia-loader-contract",
  "nia-local-resolve",
  "nia-mangle",

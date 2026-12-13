@@ -217,7 +217,8 @@ impl CompilerDatabase {
             let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
                 return Ok(Err(format!("missing checked body for template `{name}`")));
             };
-            match template::extract(name, sig, body, kind) {
+            let lengths = self.db.get(ConstArrayLengthsQuery(module))?;
+            match template::extract(name, sig, body, kind, &lengths) {
                 Ok(t) => templates.push(t),
                 Err(reason) => return Ok(Err(format!("unsupported template `{name}`: {reason}"))),
             }
