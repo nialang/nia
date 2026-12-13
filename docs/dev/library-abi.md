@@ -171,7 +171,11 @@ parameters and the total number of bounds each allow up to 64 entries.
 Republish older template indices that used the `sized` field.
 
 Template supply includes the transitive closure of direct top-level calls
-in the publishing module. The producer sorts selected names before assigning
+across resolved modules. The entry module supplies the public roots.
+For each callee the producer reads definitions, signatures, checked bodies,
+type normalization and array lengths from its defining module. Two helpers
+with the same name in different modules occupy distinct slots. Only the slot
+reference crosses the index boundary. The producer sorts selected names before assigning
 slots, then adds each referenced definition once in deterministic discovery
 order. Only selected roots carry public names. All other slots receive
 compiler-owned private names, including unselected public functions.

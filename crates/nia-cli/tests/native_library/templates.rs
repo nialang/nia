@@ -289,6 +289,88 @@ fun unused[T](x:T) T {{ let y = x; y }}
 }
 
 #[test]
+fn cross_module_templates_keep_same_named_helpers_distinct() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-module-closure");
+    fs::create_dir(root.join("dist")).unwrap();
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let xs: [i32; 2] = [37, 5];
+    let pair = data::pair[i32](xs);
+    process::ExitCode(pair.0 + pair.1)!
+}
+"#,
+    )
+    .unwrap();
+    for (dir, index, expected) in [("different", 1, 42), ("changed", 0, 74)] {
+        for (module, pos) in [("left", 0), ("right", index)] {
+            fs::write(
+                root.join(format!("{module}.nia")),
+                format!(
+                    r#"
+fun position() usize {{ {pos} }}
+pub fun get[T,N: usize](xs:[T;N]) T {{ xs[position()] }}
+"#
+                ),
+            )
+            .unwrap();
+        }
+        let published = publish(
+            &root,
+            dir,
+            r#"
+module left;
+module right;
+pub fun pair[T](xs:[T;2]) (T,T) { (left::get[T,2](xs),right::get[T,2](xs)) }
+"#,
+            "linkage='interface'\ntemplates=['pair']",
+        );
+        success(published);
+        for path in ["left.nia", "right.nia"] {
+            fs::remove_file(root.join(path)).unwrap();
+        }
+        fs::copy(
+            root.join(dir).join("interface.nialib"),
+            root.join("dist/interface.nialib"),
+        )
+        .unwrap();
+        run(&root, expected);
+    }
+}
+
+#[test]
+fn invalid_transitive_dependency_does_not_publish_an_index() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-module-rejection");
+    fs::write(
+        root.join("dep.nia"),
+        r#"
+fun hidden[T](x:T) T { let y = x; y }
+pub fun relay[T](x:T) T { hidden[T](x) }
+"#,
+    )
+    .unwrap();
+    let output = publish(
+        &root,
+        "dist",
+        "module dep; pub fun read[T](x:T) T { dep::relay[T](x) }",
+        "linkage='interface'\ntemplates=['read']",
+    );
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && log.contains("hidden")
+            && log.contains("single result expression"),
+        "{log}"
+    );
+    assert!(!root.join("dist").exists());
+}
+
+#[test]
 fn unsupported_templates_do_not_publish_partial_indices() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-errors");

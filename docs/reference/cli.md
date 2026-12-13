@@ -328,12 +328,13 @@ construct and project tuples, and index arrays with a `usize`. Generic
 arithmetic requires an explicit matching operator bound with an `Output`
 binding, as in `pub fun sum[T](x:T, y:T) T where T: Add[T, Output = T] { x + y }`.
 The client checks the bounds even if the body never uses the operation.
-Templates can call other top-level runtime functions in the same module.
+Templates can call top-level runtime functions in the same module or
+in other modules resolved when the library is published.
 Publishing includes their dependencies transitively, even when they are
 private or absent from the selection. Helpers may be generic or closed
 and must obey the same type and expression restrictions. Only selected
 names become public. The index contains the implementation of each helper.
-Recursive calls, calls across modules, source-defined traits and projected
+Recursive calls, source-defined traits and projected
 supertrait bindings are unsupported. Republish indices using the old
 `sized` field before consuming them with this compiler.
 

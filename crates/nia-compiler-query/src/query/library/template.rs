@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use super::super::BodyCheckQuery;
+use super::{
+    CompilerDatabase, ConstArrayLengthsQuery, ItemSignaturesQuery, TypeNormalizationQuery,
+};
 use nia_body_ir::{
     BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedLocalKind, TypedStmtKind,
 };
@@ -8,21 +12,96 @@ use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
     template::{Arithmetic, Binder, Binding, Bound, Op, Predicate, Template},
 };
+use nia_query::QueryResult;
+use nia_symbol::{SymbolId, stable_hash};
 use nia_ty::{
     ConstBinaryOp, ConstComputationKind, ConstGenericValue, PrimitiveTy, TyKind,
     const_generic_value_from_array_len,
 };
 
+pub(super) fn collect(
+    db: &CompilerDatabase,
+    module: nia_ids::ModuleId,
+    roots: &[String],
+) -> QueryResult<Result<Vec<Template>, String>> {
+    let mut templates = Vec::new();
+    if roots.is_empty() {
+        return Ok(Ok(templates));
+    }
+    let defs = db.source_definitions(module)?;
+    let store = db.type_store();
+    let mut roots = roots.iter().collect::<Vec<_>>();
+    roots.sort_unstable();
+    let mut queue = Definitions::default();
+    for name in roots {
+        let symbol = SymbolId::from_stable_hash(stable_hash(name));
+        let Some(id) = defs.module_scope.values.get(&symbol) else {
+            return Ok(Err(format!("missing template `{name}`")));
+        };
+        if !defs
+            .defs
+            .get(id)
+            .is_some_and(|def| def.visibility == nia_ids::Visibility::Public)
+        {
+            return Ok(Err(format!("template `{name}` must be public")));
+        }
+        if let Err(reason) = queue.export(
+            nia_ids::GlobalDefId {
+                module_id: module,
+                def_id: id,
+            },
+            name,
+        ) {
+            return Ok(Err(reason));
+        }
+    }
+    while let Some((key, name)) = queue.next(templates.len()) {
+        // Resolve all semantic products in the defining module.
+        let owner = key.module_id;
+        let owner_defs = db.source_definitions(owner)?;
+        let Some(definition) = owner_defs.defs.get(key.def_id) else {
+            return Ok(Err("missing template function definition".into()));
+        };
+        if definition.kind != nia_defs::DefKind::Function || definition.parent.is_some() {
+            return Ok(Err("template calls require a top-level function".into()));
+        }
+        let owner_signatures = db.db.get(ItemSignaturesQuery(owner))?;
+        let Some(sig) = owner_signatures.semantic.functions.get(&key.def_id) else {
+            return Ok(Err("missing template function signature".into()));
+        };
+        let checked = db.db.get(BodyCheckQuery(owner))?;
+        let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
+            return Ok(Err("missing checked template function body".into()));
+        };
+        let normalized = db.db.get(TypeNormalizationQuery(owner))?;
+        let kind = |ty| store.get(normalized.semantic.normalize(ty));
+        let lengths = db.db.get(ConstArrayLengthsQuery(owner))?;
+        match extract(name.as_deref(), sig, body, kind, &lengths, &mut queue) {
+            Ok(t) => templates.push(t),
+            Err(reason) => {
+                let source_name = db.source_symbol_text(definition.name);
+                let label = name
+                    .as_deref()
+                    .or(source_name.as_deref())
+                    .unwrap_or("private helper");
+                return Ok(Err(format!("unsupported template `{label}`: {reason}")));
+            }
+        }
+    }
+
+    Ok(Ok(templates))
+}
+
 // The sorted entry prefix fixes public indices. First use in checked IR
 // assigns every other definition one private slot, shared across all roots.
 #[derive(Default)]
-pub(super) struct Definitions {
+struct Definitions {
     slots: std::collections::HashMap<GlobalDefId, u32>,
     work: Vec<(GlobalDefId, Option<String>)>,
 }
 
 impl Definitions {
-    pub(super) fn export(&mut self, id: GlobalDefId, name: &str) -> Result<(), String> {
+    fn export(&mut self, id: GlobalDefId, name: &str) -> Result<(), String> {
         if self.slots.contains_key(&id) {
             return Err(format!("duplicate template `{name}`"));
         }
@@ -31,7 +110,7 @@ impl Definitions {
         Ok(())
     }
 
-    pub(super) fn next(&self, index: usize) -> Option<(GlobalDefId, Option<String>)> {
+    fn next(&self, index: usize) -> Option<(GlobalDefId, Option<String>)> {
         self.work.get(index).cloned()
     }
 
@@ -55,7 +134,7 @@ enum Input<'a> {
     Expr(&'a TypedExpr),
 }
 
-pub(super) fn extract<'a>(
+fn extract<'a>(
     name: Option<&str>,
     sig: &FunctionSignature,
     body: &TypedBody,
