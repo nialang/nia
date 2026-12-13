@@ -151,6 +151,58 @@ pub fun measure[T, N: usize](offset: usize) usize where T: Sized {{
 }
 
 #[test]
+fn builtin_predicates_survive_source_free_specialization() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-bounds");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub fun combine[A,B,C](x:A,y:B) C where A: Add[B, Output = C] { x + y }
+pub fun identity[T](x:T) T where T: Sized + Eq[T] { x }
+"#,
+        "linkage='interface'\ntemplates=['combine','identity']",
+    ));
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let value = data::combine[i32,i32,i32](37,5);
+    process::ExitCode(data::identity[i32](value))!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 42);
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+struct Client { n: i32 }
+fun main() i32 { data::identity[Client](Client { n: 2 }).n }
+"#,
+    )
+    .unwrap();
+    let rejected = support::nia_command()
+        .arg("check")
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!(
+            "data={}",
+            root.join("dist/interface.nialib").display()
+        ))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .output_timeout_in_session("reject unsatisfied imported bound");
+    let report = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && report.contains("Eq") && report.contains("Client"),
+        "{report}"
+    );
+}
+
+#[test]
 fn templates_and_native_entries_share_an_index() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("mixed-templates");
@@ -181,8 +233,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
     for (source, reason) in [
         ("fun read[T](x:T) T { x }", "must be public"),
         (
-            "pub fun read[T](x:T) T where T: Eq[T] { x }",
-            "only Sized bounds are supported",
+            "pub trait Mark {} pub fun read[T](x:T) T where T: Mark { x }",
+            "expected a builtin trait bound",
         ),
         (
             "pub fun read(x:i32) i32 { x }",

@@ -314,7 +314,8 @@ up a changed template, including clients that use `--plugin`.
 
 Templates currently accept public generic runtime functions without
 attributes. Binders can be types or `usize` constants. Each `where`
-predicate can require `Sized`. Parameter and result types can use supported
+predicate can combine builtin traits and associated type equalities, as
+in `where T: Sized + Add[T, Output = T]`. Parameter and result types can use supported
 scalars, type parameters, tuples and arrays. Array lengths can combine
 `usize` literals and const parameters with `std::builtin::size`,
 `std::builtin::align` and the arithmetic operators `+`, `-`, `*`, `/` and `%`.
@@ -323,8 +324,13 @@ for `T` when instantiated.
 
 The body must be a single tail expression or return. It can use the same
 layout queries and `usize` arithmetic, read arguments and const parameters,
-construct and project tuples, and index arrays with a `usize`. Other trait
-bounds, general calls and private dependencies are unsupported.
+construct and project tuples, and index arrays with a `usize`. Generic
+arithmetic requires an explicit matching operator bound with an `Output`
+binding, as in `pub fun sum[T](x:T, y:T) T where T: Add[T, Output = T] { x + y }`.
+The client checks the bounds even if the body never uses the operation.
+Source-defined traits, projected supertrait bindings, general calls and
+private dependencies are unsupported. Republish indices using the old
+`sized` field before consuming them with this compiler.
 
 #### Library contract and reuse
 

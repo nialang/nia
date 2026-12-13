@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Relocatable templates. Binder and argument indices are declaration-relative.
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
+mod bounds;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
+use bounds::Constraints;
+pub use bounds::{Binding, Bound, Predicate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +58,7 @@ pub enum Op {
 pub struct Template {
     pub name: String,
     pub binders: Vec<Binder>,
-    pub sized: Vec<Vec<Op>>,
+    pub predicates: Vec<Predicate>,
     pub parameters: Vec<Vec<Op>>,
     pub result: Vec<Op>,
     pub body: Vec<Op>,
@@ -144,20 +147,29 @@ impl Term {
         Ok(value)
     }
 
-    fn binary(op: Arithmetic, lhs: Self, rhs: Self) -> Result<Self, String> {
+    fn binary(
+        op: Arithmetic,
+        lhs: Self,
+        rhs: Self,
+        constraints: &Constraints,
+    ) -> Result<Self, String> {
         match (lhs, rhs) {
             (Self::Const(l), Self::Const(r)) => {
                 Ok(Self::Const(Length::Binary(op, Box::new(l), Box::new(r))))
             }
-            (l, r) => Ok(Self::Value(
-                Shape::USIZE,
-                format!(
-                    "({} {} {})",
-                    l.usize_value()?,
-                    op.symbol(),
-                    r.usize_value()?
-                ),
-            )),
+            (l, r) => {
+                let (lhs, left) = l.into_value()?;
+                let (rhs, right) = r.into_value()?;
+                let result = if lhs == Shape::USIZE && rhs == Shape::USIZE {
+                    Shape::USIZE
+                } else {
+                    constraints.arithmetic(op, &lhs, &rhs)?
+                };
+                Ok(Self::Value(
+                    result,
+                    format!("({left} {} {right})", op.symbol()),
+                ))
+            }
         }
     }
 }
@@ -176,7 +188,12 @@ impl Template {
         Ok(index)
     }
 
-    fn decode(&self, ops: &[Op], params: &[Shape]) -> Result<Term, String> {
+    fn decode(
+        &self,
+        ops: &[Op],
+        params: &[Shape],
+        constraints: &Constraints,
+    ) -> Result<Term, String> {
         if ops.len() > MAX_VALUE_PARTS {
             return Err("template expression too large".into());
         }
@@ -206,7 +223,7 @@ impl Template {
                 Op::Binary { op } => {
                     let rhs = pop(&mut stack, &mut depth)?;
                     let lhs = pop(&mut stack, &mut depth)?;
-                    Term::binary(op, lhs, rhs)?
+                    Term::binary(op, lhs, rhs, constraints)?
                 }
                 Op::Argument { index } => Term::Value(
                     params
@@ -270,7 +287,7 @@ impl Template {
     }
 
     fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
-        self.decode(ops, &[])?.into_type()
+        self.decode(ops, &[], &Constraints::default())?.into_type()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -283,7 +300,7 @@ impl Template {
             || reserved_binding_name(&self.name)
             || !(1..=64).contains(&self.binders.len())
             || self.parameters.len() > 64
-            || self.sized.len() > 64
+            || self.predicates.len() > 64
         {
             return Err("invalid template name, arity or body size".into());
         }
@@ -309,16 +326,16 @@ impl Template {
             .collect::<Vec<_>>()
             .join(", ");
         let result = self.shape(&self.result)?;
-        let mut bounds = Vec::new();
-        for ty in &self.sized {
-            bounds.push(format!("{}: Sized", self.shape(ty)?.spelling()));
-        }
+        let constraints = Constraints::decode(self)?;
+        let bounds = &constraints.clauses;
         let clause = if bounds.is_empty() {
             String::new()
         } else {
             format!(" where {}", bounds.join(", "))
         };
-        let (ty, body) = self.decode(&self.body, &params)?.into_value()?;
+        let (ty, body) = self
+            .decode(&self.body, &params, &constraints)?
+            .into_value()?;
         if ty != result {
             return Err("template result type mismatch".into());
         }
@@ -339,7 +356,7 @@ mod tests {
         Template {
             name: "identity".into(),
             binders: vec![Binder::Type],
-            sized: vec![],
+            predicates: vec![],
             parameters: vec![param.clone()],
             result: param,
             body: vec![Op::Argument { index: 0 }],
@@ -358,7 +375,14 @@ mod tests {
         };
         let array = vec![param, param, size, one, sub, Op::Array];
         let mut template = Template {
-            sized: vec![vec![param]],
+            predicates: vec![Predicate {
+                subject: vec![param],
+                bounds: vec![Bound {
+                    trait_tag: nia_ids::BuiltinTrait::Sized.stable_tag(),
+                    arguments: vec![],
+                    bindings: vec![],
+                }],
+            }],
             parameters: vec![array.clone()],
             result: array,
             ..identity()
@@ -372,7 +396,7 @@ mod tests {
             "template result type mismatch"
         );
         template.result = template.parameters[0].clone();
-        template.sized = vec![vec![param, size]];
+        template.predicates[0].subject.push(size);
         assert!(template.validate().is_err());
     }
 
@@ -410,6 +434,84 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn arithmetic_checks_the_operand_order_and_associated_output() {
+        let param = |index| vec![Op::Param { index }];
+        let mut template = Template {
+            binders: vec![Binder::Type; 3],
+            predicates: vec![Predicate {
+                subject: param(0),
+                bounds: vec![Bound {
+                    trait_tag: nia_ids::BuiltinTrait::Sub.stable_tag(),
+                    arguments: vec![param(1)],
+                    bindings: vec![Binding {
+                        name: "Output".into(),
+                        ty: param(2),
+                    }],
+                }],
+            }],
+            parameters: vec![param(0), param(1)],
+            result: param(2),
+            body: vec![
+                Op::Argument { index: 0 },
+                Op::Argument { index: 1 },
+                Op::Binary {
+                    op: Arithmetic::Sub,
+                },
+            ],
+            ..identity()
+        };
+        let decoded: Template = toml::from_str(&toml::to_string(&template).unwrap()).unwrap();
+        assert_eq!(decoded, template);
+        template.validate().unwrap();
+        template.body.swap(0, 1);
+        assert!(template.validate().is_err());
+        template.body.swap(0, 1);
+        template.result = param(0);
+        assert!(template.validate().is_err());
+        template.result = param(2);
+        let valid = template.predicates[0].bounds[0].clone();
+        for invalid in [
+            Bound {
+                trait_tag: u32::MAX,
+                ..valid.clone()
+            },
+            Bound {
+                trait_tag: nia_ids::BuiltinTrait::Add.stable_tag(),
+                ..valid.clone()
+            },
+            Bound {
+                arguments: vec![],
+                ..valid.clone()
+            },
+            Bound {
+                bindings: vec![],
+                ..valid.clone()
+            },
+            Bound {
+                bindings: vec![Binding {
+                    name: "Item".into(),
+                    ty: param(2),
+                }],
+                ..valid.clone()
+            },
+            Bound {
+                bindings: vec![Binding {
+                    name: "Output".into(),
+                    ty: param(3),
+                }],
+                ..valid.clone()
+            },
+        ] {
+            template.predicates[0].bounds = vec![invalid];
+            assert!(template.validate().is_err());
+        }
+        template.predicates[0].bounds = vec![valid.clone(), valid];
+        assert!(template.validate().is_err());
+        template.predicates[0].bounds.clear();
+        assert!(template.validate().is_err());
     }
 
     #[test]

@@ -146,7 +146,8 @@ validated expression using compiler-owned names. The consumer checks this
 module and specializes it through ordinary compilation. No producer source,
 session-local type ID or process address is required.
 
-Each parameter, result, `Sized` predicate subject and body uses the same
+Each parameter, result, predicate subject, trait argument, associated type
+binding and body uses the same
 postfix language. A stack entry holds a type, a symbolic `usize` or a
 runtime value. An array consumes an element type and a symbolic length.
 A layout operation consumes a type and produces a symbolic `usize` using
@@ -156,10 +157,18 @@ lengths can enter types. The reader compares structural types, including
 length expressions, before rendering the binding. The ordinary consumer
 checks bounds and evaluates open layouts after substitution.
 
+Predicates group bounds on one subject. Each bound carries the stable
+builtin trait tag, ordered type arguments and named associated type
+equalities. The reader checks the arity and names against the builtin
+descriptor before generating a clause. For arithmetic on generic operands
+the operator, left type and right type must select one explicit bound
+with an `Output` binding. The consumer resolves implementations for the
+actual arguments during specialization. Source-defined trait identities
+and projected supertrait bindings still require additional declarations.
+
 Each sequence allows up to 256 operations and depth 32. Tuples, binders,
-parameters and predicate lists each allow up to 64 entries. Republish
-older template indices that lack the predicate list or use the former
-array encoding.
+parameters and the total number of bounds each allow up to 64 entries.
+Republish older template indices that used the `sized` field.
 
 An interface-only library has no native artifact. In a mixed library only
 closed functions enter the native query table. Changes to a template affect

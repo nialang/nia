@@ -6,10 +6,10 @@ use nia_ids::{BuiltinTraitMethod, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
-    template::{Arithmetic, Binder, Op, Template},
+    template::{Arithmetic, Binder, Binding, Bound, Op, Predicate, Template},
 };
 use nia_ty::{
-    BuiltinTrait, ConstBinaryOp, ConstComputationKind, ConstGenericValue, PrimitiveTy, TyKind,
+    ConstBinaryOp, ConstComputationKind, ConstGenericValue, PrimitiveTy, TyKind,
     const_generic_value_from_array_len,
 };
 
@@ -75,23 +75,51 @@ pub(super) fn extract<'a>(
         lengths,
         kind,
     };
-    let mut sized = Vec::new();
+    let mut predicates = Vec::new();
     for predicate in &sig.where_predicates {
-        let [bound] = predicate.bounds.as_slice() else {
-            return Err("expected a single Sized bound per predicate");
-        };
-        if !bound.associated_type_bindings.is_empty()
-            || bound.implied_by.is_some()
-            || !matches!((encoder.kind)(bound.trait_ty), Some(TyKind::BuiltinTrait { trait_id: BuiltinTrait::Sized, args }) if args.is_empty())
-        {
-            return Err("only Sized bounds are supported");
+        let mut bounds = Vec::new();
+        for bound in &predicate.bounds {
+            if bound.implied_by.is_some() {
+                return Err("projected supertrait bindings require a trait definition");
+            }
+            let Some(TyKind::BuiltinTrait { trait_id, args }) = (encoder.kind)(bound.trait_ty)
+            else {
+                return Err("expected a builtin trait bound");
+            };
+            let mut bindings = Vec::new();
+            for binding in &bound.associated_type_bindings {
+                let name = trait_id
+                    .associated_types()
+                    .iter()
+                    .find(|item| {
+                        nia_symbol::SymbolId::from_stable_hash(nia_symbol::stable_hash(item.name()))
+                            == binding.name
+                    })
+                    .ok_or("unknown builtin associated type")?
+                    .name();
+                bindings.push(Binding {
+                    name: name.into(),
+                    ty: encoder.encode(Input::Type(binding.ty))?,
+                });
+            }
+            bounds.push(Bound {
+                trait_tag: trait_id.stable_tag(),
+                arguments: args
+                    .iter()
+                    .map(|&ty| encoder.encode(Input::Type(ty)))
+                    .collect::<Result<_, _>>()?,
+                bindings,
+            });
         }
-        sized.push(encoder.encode(Input::Type(predicate.ty))?);
+        predicates.push(Predicate {
+            subject: encoder.encode(Input::Type(predicate.ty))?,
+            bounds,
+        });
     }
     Ok(Template {
         name: name.into(),
         binders,
-        sized,
+        predicates,
         parameters: sig
             .params
             .iter()
@@ -250,13 +278,10 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             TypedExprKind::Call {
                 callee: TypedCallee::BuiltinOperator(operator),
                 args,
-            } if self.is_usize(expr.ty) => {
+            } => {
                 let [lhs, rhs] = args.as_slice() else {
                     return Err("expected binary operator");
                 };
-                if !self.is_usize(lhs.ty) || !self.is_usize(rhs.ty) {
-                    return Err("expected usize operands");
-                }
                 stack.push(Input::Expr(lhs));
                 stack.push(Input::Expr(rhs));
                 Op::Binary {
@@ -266,7 +291,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                         Some(BuiltinTraitMethod::Mul) => Arithmetic::Mul,
                         Some(BuiltinTraitMethod::Div) => Arithmetic::Div,
                         Some(BuiltinTraitMethod::Rem) => Arithmetic::Rem,
-                        _ => return Err("unsupported usize operator"),
+                        _ => return Err("unsupported template operator"),
                     },
                 }
             }
