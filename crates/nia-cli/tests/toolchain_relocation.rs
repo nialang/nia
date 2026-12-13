@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{fs, path::Path, process::Command};
 
-use nia_test_support::{CommandExt, TestWorkload, copy_case_tree};
+use nia_test_support::{CommandExt, TestWorkload};
+
+fn install(destination: &Path) {
+    fs::create_dir_all(destination.join("bin")).expect("create installed bin directory");
+    fs::copy(env!("CARGO_BIN_EXE_nia"), destination.join("bin/nia"))
+        .expect("copy installed compiler");
+    copy_tree(
+        &nia_test_support::workspace_root().join("lib"),
+        &destination.join("lib"),
+    );
+}
 
 #[test]
-fn copied_installed_toolchain_reuses_caches_and_drives_build() {
+fn copied_installed_toolchain_reuses_caches() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("copied_installed_toolchain");
     let first = root.join("first");
     let second = root.join("second");
     let cache = root.join("cache");
     let output = root.join("output");
-    fs::create_dir_all(first.join("bin")).expect("create installed bin directory");
-    fs::create_dir_all(first.join("lib")).expect("create installed resource directory");
+    install(&first);
     fs::create_dir_all(&output).expect("create output directory");
-    fs::copy(env!("CARGO_BIN_EXE_nia"), first.join("bin/nia")).expect("copy installed compiler");
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("nia-cli lives under crates/");
-    copy_tree(&workspace_root.join("lib"), &first.join("lib"));
-    let source = workspace_root.join("examples/hello.nia");
+    let source = nia_test_support::workspace_root().join("examples/hello.nia");
 
     assert_success(
         Command::new(first.join("bin/nia"))
@@ -107,10 +109,38 @@ fn copied_installed_toolchain_reuses_caches_and_drives_build() {
         );
     }
     assert_success(Command::new(&second_exe).output_timeout_in_session("run relocated executable"));
+}
 
-    let build_fixture = manifest_dir.join("tests/cases/build/configured_success");
+#[test]
+fn relocated_toolchain_builds_and_runs_a_configured_executable() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("relocated_build");
+    let first = root.join("installed");
+    let second = root.join("relocated");
+    install(&first);
+    fs::rename(&first, &second).expect("relocate installed toolchain");
     let build_workspace = root.join("build-workspace");
-    copy_case_tree(&build_fixture, &build_workspace);
+    fs::create_dir(&build_workspace).unwrap();
+    fs::write(build_workspace.join("build.nia"), r#"using std::build;
+using std::fs;
+pub fun build(b: &mut build::Build) build::Error!() {
+    let app = b.addModule(build::ModuleOptions::init("app", fs::PathView::init("main.nia"))).?;
+    let exe = b.addExecutable(build::ExecutableOptions::init("app", app).withOutputName("custom-app")).?;
+    let emit = b.addEmitExecutableStep("build", exe).?;
+    b.setDefaultStep(emit).?;
+    !()
+}
+"#).unwrap();
+    fs::write(
+        build_workspace.join("main.nia"),
+        r#"using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(37)!
+}
+"#,
+    )
+    .unwrap();
     assert_success(
         Command::new(second.join("bin/nia"))
             .arg("build")
@@ -118,17 +148,12 @@ fn copied_installed_toolchain_reuses_caches_and_drives_build() {
             .arg(&build_workspace)
             .output_timeout_in_session("build from relocated installed toolchain"),
     );
-    assert!(
-        build_workspace
-            .join("build/out")
-            .join(exe("custom-app"))
-            .is_file()
-    );
-}
-
-// The file an executable artifact built for the host is written to.
-fn exe(name: &str) -> String {
-    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    let app = build_workspace
+        .join("build/out")
+        .join(format!("custom-app{}", std::env::consts::EXE_SUFFIX));
+    let result =
+        Command::new(app).output_timeout_in_session("run relocated toolchain build output");
+    assert_eq!(result.status.code(), Some(37), "{result:?}");
 }
 
 fn timing_counter(timings: &str, name: &str) -> u64 {
