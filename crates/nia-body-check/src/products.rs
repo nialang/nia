@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
+impl BodyCheck {
+    /// Whether the diagnostics for a single body forbid const execution.
+    pub fn rejects_execution(diagnostics: &[Diagnostic]) -> bool {
+        diagnostics
+            .iter()
+            .any(|d| d.severity() == nia_diagnostic::Severity::Error)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 /// Outputs produced by one body-check query.
 pub struct BodyCheck {

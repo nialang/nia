@@ -132,9 +132,16 @@ impl<'a> Reuse<'a> {
             "frontend.function_facts_checked",
             body.checked_functions.len() as u64,
         );
-        let unowned = body.diagnostic_owners.len() != body.diagnostics.len()
-            || body.diagnostic_owners.iter().any(Option::is_none);
-        let diagnosed: HashSet<_> = body.diagnostic_owners.iter().flatten().copied().collect();
+        let mut grouped: HashMap<_, Vec<_>> = HashMap::new();
+        let mut unowned = body.diagnostic_owners.len() != body.diagnostics.len();
+        for (owner, diagnostic) in body.diagnostic_owners.iter().zip(body.diagnostics.iter()) {
+            match owner {
+                Some(id) if body.checked_functions.contains(id) => {
+                    grouped.entry(*id).or_default().push(diagnostic.clone())
+                }
+                _ => unowned = true,
+            }
+        }
         for &id in &body.checked_functions {
             if id.module_id != self.context.module {
                 continue;
@@ -148,11 +155,13 @@ impl<'a> Reuse<'a> {
                 .map(provider_demand_fingerprint)
                 .collect();
             demands.sort_unstable();
+            let diagnostics = grouped.remove(&id).unwrap_or_default();
             let candidate = body.facts.function_facts.get(&id).filter(|_| {
                 !unowned
-                    && !diagnosed.contains(&id)
+                    && body.internal_error.is_none()
                     && body.global_type_issues.is_empty()
-                    && !body.body_check_rejections.functions.contains(&id)
+                    && body.body_check_rejections.functions.contains(&id)
+                        == nia_body_check::BodyCheck::rejects_execution(&diagnostics)
                     && body.body_check_rejections.initializers.is_empty()
                     && body.unowned_provider_demands.is_empty()
                     && demands
@@ -163,14 +172,14 @@ impl<'a> Reuse<'a> {
             if candidate.is_none() {
                 nia_timing::emit_counter("frontend.function_facts_ineligible", 1);
             }
-            if previous
-                .as_ref()
-                .is_some_and(|r| Some(&r.facts) == candidate && r.demands == demands)
-            {
+            if previous.as_ref().is_some_and(|r| {
+                Some(&r.facts) == candidate && r.demands == demands && r.diagnostics == diagnostics
+            }) {
                 nia_timing::emit_counter("frontend.function_facts_verified", 1);
                 continue;
             }
-            let bytes = candidate.and_then(|facts| self.context.encode(key, facts, &demands).ok());
+            let bytes = candidate
+                .and_then(|facts| self.context.encode(key, facts, &demands, &diagnostics).ok());
             if candidate.is_some() && bytes.is_none() {
                 nia_timing::emit_counter("frontend.function_facts_unsupported", 1);
             }
@@ -184,7 +193,18 @@ impl<'a> Reuse<'a> {
             nia_timing::emit_counter("frontend.function_facts_reuse_hits", restored.len() as u64);
             body.checked_functions.extend(restored.keys().copied());
             let facts = &mut Arc::make_mut(&mut body.facts).function_facts;
+            let mut restored: Vec<_> = restored.into_iter().collect();
+            restored.sort_unstable_by_key(|(id, _)| id.def_id.0);
             for (id, record) in restored {
+                if !record.diagnostics.is_empty() {
+                    if nia_body_check::BodyCheck::rejects_execution(&record.diagnostics) {
+                        body.body_check_rejections.functions.insert(id);
+                    }
+                    body.diagnostic_owners
+                        .extend(std::iter::repeat_n(Some(id), record.diagnostics.len()));
+                    Arc::make_mut(&mut body.diagnostics).extend(record.diagnostics);
+                    nia_timing::emit_counter("frontend.function_facts_with_diagnostics", 1);
+                }
                 if !record.demands.is_empty() {
                     let demands: HashSet<_> = record
                         .demands

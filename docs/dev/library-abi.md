@@ -194,7 +194,11 @@ Each record lists its function's sorted provider demand fingerprints.
 The loader snapshot must supply every demand. Restore both the aggregate
 set and the per-function ownership map so later invalidation can discard
 the right facts. A hit cannot satisfy an outstanding loader request.
-Functions with diagnostics or rejections are rechecked. An unowned
+Module-local diagnostics keep their labels, suggestions, order within the
+function and owner. Body checking applies the same error rule on replay
+to reject execution of an invalid body. Explicit source paths, related
+locations in other files and cause links require a fresh check because
+the other source can move without a declaration change. An unowned
 diagnostic or demand, a global inference issue or an initializer failure
 prevents publication for that batch. Unsupported type graphs, including
 residual const computations, also fall back to checking.

@@ -170,7 +170,9 @@ fn write_diagnostic_report(rendered: &str, format: DiagnosticsFormat) {
     if rendered.is_empty() {
         return;
     }
-    if format == DiagnosticsFormat::Text
+    if format == DiagnosticsFormat::Json && !rendered.ends_with('\n') {
+        write_stderr(format_args!("{rendered}\n"));
+    } else if format == DiagnosticsFormat::Text
         && io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none()
     {

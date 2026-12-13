@@ -260,7 +260,7 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
     let root =
         std::env::temp_dir().join(format!("nia-verify-function-facts-{}", std::process::id()));
     let source = "fun main() i32 { 42 }";
-    let compile = |verify, inject| {
+    let compile = |verify, inject: Option<bool>| {
         let fixture = LoadedProgramFixture::new("main.nia", source);
         let module = fixture.entry_id();
         let db = query_db_with_frontend_cache(
@@ -296,34 +296,48 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
             local_sites: HashMap::new(),
         };
         let cache = ctx.signature_cache.as_ref().unwrap();
-        if inject {
-            let bytes = context
-                .encode(key, &nia_sema_ir::FunctionSemanticFacts::default(), &[])
-                .unwrap();
-            cache
-                .publish_function_facts(key, Some(&bytes), true)
-                .unwrap();
-            assert!(
+        if let Some(diagnostics_only) = inject {
+            let facts = if diagnostics_only {
                 cache
                     .load_function_facts(key, &context)
                     .unwrap()
                     .unwrap()
                     .facts
-                    .node_expr_types
-                    .is_empty()
-            );
+            } else {
+                nia_sema_ir::FunctionSemanticFacts::default()
+            };
+            let invalid = nia_diagnostic::Diagnostic::user_error(
+                nia_diagnostic::codes::TYPE_CHECK,
+                "stale error",
+            )
+            .primary(nia_span::Span::new(0, 3), "stale location")
+            .finish();
+            let mut external = invalid.clone();
+            external.source_path = Some("other.nia".into());
+            assert!(context.encode(key, &facts, &[], &[external]).is_err());
+            let diagnostics = if diagnostics_only {
+                vec![invalid]
+            } else {
+                Vec::new()
+            };
+            let bytes = context.encode(key, &facts, &[], &diagnostics).unwrap();
+            cache
+                .publish_function_facts(key, Some(&bytes), true)
+                .unwrap();
+            let injected = cache.load_function_facts(key, &context).unwrap().unwrap();
+            assert_eq!(injected.diagnostics, diagnostics);
+            assert_eq!(injected.facts.node_expr_types.is_empty(), !diagnostics_only);
         }
         db.expect_get(ExecutableCheckedModuleFactsQuery);
-        let facts = cache
-            .load_function_facts(key, &context)
-            .unwrap()
-            .unwrap()
-            .facts;
+        let record = cache.load_function_facts(key, &context).unwrap().unwrap();
+        assert!(record.diagnostics.is_empty());
+        let facts = record.facts;
         assert!(!facts.node_expr_types.is_empty());
         assert_eq!(facts.store_id(), ctx.node_store.id());
     };
-    compile(true, true);
-    compile(false, false);
+    compile(true, Some(false));
+    compile(true, Some(true));
+    compile(false, None);
     let _ = std::fs::remove_dir_all(root);
 }
 

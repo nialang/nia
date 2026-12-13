@@ -193,6 +193,15 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) -> serde_json::Value {
+    cached_report(root, index, hit, success).0
+}
+
+fn cached_report(
+    root: &Path,
+    index: &Path,
+    hit: bool,
+    success: bool,
+) -> (serde_json::Value, Vec<serde_json::Value>) {
     let output = support::nia_command()
         .arg("check")
         .arg(root.join("app.nia"))
@@ -200,7 +209,11 @@ fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) -> serde_js
         .arg(format!("frames={}", index.display()))
         .arg("--cache-dir")
         .arg(root.join("cache"))
-        .args(["--timings=detail", "--timings-format=json"])
+        .args([
+            "--timings=detail",
+            "--timings-format=json",
+            "--diagnostics-format=json",
+        ])
         .output_timeout_in_session("check interface in another process");
     let log = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.success(), success, "{log}");
@@ -220,7 +233,12 @@ fn cached_check(root: &Path, index: &Path, hit: bool, success: bool) -> serde_js
         u64::from(!hit),
         "{counters}"
     );
-    record["counters"].take()
+    let reports = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value.get("diagnostics").is_some() || value.get("code").is_some())
+        .collect();
+    (record["counters"].take(), reports)
 }
 
 fn signature_hits(counters: &serde_json::Value) -> u64 {
@@ -338,8 +356,25 @@ pub fun entry(x: i32) i32 {
             < cold["frontend.function_facts_checked"].as_u64().unwrap()
     );
     fs::write(&provider, source.replace("x + 1", "false")).unwrap();
-    check(42, false);
-    check(43, false);
+    let check_error = |n| {
+        fs::write(
+            root.join("app.nia"),
+            format!("using frames; fun main() i32 {{ frames::entry({n}) }}"),
+        )
+        .unwrap();
+        cached_report(&root, &provider, false, false)
+    };
+    let (_, first) = check_error(42);
+    let (hits, second) = check_error(43);
+    assert!(!first.is_empty());
+    assert_eq!(first, second);
+    assert!(
+        hits["frontend.function_facts_with_diagnostics"]
+            .as_u64()
+            .unwrap_or_default()
+            > 0,
+        "{hits}"
+    );
 }
 
 #[test]
@@ -380,6 +415,14 @@ fn dependency_function_facts_survive_client_edits_and_reject_stale_inputs() {
     fs::write(&provider, "pub fun value(x:i32) i32 { true }").unwrap();
     let broken = check(3, false);
     assert_eq!(hits(&broken), 0, "{broken}");
+    let repeated = check(33, false);
+    assert!(
+        repeated["frontend.function_facts_with_diagnostics"]
+            .as_u64()
+            .unwrap_or_default()
+            > 0,
+        "{repeated}"
+    );
     fs::write(&provider, "pub fun value(x:i32) i32 { let y = x; y }").unwrap();
     let recovered = check(4, true);
     assert!(hits(&recovered) > 0, "{recovered}");

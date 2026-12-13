@@ -13,6 +13,7 @@ use nia_sema_ir::{
 pub(crate) struct Record {
     pub facts: FunctionSemanticFacts,
     pub demands: Vec<QueryFingerprint>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 pub(crate) struct Context<'a> {
@@ -30,6 +31,7 @@ pub(crate) struct Context<'a> {
 
 const FUNCTION_FACTS_KEY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.function-facts.key");
+const FUNCTION_FACTS_FORMAT: u64 = 2;
 const FUNCTION_FACTS_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.function-facts.entry");
 
@@ -40,6 +42,7 @@ pub(crate) fn key(
     owner: DefId,
 ) -> QueryFingerprint {
     let mut builder = QueryFingerprintBuilder::new(FUNCTION_FACTS_KEY_DOMAIN);
+    builder.write_u64(FUNCTION_FACTS_FORMAT);
     builder.write_fingerprint(environment);
     builder.write_str(module.source_identity().normalized_path());
     builder.write_fingerprint(QueryFingerprint::from_parts(inputs.parts()));
@@ -64,7 +67,11 @@ impl Context<'_> {
         key: QueryFingerprint,
         facts: &FunctionSemanticFacts,
         demands: &[QueryFingerprint],
+        diagnostics: &[Diagnostic],
     ) -> io::Result<Vec<u8>> {
+        if !module_local(diagnostics) {
+            return Err(unsupported());
+        }
         // Destructure exhaustively so each new semantic product must opt in.
         let FunctionSemanticFacts {
             local_types,
@@ -176,6 +183,15 @@ impl Context<'_> {
         for demand in demands {
             write_parts(&mut bytes, demand.parts());
         }
+        write_length_prefixed(&mut bytes, |out| {
+            if !diagnostics.is_empty() {
+                out.extend_from_slice(
+                    &encode_stable_diagnostic_bundle(diagnostics, self.len)
+                        .map_err(|_| unsupported())?,
+                );
+            }
+            Ok(())
+        })?;
         write_type_graph(&mut bytes, graph.nodes);
         bytes.extend_from_slice(&body);
         let digest = checksum(key, &bytes);
@@ -219,6 +235,9 @@ impl Context<'_> {
         let Some(demands) = read_demands(&mut cursor) else {
             return Ok(None);
         };
+        let Some(diagnostics) = read_diagnostics(&mut cursor, self.len) else {
+            return Ok(None);
+        };
         let Some(types) = read_type_graph(
             &mut cursor,
             payload.len(),
@@ -230,9 +249,11 @@ impl Context<'_> {
         else {
             return Ok(None);
         };
-        Ok(self
-            .read_body(&mut cursor, &types)
-            .map(|facts| Record { facts, demands }))
+        Ok(self.read_body(&mut cursor, &types).map(|facts| Record {
+            facts,
+            demands,
+            diagnostics,
+        }))
     }
 
     fn read_body(
@@ -325,6 +346,27 @@ impl Context<'_> {
         }
         Some(map)
     }
+}
+
+// Other source files can move locations without changing the declaration manifest.
+fn module_local(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics.iter().all(|d| {
+        d.source_path.is_none()
+            && d.cause.is_none()
+            && d.related.iter().all(|r| r.source_path.is_none())
+    })
+}
+
+fn read_diagnostics(c: &mut Cursor<&[u8]>, source_len: usize) -> Option<Vec<Diagnostic>> {
+    let len = read_len(c, MAX_ENTRY_BYTES)?;
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let start = usize::try_from(c.position()).ok()?;
+    let end = start.checked_add(len)?;
+    let diagnostics = decode_stable_diagnostic_bundle(c.get_ref().get(start..end)?, source_len)?;
+    c.set_position(end as u64);
+    module_local(&diagnostics).then_some(diagnostics)
 }
 
 fn read_demands(c: &mut Cursor<&[u8]>) -> Option<Vec<QueryFingerprint>> {

@@ -556,9 +556,7 @@ impl<'a> BodyChecker<'a> {
 
     /// Whether an error was reported since `start`.
     pub(super) fn reported_errors_since(&self, start: usize) -> bool {
-        self.diagnostics[start..]
-            .iter()
-            .any(|diagnostic| diagnostic.severity() == nia_diagnostic::Severity::Error)
+        BodyCheck::rejects_execution(&self.diagnostics[start..])
     }
 
     pub(super) fn check_reachable_const_binding(
