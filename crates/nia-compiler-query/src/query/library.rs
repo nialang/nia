@@ -3,7 +3,10 @@
 use super::{
     CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery, checks::ConstArrayLengthsQuery,
 };
-use nia_package_metadata::library::{Export, MAX_VALUE_PARTS, Scalar, Value, ValuePart};
+use nia_package_metadata::library::{
+    Export, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value, ValuePart,
+};
+mod template;
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
 use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind};
@@ -32,7 +35,10 @@ fn scalar(primitive: PrimitiveTy) -> Option<Scalar> {
 
 impl CompilerDatabase {
     /// Keep user-facing boundary errors distinct from failed queries.
-    pub fn library_exports(&self, names: &[String]) -> QueryResult<Result<Vec<Export>, String>> {
+    pub fn library_interface(
+        &self,
+        selection: &Selection,
+    ) -> QueryResult<Result<Interface, String>> {
         let module = self.module_graph()?.entry();
         let defs = self.source_definitions(module)?;
         let signatures = self.db.get(ItemSignaturesQuery(module))?;
@@ -146,7 +152,7 @@ impl CompilerDatabase {
             Ok(Value::try_from(parts).ok())
         };
         let mut exports = Vec::new();
-        for name in names {
+        for name in &selection.exports {
             let symbol = SymbolId::from_stable_hash(stable_hash(name));
             let Some((def, signature)) = defs.module_scope.values.get(&symbol).and_then(|id| {
                 defs.defs
@@ -187,6 +193,41 @@ impl CompilerDatabase {
                 result,
             });
         }
-        Ok(Ok(exports))
+        let mut templates = Vec::new();
+        for name in &selection.templates {
+            let symbol = SymbolId::from_stable_hash(stable_hash(name));
+            let Some(id) = defs.module_scope.values.get(&symbol) else {
+                return Ok(Err(format!("missing template `{name}`")));
+            };
+            let Some((def, sig)) = defs
+                .defs
+                .get(id)
+                .zip(signatures.semantic.functions.get(&id))
+            else {
+                return Ok(Err(format!("missing template function `{name}`")));
+            };
+            if def.visibility != nia_ids::Visibility::Public {
+                return Ok(Err(format!("template `{name}` must be public")));
+            }
+            let checked = self.db.get(super::BodyCheckQuery(module))?;
+            let key = nia_ids::GlobalDefId {
+                module_id: module,
+                def_id: id,
+            };
+            let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
+                return Ok(Err(format!("missing checked body for template `{name}`")));
+            };
+            match template::extract(name, sig, body, kind) {
+                Ok(t) => templates.push(t),
+                Err(reason) => return Ok(Err(format!("unsupported template `{name}`: {reason}"))),
+            }
+        }
+        Ok(Ok(Interface {
+            publisher: selection.publisher.clone(),
+            name: selection.name.clone(),
+            series: selection.series.clone(),
+            exports,
+            templates,
+        }))
     }
 }

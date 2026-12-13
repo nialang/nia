@@ -286,6 +286,40 @@ false until the full table is ready. Calling an export before then traps.
 Success pins the image until process exit. To change images, restart the
 program and pass a different path.
 
+#### Client-side generic templates
+
+Select generic functions separately from native exports. For a library
+containing only templates, use an interface index. For example, given
+`pub fun choose[T](a: T, b: T) T { a }` in `data.nia`, use this manifest.
+
+```toml
+publisher = "example"
+name = "data"
+series = "stable"
+linkage = "interface"
+templates = ["choose"]
+```
+
+```sh
+nia emit --obj data.nia --publish-library exports.toml --out-dir data-dist
+nia emit --exe client.nia -M data=data-dist/interface.nialib -o app
+```
+
+The client can call `data::choose[Client](a, b)` with a type defined in
+the client. The index is the only file required for this delivery mode.
+For `static` or `shared` linkage, include at least one closed function
+in `exports` and optionally list client templates in `templates`.
+Templates are specialized at client compile time. Rebuild clients to pick
+up a changed template, including clients that use `--plugin`.
+
+Templates currently accept public, unconstrained generic runtime functions
+without attributes. Binders can be types or `usize` constants. Parameter
+and result types can use supported scalars, type parameters, tuples and
+arrays with fixed or parameter lengths. The body must be a single tail
+expression or return. It can read arguments and const parameters, construct
+and project tuples, and index arrays with a `usize`. Calls, private
+dependencies and general const computations are unsupported.
+
 #### Library contract and reuse
 
 Pass the same `--cache-dir` to consecutive `nia check` processes to reuse
@@ -316,8 +350,8 @@ Tuple structs, extern structs and types owned by other modules are excluded.
 
 Use ASCII identifiers starting with a letter. The names `isCompatible` and
 `nia_query_*` are reserved for bindings. Plugins also reserve `load`. The compiler checks
-each declaration against a visible function. This path has no template,
-arbitrary pointer or runtime service import support. It uses
+each declaration against a visible function. The native boundary excludes
+arbitrary pointers and runtime service imports. It uses
 an internal batch query protocol and carries no cross-build stability
 guarantee. See the [library design](../dev/library-abi.md).
 

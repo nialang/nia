@@ -111,14 +111,23 @@ fn reply(
 }
 
 pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, String> {
+    let mut code = String::new();
+    for template in &library.interface.templates {
+        if binding == Binding::Plugin && template.name == "load" {
+            return Err("plugin binding reserves the name `load`".into());
+        }
+        code.push_str(&template.binding()?);
+    }
+    if library.interface.exports.is_empty() {
+        return Ok(code);
+    }
     let symbol = library.symbol();
     let linked_query = format!("&{symbol}");
-    let mut code = match binding {
-        Binding::Linked => format!(
-            "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;\n"
-        ),
-        Binding::Plugin => String::new(),
-    };
+    if binding == Binding::Linked {
+        writeln!(code,
+            "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;"
+        ).unwrap();
+    }
     code.push_str(COMMON);
     code.push_str(CLIENT);
     for (name, body) in library.interface.records()? {

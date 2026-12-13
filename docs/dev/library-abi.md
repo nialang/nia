@@ -137,6 +137,21 @@ C calls under the target C classifier.
 
 ## Generic supply
 
+The current index stores a restricted expression language extracted from
+checked body IR. Generic binders and parameter references use declaration
+positions. Flat postfix type and expression records have bounded lengths,
+arity and nesting. The reader checks binder kinds, stack operands, projection
+indices and the final result type. The generated module reconstructs the
+validated expression using compiler-owned names. The consumer checks this
+module and specializes it through ordinary compilation. No producer source,
+session-local type ID or process address is required.
+
+An interface-only library has no native artifact. In a mixed library only
+closed functions enter the native query table. Changes to a template affect
+the generated module and invalidate client code independently of runtime
+entry compatibility. This path still checks generated bodies and does not
+yet restore general dependency body-check results from disk.
+
 Resolve delivery semantics before choosing an optimization. Construct the
 instance key from definition, receiver, ordered types and typed const values,
 implementation choices, projections and observed context. Preserve symbolic

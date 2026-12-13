@@ -6,16 +6,23 @@ use nia_query::with_compiler_stack;
 
 impl Driver {
     /// Resolves selected declarations before generating the native query root.
-    pub fn library_exports(
+    pub fn library_interface(
         &self,
         request: &CheckRequest,
-        names: &[String],
-    ) -> Result<Vec<nia_package_metadata::library::Export>, String> {
+        selection: &nia_package_metadata::library::Selection,
+    ) -> Result<nia_package_metadata::library::Interface, String> {
+        if !selection.templates.is_empty() {
+            self.check(request.clone())
+                .result
+                .map_err(|e| crate::render_driver_error(&e, None, None))?;
+        }
         with_compiler_stack(|| {
             let database = self
                 .compiler_database(request, RootScope::Tree)
                 .map_err(|e| e.to_string())?;
-            database.library_exports(names).map_err(|e| e.to_string())?
+            database
+                .library_interface(selection)
+                .map_err(|e| e.to_string())?
         })
     }
 

@@ -126,6 +126,7 @@ impl Imports {
                 .parent()
                 .ok_or("missing library root")?;
             let input = match import.verified_link_input(root)? {
+                NativeLinkInput::Interface => continue,
                 NativeLinkInput::Archive(path) => {
                     options
                         .static_archives
@@ -192,13 +193,13 @@ impl Drop for Stage {
 
 pub fn publish(
     driver: &Driver,
-    mut request: CheckRequest,
+    request: CheckRequest,
     declaration: &Path,
     destination: &Path,
 ) -> Result<(), String> {
     let target = driver.config().artifact_target;
-    let library = Library::declaration(declaration, target, |names| {
-        driver.library_exports(&request, names)
+    let library = Library::declaration(declaration, target, |selection| {
+        driver.library_interface(&request, selection)
     })?;
     let root = std::path::absolute(destination).map_err(|e| e.to_string())?;
     if root.try_exists().map_err(|e| e.to_string())? {
@@ -211,19 +212,34 @@ pub fn publish(
     let stage = Stage(dir);
     let output = stage.0.join("package");
     fs::create_dir(&output).map_err(|e| e.to_string())?;
+    if library.linkage() != Linkage::Interface {
+        publish_native(driver, request, &library, &stage.0, &output)?;
+    }
+    library.seal(&output)?;
+    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+}
+
+fn publish_native(
+    driver: &Driver,
+    mut request: CheckRequest,
+    library: &Library,
+    stage: &Path,
+    output: &Path,
+) -> Result<(), String> {
     request
         .module_map
         .try_insert("niaProvider", request.entry_path.clone())?;
     request.entry_path = SourcePath::with_identity(
-        stage.0.join("query.nia").to_string_lossy(),
+        stage.join("query.nia").to_string_lossy(),
         format!("@nialib/{}/query.nia", library.identity()),
     );
     driver
-        .set_source_path(request.entry_path.clone(), provider(&library)?)
+        .set_source_path(request.entry_path.clone(), provider(library)?)
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
     let render = |error| nia_driver::render_driver_error(&error, None, None);
-    match library.artifact_paths(&output) {
+    match library.artifact_paths(output) {
+        ArtifactPaths::Interface => unreachable!(),
         ArtifactPaths::Static { archive } => {
             let objects = driver
                 .emit_native_library_objects(request, &library.symbol())
@@ -236,11 +252,10 @@ pub fn publish(
         }
         ArtifactPaths::Shared { image, .. } => {
             let objects = driver.emit_native_objects(request).result.map_err(render)?;
-            link_shared(driver, &objects, &library, &stage.0, &image)?;
+            link_shared(driver, &objects, library, stage, &image)?;
         }
     }
-    library.seal(&output)?;
-    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+    Ok(())
 }
 
 fn link_shared(

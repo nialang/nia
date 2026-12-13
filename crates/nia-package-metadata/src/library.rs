@@ -15,6 +15,8 @@ const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
 
 pub mod query;
+pub mod template;
+use template::Template;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +24,10 @@ pub struct Selection {
     pub publisher: String,
     pub name: String,
     pub series: String,
+    #[serde(default)]
     pub exports: Vec<String>,
+    #[serde(default)]
+    pub templates: Vec<String>,
     pub linkage: Linkage,
 }
 
@@ -30,6 +35,7 @@ pub struct Selection {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Linkage {
+    Interface,
     Static,
     Shared,
 }
@@ -41,6 +47,8 @@ pub struct Interface {
     pub name: String,
     pub series: String,
     pub exports: Vec<Export>,
+    #[serde(default)]
+    pub templates: Vec<Template>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -227,6 +235,7 @@ struct Manifest {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ArtifactDigests {
+    Interface,
     Static {
         archive: String,
     },
@@ -239,6 +248,7 @@ enum ArtifactDigests {
 impl ArtifactDigests {
     fn linkage(&self) -> Linkage {
         match self {
+            Self::Interface => Linkage::Interface,
             Self::Static { .. } => Linkage::Static,
             Self::Shared { .. } => Linkage::Shared,
         }
@@ -247,6 +257,7 @@ impl ArtifactDigests {
     fn validate(&self, target: TargetConfig) -> Result<(), String> {
         let valid = |hash: &str| blake3::Hash::from_hex(hash).is_ok();
         let valid = match self {
+            Self::Interface => true,
             Self::Static { archive } => valid(archive),
             Self::Shared { image, imports } => {
                 valid(image)
@@ -263,6 +274,7 @@ impl ArtifactDigests {
 }
 
 pub enum ArtifactPaths {
+    Interface,
     Static {
         archive: PathBuf,
     },
@@ -275,6 +287,7 @@ pub enum ArtifactPaths {
 impl ArtifactPaths {
     fn digests(&self) -> Result<ArtifactDigests, String> {
         Ok(match self {
+            Self::Interface => ArtifactDigests::Interface,
             Self::Static { archive } => ArtifactDigests::Static {
                 archive: digest(archive)?,
             },
@@ -302,6 +315,7 @@ pub struct Import {
 }
 
 pub enum NativeLinkInput {
+    Interface,
     Archive(PathBuf),
     Shared(PathBuf),
 }
@@ -316,6 +330,7 @@ impl Import {
             ));
         }
         Ok(match paths {
+            ArtifactPaths::Interface => NativeLinkInput::Interface,
             ArtifactPaths::Static { archive } => NativeLinkInput::Archive(archive),
             ArtifactPaths::Shared { image, imports } => {
                 NativeLinkInput::Shared(imports.unwrap_or(image))
@@ -379,13 +394,27 @@ impl Interface {
         if ![&self.publisher, &self.name, &self.series]
             .into_iter()
             .all(|s| identifier(s))
-            || self.exports.is_empty()
-            || self.exports.len() > MAX_EXPORTS
+            || !(1..=MAX_EXPORTS).contains(&(self.exports.len() + self.templates.len()))
         {
             return Err("invalid library identity or export count".into());
         }
-        self.records()?;
+        let records = self.records()?;
         let mut seen = BTreeSet::new();
+        for template in &self.templates {
+            if !identifier(&template.name)
+                || reserved_binding_name(&template.name)
+                || records.contains_key(template.name.as_str())
+                || !seen.insert(&template.name)
+            {
+                return Err(format!(
+                    "invalid, reserved or duplicate template {}",
+                    template.name
+                ));
+            }
+            template
+                .validate()
+                .map_err(|e| format!("invalid template `{}`: {e}", template.name))?;
+        }
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -415,6 +444,10 @@ impl Library {
         linkage: Linkage,
     ) -> Result<Self, String> {
         interface.validate()?;
+        if interface.exports.is_empty() != (linkage == Linkage::Interface) {
+            return Err("interface linkage requires only templates, native linkage requires at least one export".into());
+        }
+        interface.templates.sort_by(|a, b| a.name.cmp(&b.name));
         // Export selection order must not affect binding source or slot numbering.
         interface.exports.sort_by(|a, b| a.name.cmp(&b.name));
         let compiler = digest(&std::env::current_exe().map_err(|e| e.to_string())?)?;
@@ -429,24 +462,14 @@ impl Library {
     pub fn declaration(
         path: &Path,
         target: TargetConfig,
-        resolve: impl FnOnce(&[String]) -> Result<Vec<Export>, String>,
+        resolve: impl FnOnce(&Selection) -> Result<Interface, String>,
     ) -> Result<Self, String> {
         let selection: Selection = toml::from_str(&read(path)?)
             .map_err(|e| format!("invalid library declaration: {e}"))?;
-        if selection.exports.is_empty() || selection.exports.len() > MAX_EXPORTS {
+        if !(1..=MAX_EXPORTS).contains(&(selection.exports.len() + selection.templates.len())) {
             return Err("invalid library export count".into());
         }
-        let exports = resolve(&selection.exports)?;
-        Self::new(
-            Interface {
-                publisher: selection.publisher,
-                name: selection.name,
-                series: selection.series,
-                exports,
-            },
-            target,
-            selection.linkage,
-        )
+        Self::new(resolve(&selection)?, target, selection.linkage)
     }
 
     pub fn identity(&self) -> String {
@@ -486,6 +509,7 @@ impl Library {
     pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {
         let name = self.symbol();
         match self.linkage {
+            Linkage::Interface => ArtifactPaths::Interface,
             Linkage::Static => ArtifactPaths::Static {
                 archive: root.join(format!("lib{name}.a")),
             },
@@ -620,6 +644,7 @@ mod tests {
                     publisher: "example".into(),
                     name: "geometry".into(),
                     series: "stable".into(),
+                    templates: vec![],
                     exports: vec![
                         Export {
                             name: "make".into(),
@@ -663,6 +688,7 @@ mod tests {
             publisher: "example".into(),
             name: "geometry".into(),
             series: "stable".into(),
+            templates: vec![],
             exports: vec![
                 Export {
                     name: "make".into(),
