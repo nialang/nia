@@ -2,7 +2,7 @@
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
-mod support;
+use crate::support;
 
 fn emit(root: &Path, extra: &[&str]) -> serde_json::Value {
     let output = support::nia_command()

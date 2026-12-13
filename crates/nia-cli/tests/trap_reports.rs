@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Failed runtime checks report their cause and location before trapping.
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, test_dir};
 use std::process::Command;

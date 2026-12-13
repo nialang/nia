@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg(any(unix, windows))]
 
-mod support;
+use crate::support;
 
 use std::{fs, io::Write, path::Path, process::Command};
 

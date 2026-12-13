@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every maintained target compiles from every maintained host.
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, test_dir as temp_dir};
 

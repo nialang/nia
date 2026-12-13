@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{path::Path, process::Command};
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CaseManifest, TestWorkload, case_directories, fixture_relative_path};
 use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};

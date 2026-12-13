@@ -7,7 +7,7 @@ use std::{
 #[cfg(target_os = "linux")]
 use std::{os::fd::FromRawFd, thread};
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 

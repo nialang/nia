@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The one helper that must be compiled into each test binary: only
-//! integration tests of this crate can name the compiler under test. Shared
-//! helpers live in `nia-test-support`.
+//! CLI-specific helpers that use the compiler binary built by Cargo.
+pub(crate) mod call_matrix;
 use std::process::Command;
 
 /// The compiler under test, using this checkout's toolchain resources.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_test_support::{CommandExt, TestWorkload, test_dir};
 
-mod support;
+use crate::support;
 
 #[test]
 fn generic_const_recursion_reports_budget_exhaustion_instead_of_aborting() {

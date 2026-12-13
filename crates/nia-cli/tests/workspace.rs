@@ -3,7 +3,7 @@ use std::fs;
 
 use nia_test_support::{CommandExt, TestWorkload};
 
-mod support;
+use crate::support;
 
 #[test]
 fn workspace_build_selects_defaults_named_members_and_all_members() {

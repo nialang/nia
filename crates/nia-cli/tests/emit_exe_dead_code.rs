@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-mod support;
+use crate::support;
 use nia_test_support::{CommandExt, test_dir as temp_dir};
 
 const MAIN: &str = r#"using std::process;

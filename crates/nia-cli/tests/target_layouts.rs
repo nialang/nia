@@ -4,10 +4,10 @@
 //! that hold an 8-byte scalar, whose alignment the target data model decides
 //! (4 on i686, 8 elsewhere).
 
+use crate::support;
+use nia_test_support::{CommandExt, test_dir};
 use std::path::Path;
 use std::process::Command;
-mod support;
-use nia_test_support::{CommandExt, test_dir};
 
 const SOURCE: &str = r#"
 using std::io;

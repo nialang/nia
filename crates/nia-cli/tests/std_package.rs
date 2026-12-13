@@ -3,7 +3,7 @@
 
 use std::{fs, process::Command};
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, TestWorkload, test_dir};
 

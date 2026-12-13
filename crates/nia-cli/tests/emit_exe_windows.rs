@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg(windows)]
 
+use crate::support;
+use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-mod support;
-use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 
 fn emit(root: &Path, name: &str, source: &str) -> PathBuf {
     emit_with_args(root, name, source, &[])

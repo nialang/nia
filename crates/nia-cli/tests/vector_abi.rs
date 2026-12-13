@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Vector calls keep their ABI across build levels and callable forms.
 
-#[path = "support/call_matrix.rs"]
-mod call_matrix;
-mod support;
+use crate::support::{self, call_matrix};
 
 use nia_test_support::{CommandExt, test_dir};
 

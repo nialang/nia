@@ -56,11 +56,17 @@ relevant end-to-end, build, runtime, or performance workflow. Run a single
 integration suite with, for example:
 
 ```sh
-cargo test -p nia-cli --test build_cases
-cargo test -p nia-cli --test commands -- readme
+cargo test -p nia-cli --test cli -- build_cases::
+cargo test -p nia-cli --test cli -- native_library::plugin::
 ```
 
-On Windows, add `--no-default-features --target x86_64-pc-windows-msvc`.
+On Windows, add `--no-default-features --target x86_64-pc-windows-msvc`
+before the standalone `--`.
+
+The CLI integration suites share one test executable. Cargo links it once,
+and libtest can schedule work from another suite as soon as a worker is
+free. Register each top-level suite in `crates/nia-cli/tests/cli.rs`.
+Use `--test cli -- --list` to see the full names for filtering.
 
 ## Where Tests Live
 

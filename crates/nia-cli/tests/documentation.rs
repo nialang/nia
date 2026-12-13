@@ -17,9 +17,9 @@
 //! layouts whose other files are not shown, and build-script excerpts that
 //! need a surrounding `build` function.
 
-use std::path::{Path, PathBuf};
-mod support;
+use crate::support;
 use nia_test_support::{CommandExt, test_dir as temp_dir};
+use std::path::{Path, PathBuf};
 
 /// Each documentation file with `nia` blocks gets its own test, so files are
 /// checked in parallel. `every_documented_file_is_listed` keeps the list

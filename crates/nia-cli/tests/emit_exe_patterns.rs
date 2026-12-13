@@ -1,6 +1,6 @@
 use std::process::Command;
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 

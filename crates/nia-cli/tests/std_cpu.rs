@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CPU detection must execute at baseline, including on AVX-capable hosts.
 
-mod support;
+use crate::support;
 
 use nia_test_support::{CommandExt, test_dir};
 #[cfg(target_arch = "x86_64")]

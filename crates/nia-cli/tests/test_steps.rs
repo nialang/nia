@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{fs, process::Command};
 
-mod support;
+use crate::support;
 
 use nia_test_support::CommandExt;
 use nia_test_support::TestWorkload;

@@ -17,7 +17,7 @@ pub(crate) fn run_call_matrix(source: &std::path::Path, profiles: &[&str]) {
     nia_test_support::for_each_build_case(&cases, |&(target, profile, optimization, lto)| {
         let case = format!("{}{profile}{optimization}-{lto}", target.name());
         let exe = source.with_file_name(format!("{case}{}", std::env::consts::EXE_SUFFIX));
-        let output = super::support::nia_command()
+        let output = super::nia_command()
             .args([
                 "--target",
                 &target.name(),

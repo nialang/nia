@@ -40,8 +40,7 @@ fn build_std_workflow_runs_complete_rust_maintenance_and_correctness_gates() {
         "cargo clippy --workspace --all-targets -- -D warnings",
         "cargo check --workspace --all-targets",
         "cargo test --workspace --no-fail-fast",
-        "cargo test -p nia-cli --test build_cases",
-        "cargo test -p nia-cli --test toolchain_relocation",
+        "cargo test -p nia-cli --test cli --no-default-features -- --nocapture build_cases:: toolchain_relocation:: commands::",
     ] {
         assert!(workflow.contains(command), "missing command {command}");
     }
@@ -86,7 +85,7 @@ fn build_std_workflow_runs_the_windows_static_llvm_matrix() {
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets --no-default-features --target x86_64-pc-windows-msvc -- -D warnings",
         "cargo test --workspace --no-default-features --target x86_64-pc-windows-msvc --no-fail-fast",
-        "cargo test -p nia-cli --test diagnostic_failures --no-default-features --target x86_64-pc-windows-msvc",
+        "cargo test -p nia-cli --test cli --no-default-features --target x86_64-pc-windows-msvc -- --nocapture diagnostic_failures::",
         "cargo build --release -p nia-cli --no-default-features --target x86_64-pc-windows-msvc",
     ] {
         assert!(

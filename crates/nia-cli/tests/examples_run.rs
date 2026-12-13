@@ -3,10 +3,10 @@
 //! Linux x86_64 the same programs also run on every Linux target: i686 natively
 //! and aarch64 under user-mode QEMU.
 
+use crate::support;
+use nia_test_support::{CommandExt, test_dir as temp_dir};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-mod support;
-use nia_test_support::{CommandExt, test_dir as temp_dir};
 
 /// The examples in reading order, each with its expected output. Printed
 /// pointers are written as `<address>`, since they differ between runs and

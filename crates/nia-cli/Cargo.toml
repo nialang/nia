@@ -1,5 +1,6 @@
 [package]
 name = "nia-cli"
+autotests = false
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -40,3 +41,7 @@ serde_json.workspace = true
 [[bin]]
 name = "nia"
 path = "src/main.rs"
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"

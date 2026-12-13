@@ -3,12 +3,12 @@
 //! own defaults, and only `extern` definitions become part of the result.
 #![cfg(target_os = "linux")]
 
+use crate::support;
+use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-mod support;
-use nia_test_support::{CommandExt, CommandStatusExt, test_dir as temp_dir};
 
 // Trait objects put function addresses in data, which a PIE link must be able
 // to relocate at load time without writing to text.

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Function-local instruction sets and their ABI and inlining boundaries.
-#[path = "support/call_matrix.rs"]
-mod call_matrix;
-mod support;
+use crate::support::{self, call_matrix};
 
 use nia_test_support::{CommandExt, test_dir};
 

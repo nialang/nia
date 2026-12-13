@@ -6,7 +6,7 @@ use std::{fs, path::Path, process::Command};
 mod plugin;
 #[path = "native_library/query.rs"]
 mod query;
-mod support;
+use crate::support;
 
 fn publish(root: &Path, name: &str, ty: &str, delta: i32) {
     publish_with_linkage(root, name, ty, delta, "shared");

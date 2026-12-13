@@ -131,9 +131,7 @@ jobs:
       - name: Run build/std integration suites
         timeout-minutes: 30
         run: |
-          cargo test -p nia-cli --test build_cases --no-default-features -- --nocapture
-          cargo test -p nia-cli --test toolchain_relocation --no-default-features -- --nocapture
-          cargo test -p nia-cli --test commands --no-default-features -- --nocapture
+          cargo test -p nia-cli --test cli --no-default-features -- --nocapture build_cases:: toolchain_relocation:: commands::
 
       - name: Run workspace tests
         timeout-minutes: 60
@@ -318,7 +316,8 @@ jobs:
 
       - name: Run Windows native backend diagnostic failures
         shell: pwsh
-        run: cargo test -p nia-cli --test diagnostic_failures --no-default-features --target x86_64-pc-windows-msvc -- --nocapture
+        run: |
+          cargo test -p nia-cli --test cli --no-default-features --target x86_64-pc-windows-msvc -- --nocapture diagnostic_failures::
 
       - name: Run Windows maintenance workflow contracts
         shell: pwsh

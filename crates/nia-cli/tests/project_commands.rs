@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_test_support::CommandExt;
 
-mod support;
+use crate::support;
 
 use nia_test_support::test_dir as temp_dir;
 

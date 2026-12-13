@@ -6,9 +6,9 @@
 //! them to its interpreter, and a static one has none.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::path::Path;
-mod support;
+use crate::support;
 use nia_test_support::{CommandExt, test_dir as temp_dir};
+use std::path::Path;
 
 // A function-pointer table and trait-object vtables put addresses in data;
 // the program prints a static's address so runs can be compared.

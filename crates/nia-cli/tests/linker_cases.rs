@@ -4,7 +4,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 
-mod support;
+use crate::support;
 
 use nia_test_support::{
     CaseManifest, CommandExt, TestWorkload, case_directories, fixture_relative_path,

@@ -2,7 +2,7 @@
 //! The standard library checks without errors or warnings on every operating
 //! system it supports, so a user never sees diagnostics from std's own code.
 
-mod support;
+use crate::support;
 
 use nia_test_support::CommandExt;
 

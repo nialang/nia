@@ -5,11 +5,11 @@
 //! value shapes must equal the ones clang emits for the same C signatures on
 //! every maintained target, and Nia and C code must exchange those values
 //! correctly in both directions on every Linux target this host runs.
+use crate::support;
+use nia_test_support::{CommandExt, test_dir};
 use std::path::Path;
 use std::process::Command;
 use std::{collections::HashMap, sync::OnceLock};
-mod support;
-use nia_test_support::{CommandExt, test_dir};
 
 const DECLARATIONS_C: &str = include_str!("c_abi/declarations.c");
 const DECLARATIONS_NIA: &str = include_str!("c_abi/declarations.nia");

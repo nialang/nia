@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{borrow::Cow, path::Path, process::Command};
 
-mod support;
+use crate::support;
 
 use nia_test_support::{
     CaseManifest, CommandExt, CommandStatusExt, TestWorkload, case_directories, copy_case_tree,
