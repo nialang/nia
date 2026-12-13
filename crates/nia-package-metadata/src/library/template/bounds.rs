@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Portable where clauses. All emitted names come from builtin descriptors.
-use super::{Arithmetic, Op, Shape, Template};
+//! Portable where clauses. Resolve all names from validated declarations.
+use super::{Arithmetic, Op, Shape, Template, Trait, TraitRef};
 use nia_ids::BuiltinTrait;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ pub struct Predicate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bound {
-    pub trait_tag: u32,
+    pub target: TraitRef,
     pub arguments: Vec<Vec<Op>>,
     pub bindings: Vec<Binding>,
 }
@@ -26,22 +26,26 @@ pub struct Binding {
     pub ty: Vec<Op>,
 }
 
-struct Constraint {
-    subject: Shape,
-    trait_id: BuiltinTrait,
-    arguments: Vec<Shape>,
-    output: Option<Shape>,
+pub(super) struct Constraint {
+    pub(super) subject: Shape,
+    pub(super) target: TraitRef,
+    pub(super) arguments: Vec<Shape>,
+    pub(super) bindings: Vec<(String, Shape)>,
 }
 
 #[derive(Default)]
-pub(super) struct Constraints {
-    entries: Vec<Constraint>,
+pub(super) struct Constraints<'a> {
+    pub(super) traits: &'a [Trait],
+    pub(super) entries: Vec<Constraint>,
     pub(super) clauses: Vec<String>,
 }
 
-impl Constraints {
-    pub(super) fn decode(template: &Template) -> Result<Self, String> {
-        let mut result = Self::default();
+impl<'a> Constraints<'a> {
+    pub(super) fn decode(template: &Template, traits: &'a [Trait]) -> Result<Self, String> {
+        let mut result = Self {
+            traits,
+            ..Self::default()
+        };
         for predicate in &template.predicates {
             if predicate.bounds.is_empty() || predicate.bounds.len() > 64 - result.entries.len() {
                 return Err("invalid number of template bounds".into());
@@ -49,11 +53,31 @@ impl Constraints {
             let subject = template.shape(&predicate.subject)?;
             let mut bounds = Vec::new();
             for bound in &predicate.bounds {
-                let trait_id = BuiltinTrait::from_stable_tag(bound.trait_tag)
-                    .ok_or("invalid template trait")?;
-                if bound.arguments.len() != trait_id.generic_count()
-                    || bound.bindings.len() > trait_id.associated_types().len()
-                {
+                let (name, arity, associated) = match bound.target {
+                    TraitRef::Builtin { tag } => {
+                        let id =
+                            BuiltinTrait::from_stable_tag(tag).ok_or("invalid template trait")?;
+                        (
+                            id.name(),
+                            id.generic_count(),
+                            id.associated_types()
+                                .iter()
+                                .map(|a| a.name())
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    TraitRef::Declared { slot } => {
+                        let decl = traits
+                            .get(slot as usize)
+                            .ok_or("missing template trait declaration")?;
+                        (
+                            decl.name.as_str(),
+                            decl.arity as usize,
+                            decl.associated.iter().map(String::as_str).collect(),
+                        )
+                    }
+                };
+                if bound.arguments.len() != arity || bound.bindings.len() > associated.len() {
                     return Err("invalid template trait arity".into());
                 }
                 let arguments = bound
@@ -62,33 +86,29 @@ impl Constraints {
                     .map(|ops| template.shape(ops))
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut parts = arguments.iter().map(Shape::spelling).collect::<Vec<_>>();
-                let mut output = None;
+                let mut bindings = Vec::new();
                 for (i, binding) in bound.bindings.iter().enumerate() {
-                    let name = trait_id
-                        .associated_types()
+                    let name = *associated
                         .iter()
-                        .find(|item| item.name() == binding.name)
-                        .ok_or("invalid template associated type")?
-                        .name();
+                        .find(|&&n| n == binding.name)
+                        .ok_or("invalid template associated type")?;
                     if bound.bindings[..i].iter().any(|b| b.name == name) {
                         return Err("duplicate template associated type".into());
                     }
                     let ty = template.shape(&binding.ty)?;
                     parts.push(format!("{name} = {}", ty.spelling()));
-                    if name == BuiltinTrait::OUTPUT_ASSOC_TYPE {
-                        output = Some(ty);
-                    }
+                    bindings.push((name.to_owned(), ty));
                 }
-                let mut text = trait_id.name().to_owned();
+                let mut text = name.to_owned();
                 if !parts.is_empty() {
                     text.push_str(&format!("[{}]", parts.join(", ")));
                 }
                 bounds.push(text);
                 result.entries.push(Constraint {
                     subject: subject.clone(),
-                    trait_id,
+                    target: bound.target,
                     arguments,
-                    output,
+                    bindings,
                 });
             }
             result
@@ -112,15 +132,28 @@ impl Constraints {
             Arithmetic::Rem => BuiltinTrait::Rem,
         };
         let mut matches = self.entries.iter().filter(|c| {
-            c.trait_id == trait_id && &c.subject == lhs && c.arguments == std::slice::from_ref(rhs)
+            c.target
+                == (TraitRef::Builtin {
+                    tag: trait_id.stable_tag(),
+                })
+                && &c.subject == lhs
+                && c.arguments == std::slice::from_ref(rhs)
         });
         let result = matches
             .next()
-            .and_then(|c| c.output.as_ref())
+            .and_then(|c| c.associated(BuiltinTrait::OUTPUT_ASSOC_TYPE))
             .ok_or("missing template operator bound or Output")?;
         if matches.next().is_some() {
             return Err("ambiguous template operator bound".into());
         }
         Ok(result.clone())
+    }
+}
+impl Constraint {
+    pub(super) fn associated(&self, name: &str) -> Option<&Shape> {
+        self.bindings
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, ty)| ty)
     }
 }

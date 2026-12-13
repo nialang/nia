@@ -158,17 +158,33 @@ length expressions, before rendering the binding. The ordinary consumer
 checks bounds and evaluates open layouts after substitution.
 
 Predicates group bounds on one subject. Each bound carries the stable
-builtin trait tag, ordered type arguments and named associated type
-equalities. The reader checks the arity and names against the builtin
+identity of a builtin trait or an interface-local trait slot, ordered type
+arguments and named associated type equalities. The reader checks arity
+and names against the corresponding
 descriptor before generating a clause. For arithmetic on generic operands
 the operator, left type and right type must select one explicit bound
 with an `Output` binding. The consumer resolves implementations for the
-actual arguments during specialization. Source-defined trait identities
-and projected supertrait bindings still require additional declarations.
+actual arguments during specialization.
+
+The producer interns public source traits by defining module and definition.
+Each distinct trait supplies one public declaration in the generated module.
+Conflicting public names fail publication. A dispatch record selects the
+trait and method by slot and carries the subject, trait arguments and value
+operands. The reader requires a unique matching bound and substitutes its
+subject, arguments and associated equalities into the method signature.
+Clients can implement these declarations for their own types.
+
+The producer collects resolved implementations through the compiler's trait
+candidate query. Closed scalar implementations carry associated types and
+private function slots in declaration order. Their bodies are additional
+roots of the ordinary template call graph. The reader checks each signature
+before generating an extension. The client's normal solver selects the
+implementation. A provider implementation outside the supported subset
+fails publication.
 
 Each sequence allows up to 256 operations and depth 32. Tuples, binders,
 parameters and the total number of bounds each allow up to 64 entries.
-Republish older template indices that used the `sized` field.
+Republish indices that encode bounds with the former `trait_tag` field.
 
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.

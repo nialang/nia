@@ -3,7 +3,9 @@
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
 mod bounds;
 mod calls;
+mod traits;
 pub use calls::bindings;
+pub use traits::{Implementation, Method, MethodType, Receiver, Trait, TraitRef};
 pub const MAX_DEFINITIONS: usize = 256;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
 use bounds::Constraints;
@@ -74,6 +76,11 @@ pub enum Op {
         index: u32,
     },
     Index,
+    Dispatch {
+        slot: u32,
+        method: u32,
+        values: u32,
+    },
     Call {
         target: u32,
         types: u32,
@@ -255,6 +262,11 @@ impl Template {
                     let lhs = pop(&mut stack, &mut depth)?;
                     Term::binary(op, lhs, rhs, constraints)?
                 }
+                Op::Dispatch {
+                    slot,
+                    method,
+                    values,
+                } => constraints.dispatch(slot, method, values, &mut stack, &mut depth)?,
                 Op::Call {
                     target,
                     types,
@@ -340,10 +352,15 @@ impl Template {
 
     #[cfg(test)]
     fn validate(&self) -> Result<(), String> {
-        bindings(std::slice::from_ref(self)).map(drop)
+        bindings(std::slice::from_ref(self), &[]).map(drop)
     }
 
-    fn binding(&self, index: u32, definitions: &[Template]) -> Result<String, String> {
+    fn binding(
+        &self,
+        index: u32,
+        definitions: &[Template],
+        traits: &[Trait],
+    ) -> Result<String, String> {
         if self.name.as_ref().is_some_and(|name| {
             !identifier(name) || reserved_binding_name(name) || self.binders.is_empty()
         }) || self.binders.len() > 64
@@ -374,7 +391,7 @@ impl Template {
             .collect::<Vec<_>>()
             .join(", ");
         let result = self.shape(&self.result)?;
-        let constraints = Constraints::decode(self)?;
+        let constraints = Constraints::decode(self, traits)?;
         let bounds = &constraints.clauses;
         let clause = if bounds.is_empty() {
             String::new()
@@ -432,7 +449,9 @@ mod tests {
             predicates: vec![Predicate {
                 subject: vec![param],
                 bounds: vec![Bound {
-                    trait_tag: nia_ids::BuiltinTrait::Sized.stable_tag(),
+                    target: TraitRef::Builtin {
+                        tag: nia_ids::BuiltinTrait::Sized.stable_tag(),
+                    },
                     arguments: vec![],
                     bindings: vec![],
                 }],
@@ -511,9 +530,9 @@ mod tests {
                 call(target),
             ]
         };
-        assert!(bindings(&[root.clone(), helper.clone()]).is_err());
+        assert!(bindings(&[root.clone(), helper.clone()], &[]).is_err());
         root.body = forward(1);
-        assert!(bindings(std::slice::from_ref(&root)).is_err());
+        assert!(bindings(std::slice::from_ref(&root), &[]).is_err());
         let mut second = Template {
             name: Some("second".into()),
             ..root.clone()
@@ -522,12 +541,12 @@ mod tests {
         shared.body = forward(2);
         second.body = forward(2);
         let table = vec![shared, second, helper.clone()];
-        bindings(&table).unwrap();
+        bindings(&table, &[]).unwrap();
         let mut recursive = helper.clone();
         recursive.body = forward(0);
-        assert!(bindings(&[root.clone(), recursive]).is_err());
+        assert!(bindings(&[root.clone(), recursive], &[]).is_err());
         root.body = forward(0);
-        assert!(bindings(&[root]).is_err());
+        assert!(bindings(&[root], &[]).is_err());
     }
 
     #[test]
@@ -557,7 +576,7 @@ mod tests {
             result: formal,
             ..identity()
         };
-        bindings(&[root.clone(), helper.clone()]).unwrap();
+        bindings(&[root.clone(), helper.clone()], &[]).unwrap();
         for invalid in [
             vec![param(0), Op::Literal { value: 2 }, arg(0), call],
             vec![param(0), arg(0), arg(0), call],
@@ -576,7 +595,7 @@ mod tests {
             ],
         ] {
             root.body = invalid;
-            assert!(bindings(&[root.clone(), helper.clone()]).is_err());
+            assert!(bindings(&[root.clone(), helper.clone()], &[]).is_err());
         }
     }
 
@@ -588,7 +607,9 @@ mod tests {
             predicates: vec![Predicate {
                 subject: param(0),
                 bounds: vec![Bound {
-                    trait_tag: nia_ids::BuiltinTrait::Sub.stable_tag(),
+                    target: TraitRef::Builtin {
+                        tag: nia_ids::BuiltinTrait::Sub.stable_tag(),
+                    },
                     arguments: vec![param(1)],
                     bindings: vec![Binding {
                         name: "Output".into(),
@@ -619,11 +640,13 @@ mod tests {
         let valid = template.predicates[0].bounds[0].clone();
         for invalid in [
             Bound {
-                trait_tag: u32::MAX,
+                target: TraitRef::Builtin { tag: u32::MAX },
                 ..valid.clone()
             },
             Bound {
-                trait_tag: nia_ids::BuiltinTrait::Add.stable_tag(),
+                target: TraitRef::Builtin {
+                    tag: nia_ids::BuiltinTrait::Add.stable_tag(),
+                },
                 ..valid.clone()
             },
             Bound {

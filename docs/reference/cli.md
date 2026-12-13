@@ -334,9 +334,27 @@ Publishing includes their dependencies transitively, even when they are
 private or absent from the selection. Helpers may be generic or closed
 and must obey the same type and expression restrictions. Only selected
 names become public. The index contains the implementation of each helper.
-Recursive calls, source-defined traits and projected
-supertrait bindings are unsupported. Republish indices using the old
-`sized` field before consuming them with this compiler.
+Recursive calls are unsupported.
+
+Bounds can refer to public source traits from resolved modules. The library
+exposes each referenced trait under its declared name. Names must be unique.
+For example, a provider can publish `read` with the following contract.
+
+```nia ignore
+pub trait Read { fun get(&self) i32; }
+pub fun read[T](x:T) i32 where T: Read { x.get() }
+```
+
+A client importing this library as `data` can implement `data::Read` for
+its own type and call `data::read`. Traits can have type parameters and
+associated types. Required methods can use `self`, `&self` or no receiver.
+Their arguments and results can use scalars, `Self`, trait parameters and
+associated types fixed by the calling bound. Provider implementations
+currently require closed scalar types and by-value or absent receivers.
+Their bodies follow the same restrictions as private helpers.
+Default methods, method generics, associated constants, supertraits,
+trait-level predicates and projected supertrait bindings are unsupported.
+Republish indices using the former `trait_tag` field.
 
 #### Library contract and reuse
 

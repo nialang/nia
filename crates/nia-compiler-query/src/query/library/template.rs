@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod traits;
 use super::super::BodyCheckQuery;
 use super::{
     CompilerDatabase, ConstArrayLengthsQuery, ItemSignaturesQuery, TypeNormalizationQuery,
@@ -10,7 +11,7 @@ use nia_ids::{BuiltinTraitMethod, GlobalDefId, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
-    template::{Arithmetic, Binder, Binding, Bound, Op, Predicate, Template},
+    template::{Arithmetic, Binder, Binding, Bound, Op, Predicate, Template, Trait, TraitRef},
 };
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
@@ -19,20 +20,27 @@ use nia_ty::{
     const_generic_value_from_array_len,
 };
 
+#[derive(Default)]
+pub(super) struct Supply {
+    pub(super) templates: Vec<Template>,
+    pub(super) traits: Vec<Trait>,
+}
+
 pub(super) fn collect(
     db: &CompilerDatabase,
     module: nia_ids::ModuleId,
     roots: &[String],
-) -> QueryResult<Result<Vec<Template>, String>> {
+) -> QueryResult<Result<Supply, String>> {
     let mut templates = Vec::new();
     if roots.is_empty() {
-        return Ok(Ok(templates));
+        return Ok(Ok(Supply::default()));
     }
     let defs = db.source_definitions(module)?;
     let store = db.type_store();
     let mut roots = roots.iter().collect::<Vec<_>>();
     roots.sort_unstable();
-    let mut queue = Definitions::default();
+    let mut queue = Functions::default();
+    let mut traits = traits::Traits::default();
     for name in roots {
         let symbol = SymbolId::from_stable_hash(stable_hash(name));
         let Some(id) = defs.module_scope.values.get(&symbol) else {
@@ -62,7 +70,10 @@ pub(super) fn collect(
         let Some(definition) = owner_defs.defs.get(key.def_id) else {
             return Ok(Err("missing template function definition".into()));
         };
-        if definition.kind != nia_defs::DefKind::Function || definition.parent.is_some() {
+        let self_ty = queue.method_targets.get(&key).copied();
+        if !(self_ty.is_some() && definition.kind == nia_defs::DefKind::Method
+            || definition.kind == nia_defs::DefKind::Function && definition.parent.is_none())
+        {
             return Ok(Err("template calls require a top-level function".into()));
         }
         let owner_signatures = db.db.get(ItemSignaturesQuery(owner))?;
@@ -74,9 +85,29 @@ pub(super) fn collect(
             return Ok(Err("missing checked template function body".into()));
         };
         let normalized = db.db.get(TypeNormalizationQuery(owner))?;
-        let kind = |ty| store.get(normalized.semantic.normalize(ty));
+        // Method signatures retain Self until the enclosing implementation
+        // supplies its target. Keep that context for body operands as well.
+        let kind = |ty| match store.get(normalized.semantic.normalize(ty)) {
+            Some(TyKind::SelfParam) => store.get(normalized.semantic.normalize(self_ty?)),
+            kind => kind,
+        };
         let lengths = db.db.get(ConstArrayLengthsQuery(owner))?;
-        match extract(name.as_deref(), sig, body, kind, &lengths, &mut queue) {
+        for bound in sig.where_predicates.iter().flat_map(|p| &p.bounds) {
+            if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
+                && let Err(reason) = traits.register(&mut queue, db, *def_id)?
+            {
+                return Ok(Err(reason));
+            }
+        }
+        match extract(
+            name.as_deref(),
+            sig,
+            body,
+            kind,
+            &lengths,
+            &mut queue,
+            &traits,
+        ) {
             Ok(t) => templates.push(t),
             Err(reason) => {
                 let source_name = db.source_symbol_text(definition.name);
@@ -89,18 +120,22 @@ pub(super) fn collect(
         }
     }
 
-    Ok(Ok(templates))
+    Ok(Ok(Supply {
+        templates,
+        traits: traits.declarations,
+    }))
 }
 
 // The sorted entry prefix fixes public indices. First use in checked IR
 // assigns every other definition one private slot, shared across all roots.
 #[derive(Default)]
-struct Definitions {
+struct Functions {
+    method_targets: std::collections::HashMap<GlobalDefId, InternedTyId>,
     slots: std::collections::HashMap<GlobalDefId, u32>,
     work: Vec<(GlobalDefId, Option<String>)>,
 }
 
-impl Definitions {
+impl Functions {
     fn export(&mut self, id: GlobalDefId, name: &str) -> Result<(), String> {
         if self.slots.contains_key(&id) {
             return Err(format!("duplicate template `{name}`"));
@@ -140,7 +175,8 @@ fn extract<'a>(
     body: &TypedBody,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
     lengths: &nia_const_check::ConstArrayLengths,
-    definitions: &mut Definitions,
+    definitions: &mut Functions,
+    traits: &traits::Traits,
 ) -> Result<Template, &'static str> {
     if (name.is_some() && sig.generic_params.is_empty())
         || !sig.has_body
@@ -187,6 +223,7 @@ fn extract<'a>(
     };
     let mut encoder = Encoder {
         definitions,
+        traits,
         sig,
         params,
         lengths,
@@ -199,28 +236,47 @@ fn extract<'a>(
             if bound.implied_by.is_some() {
                 return Err("projected supertrait bindings require a trait definition");
             }
-            let Some(TyKind::BuiltinTrait { trait_id, args }) = (encoder.kind)(bound.trait_ty)
-            else {
-                return Err("expected a builtin trait bound");
+            let (target, args, names) = match (encoder.kind)(bound.trait_ty) {
+                Some(TyKind::BuiltinTrait { trait_id, args }) => (
+                    TraitRef::Builtin {
+                        tag: trait_id.stable_tag(),
+                    },
+                    args,
+                    trait_id
+                        .associated_types()
+                        .iter()
+                        .map(|a| a.name().to_owned())
+                        .collect::<Vec<_>>(),
+                ),
+                Some(TyKind::Nominal {
+                    def_id,
+                    args,
+                    const_args,
+                }) if const_args.is_empty() => {
+                    let slot = encoder.traits.slot(*def_id)?;
+                    (
+                        TraitRef::Declared { slot },
+                        args,
+                        encoder.traits.declarations[slot as usize]
+                            .associated
+                            .clone(),
+                    )
+                }
+                _ => return Err("unsupported trait bound"),
             };
             let mut bindings = Vec::new();
             for binding in &bound.associated_type_bindings {
-                let name = trait_id
-                    .associated_types()
+                let name = names
                     .iter()
-                    .find(|item| {
-                        nia_symbol::SymbolId::from_stable_hash(nia_symbol::stable_hash(item.name()))
-                            == binding.name
-                    })
-                    .ok_or("unknown builtin associated type")?
-                    .name();
+                    .find(|name| SymbolId::from_stable_hash(stable_hash(name)) == binding.name)
+                    .ok_or("unknown associated type")?;
                 bindings.push(Binding {
-                    name: name.into(),
+                    name: name.clone(),
                     ty: encoder.encode(Input::Type(binding.ty))?,
                 });
             }
             bounds.push(Bound {
-                trait_tag: trait_id.stable_tag(),
+                target,
                 arguments: args
                     .iter()
                     .map(|&ty| encoder.encode(Input::Type(ty)))
@@ -240,7 +296,17 @@ fn extract<'a>(
         parameters: sig
             .params
             .iter()
-            .map(|p| encoder.encode(Input::Type(p.ty)))
+            .enumerate()
+            .map(|(i, p)| {
+                // An implicit receiver has no type annotation in the item
+                // signature. Body checking resolves its actual parameter type.
+                let ty = if p.receiver.is_some() {
+                    encoder.params[i].ty
+                } else {
+                    p.ty
+                };
+                encoder.encode(Input::Type(ty))
+            })
             .collect::<Result<_, _>>()?,
         result: encoder.encode(Input::Type(sig.return_type))?,
         body: encoder.encode(Input::Expr(expr))?,
@@ -248,7 +314,8 @@ fn extract<'a>(
 }
 
 struct Encoder<'a, F> {
-    definitions: &'a mut Definitions,
+    definitions: &'a mut Functions,
+    traits: &'a traits::Traits,
     sig: &'a FunctionSignature,
     params: Vec<&'a nia_body_ir::TypedLocal>,
     lengths: &'a nia_const_check::ConstArrayLengths,
@@ -393,6 +460,46 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .and_then(|n| u64::try_from(n).ok())
                     .ok_or("invalid usize literal")?,
             },
+            TypedExprKind::Call {
+                callee:
+                    callee @ (TypedCallee::TraitMethod {
+                        trait_id,
+                        method_id,
+                        self_ty,
+                        trait_args,
+                        trait_const_args,
+                        args: types,
+                        const_args,
+                        ..
+                    }
+                    | TypedCallee::TraitAssociatedFunction {
+                        trait_id,
+                        method_id,
+                        self_ty,
+                        trait_args,
+                        trait_const_args,
+                        args: types,
+                        const_args,
+                        ..
+                    }),
+                args,
+            } => {
+                if !types.is_empty() || !trait_const_args.is_empty() || !const_args.is_empty() {
+                    return Err("unsupported generic method arguments");
+                }
+                let (slot, method) = self.traits.method(*trait_id, *method_id)?;
+                stack.push(Input::Type(*self_ty));
+                stack.extend(trait_args.iter().copied().map(Input::Type));
+                if let TypedCallee::TraitMethod { receiver, .. } = callee {
+                    stack.push(Input::Expr(receiver));
+                }
+                stack.extend(args.iter().map(Input::Expr));
+                Op::Dispatch {
+                    slot,
+                    method,
+                    values: args.len() as u32,
+                }
+            }
             TypedExprKind::Call {
                 callee: TypedCallee::Function(id),
                 args,

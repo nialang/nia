@@ -193,7 +193,7 @@ impl CompilerDatabase {
                 result,
             });
         }
-        let templates = match template::collect(self, module, &selection.templates)? {
+        let supply = match template::collect(self, module, &selection.templates)? {
             Ok(templates) => templates,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -202,7 +202,8 @@ impl CompilerDatabase {
             name: selection.name.clone(),
             series: selection.series.clone(),
             exports,
-            templates,
+            templates: supply.templates,
+            traits: supply.traits,
         }))
     }
 }

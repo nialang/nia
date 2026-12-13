@@ -49,6 +49,8 @@ pub struct Interface {
     pub exports: Vec<Export>,
     #[serde(default)]
     pub templates: Vec<Template>,
+    #[serde(default)]
+    pub traits: Vec<template::Trait>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -405,7 +407,12 @@ impl Interface {
                 return Err(format!("invalid or duplicate template {name}"));
             }
         }
-        template::bindings(&self.templates)?;
+        for declaration in &self.traits {
+            if records.contains_key(declaration.name.as_str()) || !seen.insert(&declaration.name) {
+                return Err(format!("conflicting template trait {}", declaration.name));
+            }
+        }
+        template::bindings(&self.templates, &self.traits)?;
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -636,6 +643,7 @@ mod tests {
                     name: "geometry".into(),
                     series: "stable".into(),
                     templates: vec![],
+                    traits: vec![],
                     exports: vec![
                         Export {
                             name: "make".into(),
@@ -680,6 +688,7 @@ mod tests {
             name: "geometry".into(),
             series: "stable".into(),
             templates: vec![],
+            traits: vec![],
             exports: vec![
                 Export {
                     name: "make".into(),

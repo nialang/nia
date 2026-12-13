@@ -2,11 +2,13 @@
 //! Direct calls retain the callee's own binders and evaluation boundary.
 use super::{Binder, Length, MAX_DEFINITIONS, MAX_VALUE_PARTS, Op, Shape, Template, Term, pop};
 
-pub fn bindings(definitions: &[Template]) -> Result<String, String> {
+pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<String, String> {
     if definitions.len() > MAX_DEFINITIONS {
         return Err("too many template definitions".into());
     }
-    // Traverse from the public roots without recursively expanding helper bodies.
+    let mut code = super::traits::declarations(traits, definitions)?;
+    // Provider methods are additional roots, independent of which client
+    // instantiations will eventually dispatch to them.
     let mut work = Vec::new();
     let mut visited = vec![false; definitions.len()];
     let mut incoming = vec![0usize; definitions.len()];
@@ -15,6 +17,13 @@ pub fn bindings(definitions: &[Template]) -> Result<String, String> {
             work.push(i);
         }
     }
+    work.extend(
+        traits
+            .iter()
+            .flat_map(|t| &t.implementations)
+            .flat_map(|i| &i.bodies)
+            .map(|&i| i as usize),
+    );
     while let Some(i) = work.pop() {
         if std::mem::replace(&mut visited[i], true) {
             continue;
@@ -41,11 +50,10 @@ pub fn bindings(definitions: &[Template]) -> Result<String, String> {
     if incoming.iter().any(|&n| n != 0) {
         return Err("recursive template dependency".into());
     }
-    let mut code = String::new();
     for (index, definition) in definitions.iter().enumerate() {
         code.push_str(
             &definition
-                .binding(index as u32, definitions)
+                .binding(index as u32, definitions, traits)
                 .map_err(|reason| {
                     format!(
                         "invalid template `{}`: {reason}",

@@ -377,8 +377,12 @@ fn unsupported_templates_do_not_publish_partial_indices() {
     for (source, reason) in [
         ("fun read[T](x:T) T { x }", "must be public"),
         (
-            "pub trait Mark {} pub fun read[T](x:T) T where T: Mark { x }",
-            "expected a builtin trait bound",
+            "trait Mark {} pub fun read[T](x:T) T where T: Mark { x }",
+            "public top-level",
+        ),
+        (
+            "pub trait Mark { fun pass(self) Self { self } } pub fun read[T](x:T) T where T: Mark { x }",
+            "required runtime methods",
         ),
         (
             "pub fun read(x:i32) i32 { x }",
@@ -398,5 +402,128 @@ fn unsupported_templates_do_not_publish_partial_indices() {
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && log.contains(reason), "{log}");
         assert!(!root.join("dist").exists());
+    }
+}
+
+#[test]
+fn source_traits_dispatch_to_client_implementations_without_provider_sources() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-traits");
+    fs::write(
+        root.join("contract.nia"),
+        r#"
+pub trait Map[A] {
+    type Item;
+    fun map(&self, extra:A) [Self as Map[A]]::Item;
+}
+pub fun apply[T,A,B](x:T,extra:A) B where T: Map[A, Item=B] { x.map(extra) }
+"#,
+    )
+    .unwrap();
+    success(publish(
+        &root,
+        "dist",
+        r#"
+module contract;
+pub trait Mark {}
+pub trait Score { fun make(n:i32) Self; fun score(self) i32; }
+pub fun read[T,A,B](x:T,extra:A) B where T: Mark + contract::Map[A, Item=B] {
+    contract::apply[T,A,B](x,extra)
+}
+pub fun score[T](n:i32) i32 where T:Score { [T]::make(n).score() }
+"#,
+        "linkage='interface'\ntemplates=['read','score']",
+    ));
+    fs::remove_file(root.join("contract.nia")).unwrap();
+    let app = r#"using data;
+using std::process;
+struct Client { value: i32 }
+extend Client : data::Mark {}
+extend Client : data::Map[i32] {
+    type Item = i32;
+    fun map(&self, extra:i32) i32 { self.value + extra }
+}
+extend Client : data::Score {
+    fun score(self) i32 { self.value }
+    fun make(n:i32) Self { Client { value: n } }
+}
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let n = data::read[Client,i32,i32](Client { value: 33 }, 4);
+    process::ExitCode(n + data::score[Client](5))!
+}
+"#;
+    fs::write(root.join("app.nia"), app).unwrap();
+    run(&root, 42);
+    run(&root, 42);
+    fs::write(
+        root.join("app.nia"),
+        app.replace(
+            "extend Client : data::Mark {}",
+            "trait Mark {} extend Client : Mark {}",
+        ),
+    )
+    .unwrap();
+    let rejected = support::nia_command()
+        .arg("check")
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!(
+            "data={}",
+            root.join("dist/interface.nialib").display()
+        ))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .output_timeout_in_session("reject unrelated marker");
+    let report = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && report.contains("Mark") && report.contains("Client"),
+        "{report}"
+    );
+}
+
+#[test]
+fn provider_trait_implementations_include_private_dependencies() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-trait-provider");
+    fs::create_dir(root.join("dist")).unwrap();
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::read[usize,usize](37) as i32)!
+}
+"#,
+    )
+    .unwrap();
+    for (dir, extra, expected) in [("first", 5, 42), ("second", 6, 43)] {
+        let provider = format!(
+            r#"
+pub trait Score {{
+    type Result;
+    fun score(self) [Self as Score]::Result;
+}}
+fun adjust(x:usize) usize {{ x + {extra} }}
+extend usize : Score {{
+    type Result = usize;
+    fun score(self) usize {{ adjust(self) }}
+}}
+pub fun read[T,R](x:T) R where T:Score[Result=R] {{ x.score() }}
+"#
+        );
+        success(publish(
+            &root,
+            dir,
+            &provider,
+            "linkage='interface'\ntemplates=['read']",
+        ));
+        fs::copy(
+            root.join(dir).join("interface.nialib"),
+            root.join("dist/interface.nialib"),
+        )
+        .unwrap();
+        run(&root, expected);
     }
 }
