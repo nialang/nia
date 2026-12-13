@@ -194,33 +194,60 @@ impl CompilerDatabase {
             });
         }
         let mut templates = Vec::new();
-        for name in &selection.templates {
-            let symbol = SymbolId::from_stable_hash(stable_hash(name));
-            let Some(id) = defs.module_scope.values.get(&symbol) else {
-                return Ok(Err(format!("missing template `{name}`")));
-            };
-            let Some((def, sig)) = defs
-                .defs
-                .get(id)
-                .zip(signatures.semantic.functions.get(&id))
-            else {
-                return Ok(Err(format!("missing template function `{name}`")));
-            };
-            if def.visibility != nia_ids::Visibility::Public {
-                return Ok(Err(format!("template `{name}` must be public")));
+        if !selection.templates.is_empty() {
+            let mut roots = selection.templates.iter().collect::<Vec<_>>();
+            roots.sort_unstable();
+            let mut queue = template::Definitions::default();
+            for name in roots {
+                let symbol = SymbolId::from_stable_hash(stable_hash(name));
+                let Some(id) = defs.module_scope.values.get(&symbol) else {
+                    return Ok(Err(format!("missing template `{name}`")));
+                };
+                if !defs
+                    .defs
+                    .get(id)
+                    .is_some_and(|def| def.visibility == nia_ids::Visibility::Public)
+                {
+                    return Ok(Err(format!("template `{name}` must be public")));
+                }
+                if let Err(reason) = queue.export(
+                    nia_ids::GlobalDefId {
+                        module_id: module,
+                        def_id: id,
+                    },
+                    name,
+                ) {
+                    return Ok(Err(reason));
+                }
             }
             let checked = self.db.get(super::BodyCheckQuery(module))?;
-            let key = nia_ids::GlobalDefId {
-                module_id: module,
-                def_id: id,
-            };
-            let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
-                return Ok(Err(format!("missing checked body for template `{name}`")));
-            };
             let lengths = self.db.get(ConstArrayLengthsQuery(module))?;
-            match template::extract(name, sig, body, kind, &lengths) {
-                Ok(t) => templates.push(t),
-                Err(reason) => return Ok(Err(format!("unsupported template `{name}`: {reason}"))),
+            while let Some((key, name)) = queue.next(templates.len()) {
+                if key.module_id != module
+                    || !defs.defs.get(key.def_id).is_some_and(|d| {
+                        d.kind == nia_defs::DefKind::Function && d.parent.is_none()
+                    })
+                {
+                    return Ok(Err(
+                        "template calls require a top-level definition in the publishing module"
+                            .into(),
+                    ));
+                }
+                let Some(sig) = signatures.semantic.functions.get(&key.def_id) else {
+                    return Ok(Err("missing template function signature".into()));
+                };
+                let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
+                    return Ok(Err("missing checked template function body".into()));
+                };
+                match template::extract(name.as_deref(), sig, body, kind, &lengths, &mut queue) {
+                    Ok(t) => templates.push(t),
+                    Err(reason) => {
+                        return Ok(Err(format!(
+                            "unsupported template `{}`: {reason}",
+                            name.as_deref().unwrap_or("private helper")
+                        )));
+                    }
+                }
             }
         }
         Ok(Ok(Interface {

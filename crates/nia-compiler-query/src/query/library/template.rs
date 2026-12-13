@@ -2,7 +2,7 @@
 use nia_body_ir::{
     BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedLocalKind, TypedStmtKind,
 };
-use nia_ids::{BuiltinTraitMethod, InternedTyId};
+use nia_ids::{BuiltinTraitMethod, GlobalDefId, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
@@ -13,6 +13,42 @@ use nia_ty::{
     const_generic_value_from_array_len,
 };
 
+// The sorted entry prefix fixes public indices. First use in checked IR
+// assigns every other definition one private slot, shared across all roots.
+#[derive(Default)]
+pub(super) struct Definitions {
+    slots: std::collections::HashMap<GlobalDefId, u32>,
+    work: Vec<(GlobalDefId, Option<String>)>,
+}
+
+impl Definitions {
+    pub(super) fn export(&mut self, id: GlobalDefId, name: &str) -> Result<(), String> {
+        if self.slots.contains_key(&id) {
+            return Err(format!("duplicate template `{name}`"));
+        }
+        let slot = self.reference(id)?;
+        self.work[slot as usize].1 = Some(name.into());
+        Ok(())
+    }
+
+    pub(super) fn next(&self, index: usize) -> Option<(GlobalDefId, Option<String>)> {
+        self.work.get(index).cloned()
+    }
+
+    fn reference(&mut self, id: GlobalDefId) -> Result<u32, &'static str> {
+        if let Some(slot) = self.slots.get(&id) {
+            return Ok(*slot);
+        }
+        if self.work.len() >= nia_package_metadata::library::template::MAX_DEFINITIONS {
+            return Err("too many template dependencies");
+        }
+        let index = self.work.len() as u32;
+        self.work.push((id, None));
+        self.slots.insert(id, index);
+        Ok(index)
+    }
+}
+
 enum Input<'a> {
     Type(InternedTyId),
     Const(ConstGenericValue),
@@ -20,13 +56,14 @@ enum Input<'a> {
 }
 
 pub(super) fn extract<'a>(
-    name: &str,
+    name: Option<&str>,
     sig: &FunctionSignature,
     body: &TypedBody,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
     lengths: &nia_const_check::ConstArrayLengths,
+    definitions: &mut Definitions,
 ) -> Result<Template, &'static str> {
-    if sig.generic_params.is_empty()
+    if (name.is_some() && sig.generic_params.is_empty())
         || !sig.has_body
         || sig.is_const
         || sig.is_extern
@@ -69,7 +106,8 @@ pub(super) fn extract<'a>(
         ) => expr,
         _ => return Err("expected a single result expression"),
     };
-    let encoder = Encoder {
+    let mut encoder = Encoder {
+        definitions,
         sig,
         params,
         lengths,
@@ -117,7 +155,7 @@ pub(super) fn extract<'a>(
         });
     }
     Ok(Template {
-        name: name.into(),
+        name: name.map(str::to_owned),
         binders,
         predicates,
         parameters: sig
@@ -131,6 +169,7 @@ pub(super) fn extract<'a>(
 }
 
 struct Encoder<'a, F> {
+    definitions: &'a mut Definitions,
     sig: &'a FunctionSignature,
     params: Vec<&'a nia_body_ir::TypedLocal>,
     lengths: &'a nia_const_check::ConstArrayLengths,
@@ -151,7 +190,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         matches!((self.kind)(ty), Some(TyKind::Primitive(PrimitiveTy::Usize)))
     }
 
-    fn encode(&self, root: Input<'_>) -> Result<Vec<Op>, &'static str> {
+    fn encode(&mut self, root: Input<'_>) -> Result<Vec<Op>, &'static str> {
         let mut stack = vec![root];
         let mut ops = Vec::new();
         // Traverse right-to-left and reverse once to preserve operand order.
@@ -240,7 +279,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
     }
 
     fn expression<'a>(
-        &self,
+        &mut self,
         expr: &'a TypedExpr,
         stack: &mut Vec<Input<'a>>,
     ) -> Result<Op, &'static str> {
@@ -275,6 +314,43 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .and_then(|n| u64::try_from(n).ok())
                     .ok_or("invalid usize literal")?,
             },
+            TypedExprKind::Call {
+                callee: TypedCallee::Function(id),
+                args,
+            } => {
+                stack.extend(args.iter().map(Input::Expr));
+                Op::Call {
+                    target: self.definitions.reference(*id)?,
+                    types: 0,
+                    constants: 0,
+                    values: args.len() as u32,
+                }
+            }
+            TypedExprKind::Call {
+                callee:
+                    TypedCallee::FunctionInstance {
+                        def_id,
+                        args: types,
+                        const_args,
+                        ..
+                    },
+                args,
+            } => {
+                stack.extend(types.iter().copied().map(Input::Type));
+                for arg in const_args {
+                    if !self.is_usize(arg.ty) {
+                        return Err("expected usize template call argument");
+                    }
+                    stack.push(Input::Const(arg.value.clone()));
+                }
+                stack.extend(args.iter().map(Input::Expr));
+                Op::Call {
+                    target: self.definitions.reference(*def_id)?,
+                    types: types.len() as u32,
+                    constants: const_args.len() as u32,
+                    values: args.len() as u32,
+                }
+            }
             TypedExprKind::Call {
                 callee: TypedCallee::BuiltinOperator(operator),
                 args,

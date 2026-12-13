@@ -170,6 +170,23 @@ Each sequence allows up to 256 operations and depth 32. Tuples, binders,
 parameters and the total number of bounds each allow up to 64 entries.
 Republish older template indices that used the `sized` field.
 
+Template supply includes the transitive closure of direct top-level calls
+in the publishing module. The producer sorts selected names before assigning
+slots, then adds each referenced definition once in deterministic discovery
+order. Only selected roots carry public names. All other slots receive
+compiler-owned private names, including unselected public functions.
+Reordering the table after extraction would invalidate call targets.
+
+Calls consume type arguments, symbolic constants and runtime operands.
+The reader checks their counts, reconstructs the callee's declared binder
+order and substitutes once into parameter and result types. The expanded
+types are checked in the caller's scope under the same size and depth limits.
+The generated calls preserve runtime evaluation boundaries. The reader rejects
+missing slots, unreachable private definitions and cycles before generating
+bindings. The table holds at most 256 definitions and shares the library's
+entry budget with native exports. Private visibility does not conceal the
+implementation from a reader of the index.
+
 An interface-only library has no native artifact. In a mixed library only
 closed functions enter the native query table. Changes to a template affect
 the generated module and invalidate client code independently of runtime

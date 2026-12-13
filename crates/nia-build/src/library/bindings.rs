@@ -113,11 +113,13 @@ fn reply(
 pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, String> {
     let mut code = String::new();
     for template in &library.interface.templates {
-        if binding == Binding::Plugin && template.name == "load" {
+        if binding == Binding::Plugin && template.name.as_deref() == Some("load") {
             return Err("plugin binding reserves the name `load`".into());
         }
-        code.push_str(&template.binding()?);
     }
+    code.push_str(&nia_package_metadata::library::template::bindings(
+        &library.interface.templates,
+    )?);
     if library.interface.exports.is_empty() {
         return Ok(code);
     }

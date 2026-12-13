@@ -400,21 +400,12 @@ impl Interface {
         }
         let records = self.records()?;
         let mut seen = BTreeSet::new();
-        for template in &self.templates {
-            if !identifier(&template.name)
-                || reserved_binding_name(&template.name)
-                || records.contains_key(template.name.as_str())
-                || !seen.insert(&template.name)
-            {
-                return Err(format!(
-                    "invalid, reserved or duplicate template {}",
-                    template.name
-                ));
+        for name in self.templates.iter().filter_map(|t| t.name.as_ref()) {
+            if records.contains_key(name.as_str()) || !seen.insert(name) {
+                return Err(format!("invalid or duplicate template {name}"));
             }
-            template
-                .validate()
-                .map_err(|e| format!("invalid template `{}`: {e}", template.name))?;
         }
+        template::bindings(&self.templates)?;
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -447,7 +438,7 @@ impl Library {
         if interface.exports.is_empty() != (linkage == Linkage::Interface) {
             return Err("interface linkage requires only templates, native linkage requires at least one export".into());
         }
-        interface.templates.sort_by(|a, b| a.name.cmp(&b.name));
+        // Template calls use table indices. The producer orders roots before assigning slots.
         // Export selection order must not affect binding source or slot numbering.
         interface.exports.sort_by(|a, b| a.name.cmp(&b.name));
         let compiler = digest(&std::env::current_exe().map_err(|e| e.to_string())?)?;

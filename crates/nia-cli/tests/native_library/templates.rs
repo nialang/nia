@@ -227,6 +227,68 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn transitive_helpers_are_private_and_changes_invalidate_clients() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-helpers");
+    fs::create_dir(root.join("dist")).unwrap();
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let xs: [i32; 2] = [37, 39];
+    process::ExitCode(data::read[i32,2](xs) + data::other[i32](5))!
+}
+"#,
+    )
+    .unwrap();
+    for (dir, pos, expected) in [("left", 0, 42), ("right", 1, 44)] {
+        let source = format!(
+            r#"
+fun hidden[T](x:T) T {{ x }}
+fun position() usize {{ {pos} }}
+fun at[T,N: usize](xs:[T; N]) T {{ hidden[T](xs[position()]) }}
+pub fun read[T,N: usize](xs:[T; N]) T {{ at[T,N](xs) }}
+pub fun other[T](x:T) T {{ hidden[T](x) }}
+fun unused[T](x:T) T {{ let y = x; y }}
+"#
+        );
+        success(publish(
+            &root,
+            dir,
+            &source,
+            "linkage='interface'\ntemplates=['read','other']",
+        ));
+        fs::copy(
+            root.join(dir).join("interface.nialib"),
+            root.join("dist/interface.nialib"),
+        )
+        .unwrap();
+        run(&root, expected);
+    }
+    fs::write(
+        root.join("app.nia"),
+        "using data; fun main() i32 { data::nia_query_helper_2[i32](42) }",
+    )
+    .unwrap();
+    let rejected = support::nia_command()
+        .arg("check")
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!(
+            "data={}",
+            root.join("dist/interface.nialib").display()
+        ))
+        .output_timeout_in_session("reject access to private template helper");
+    let report = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && report.contains("nia_query_helper_2"),
+        "{report}"
+    );
+}
+
+#[test]
 fn unsupported_templates_do_not_publish_partial_indices() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-errors");
@@ -241,8 +303,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "generic runtime definition",
         ),
         (
-            "fun helper[T](x:T) T { x } pub fun read[T](x:T) T { helper[T](x) }",
-            "unsupported expression",
+            "fun helper[T](x:T) T { let y = x; y } pub fun read[T](x:T) T { helper[T](x) }",
+            "single result expression",
         ),
     ] {
         let out = publish(

@@ -2,6 +2,9 @@
 //! Relocatable templates. Binder and argument indices are declaration-relative.
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
 mod bounds;
+mod calls;
+pub use calls::bindings;
+pub const MAX_DEFINITIONS: usize = 256;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
 use bounds::Constraints;
 pub use bounds::{Binding, Bound, Predicate};
@@ -39,24 +42,50 @@ impl Arithmetic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    Param { index: u32 },
-    Primitive { ty: Scalar },
+    Param {
+        index: u32,
+    },
+    Primitive {
+        ty: Scalar,
+    },
     Array,
-    TupleType { fields: u32 },
-    Constant { index: u32 },
-    Literal { value: u64 },
-    Layout { builtin: u32 },
-    Binary { op: Arithmetic },
-    Argument { index: u32 },
-    Tuple { fields: u32 },
-    Field { index: u32 },
+    TupleType {
+        fields: u32,
+    },
+    Constant {
+        index: u32,
+    },
+    Literal {
+        value: u64,
+    },
+    Layout {
+        builtin: u32,
+    },
+    Binary {
+        op: Arithmetic,
+    },
+    Argument {
+        index: u32,
+    },
+    Tuple {
+        fields: u32,
+    },
+    Field {
+        index: u32,
+    },
     Index,
+    Call {
+        target: u32,
+        types: u32,
+        constants: u32,
+        values: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
-    pub name: String,
+    pub name: Option<String>,
     pub binders: Vec<Binder>,
     pub predicates: Vec<Predicate>,
     pub parameters: Vec<Vec<Op>>,
@@ -193,6 +222,7 @@ impl Template {
         ops: &[Op],
         params: &[Shape],
         constraints: &Constraints,
+        definitions: &[Template],
     ) -> Result<Term, String> {
         if ops.len() > MAX_VALUE_PARTS {
             return Err("template expression too large".into());
@@ -224,6 +254,23 @@ impl Template {
                     let rhs = pop(&mut stack, &mut depth)?;
                     let lhs = pop(&mut stack, &mut depth)?;
                     Term::binary(op, lhs, rhs, constraints)?
+                }
+                Op::Call {
+                    target,
+                    types,
+                    constants,
+                    values,
+                } => {
+                    let callee = definitions
+                        .get(target as usize)
+                        .ok_or("unknown template call target")?;
+                    callee.call(
+                        self,
+                        target,
+                        [types, constants, values],
+                        &mut stack,
+                        &mut depth,
+                    )?
                 }
                 Op::Argument { index } => Term::Value(
                     params
@@ -287,18 +334,19 @@ impl Template {
     }
 
     fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
-        self.decode(ops, &[], &Constraints::default())?.into_type()
+        self.decode(ops, &[], &Constraints::default(), &[])?
+            .into_type()
     }
 
-    pub(super) fn validate(&self) -> Result<(), String> {
-        self.binding().map(drop)
+    #[cfg(test)]
+    fn validate(&self) -> Result<(), String> {
+        bindings(std::slice::from_ref(self)).map(drop)
     }
 
-    /// Rebuild only compiler-owned syntax, never text taken from a function body.
-    pub fn binding(&self) -> Result<String, String> {
-        if !identifier(&self.name)
-            || reserved_binding_name(&self.name)
-            || !(1..=64).contains(&self.binders.len())
+    fn binding(&self, index: u32, definitions: &[Template]) -> Result<String, String> {
+        if self.name.as_ref().is_some_and(|name| {
+            !identifier(name) || reserved_binding_name(name) || self.binders.is_empty()
+        }) || self.binders.len() > 64
             || self.parameters.len() > 64
             || self.predicates.len() > 64
         {
@@ -334,14 +382,20 @@ impl Template {
             format!(" where {}", bounds.join(", "))
         };
         let (ty, body) = self
-            .decode(&self.body, &params, &constraints)?
+            .decode(&self.body, &params, &constraints, definitions)?
             .into_value()?;
         if ty != result {
             return Err("template result type mismatch".into());
         }
+        let visibility = if self.name.is_some() { "pub " } else { "" };
+        let generics = if generics.is_empty() {
+            String::new()
+        } else {
+            format!("[{generics}]")
+        };
         Ok(format!(
-            "pub fun {}[{generics}]({arguments}) {}{clause} {{ {body} }}\n",
-            self.name,
+            "{visibility}fun {}{generics}({arguments}) {}{clause} {{ {body} }}\n",
+            self.binding_name(index),
             result.spelling()
         ))
     }
@@ -354,7 +408,7 @@ mod tests {
     fn identity() -> Template {
         let param = vec![Op::Param { index: 0 }];
         Template {
-            name: "identity".into(),
+            name: Some("identity".into()),
             binders: vec![Binder::Type],
             predicates: vec![],
             parameters: vec![param.clone()],
@@ -391,10 +445,11 @@ mod tests {
         assert_eq!(decoded, template);
         decoded.validate().unwrap();
         template.result = vec![param, one, param, size, sub, Op::Array];
-        assert_eq!(
-            template.validate().unwrap_err(),
-            "template result type mismatch"
+        assert_ne!(
+            template.shape(&template.parameters[0]).unwrap(),
+            template.shape(&template.result).unwrap()
         );
+        assert!(template.validate().is_err());
         template.result = template.parameters[0].clone();
         template.predicates[0].subject.push(size);
         assert!(template.validate().is_err());
@@ -433,6 +488,95 @@ mod tests {
                 .validate()
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn template_calls_validate_reachability_and_target_identity() {
+        let helper = Template {
+            name: None,
+            ..identity()
+        };
+        let mut root = identity();
+        let call = |target| Op::Call {
+            target,
+            types: 1,
+            constants: 0,
+            values: 1,
+        };
+        let forward = |target| {
+            vec![
+                Op::Param { index: 0 },
+                Op::Argument { index: 0 },
+                call(target),
+            ]
+        };
+        assert!(bindings(&[root.clone(), helper.clone()]).is_err());
+        root.body = forward(1);
+        assert!(bindings(std::slice::from_ref(&root)).is_err());
+        let mut second = Template {
+            name: Some("second".into()),
+            ..root.clone()
+        };
+        let mut shared = root.clone();
+        shared.body = forward(2);
+        second.body = forward(2);
+        let table = vec![shared, second, helper.clone()];
+        bindings(&table).unwrap();
+        let mut recursive = helper.clone();
+        recursive.body = forward(0);
+        assert!(bindings(&[root.clone(), recursive]).is_err());
+        root.body = forward(0);
+        assert!(bindings(&[root]).is_err());
+    }
+
+    #[test]
+    fn call_substitution_keeps_caller_and_callee_binders_separate() {
+        let param = |index| Op::Param { index };
+        let arg = |index| Op::Argument { index };
+        let constant = |index| Op::Constant { index };
+        let call = Op::Call {
+            target: 1,
+            types: 1,
+            constants: 1,
+            values: 1,
+        };
+        let array = vec![param(0), constant(1), Op::Array];
+        let mut root = Template {
+            binders: vec![Binder::Type, Binder::Usize],
+            parameters: vec![array.clone()],
+            result: array,
+            body: vec![param(0), constant(1), arg(0), call],
+            ..identity()
+        };
+        let formal = vec![param(1), constant(0), Op::Array];
+        let helper = Template {
+            name: None,
+            binders: vec![Binder::Usize, Binder::Type],
+            parameters: vec![formal.clone()],
+            result: formal,
+            ..identity()
+        };
+        bindings(&[root.clone(), helper.clone()]).unwrap();
+        for invalid in [
+            vec![param(0), Op::Literal { value: 2 }, arg(0), call],
+            vec![param(0), arg(0), arg(0), call],
+            vec![constant(1), param(0), arg(0), call],
+            vec![param(0), constant(1), call],
+            vec![
+                param(0),
+                constant(1),
+                arg(0),
+                Op::Call {
+                    target: 1,
+                    types: u32::MAX,
+                    constants: 1,
+                    values: 1,
+                },
+            ],
+        ] {
+            root.body = invalid;
+            assert!(bindings(&[root.clone(), helper.clone()]).is_err());
         }
     }
 
