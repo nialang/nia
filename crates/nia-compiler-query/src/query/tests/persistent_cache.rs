@@ -298,7 +298,7 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
         let cache = ctx.signature_cache.as_ref().unwrap();
         if inject {
             let bytes = context
-                .encode(key, &nia_sema_ir::FunctionSemanticFacts::default())
+                .encode(key, &nia_sema_ir::FunctionSemanticFacts::default(), &[])
                 .unwrap();
             cache
                 .publish_function_facts(key, Some(&bytes), true)
@@ -308,12 +308,17 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
                     .load_function_facts(key, &context)
                     .unwrap()
                     .unwrap()
+                    .facts
                     .node_expr_types
                     .is_empty()
             );
         }
         db.expect_get(ExecutableCheckedModuleFactsQuery);
-        let facts = cache.load_function_facts(key, &context).unwrap().unwrap();
+        let facts = cache
+            .load_function_facts(key, &context)
+            .unwrap()
+            .unwrap()
+            .facts;
         assert!(!facts.node_expr_types.is_empty());
         assert_eq!(facts.store_id(), ctx.node_store.id());
     };

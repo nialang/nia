@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Closed function facts. No session-local node, local or type ID is persisted.
+//! Function facts. No session-local node, local, module or type ID is persisted.
+mod adjustments;
+mod dispatch;
 use super::*;
 use nia_ids::LocalId;
 use nia_sema_ir::{
     BracketSuffixResolution as Bracket, BuiltinValue, FunctionSemanticFacts,
     FunctionSemanticFactsBuilder,
 };
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Record {
+    pub facts: FunctionSemanticFacts,
+    pub demands: Vec<QueryFingerprint>,
+}
 
 pub(crate) struct Context<'a> {
     pub module: ModuleId,
@@ -55,6 +63,7 @@ impl Context<'_> {
         &self,
         key: QueryFingerprint,
         facts: &FunctionSemanticFacts,
+        demands: &[QueryFingerprint],
     ) -> io::Result<Vec<u8>> {
         // Destructure exhaustively so each new semantic product must opt in.
         let FunctionSemanticFacts {
@@ -73,17 +82,6 @@ impl Context<'_> {
             node_function_references,
             trait_method_refs,
         } = facts;
-        if !global_value_uses.is_empty()
-            || !generic_instantiations.is_empty()
-            || !node_expr_adjustments.is_empty()
-            || !node_associated_const_projections.is_empty()
-            || !node_omitted_variants.is_empty()
-            || !node_resolved_calls.is_empty()
-            || !node_function_references.is_empty()
-            || !trait_method_refs.is_empty()
-        {
-            return Err(unsupported());
-        }
         let mut graph = TypeGraphEncoder {
             type_store: self.types,
             module_paths: self.paths,
@@ -134,7 +132,11 @@ impl Context<'_> {
                     out.push(layout_builtin_tag(*builtin));
                     write_type_index(out, graph.intern(*ty)?);
                 }
-                BuiltinValue::FieldOffset { .. } => return Err(unsupported()),
+                BuiltinValue::FieldOffset { ty, field } => {
+                    out.push(3);
+                    write_type_index(out, graph.intern(*ty)?);
+                    write_global_def(out, *field, self.paths)?;
+                }
             }
             Ok(())
         })?;
@@ -145,7 +147,35 @@ impl Context<'_> {
             write_u128(out, *n as u128);
             Ok(())
         })?;
+        write_global_def_set(&mut body, global_value_uses, self.paths)?;
+        self.write_map(&mut body, node_omitted_variants, |out, id| {
+            write_global_def(out, *id, self.paths)
+        })?;
+        self.write_map(&mut body, node_resolved_calls, |out, call| {
+            dispatch::write_call(out, call, &mut graph)
+        })?;
+        self.write_map(&mut body, node_function_references, |out, r| {
+            dispatch::write_reference(out, r, &mut graph)
+        })?;
+        self.write_map(&mut body, node_associated_const_projections, |out, p| {
+            dispatch::write_projection(out, p, &mut graph)
+        })?;
+        write_u64(&mut body, generic_instantiations.len() as u64);
+        for instance in generic_instantiations {
+            dispatch::write_instance(&mut body, instance, &mut graph)?;
+        }
+        write_u64(&mut body, trait_method_refs.len() as u64);
+        for reference in trait_method_refs {
+            dispatch::write_trait_reference(&mut body, reference, &mut graph)?;
+        }
+        self.write_map(&mut body, node_expr_adjustments, |out, plan| {
+            adjustments::write(out, plan, &mut graph)
+        })?;
         let mut bytes = Vec::new();
+        write_u64(&mut bytes, demands.len() as u64);
+        for demand in demands {
+            write_parts(&mut bytes, demand.parts());
+        }
         write_type_graph(&mut bytes, graph.nodes);
         bytes.extend_from_slice(&body);
         let digest = checksum(key, &bytes);
@@ -177,7 +207,7 @@ impl Context<'_> {
         &self,
         key: QueryFingerprint,
         bytes: &[u8],
-    ) -> nia_ice::IceResult<Option<FunctionSemanticFacts>> {
+    ) -> nia_ice::IceResult<Option<Record>> {
         let Some(len) = bytes.len().checked_sub(16) else {
             return Ok(None);
         };
@@ -186,6 +216,9 @@ impl Context<'_> {
             return Ok(None);
         }
         let mut cursor = Cursor::new(payload);
+        let Some(demands) = read_demands(&mut cursor) else {
+            return Ok(None);
+        };
         let Some(types) = read_type_graph(
             &mut cursor,
             payload.len(),
@@ -197,7 +230,9 @@ impl Context<'_> {
         else {
             return Ok(None);
         };
-        Ok(self.read_body(&mut cursor, &types))
+        Ok(self
+            .read_body(&mut cursor, &types)
+            .map(|facts| Record { facts, demands }))
     }
 
     fn read_body(
@@ -237,12 +272,36 @@ impl Context<'_> {
                     builtin: read_layout_builtin(c)?,
                     ty: read_type_index(c, types)?,
                 },
+                3 => BuiltinValue::FieldOffset {
+                    ty: read_type_index(c, types)?,
+                    field: read_global_def(c, self.modules)?,
+                },
                 _ => return None,
             })
         })?;
         facts.node_array_repeat_counts =
             self.read_map(cursor, |c| read_array_len(c, types, &self.symbols))?;
         facts.node_pattern_values = self.read_map(cursor, |c| Some(read_u128(c)? as i128))?;
+        facts.global_value_uses = read_global_def_set(cursor, self.modules)?;
+        facts.node_omitted_variants =
+            self.read_map(cursor, |c| read_global_def(c, self.modules))?;
+        facts.node_resolved_calls = self.read_map(cursor, |c| self.read_call(c, types))?;
+        facts.node_function_references =
+            self.read_map(cursor, |c| self.read_reference(c, types))?;
+        facts.node_associated_const_projections =
+            self.read_map(cursor, |c| self.read_projection(c, types))?;
+        for _ in 0..read_len(cursor, MAX_SEQUENCE_LEN)? {
+            facts
+                .generic_instantiations
+                .push(self.read_instance(cursor, types)?);
+        }
+        for _ in 0..read_len(cursor, MAX_SEQUENCE_LEN)? {
+            facts
+                .trait_method_refs
+                .push(self.read_trait_reference(cursor, types)?);
+        }
+        facts.node_expr_adjustments =
+            self.read_map(cursor, |c| adjustments::read(c, types, self.types))?;
         (cursor.position() == cursor.get_ref().len() as u64).then(|| facts.finish(self.nodes))
     }
 
@@ -266,4 +325,16 @@ impl Context<'_> {
         }
         Some(map)
     }
+}
+
+fn read_demands(c: &mut Cursor<&[u8]>) -> Option<Vec<QueryFingerprint>> {
+    let mut demands = Vec::new();
+    for _ in 0..read_len(c, MAX_SEQUENCE_LEN)? {
+        let key = QueryFingerprint::from_parts(read_parts(c)?);
+        if demands.last().is_some_and(|previous| *previous >= key) {
+            return None;
+        }
+        demands.push(key);
+    }
+    Some(demands)
 }

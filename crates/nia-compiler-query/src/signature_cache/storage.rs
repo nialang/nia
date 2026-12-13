@@ -19,7 +19,7 @@ impl PersistentSignatureCache {
         &self,
         key: QueryFingerprint,
         context: &function_facts::Context<'_>,
-    ) -> Result<Option<nia_sema_ir::FunctionSemanticFacts>, SignatureCacheLoadError> {
+    ) -> Result<Option<function_facts::Record>, SignatureCacheLoadError> {
         let path = self.function_facts_path(key);
         match read_signature_cache_entry(&path)? {
             SignatureCacheEntryRead::NotFound => Ok(None),

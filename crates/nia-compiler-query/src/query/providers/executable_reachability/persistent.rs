@@ -1,16 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reuse only fact products with no outgoing demands or diagnostic ownership.
+//! Restore whole function products, including their owned provider demands.
 //! The ordinary pass still owns module initialization, consts and lowering.
 use super::*;
+use crate::query::fingerprints::provider_demand_fingerprint;
 use crate::signature_cache::{PersistentSignatureCache, SignatureCacheLoadError, function_facts};
-use nia_sema_ir::FunctionSemanticFacts;
+use nia_query::QueryFingerprint;
 
-type Restored = HashMap<GlobalDefId, FunctionSemanticFacts>;
+type Restored = HashMap<GlobalDefId, function_facts::Record>;
+
+pub(super) struct Environment {
+    identity: QueryFingerprint,
+    sources: Arc<crate::query::context::FrontendProgramSources>,
+    providers: HashMap<QueryFingerprint, crate::ProviderDemand>,
+}
+
+impl Environment {
+    pub(super) fn new(
+        db: &QueryDb<CompilerContext>,
+        snapshot: &crate::ProviderFactSnapshot,
+    ) -> QueryResult<Option<Arc<Self>>> {
+        let Some(sources) = db.context().signature_program_sources(db)? else {
+            return Ok(None);
+        };
+        let providers: HashMap<_, _> = snapshot
+            .demands()
+            .iter()
+            .map(|d| (provider_demand_fingerprint(d), d.clone()))
+            .collect();
+        if providers.len() != snapshot.demands().len() {
+            return Ok(None);
+        }
+        let identity = crate::query::fingerprints::function_facts_inputs(
+            db.context().frontend_cache_namespace(),
+            snapshot,
+        );
+        Ok(Some(Arc::new(Self {
+            identity,
+            sources,
+            providers,
+        })))
+    }
+}
 
 pub(super) struct Reuse<'a> {
     compiler: &'a CompilerContext,
     cache: &'a PersistentSignatureCache,
-    environment: nia_query::QueryFingerprint,
+    environment: &'a Environment,
     source: &'a crate::query::context::FrontendProgramSource,
     context: function_facts::Context<'a>,
     verify: bool,
@@ -19,11 +54,11 @@ pub(super) struct Reuse<'a> {
 impl<'a> Reuse<'a> {
     pub(super) fn new(
         ctx: &'a CompilerContext,
-        environment: nia_query::QueryFingerprint,
-        sources: &'a crate::query::context::FrontendProgramSources,
+        environment: &'a Environment,
         module: ModuleId,
         inputs: &'a BodyCheckResolutionInputs,
     ) -> Option<Self> {
+        let sources = &environment.sources;
         let source = sources.by_module.get(&module)?;
         let locals = &inputs.locals.node_local_defs;
         Some(Self {
@@ -49,7 +84,7 @@ impl<'a> Reuse<'a> {
 
     fn key(&self, id: GlobalDefId) -> nia_query::QueryFingerprint {
         function_facts::key(
-            self.environment,
+            self.environment.identity,
             &self.source.module,
             self.source.signature_fingerprint,
             id.def_id,
@@ -70,6 +105,13 @@ impl<'a> Reuse<'a> {
             }
             match self.cache.load_function_facts(self.key(id), &self.context) {
                 Ok(Some(facts)) => {
+                    if !facts
+                        .demands
+                        .iter()
+                        .all(|key| self.environment.providers.contains_key(key))
+                    {
+                        continue;
+                    }
                     if !self.verify {
                         Arc::make_mut(prior.get_or_insert_with(Default::default)).insert(id);
                     }
@@ -90,28 +132,48 @@ impl<'a> Reuse<'a> {
             "frontend.function_facts_checked",
             body.checked_functions.len() as u64,
         );
+        let unowned = body.diagnostic_owners.len() != body.diagnostics.len()
+            || body.diagnostic_owners.iter().any(Option::is_none);
+        let diagnosed: HashSet<_> = body.diagnostic_owners.iter().flatten().copied().collect();
         for &id in &body.checked_functions {
             if id.module_id != self.context.module {
                 continue;
             }
             let key = self.key(id);
+            let mut demands: Vec<_> = body
+                .provider_demands_by_function
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(provider_demand_fingerprint)
+                .collect();
+            demands.sort_unstable();
             let candidate = body.facts.function_facts.get(&id).filter(|_| {
-                body.diagnostics.is_empty()
+                !unowned
+                    && !diagnosed.contains(&id)
                     && body.global_type_issues.is_empty()
                     && !body.body_check_rejections.functions.contains(&id)
                     && body.body_check_rejections.initializers.is_empty()
                     && body.unowned_provider_demands.is_empty()
-                    && body
-                        .provider_demands_by_function
-                        .get(&id)
-                        .is_none_or(HashSet::is_empty)
+                    && demands
+                        .iter()
+                        .all(|d| self.environment.providers.contains_key(d))
             });
             let previous = restored.remove(&id);
-            if previous.is_some() && previous.as_ref() == candidate {
+            if candidate.is_none() {
+                nia_timing::emit_counter("frontend.function_facts_ineligible", 1);
+            }
+            if previous
+                .as_ref()
+                .is_some_and(|r| Some(&r.facts) == candidate && r.demands == demands)
+            {
                 nia_timing::emit_counter("frontend.function_facts_verified", 1);
                 continue;
             }
-            let bytes = candidate.and_then(|facts| self.context.encode(key, facts).ok());
+            let bytes = candidate.and_then(|facts| self.context.encode(key, facts, &demands).ok());
+            if candidate.is_some() && bytes.is_none() {
+                nia_timing::emit_counter("frontend.function_facts_unsupported", 1);
+            }
             if previous.is_some() {
                 nia_timing::emit_counter("frontend.function_facts_mismatch", 1);
             }
@@ -121,9 +183,29 @@ impl<'a> Reuse<'a> {
         if !self.verify && !restored.is_empty() {
             nia_timing::emit_counter("frontend.function_facts_reuse_hits", restored.len() as u64);
             body.checked_functions.extend(restored.keys().copied());
-            Arc::make_mut(&mut body.facts)
-                .function_facts
-                .extend(restored);
+            let facts = &mut Arc::make_mut(&mut body.facts).function_facts;
+            for (id, record) in restored {
+                if !record.demands.is_empty() {
+                    let demands: HashSet<_> = record
+                        .demands
+                        .iter()
+                        .map(|key| self.environment.providers[key].clone())
+                        .collect();
+                    Arc::make_mut(&mut body.provider_demands).extend(demands.iter().cloned());
+                    body.provider_demands_by_function.insert(id, demands);
+                    nia_timing::emit_counter("frontend.function_facts_with_demands", 1);
+                }
+                if !record.facts.generic_instantiations.is_empty() {
+                    nia_timing::emit_counter("frontend.function_facts_with_instances", 1);
+                }
+                if !record.facts.node_resolved_calls.is_empty() {
+                    nia_timing::emit_counter("frontend.function_facts_with_calls", 1);
+                }
+                if !record.facts.trait_method_refs.is_empty() {
+                    nia_timing::emit_counter("frontend.function_facts_with_traits", 1);
+                }
+                facts.insert(id, record.facts);
+            }
         }
     }
 }

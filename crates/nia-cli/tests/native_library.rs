@@ -230,6 +230,119 @@ fn signature_hits(counters: &serde_json::Value) -> u64 {
 }
 
 #[test]
+fn dependency_function_facts_execute_generic_trait_calls_after_client_edits() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("dependency-trait-execution");
+    let provider = root.join("frames.nia");
+    fs::write(
+        &provider,
+        r#"
+fun sum[T](x:T,y:T) T where T: Add[T, Output = T] { x + y }
+pub fun value(x:i32) i32 { sum[i32](x, 2) }
+"#,
+    )
+    .unwrap();
+    let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    for n in [40, 41] {
+        fs::write(
+            root.join("app.nia"),
+            format!(
+                r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {{
+    _ = init;
+    process::ExitCode(frames::value({n}))!
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let out = support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(root.join("app.nia"))
+            .arg("-M")
+            .arg(format!("frames={}", provider.display()))
+            .arg("--cache-dir")
+            .arg(root.join("cache"))
+            .args(["--timings=detail", "--timings-format=json"])
+            .arg("-o")
+            .arg(&exe)
+            .output_timeout_in_session("emit client using generic trait calls");
+        let log = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{log}");
+        let status = Command::new(&exe)
+            .output_timeout_in_session("run client using generic trait calls")
+            .status;
+        assert_eq!(status.code(), Some(n + 2));
+        if n == 41 {
+            let record = log
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["counters"].is_object())
+                .unwrap();
+            let counters = &record["counters"];
+            for counter in [
+                "frontend.function_facts_with_traits",
+                "frontend.function_facts_with_instances",
+            ] {
+                assert!(
+                    counters[counter].as_u64().unwrap_or_default() > 0,
+                    "missing {counter} in {:?}",
+                    counters
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(k, _)| k.starts_with("frontend.function_facts"))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dependency_function_facts_restore_calls_and_generic_requests() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
+    let root = nia_test_support::test_dir("dependency-dispatch");
+    let provider = root.join("frames.nia");
+    let check = |n, success| {
+        fs::write(
+            root.join("app.nia"),
+            format!("using frames; fun main() i32 {{ frames::entry({n}) }}"),
+        )
+        .unwrap();
+        cached_check(&root, &provider, false, success)
+    };
+    let source = r#"
+fun pick[T, N: usize](values: [T; N], i: usize) T { values[i] }
+fun helper(x: i32) i32 { x + 1 }
+pub fun entry(x: i32) i32 {
+    let values: [i32; 2] = [x,helper(x)];
+    pick[i32,2](values,1)
+}
+"#;
+    fs::write(&provider, source).unwrap();
+    let cold = check(40, true);
+    let warm = check(41, true);
+    for counter in [
+        "frontend.function_facts_with_calls",
+        "frontend.function_facts_with_instances",
+    ] {
+        assert!(
+            warm[counter].as_u64().unwrap_or_default() > 0,
+            "{counter} missing"
+        );
+    }
+    assert!(
+        warm["frontend.function_facts_checked"].as_u64().unwrap()
+            < cold["frontend.function_facts_checked"].as_u64().unwrap()
+    );
+    fs::write(&provider, source.replace("x + 1", "false")).unwrap();
+    check(42, false);
+    check(43, false);
+}
+
+#[test]
 fn dependency_function_facts_survive_client_edits_and_reject_stale_inputs() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
     let root = nia_test_support::test_dir("dependency-function-facts");

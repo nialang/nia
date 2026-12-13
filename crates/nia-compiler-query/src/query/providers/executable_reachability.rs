@@ -505,6 +505,7 @@ fn executable_body_check_for_prepared_module(
     db: &QueryDb<CompilerContext>,
     request: PreparedExecutableBodyCheck,
     caches: ExecutableBodyCheckCacheHandles,
+    environment: Option<&persistent::Environment>,
 ) -> QueryResult<ExecutableBodyCheckResult> {
     let PreparedExecutableBodyCheck {
         module_id,
@@ -548,23 +549,8 @@ fn executable_body_check_for_prepared_module(
         },
     )?;
     let resolution_inputs = db.get(FullBodyResolutionInputsQuery(module_id))?;
-    let sources = db.context().signature_program_sources(db)?;
-    let reuse = if let Some(sources) = sources.as_deref() {
-        let providers = db.get(ProviderFactWorklistQuery)?;
-        let environment = crate::query::fingerprints::function_facts_inputs(
-            db.context().frontend_cache_namespace(),
-            &providers,
-        );
-        persistent::Reuse::new(
-            db.context(),
-            environment,
-            sources,
-            module_id,
-            &resolution_inputs,
-        )
-    } else {
-        None
-    };
+    let reuse = environment
+        .and_then(|env| persistent::Reuse::new(db.context(), env, module_id, &resolution_inputs));
     let mut already_checked_functions = already_checked_functions;
     let restored = match &reuse {
         Some(reuse) => reuse.restore(&module_functions, &mut already_checked_functions)?,
@@ -674,6 +660,7 @@ fn executable_check_in_session(
             Err(error) => return (Err(error), session),
         };
     let parse_ok = roots.parse_ok.as_slice();
+    let environment = std::sync::OnceLock::new();
     let module_versions = &roots.versions;
     let entry_module = roots.entry;
     if session
@@ -1105,9 +1092,23 @@ fn executable_check_in_session(
                 });
             }
             let cache_handles = ExecutableBodyCheckCacheHandles::from(&caches);
+            let environment = match environment
+                .get_or_init(|| persistent::Environment::new(db, &provider_fact_worklist))
+            {
+                Ok(value) => value,
+                Err(error) => return_session_error!(error.clone()),
+            };
             let checked_modules = match db.map_tasks(prepared_checks.into_iter().map(|request| {
                 let cache_handles = cache_handles.clone();
-                move |db| executable_body_check_for_prepared_module(&db, request, cache_handles)
+                let env = environment.clone();
+                move |db| {
+                    executable_body_check_for_prepared_module(
+                        &db,
+                        request,
+                        cache_handles,
+                        env.as_deref(),
+                    )
+                }
             })) {
                 Ok(checked_modules) => checked_modules,
                 Err(error) => return_session_error!(error),

@@ -340,15 +340,16 @@ remain part of the shared input.
 
 Executable checks can also reuse individual function facts across processes
 when the owning module, dependency declarations, resolution graph, provider
-demands and compiler environment match. This covers functions whose facts
-are limited to local and expression types, bracket classifications, supported
-builtin values, array repeat counts and pattern constants. Functions that
-require additional facts, such as resolved calls, are checked again. Complete
-reports still depend on the full sources.
+demands and compiler environment match. Reusable facts include resolved
+calls, function references, generic instances, trait obligations and
+implicit conversions. Functions with diagnostics or unsupported types
+are checked again. Complete reports still depend on the full sources.
 
 With detailed timings, `frontend.function_facts_reuse_hits` counts restored
 functions and `frontend.function_facts_checked` counts functions checked in
 cache-enabled reachability passes. Both count work across rounds.
+The counters ending in `_with_calls`, `_with_instances`, `_with_traits`
+and `_with_demands` describe overlapping subsets of the restored functions.
 `compiler.checked_bodies` includes restored functions.
 
 The compiler derives the signature from each selected public function.

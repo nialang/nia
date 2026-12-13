@@ -173,18 +173,35 @@ The reachability pass can restore a function's complete semantic facts
 before checking the remaining functions. The key combines the owning
 module's exact source and definition, the declaration manifest and
 resolution graph, the provider demand set and the frontend namespace.
-Settlement stages publications and discards records whose keys no longer
-match the final inputs. Local bindings use definition sites, node maps
+Settlement stages the latest candidate per function until convergence.
+Graph growth can leave a valid function untouched while changing the
+program fingerprint. Publish that function under the inputs that produced
+it. A later failed or unsupported check cancels its pending publication.
+Local bindings use definition sites, node maps
 use the current source revision and types use the frontend type graph.
 The key participates in the payload checksum. A corrupt entry is retired
 and a verified mismatch is replaced after recomputation.
 
-Only self-contained facts are eligible. The encoder rejects unsupported
-maps and outgoing references. Checks with diagnostics, unowned demands
-or initializer failures and functions with provider demands or rejections
-remain on the ordinary path. The module pass still handles initializers
-and const evaluation. Final lowering and flow checks use the current
-program. Restoring a fact does not mark its lowering as verified.
+Calls and function references carry stable definition paths and ordered
+substitutions. Instance requests retain their owner and span. Trait calls
+preserve both trait and method const arguments. Builtin operators use
+their method tags even when the method name never appeared in the source.
+The ordinary reachability pass consumes the restored references and
+selects witnesses in the current program. Adjustment chains must connect
+in order. Closure conversions recover identity from the source type.
+
+Each record lists its function's sorted provider demand fingerprints.
+The loader snapshot must supply every demand. Restore both the aggregate
+set and the per-function ownership map so later invalidation can discard
+the right facts. A hit cannot satisfy an outstanding loader request.
+Functions with diagnostics or rejections are rechecked. An unowned
+diagnostic or demand, a global inference issue or an initializer failure
+prevents publication for that batch. Unsupported type graphs, including
+residual const computations, also fall back to checking.
+
+The module pass still handles initializers and const evaluation. Final
+lowering and flow checks use the current program. Restoring a fact does
+not mark its lowering as verified.
 
 Resolve delivery semantics before choosing an optimization. Construct the
 instance key from definition, receiver, ordered types and typed const values,
