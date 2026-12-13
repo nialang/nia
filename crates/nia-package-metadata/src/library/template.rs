@@ -5,7 +5,7 @@ mod bounds;
 mod calls;
 mod traits;
 pub use calls::bindings;
-pub use traits::{Implementation, Method, MethodType, Receiver, Trait, TraitRef};
+pub use traits::{Implementation, Method, MethodBody, MethodType, Receiver, Trait, TraitRef};
 pub const MAX_DEFINITIONS: usize = 256;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
 use bounds::Constraints;
@@ -44,6 +44,11 @@ impl Arithmetic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
+    Integer {
+        ty: Scalar,
+        value: u64,
+    },
+    SelfType,
     Param {
         index: u32,
     },
@@ -102,6 +107,8 @@ pub struct Template {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
+    SelfType,
+    Projection(String),
     Param(u32),
     Primitive(Scalar),
     Tuple(Vec<Shape>),
@@ -137,6 +144,8 @@ impl Shape {
     fn spelling(&self) -> String {
         match self {
             Self::Param(i) => format!("G{i}"),
+            Self::SelfType => "Self".into(),
+            Self::Projection(path) => path.clone(),
             Self::Primitive(s) => s.spelling().into(),
             Self::Tuple(fields) => format!(
                 "({})",
@@ -175,10 +184,10 @@ impl Term {
         }
     }
 
-    fn usize_value(self) -> Result<String, String> {
+    fn index_value(self) -> Result<String, String> {
         let (ty, value) = self.into_value()?;
-        if ty != Shape::USIZE {
-            return Err("expected usize operand".into());
+        if !matches!(ty,Shape::Primitive(s) if integer(s)) {
+            return Err("expected integer index".into());
         }
         Ok(value)
     }
@@ -210,13 +219,46 @@ impl Term {
     }
 }
 
+fn integer(ty: Scalar) -> bool {
+    !matches!(ty, Scalar::Bool | Scalar::Char | Scalar::F32 | Scalar::F64)
+}
+
 fn pop(stack: &mut Vec<(Term, usize)>, depth: &mut usize) -> Result<Term, String> {
     let (term, child) = stack.pop().ok_or("missing template operand")?;
     *depth = (*depth).max(child + 1);
     Ok(term)
 }
 
-impl Template {
+struct Scope<'a> {
+    binders: &'a [Binder],
+    self_ty: Option<Shape>,
+    receiver: bool,
+}
+impl<'a> Scope<'a> {
+    fn new(binders: &'a [Binder]) -> Self {
+        Self {
+            binders,
+            self_ty: None,
+            receiver: false,
+        }
+    }
+    fn generics(&self) -> String {
+        let generics = self
+            .binders
+            .iter()
+            .enumerate()
+            .map(|(i, b)| match b {
+                Binder::Type => format!("G{i}"),
+                Binder::Usize => format!("G{i}: usize"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if generics.is_empty() {
+            String::new()
+        } else {
+            format!("[{generics}]")
+        }
+    }
     fn binder(&self, index: u32, expected: Binder) -> Result<u32, String> {
         if self.binders.get(index as usize) != Some(&expected) {
             return Err("invalid generic binder".into());
@@ -238,6 +280,13 @@ impl Template {
         for &op in ops {
             let mut depth = 1;
             let term = match op {
+                Op::Integer { ty, value } => {
+                    if !integer(ty) || ty == Scalar::Usize {
+                        return Err("invalid runtime integer type".into());
+                    }
+                    Term::Value(Shape::Primitive(ty), format!("{value}{}", ty.spelling()))
+                }
+                Op::SelfType => Term::Type(self.self_ty.clone().ok_or("Self outside method")?),
                 Op::Param { index } => Term::Type(Shape::Param(self.binder(index, Binder::Type)?)),
                 Op::Primitive { ty } => Term::Type(Shape::Primitive(ty)),
                 Op::Constant { index } => {
@@ -289,7 +338,11 @@ impl Template {
                         .get(index as usize)
                         .ok_or("missing argument")?
                         .clone(),
-                    format!("arg{index}"),
+                    if index == 0 && self.receiver {
+                        "self".into()
+                    } else {
+                        format!("arg{index}")
+                    },
                 ),
                 Op::TupleType { fields } | Op::Tuple { fields } => {
                     if fields == 1 || fields > 64 || fields as usize > stack.len() {
@@ -326,7 +379,7 @@ impl Template {
                     Term::Value(ty, format!("({lhs}).{index}"))
                 }
                 Op::Index => {
-                    let index = pop(&mut stack, &mut depth)?.usize_value()?;
+                    let index = pop(&mut stack, &mut depth)?.index_value()?;
                     let (Shape::Array(elem, _), lhs) = pop(&mut stack, &mut depth)?.into_value()?
                     else {
                         return Err("expected array".into());
@@ -349,7 +402,12 @@ impl Template {
         self.decode(ops, &[], &Constraints::default(), &[])?
             .into_type()
     }
+}
 
+impl Template {
+    fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
+        Scope::new(&self.binders).shape(ops)
+    }
     #[cfg(test)]
     fn validate(&self) -> Result<(), String> {
         bindings(std::slice::from_ref(self), &[]).map(drop)
@@ -369,16 +427,8 @@ impl Template {
         {
             return Err("invalid template name, arity or body size".into());
         }
-        let generics = self
-            .binders
-            .iter()
-            .enumerate()
-            .map(|(i, b)| match b {
-                Binder::Type => format!("G{i}"),
-                Binder::Usize => format!("G{i}: usize"),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let scope = Scope::new(&self.binders);
+        let generics = scope.generics();
         let params = self
             .parameters
             .iter()
@@ -391,25 +441,15 @@ impl Template {
             .collect::<Vec<_>>()
             .join(", ");
         let result = self.shape(&self.result)?;
-        let constraints = Constraints::decode(self, traits)?;
-        let bounds = &constraints.clauses;
-        let clause = if bounds.is_empty() {
-            String::new()
-        } else {
-            format!(" where {}", bounds.join(", "))
-        };
-        let (ty, body) = self
+        let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
+        let clause = constraints.clause();
+        let (ty, body) = scope
             .decode(&self.body, &params, &constraints, definitions)?
             .into_value()?;
         if ty != result {
             return Err("template result type mismatch".into());
         }
         let visibility = if self.name.is_some() { "pub " } else { "" };
-        let generics = if generics.is_empty() {
-            String::new()
-        } else {
-            format!("[{generics}]")
-        };
         Ok(format!(
             "{visibility}fun {}{generics}({arguments}) {}{clause} {{ {body} }}\n",
             self.binding_name(index),
@@ -679,6 +719,29 @@ mod tests {
         assert!(template.validate().is_err());
         template.predicates[0].bounds.clear();
         assert!(template.validate().is_err());
+    }
+
+    #[test]
+    fn integer_indices_remain_runtime_values() {
+        let param = Op::Param { index: 0 };
+        let index = Op::Integer {
+            ty: Scalar::I32,
+            value: 0,
+        };
+        let mut root = Template {
+            parameters: vec![vec![param, Op::Literal { value: 2 }, Op::Array]],
+            body: vec![Op::Argument { index: 0 }, index, Op::Index],
+            ..identity()
+        };
+        root.validate().unwrap();
+        root.parameters[0][1] = index;
+        assert!(root.validate().is_err());
+        root.parameters[0][1] = Op::Literal { value: 2 };
+        root.body[1] = Op::Integer {
+            ty: Scalar::Bool,
+            value: 0,
+        };
+        assert!(root.validate().is_err());
     }
 
     #[test]

@@ -324,7 +324,7 @@ for `T` when instantiated.
 
 The body must be a single tail expression or return. It can use the same
 layout queries and `usize` arithmetic, read arguments and const parameters,
-construct and project tuples, and index arrays with a `usize`. Generic
+construct and project tuples, and index arrays with an integer. Generic
 arithmetic requires an explicit matching operator bound with an `Output`
 binding, as in `pub fun sum[T](x:T, y:T) T where T: Add[T, Output = T] { x + y }`.
 The client checks the bounds even if the body never uses the operation.
@@ -347,14 +347,16 @@ pub fun read[T](x:T) i32 where T: Read { x.get() }
 
 A client importing this library as `data` can implement `data::Read` for
 its own type and call `data::read`. Traits can have type parameters and
-associated types. Required methods can use `self`, `&self` or no receiver.
+associated types. Methods can use `self`, `&self` or no receiver.
 Their arguments and results can use scalars, `Self`, trait parameters and
-associated types fixed by the calling bound. Provider implementations
-currently require closed scalar types and by-value or absent receivers.
-Their bodies follow the same restrictions as private helpers.
-Default methods, method generics, associated constants, supertraits,
+associated types fixed by the calling bound. Default methods can call
+required methods. A provider or client implementation can override them.
+Provider implementations support the same type and `usize` parameters,
+structural types and bounds as templates. For example, an extension can
+implement a trait for `[T; N]` subject to `where T: Sized`. Method bodies
+follow the same expression restrictions as private helpers.
+Method generics, associated constants, supertraits,
 trait-level predicates and projected supertrait bindings are unsupported.
-Republish indices using the former `trait_tag` field.
 
 #### Library contract and reuse
 

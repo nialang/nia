@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Portable where clauses. Resolve all names from validated declarations.
-use super::{Arithmetic, Op, Shape, Template, Trait, TraitRef};
+use super::{Arithmetic, Op, Scope, Shape, Trait, TraitRef};
 use nia_ids::BuiltinTrait;
 use serde::{Deserialize, Serialize};
 
@@ -41,12 +41,23 @@ pub(super) struct Constraints<'a> {
 }
 
 impl<'a> Constraints<'a> {
-    pub(super) fn decode(template: &Template, traits: &'a [Trait]) -> Result<Self, String> {
+    pub(super) fn clause(&self) -> String {
+        if self.clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" where {}", self.clauses.join(", "))
+        }
+    }
+    pub(super) fn decode(
+        template: &Scope<'_>,
+        predicates: &[Predicate],
+        traits: &'a [Trait],
+    ) -> Result<Self, String> {
         let mut result = Self {
             traits,
             ..Self::default()
         };
-        for predicate in &template.predicates {
+        for predicate in predicates {
             if predicate.bounds.is_empty() || predicate.bounds.len() > 64 - result.entries.len() {
                 return Err("invalid number of template bounds".into());
             }

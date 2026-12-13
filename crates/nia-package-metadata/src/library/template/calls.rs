@@ -6,9 +6,11 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
     if definitions.len() > MAX_DEFINITIONS {
         return Err("too many template definitions".into());
     }
-    let mut code = super::traits::declarations(traits, definitions)?;
-    // Provider methods are additional roots, independent of which client
-    // instantiations will eventually dispatch to them.
+    if traits.len() > MAX_DEFINITIONS {
+        return Err("too many trait declarations".into());
+    }
+    let mut pending = Vec::new();
+    let mut seen = vec![false; traits.len()];
     let mut work = Vec::new();
     let mut visited = vec![false; definitions.len()];
     let mut incoming = vec![0usize; definitions.len()];
@@ -17,30 +19,40 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
             work.push(i);
         }
     }
-    work.extend(
-        traits
-            .iter()
-            .flat_map(|t| &t.implementations)
-            .flat_map(|i| &i.bodies)
-            .map(|&i| i as usize),
-    );
-    while let Some(i) = work.pop() {
-        if std::mem::replace(&mut visited[i], true) {
+    // Follow both kinds of edges from the public roots. A trait can
+    // introduce further bounds and calls from defaults and overrides.
+    loop {
+        while let Some(i) = work.pop() {
+            if std::mem::replace(visited.get_mut(i).ok_or("unknown template helper")?, true) {
+                continue;
+            }
+            pending.extend(references(&definitions[i].predicates));
+            for target in targets(&definitions[i].body) {
+                *incoming
+                    .get_mut(target)
+                    .ok_or("unknown template call target")? += 1;
+                work.push(target);
+            }
+        }
+        let Some(slot) = pending.pop() else { break };
+        let mark = seen.get_mut(slot).ok_or("unknown template trait")?;
+        if std::mem::replace(mark, true) {
             continue;
         }
-        for target in definitions[i].targets() {
-            *incoming
-                .get_mut(target)
-                .ok_or("unknown template call target")? += 1;
-            work.push(target);
+        let decl = &traits[slot];
+        for implementation in &decl.implementations {
+            pending.extend(references(&implementation.predicates));
+        }
+        for body in decl.bodies() {
+            work.extend(targets(body))
         }
     }
-    if visited.contains(&false) {
-        return Err("unreachable private template".into());
+    if visited.contains(&false) || seen.contains(&false) {
+        return Err("unreachable template dependency".into());
     }
     work.extend((0..definitions.len()).filter(|&i| incoming[i] == 0));
     while let Some(i) = work.pop() {
-        for target in definitions[i].targets() {
+        for target in targets(&definitions[i].body) {
             incoming[target] -= 1;
             if incoming[target] == 0 {
                 work.push(target);
@@ -50,6 +62,7 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
     if incoming.iter().any(|&n| n != 0) {
         return Err("recursive template dependency".into());
     }
+    let mut code = super::traits::declarations(traits, definitions)?;
     for (index, definition) in definitions.iter().enumerate() {
         code.push_str(
             &definition
@@ -65,14 +78,24 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
     Ok(code)
 }
 
-impl Template {
-    fn targets(&self) -> impl Iterator<Item = usize> + '_ {
-        self.body.iter().filter_map(|op| match op {
-            Op::Call { target, .. } => Some(*target as usize),
-            _ => None,
+fn references(predicates: &[super::Predicate]) -> impl Iterator<Item = usize> + '_ {
+    predicates
+        .iter()
+        .flat_map(|p| &p.bounds)
+        .filter_map(|bound| match bound.target {
+            super::TraitRef::Declared { slot } => Some(slot as usize),
+            super::TraitRef::Builtin { .. } => None,
         })
-    }
+}
 
+fn targets(body: &[Op]) -> impl Iterator<Item = usize> + '_ {
+    body.iter().filter_map(|op| match op {
+        Op::Call { target, .. } => Some(*target as usize),
+        _ => None,
+    })
+}
+
+impl Template {
     pub(super) fn binding_name(&self, index: u32) -> String {
         self.name
             .clone()
@@ -81,7 +104,7 @@ impl Template {
 
     pub(super) fn call(
         &self,
-        caller: &Template,
+        caller: &super::Scope<'_>,
         index: u32,
         [types, constants, values]: [u32; 3],
         stack: &mut Vec<(Term, usize)>,
@@ -180,6 +203,8 @@ fn push(ops: &mut Vec<Op>, op: Op) -> Result<(), String> {
 impl Shape {
     fn append(&self, ops: &mut Vec<Op>) -> Result<(), String> {
         let op = match self {
+            Self::SelfType => Op::SelfType,
+            Self::Projection(_) => return Err("cannot substitute an open associated type".into()),
             Self::Param(index) => Op::Param { index: *index },
             Self::Primitive(ty) => Op::Primitive { ty: *ty },
             Self::Tuple(fields) => {

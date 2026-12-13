@@ -70,10 +70,7 @@ pub(super) fn collect(
         let Some(definition) = owner_defs.defs.get(key.def_id) else {
             return Ok(Err("missing template function definition".into()));
         };
-        let self_ty = queue.method_targets.get(&key).copied();
-        if !(self_ty.is_some() && definition.kind == nia_defs::DefKind::Method
-            || definition.kind == nia_defs::DefKind::Function && definition.parent.is_none())
-        {
+        if definition.kind != nia_defs::DefKind::Function || definition.parent.is_some() {
             return Ok(Err("template calls require a top-level function".into()));
         }
         let owner_signatures = db.db.get(ItemSignaturesQuery(owner))?;
@@ -85,12 +82,7 @@ pub(super) fn collect(
             return Ok(Err("missing checked template function body".into()));
         };
         let normalized = db.db.get(TypeNormalizationQuery(owner))?;
-        // Method signatures retain Self until the enclosing implementation
-        // supplies its target. Keep that context for body operands as well.
-        let kind = |ty| match store.get(normalized.semantic.normalize(ty)) {
-            Some(TyKind::SelfParam) => store.get(normalized.semantic.normalize(self_ty?)),
-            kind => kind,
-        };
+        let kind = |ty| store.get(normalized.semantic.normalize(ty));
         let lengths = db.db.get(ConstArrayLengthsQuery(owner))?;
         for bound in sig.where_predicates.iter().flat_map(|p| &p.bounds) {
             if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
@@ -130,7 +122,6 @@ pub(super) fn collect(
 // assigns every other definition one private slot, shared across all roots.
 #[derive(Default)]
 struct Functions {
-    method_targets: std::collections::HashMap<GlobalDefId, InternedTyId>,
     slots: std::collections::HashMap<GlobalDefId, u32>,
     work: Vec<(GlobalDefId, Option<String>)>,
 }
@@ -187,145 +178,148 @@ fn extract<'a>(
     {
         return Err("expected a generic runtime definition");
     }
-    let binders = sig
-        .generic_params
-        .iter()
-        .map(|p| match p.kind {
-            GenericParamSignatureKind::Type => Ok(Binder::Type),
-            GenericParamSignatureKind::Const { ty }
-                if matches!(kind(ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) =>
-            {
-                Ok(Binder::Usize)
-            }
-            _ => Err("expected a type or usize binder"),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let params = body
-        .locals
-        .iter()
-        .filter(|l| l.kind == TypedLocalKind::Param)
-        .collect::<Vec<_>>();
-    if params.len() != sig.params.len() {
-        return Err("missing parameter binding");
-    }
-    let expr = match (body.stmts.as_slice(), body.tail.as_deref()) {
-        ([], Some(expr))
-        | (
-            [
-                nia_body_ir::TypedStmt {
-                    kind: TypedStmtKind::Return(Some(expr)),
-                    ..
-                },
-            ],
-            None,
-        ) => expr,
-        _ => return Err("expected a single result expression"),
-    };
     let mut encoder = Encoder {
         definitions,
         traits,
-        sig,
-        params,
+        generics: &sig.generic_params,
+        params: Vec::new(),
         lengths,
         kind,
     };
-    let mut predicates = Vec::new();
-    for predicate in &sig.where_predicates {
-        let mut bounds = Vec::new();
-        for bound in &predicate.bounds {
-            if bound.implied_by.is_some() {
-                return Err("projected supertrait bindings require a trait definition");
-            }
-            let (target, args, names) = match (encoder.kind)(bound.trait_ty) {
-                Some(TyKind::BuiltinTrait { trait_id, args }) => (
-                    TraitRef::Builtin {
-                        tag: trait_id.stable_tag(),
-                    },
-                    args,
-                    trait_id
-                        .associated_types()
-                        .iter()
-                        .map(|a| a.name().to_owned())
-                        .collect::<Vec<_>>(),
-                ),
-                Some(TyKind::Nominal {
-                    def_id,
-                    args,
-                    const_args,
-                }) if const_args.is_empty() => {
-                    let slot = encoder.traits.slot(*def_id)?;
-                    (
-                        TraitRef::Declared { slot },
-                        args,
-                        encoder.traits.declarations[slot as usize]
-                            .associated
-                            .clone(),
-                    )
-                }
-                _ => return Err("unsupported trait bound"),
-            };
-            let mut bindings = Vec::new();
-            for binding in &bound.associated_type_bindings {
-                let name = names
-                    .iter()
-                    .find(|name| SymbolId::from_stable_hash(stable_hash(name)) == binding.name)
-                    .ok_or("unknown associated type")?;
-                bindings.push(Binding {
-                    name: name.clone(),
-                    ty: encoder.encode(Input::Type(binding.ty))?,
-                });
-            }
-            bounds.push(Bound {
-                target,
-                arguments: args
-                    .iter()
-                    .map(|&ty| encoder.encode(Input::Type(ty)))
-                    .collect::<Result<_, _>>()?,
-                bindings,
-            });
-        }
-        predicates.push(Predicate {
-            subject: encoder.encode(Input::Type(predicate.ty))?,
-            bounds,
-        });
-    }
     Ok(Template {
         name: name.map(str::to_owned),
-        binders,
-        predicates,
+        binders: encoder.binders()?,
+        predicates: encoder.predicates(&sig.where_predicates)?,
         parameters: sig
             .params
             .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                // An implicit receiver has no type annotation in the item
-                // signature. Body checking resolves its actual parameter type.
-                let ty = if p.receiver.is_some() {
-                    encoder.params[i].ty
-                } else {
-                    p.ty
-                };
-                encoder.encode(Input::Type(ty))
-            })
+            .map(|p| encoder.encode(Input::Type(p.ty)))
             .collect::<Result<_, _>>()?,
         result: encoder.encode(Input::Type(sig.return_type))?,
-        body: encoder.encode(Input::Expr(expr))?,
+        body: encoder.body(sig, body)?,
     })
 }
 
 struct Encoder<'a, F> {
     definitions: &'a mut Functions,
     traits: &'a traits::Traits,
-    sig: &'a FunctionSignature,
-    params: Vec<&'a nia_body_ir::TypedLocal>,
+    generics: &'a [nia_item_signatures::GenericParamSignature],
+    params: Vec<nia_ids::LocalId>,
     lengths: &'a nia_const_check::ConstArrayLengths,
     kind: F,
 }
 
 impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
+    fn binders(&self) -> Result<Vec<Binder>, &'static str> {
+        self.generics
+            .iter()
+            .map(|p| match p.kind {
+                GenericParamSignatureKind::Type => Ok(Binder::Type),
+                GenericParamSignatureKind::Const { ty }
+                    if matches!((self.kind)(ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) =>
+                {
+                    Ok(Binder::Usize)
+                }
+                _ => Err("expected a type or usize binder"),
+            })
+            .collect::<Result<Vec<_>, _>>()
+    }
+
+    fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, &'static str> {
+        self.params = body
+            .locals
+            .iter()
+            .filter(|l| l.kind == TypedLocalKind::Param)
+            .map(|local| local.id)
+            .collect();
+        if self.params.len() != sig.params.len() {
+            return Err("missing parameter binding");
+        }
+        let expr = match (body.stmts.as_slice(), body.tail.as_deref()) {
+            ([], Some(expr))
+            | (
+                [
+                    nia_body_ir::TypedStmt {
+                        kind: TypedStmtKind::Return(Some(expr)),
+                        ..
+                    },
+                ],
+                None,
+            ) => expr,
+            _ => return Err("expected a single result expression"),
+        };
+
+        self.encode(Input::Expr(expr))
+    }
+
+    fn predicates(
+        &mut self,
+        clauses: &[nia_item_signatures::WherePredicateSignature],
+    ) -> Result<Vec<Predicate>, &'static str> {
+        let mut predicates = Vec::new();
+        for predicate in clauses {
+            let mut bounds = Vec::new();
+            for bound in &predicate.bounds {
+                if bound.implied_by.is_some() {
+                    return Err("projected supertrait bindings require a trait definition");
+                }
+                let (target, args, names) = match (self.kind)(bound.trait_ty) {
+                    Some(TyKind::BuiltinTrait { trait_id, args }) => (
+                        TraitRef::Builtin {
+                            tag: trait_id.stable_tag(),
+                        },
+                        args,
+                        trait_id
+                            .associated_types()
+                            .iter()
+                            .map(|a| a.name().to_owned())
+                            .collect::<Vec<_>>(),
+                    ),
+                    Some(TyKind::Nominal {
+                        def_id,
+                        args,
+                        const_args,
+                    }) if const_args.is_empty() => {
+                        let slot = self.traits.slot(*def_id)?;
+                        (
+                            TraitRef::Declared { slot },
+                            args,
+                            self.traits.declarations[slot as usize].associated.clone(),
+                        )
+                    }
+                    _ => return Err("unsupported trait bound"),
+                };
+                let mut bindings = Vec::new();
+                for binding in &bound.associated_type_bindings {
+                    let name = names
+                        .iter()
+                        .find(|name| SymbolId::from_stable_hash(stable_hash(name)) == binding.name)
+                        .ok_or("unknown associated type")?;
+                    bindings.push(Binding {
+                        name: name.clone(),
+                        ty: self.encode(Input::Type(binding.ty))?,
+                    });
+                }
+                bounds.push(Bound {
+                    target,
+                    arguments: args
+                        .iter()
+                        .map(|&ty| self.encode(Input::Type(ty)))
+                        .collect::<Result<_, _>>()?,
+                    bindings,
+                });
+            }
+            predicates.push(Predicate {
+                subject: self.encode(Input::Type(predicate.ty))?,
+                bounds,
+            });
+        }
+
+        Ok(predicates)
+    }
+
     fn binder(&self, key: nia_symbol::SymbolId) -> Result<u32, &'static str> {
-        self.sig
-            .generic_params
+        self.generics
             .iter()
             .position(|p| p.name == key)
             .map(|i| i as u32)
@@ -357,6 +351,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
 
     fn ty(&self, ty: InternedTyId, stack: &mut Vec<Input<'_>>) -> Result<Op, &'static str> {
         Ok(match (self.kind)(ty) {
+            Some(TyKind::SelfParam) => Op::SelfType,
             Some(TyKind::GenericParam(name)) => Op::Param {
                 index: self.binder(*name)?,
             },
@@ -434,7 +429,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 index: self
                     .params
                     .iter()
-                    .position(|p| p.id == *id)
+                    .position(|p| p == id)
                     .ok_or("missing argument")? as u32,
             },
             TypedExprKind::ConstGeneric(arg) if self.is_usize(arg.ty) => {
@@ -460,6 +455,21 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .and_then(|n| u64::try_from(n).ok())
                     .ok_or("invalid usize literal")?,
             },
+            TypedExprKind::Integer(text) => {
+                let Some(TyKind::Primitive(p)) = (self.kind)(expr.ty) else {
+                    return Err("expected a typed integer literal");
+                };
+                if !p.is_integer() {
+                    return Err("unsupported literal type");
+                }
+                Op::Integer {
+                    ty: super::scalar(*p).ok_or("unsupported integer type")?,
+                    value: nia_literals::eval_int_literal(text)
+                        .ok()
+                        .and_then(|n| u64::try_from(n).ok())
+                        .ok_or("integer literal too large")?,
+                }
+            }
             TypedExprKind::Call {
                 callee:
                     callee @ (TypedCallee::TraitMethod {

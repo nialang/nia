@@ -175,16 +175,21 @@ subject, arguments and associated equalities into the method signature.
 Clients can implement these declarations for their own types.
 
 The producer collects resolved implementations through the compiler's trait
-candidate query. Closed scalar implementations carry associated types and
-private function slots in declaration order. Their bodies are additional
-roots of the ordinary template call graph. The reader checks each signature
-before generating an extension. The client's normal solver selects the
-implementation. A provider implementation outside the supported subset
-fails publication.
+candidate query. Each extension has its own type and constant binders,
+predicates, target, trait arguments and associated types. Functions and
+extensions share the same type and predicate encoding. A method body belongs
+to a declaration or an extension and refers to its method by declaration
+index. A missing override inherits the default. The reader checks for
+duplicate bodies, missing requirements and type mismatches in that scope.
+The client's normal solver selects the implementation.
+
+Reachability starts at public functions. Bounds pull in trait declarations
+and their implementations. Implementation predicates can introduce further
+traits. Calls from defaults and overrides pull in private helpers. The reader
+rejects unreachable entries, including detached groups of dependencies.
 
 Each sequence allows up to 256 operations and depth 32. Tuples, binders,
 parameters and the total number of bounds each allow up to 64 entries.
-Republish indices that encode bounds with the former `trait_tag` field.
 
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.

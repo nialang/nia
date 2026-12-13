@@ -381,8 +381,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "public top-level",
         ),
         (
-            "pub trait Mark { fun pass(self) Self { self } } pub fun read[T](x:T) T where T: Mark { x }",
-            "required runtime methods",
+            "pub trait Mark { fun pass(self) Self { let result = self; result } } pub fun read[T](x:T) T where T: Mark { x }",
+            "single result expression",
         ),
         (
             "pub fun read(x:i32) i32 { x }",
@@ -526,4 +526,81 @@ pub fun read[T,R](x:T) R where T:Score[Result=R] {{ x.score() }}
         .unwrap();
         run(&root, expected);
     }
+}
+
+#[test]
+fn generic_impl_and_default_methods_specialize_in_the_client() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-generic-impl");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Element {}
+extend i32 : Element {}
+pub trait Pick {
+    type Item;
+    fun first(self) [Self as Pick]::Item;
+    fun chosen(self) [Self as Pick]::Item { self.first() }
+}
+fun head[T,N:usize](xs:[T;N]) T { xs[0] }
+extend[T,N:usize] [T;N] : Pick where T: Sized + Element {
+    type Item=T;
+    fun first(self) T { head[T,N](self) }
+}
+extend (i32,i32) : Pick {
+    type Item=i32;
+    fun chosen(self) i32 { self.1 }
+    fun first(self) i32 { self.0 }
+}
+pub fun read[T,R](x:T) R where T:Pick[Item=R] { x.chosen() }
+"#,
+        "linkage='interface'\ntemplates=['read']",
+    ));
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+struct Client { n:i32 }
+extend Client : data::Pick {
+    type Item=i32;
+    fun first(self) i32 { self.n }
+}
+pub fun main(init:process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::read[[i32;2],i32]([30,11]);
+    let b = data::read[(i32,i32),i32]((1,5));
+    let c = data::read[Client,i32](Client { n:7 });
+    process::ExitCode(a+b+c)!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 42);
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+fun main() i32 {
+    let values:[u8;2]=[1,2];
+    data::read[[u8;2],u8](values) as i32
+}
+"#,
+    )
+    .unwrap();
+    let rejected = support::nia_command()
+        .arg("check")
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!(
+            "data={}",
+            root.join("dist/interface.nialib").display()
+        ))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .output_timeout_in_session("reject missing element implementation");
+    let report = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && report.contains("Pick") && report.contains("u8"),
+        "{report}"
+    );
 }

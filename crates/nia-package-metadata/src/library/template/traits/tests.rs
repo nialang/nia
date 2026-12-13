@@ -41,6 +41,7 @@ fn fixture() -> (Template, Trait) {
             parameters: vec![],
             result: MethodType::Associated { index: 0 },
         }],
+        defaults: vec![],
         implementations: vec![],
     };
     (root, decl)
@@ -87,7 +88,7 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
 }
 
 #[test]
-fn implementation_bodies_are_checked_private_roots() {
+fn implementation_bodies_validate_helper_calls_and_signatures() {
     let (root, mut decl) = fixture();
     let helper = Template {
         name: None,
@@ -100,10 +101,23 @@ fn implementation_bodies_are_checked_private_roots() {
     let functions = [root, helper];
     let check = |d: &Trait| bindings(&functions, std::slice::from_ref(d));
     let implementation = Implementation {
-        subject: Scalar::Usize,
+        binders: vec![],
+        predicates: vec![],
+        subject: vec![Op::Primitive { ty: Scalar::Usize }],
         arguments: vec![],
-        associated: vec![Scalar::Usize],
-        bodies: vec![1],
+        associated: vec![vec![Op::Primitive { ty: Scalar::Usize }]],
+        bodies: vec![MethodBody {
+            method: 0,
+            body: vec![
+                Op::Argument { index: 0 },
+                Op::Call {
+                    target: 1,
+                    types: 0,
+                    constants: 0,
+                    values: 1,
+                },
+            ],
+        }],
     };
     decl.implementations.push(implementation.clone());
     let decoded: Trait = toml::from_str(&toml::to_string(&decl).unwrap()).unwrap();
@@ -111,19 +125,22 @@ fn implementation_bodies_are_checked_private_roots() {
     check(&decoded).unwrap();
     for bad in [
         Implementation {
-            bodies: vec![u32::MAX],
+            bodies: vec![MethodBody {
+                method: u32::MAX,
+                body: vec![],
+            }],
             ..implementation.clone()
         },
         Implementation {
-            bodies: vec![0],
+            bodies: vec![],
             ..implementation.clone()
         },
         Implementation {
-            associated: vec![Scalar::Bool],
+            associated: vec![vec![Op::Primitive { ty: Scalar::Bool }]],
             ..implementation.clone()
         },
         Implementation {
-            subject: Scalar::Bool,
+            subject: vec![Op::Primitive { ty: Scalar::Bool }],
             ..implementation.clone()
         },
     ] {
@@ -132,5 +149,39 @@ fn implementation_bodies_are_checked_private_roots() {
         assert!(check(&invalid).is_err());
     }
     decl.implementations.push(implementation);
+    assert!(check(&decl).is_err());
+}
+
+#[test]
+fn generic_defaults_check_binders_and_override_slots() {
+    let (root, mut decl) = fixture();
+    decl.methods[0].result = MethodType::SelfType;
+    let mut root = root;
+    root.result = root.parameters[0].clone();
+    let check = |d: &Trait| bindings(std::slice::from_ref(&root), std::slice::from_ref(d));
+    let body = MethodBody {
+        method: 0,
+        body: vec![Op::Argument { index: 0 }],
+    };
+    decl.defaults.push(body.clone());
+    let param = Op::Param { index: 0 };
+    decl.implementations.push(Implementation {
+        binders: vec![Binder::Type],
+        predicates: vec![],
+        subject: vec![param, param, Op::TupleType { fields: 2 }],
+        arguments: vec![],
+        associated: vec![vec![param]],
+        bodies: vec![],
+    });
+    check(&decl).unwrap();
+    let mut invalid = decl.clone();
+    invalid.defaults.push(body.clone());
+    assert!(check(&invalid).is_err());
+    invalid = decl.clone();
+    invalid.implementations[0].binders.clear();
+    assert!(check(&invalid).is_err());
+    decl.implementations[0].bodies.push(body.clone());
+    check(&decl).unwrap();
+    decl.implementations[0].bodies.push(body);
     assert!(check(&decl).is_err());
 }
