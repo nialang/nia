@@ -405,6 +405,10 @@ impl Interface {
 }
 
 impl Library {
+    pub fn linkage(&self) -> Linkage {
+        self.linkage
+    }
+
     fn new(
         mut interface: Interface,
         target: TargetConfig,

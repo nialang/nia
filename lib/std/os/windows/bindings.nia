@@ -89,6 +89,10 @@ pub extern fun ReadFile(
     overlapped: usize,
 ) i32;
 pub extern fun CloseHandle(handle: usize) i32;
+pub extern fun LoadLibraryExW(path: &u16, file: usize, flags: u32) usize;
+pub extern fun GetProcAddress(image: usize, name: &u8) usize;
+pub extern fun GetModuleHandleExW(flags: u32, address: usize, owner: &mut usize) i32;
+pub extern fun FreeLibrary(image: usize) i32;
 pub extern fun SetFilePointerEx(handle: usize, distance: i64, result: &mut i64, method: u32) i32;
 pub const fileEndOfFileInfo: u32 = 6;
 pub extern struct FileEndOfFileInfo { endOfFile: i64 }

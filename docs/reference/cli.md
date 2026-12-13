@@ -188,9 +188,14 @@ does not call it follows this rule.
 
 ### Experimental native libraries
 
-Use the same compiler executable for both sides. A publisher can expose an
-ordinary Nia function such as `pub fun add(x: i32, y: i32) i32 { x + y }`
-by describing the closed boundary in `exports.toml`.
+Use the same compiler executable for both sides. Define an ordinary Nia
+function in `math.nia`.
+
+```nia
+pub fun add(x: i32, y: i32) i32 { x + y }
+```
+
+Describe the closed boundary in `exports.toml`.
 
 ```toml
 publisher = "example"
@@ -207,8 +212,8 @@ nia emit --exe client.nia -M math=dist/interface.nialib -o app
 ```
 
 Choose a new output directory. Publish with the bare runtime and baseline
-CPU. Checking a client requires only the index. Linking requires the native
-files alongside the index.
+CPU. Checking a client requires only the index. Linking with `-M` requires
+the native files alongside the index.
 
 * With `linkage = "static"`, publication writes a native archive. The linker
   copies the required code into the executable. Each library keeps its
@@ -227,6 +232,61 @@ in the imported index in a single query. Replacing a shared image takes effect
 on the next start. The compiler checks index integrity on import and verifies
 the native artifact digests before linking. Distribution and installation must
 authenticate the publisher separately.
+
+#### Loading a plugin
+
+Use `--plugin` with a shared library index to choose the image at runtime.
+Both checking and building the client need only the index. The compiler
+does not link the provider into the client. A module name and a library
+series may each be mapped only once across `-M` and `--plugin`.
+
+```sh
+nia check client.nia --plugin math=dist/interface.nialib
+nia emit --exe client.nia --plugin math=dist/interface.nialib -o app
+```
+
+The generated module provides `load(path: &[u8]) std::plugin::LoadError!()`.
+For example, a client can take the trusted absolute image path as its first
+argument.
+
+```nia
+using math;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(1)!,
+    };
+    match math::load(path.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(2)!,
+    }
+    process::ExitCode(math::add(1, 2))!
+}
+```
+
+Authenticate the file and its dependencies before calling `load`. Opening a
+native image can run constructors before Nia checks its contract. Use a
+drive-absolute UTF-8 path on Windows or a path starting with `/` on Unix.
+Linux clients require a dynamic executable and glibc. The compiler adds
+`-ldl` and `-lc`. For cross builds, supply the target library paths with `-L`.
+
+| Load error | Meaning |
+| --- | --- |
+| `InvalidPath` | Empty, relative, too long, contains NUL or fails Windows path conversion |
+| `OpenFailed` | The OS could not load the image or its dependencies |
+| `MissingQuery` | The selected image lacks the expected query entry |
+| `Incompatible` | The complete set of requested entries failed validation |
+| `Busy` | A concurrent or reentrant load is in progress |
+| `AlreadyLoaded` | This binding already has a compatible image |
+
+After a failed attempt the binding can retry. `math::isCompatible()` stays
+false until the full table is ready. Calling an export before then traps.
+Success pins the image until process exit. To change images, restart the
+program and pass a different path.
+
+#### Library contract and reuse
 
 Pass the same `--cache-dir` to consecutive `nia check` processes to reuse
 a matching check report. The generated module has a logical identity based
@@ -254,11 +314,11 @@ type names and ordered field names and types of all records it uses.
 Renaming a field breaks compatibility even when the layout stays the same.
 Tuple structs, extern structs and types owned by other modules are excluded.
 
-Use ASCII identifiers starting with a letter. The names `isCompatible`,
-`niaSlot*` and `nia_query_*` are reserved for bindings. The compiler checks
+Use ASCII identifiers starting with a letter. The names `isCompatible` and
+`nia_query_*` are reserved for bindings. Plugins also reserve `load`. The compiler checks
 each declaration against a visible function. This path has no template,
 arbitrary pointer or runtime service import support. It uses
-an internal single-entry query protocol and carries no cross-build stability
+an internal batch query protocol and carries no cross-build stability
 guarantee. See the [library design](../dev/library-abi.md).
 
 ## `nia fmt`

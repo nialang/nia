@@ -1,0 +1,78 @@
+// Runtime support for compiler-generated native library bindings.
+using root::atomic;
+using root::builtin;
+using root::os::maxPathBytes;
+pub(root) module image;
+
+pub enum LoadError {
+    InvalidPath,
+    OpenFailed,
+    MissingQuery,
+    Incompatible,
+    Busy,
+    AlreadyLoaded,
+}
+
+const empty: usize = 0;
+const loading: usize = 1;
+const ready: usize = 2;
+
+pub type Query = &extern fun(usize, usize, usize, usize, usize) u32;
+
+/// One per generated binding. A successful load pins the image until exit.
+pub struct Binding {
+    state: usize,
+}
+
+pub const unbound: Binding = .{ state: empty };
+
+extend Binding {
+    pub fun isLoaded(&self) bool {
+        builtin::atomicLoad[usize](self.state, atomic::Acquire) == ready
+    }
+
+    /// Only the winning caller may populate the table. Publish all writes
+    /// together, after validation and before any reader can use a slot.
+    pub fun load(&mut self, path: &[u8], nameZ: &[u8], bind: &fun(Query) bool) LoadError!() {
+        match builtin::cmpxchgStrong[usize](self.state, empty, loading, atomic::AcqRel, atomic::Acquire) {
+            ?current => {
+                if current == ready { return .AlreadyLoaded!; }
+                return .Busy!;
+            },
+            null => {},
+        }
+        let mut committed = false;
+        defer {
+            let next = if committed { ready } else { empty };
+            builtin::atomicStore[usize](self.state, next, atomic::Release);
+        };
+        install(path, nameZ, bind).?;
+        committed = true;
+        !()
+    }
+}
+
+fun install(path: &[u8], nameZ: &[u8], bind: &fun(Query) bool) LoadError!() {
+    if nameZ.len() < 2 or nameZ[nameZ.len() - 1] != 0 { return .MissingQuery!; }
+    let mut pos: usize = 0;
+    while pos + 1 < nameZ.len() {
+        if nameZ[pos] == 0 { return .MissingQuery!; }
+        pos += 1;
+    }
+    if path.len() == 0 or path.len() >= maxPathBytes { return .InvalidPath!; }
+    let mut buffer: [u8; maxPathBytes] = [0; maxPathBytes];
+    let mut index: usize = 0;
+    while index < path.len() {
+        if path[index] == 0 { return .InvalidPath!; }
+        buffer[index] = path[index];
+        index += 1;
+    }
+    let handle = image::open(&buffer[0], path.len()).?;
+    let mut committed = false;
+    defer { if not committed { image::release(handle); } };
+    let symbol = image::lookup(handle, nameZ.ptr());
+    if symbol == 0 { return .MissingQuery!; }
+    if not bind((&symbol as &Query).*) { return .Incompatible!; }
+    committed = true;
+    !()
+}

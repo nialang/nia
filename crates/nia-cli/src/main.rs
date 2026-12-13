@@ -300,6 +300,7 @@ fn run_cli(mut cli: Cli) -> ExitCode {
     };
     let imports = match nia_build::library::Imports::resolve(
         &mut cli.module_map,
+        cli.plugins,
         *toolchain.artifact_target(),
     ) {
         Ok(imports) => imports,

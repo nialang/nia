@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Generate the typed call boundary for native Nia libraries.
+use super::Binding;
 use nia_package_metadata::library::{Export, Library, Value, query};
 use std::fmt::Write;
 
@@ -85,6 +86,7 @@ fn reply(
     code: &mut String,
     library: &Library,
     exports: &[Export],
+    callee: &str,
 ) -> Result<(String, usize), String> {
     let request = query::Query::new(library, exports)?;
     let word = (library.target.pointer_width() / 8) as usize;
@@ -96,8 +98,8 @@ fn reply(
     )
     .unwrap();
     let call = format!(
-        "nia_query_read_reply(&{}, &{}[0], {}, &{}[0], {}, &mut response[0] as usize, {}, {})",
-        library.symbol(),
+        "nia_query_read_reply({}, &{}[0], {}, &{}[0], {}, &mut response[0] as usize, {}, {})",
+        callee,
         literal(request.request()),
         request.request().len(),
         literal(prefix),
@@ -108,15 +110,22 @@ fn reply(
     Ok((call, prefix.len() / word))
 }
 
-pub(super) fn bindings(library: &Library) -> Result<String, String> {
+pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, String> {
     let symbol = library.symbol();
-    let mut code = format!(
-        "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;\n"
-    );
+    let linked_query = format!("&{symbol}");
+    let mut code = match binding {
+        Binding::Linked => format!(
+            "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;\n"
+        ),
+        Binding::Plugin => String::new(),
+    };
     code.push_str(COMMON);
     code.push_str(CLIENT);
     for (name, body) in library.interface.records()? {
         writeln!(code, "pub struct {name} {{ {body} }}").unwrap();
+    }
+    if binding == Binding::Plugin {
+        plugin(&mut code, library)?;
     }
     for (index, export) in library.interface.exports.iter().enumerate() {
         let args = (0..export.parameters.len())
@@ -130,33 +139,95 @@ pub(super) fn bindings(library: &Library) -> Result<String, String> {
             .join(", ");
         writeln!(
             code,
-            r#"static mut nia_query_slot{index}: usize = 0;
-pub fun {}({params}) {} {{
-    let mut slot = std::builtin::atomicLoad[usize](nia_query_slot{index}, std::atomic::Acquire);
+            "pub fun {}({params}) {} {{",
+            export.name,
+            export.result.spelling()
+        )
+        .unwrap();
+        match binding {
+            Binding::Plugin => writeln!(code, "    if not isCompatible() {{ std::builtin::trap(); }}\n    let slot = nia_query_slots[{index}];").unwrap(),
+            Binding::Linked => writeln!(code, r#"    let mut slot = std::builtin::atomicLoad[usize](nia_query_slot{index}, std::atomic::Acquire);
     if slot == 0 {{
         slot = nia_query_bind{index}();
         if slot == 0 {{ std::builtin::trap(); }}
         std::builtin::atomicStore[usize](nia_query_slot{index}, slot, std::atomic::Release);
-    }}
-    let ptr = &slot as &{};
-    (ptr.*)({})
-}}
-fun nia_query_bind{index}() usize {{"#,
-            export.name,
-            export.result.spelling(),
-            pointer(export),
-            args.join(", "),
-        )
-        .unwrap();
-        let (call, slot) = reply(&mut code, library, std::slice::from_ref(export))?;
+    }}"#).unwrap(),
+        }
         writeln!(
             code,
-            "    if {call} {{ response[{slot}] }} else {{ 0 }}\n}}"
+            "    let ptr = &slot as &{};\n    (ptr.*)({})\n}}",
+            pointer(export),
+            args.join(", ")
         )
         .unwrap();
+        if binding == Binding::Linked {
+            writeln!(
+                code,
+                "static mut nia_query_slot{index}: usize = 0;\nfun nia_query_bind{index}() usize {{"
+            )
+            .unwrap();
+            let (call, slot) = reply(
+                &mut code,
+                library,
+                std::slice::from_ref(export),
+                &linked_query,
+            )?;
+            writeln!(
+                code,
+                "    if {call} {{ response[{slot}] }} else {{ 0 }}\n}}"
+            )
+            .unwrap();
+        }
     }
-    code.push_str("pub fun isCompatible() bool {\n");
-    let (call, _) = reply(&mut code, library, &library.interface.exports)?;
-    writeln!(code, "    {call}\n}}").unwrap();
+    if binding == Binding::Linked {
+        code.push_str("pub fun isCompatible() bool {\n");
+        let (call, _) = reply(
+            &mut code,
+            library,
+            &library.interface.exports,
+            &linked_query,
+        )?;
+        writeln!(code, "    {call}\n}}").unwrap();
+    }
     Ok(code)
+}
+
+fn plugin(code: &mut String, library: &Library) -> Result<(), String> {
+    let exports = &library.interface.exports;
+    if exports.iter().any(|export| export.name == "load")
+        || library.interface.records()?.contains_key("load")
+    {
+        return Err("plugin binding reserves the name `load`".into());
+    }
+    let count = exports.len();
+    let symbol = library.symbol();
+    writeln!(
+        code,
+        r#"
+static mut nia_query_binding: std::plugin::Binding = std::plugin::unbound;
+static mut nia_query_slots: [usize; {count}] = [0; {count}];
+pub fun isCompatible() bool {{
+    nia_query_binding.isLoaded()
+}}
+pub fun load(path: &[u8]) std::plugin::LoadError!() {{
+    nia_query_binding.load(path, b"{symbol}\x00", &nia_query_install)
+}}
+fun nia_query_install(query: std::plugin::Query) bool {{
+"#
+    )
+    .unwrap();
+    let (call, first) = reply(code, library, exports, "query")?;
+    writeln!(
+        code,
+        r#"    if not {call} {{ return false; }}
+    let mut index: usize = 0;
+    while index < {count} {{
+        nia_query_slots[index] = response[{first} + index];
+        index += 1;
+    }}
+    true
+}}"#
+    )
+    .unwrap();
+    Ok(())
 }

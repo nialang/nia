@@ -14,6 +14,7 @@ EXPORTS
     ExitProcess
     FlushFileBuffers
     FreeEnvironmentStringsW
+    FreeLibrary
     GetCommandLineW
     GetConsoleMode
     GetCurrentDirectoryW
@@ -26,9 +27,12 @@ EXPORTS
     GetFinalPathNameByHandleW
     GetFullPathNameW
     GetLastError
+    GetModuleHandleExW
+    GetProcAddress
     GetStdHandle
     GetSystemInfo
     InitializeProcThreadAttributeList
+    LoadLibraryExW
     MultiByteToWideChar
     QueryPerformanceCounter
     QueryPerformanceFrequency

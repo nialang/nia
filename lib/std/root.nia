@@ -34,6 +34,7 @@ pub module os;
 pub module option;
 pub module package;
 pub module parse;
+pub module plugin;
 pub module process;
 pub module result;
 pub module slice;

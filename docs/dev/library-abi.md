@@ -216,6 +216,25 @@ reply repeats the records and appends the native addresses in the same order.
 The generated binding checks the header, records, padding and every address
 before using any slot. Static and shared libraries use the same format.
 
+With `--plugin`, the compiler generates the same typed wrappers from the
+shared index but takes the query address from the selected image. The
+binding requests all indexed exports at once. Each binding owns a single
+state word and a private slot array. An acquire-release compare-exchange
+claims the empty state. Concurrent and reentrant attempts return `Busy`.
+The installer writes slots only after validating the entire reply. A
+release store publishes readiness, and every wrapper acquires that state
+before reading its slot. Failure drops the loader reference before making
+the binding available again. A successful binding cannot be unloaded or
+replaced in this process.
+
+The standard library opens a trusted absolute path. Windows limits DLL
+dependency search to the image directory and System32 and verifies the
+module containing the query address. Darwin uses `RTLD_FIRST` with local,
+eager binding. Linux compares the glibc link maps for the handle and the
+resolved query because `dlsym` also searches dependencies. These checks
+establish the supplying image and its ABI. The host remains responsible for
+trust in the deployment, including native initialization and dependencies.
+
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same
 physical and nominal record and ordered dependencies. A replacement may

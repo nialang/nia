@@ -5,7 +5,7 @@ use nia_linker::{
     ArchiveOptions, ExecutableForm, ExecutableLinker, Interpreter, LinkOptions,
     StaticArchiveLinkInput,
 };
-use nia_package_metadata::library::{ArtifactPaths, Import, Library, NativeLinkInput};
+use nia_package_metadata::library::{ArtifactPaths, Import, Library, Linkage, NativeLinkInput};
 use nia_target::{Os, TargetConfig};
 use std::{
     collections::BTreeSet,
@@ -18,19 +18,45 @@ mod bindings;
 
 use bindings::{bindings, provider};
 
-pub struct Imports(Vec<(SourcePath, Import)>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    Linked,
+    Plugin,
+}
+
+struct Dependency {
+    path: SourcePath,
+    import: Import,
+    binding: Binding,
+}
+
+pub struct Imports(Vec<Dependency>);
 
 impl Imports {
-    pub fn resolve(map: &mut nia_driver::ModuleMap, target: TargetConfig) -> Result<Self, String> {
+    pub fn resolve(
+        map: &mut nia_driver::ModuleMap,
+        plugins: Vec<(String, SourcePath)>,
+        target: TargetConfig,
+    ) -> Result<Self, String> {
         let mut imports = Vec::new();
         let mut seen = BTreeSet::new();
-        for path in map.root_paths_mut() {
+        let mut resolve = |path: &mut SourcePath, binding| -> Result<(), String> {
             let file = Path::new(path.as_str());
             if file.extension().is_none_or(|ext| ext != "nialib") {
-                continue;
+                return if binding == Binding::Plugin {
+                    Err("--plugin requires a .nialib index".into())
+                } else {
+                    Ok(())
+                };
             }
             let import =
                 Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
+            if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
+                return Err(format!(
+                    "--plugin requires a shared library: {}",
+                    file.display()
+                ));
+            }
             if !seen.insert(import.library.identity()) {
                 return Err(format!(
                     "duplicate native library {}",
@@ -44,23 +70,58 @@ impl Imports {
                 path.as_str(),
                 format!("@nialib/{}/bindings.nia", import.library.identity()),
             );
-            imports.push((path.clone(), import));
+            imports.push(Dependency {
+                path: path.clone(),
+                import,
+                binding,
+            });
+            Ok(())
+        };
+        for path in map.root_paths_mut() {
+            resolve(path, Binding::Linked)?;
         }
-        imports.sort_by_key(|(_, import)| import.library.identity());
+        for (name, mut path) in plugins {
+            if map.get(&name).is_some() {
+                return Err(format!("duplicate plugin module `{name}`"));
+            }
+            resolve(&mut path, Binding::Plugin)?;
+            map.try_insert(name, path)?;
+        }
+        imports.sort_by_key(|dep| dep.import.library.identity());
         Ok(Self(imports))
     }
 
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
-        for (path, import) in &self.0 {
+        for dep in &self.0 {
             driver
-                .set_source_path(path.clone(), bindings(&import.library)?)
+                .set_source_path(
+                    dep.path.clone(),
+                    bindings(&dep.import.library, dep.binding)?,
+                )
                 .map_err(|e| format!("cannot install library bindings: {e:?}"))?;
         }
         Ok(())
     }
 
     pub fn link(&self, options: &mut LinkOptions) -> Result<(), String> {
-        for (path, import) in &self.0 {
+        for Dependency {
+            path,
+            import,
+            binding,
+        } in &self.0
+        {
+            if *binding == Binding::Plugin {
+                if import.library.target.os() == Os::Linux {
+                    require_dynamic_executable(options)?;
+                    for name in ["dl", "c"] {
+                        let library = nia_linker::NativeLibrary::dynamic(name);
+                        if !options.libraries.contains(&library) {
+                            options.libraries.push(library);
+                        }
+                    }
+                }
+                continue;
+            }
             let root = Path::new(path.as_str())
                 .parent()
                 .ok_or("missing library root")?;
@@ -76,15 +137,7 @@ impl Imports {
             options.raw_args.push(input.to_string_lossy().into_owned());
             match import.library.target.os() {
                 Os::Linux => {
-                    if matches!(
-                        options.form,
-                        Some(ExecutableForm::Static | ExecutableForm::StaticPie)
-                    ) {
-                        return Err("a shared Nia library requires a dynamic executable".into());
-                    }
-                    options
-                        .form
-                        .get_or_insert(ExecutableForm::Dynamic(Interpreter::Standard));
+                    require_dynamic_executable(options)?;
                     if !options.rpaths.iter().any(|p| p == "$ORIGIN") {
                         options.rpaths.push("$ORIGIN".into());
                     }
@@ -99,6 +152,19 @@ impl Imports {
         }
         Ok(())
     }
+}
+
+fn require_dynamic_executable(options: &mut LinkOptions) -> Result<(), String> {
+    if matches!(
+        options.form,
+        Some(ExecutableForm::Static | ExecutableForm::StaticPie)
+    ) {
+        return Err("a shared Nia library requires a dynamic executable".into());
+    }
+    options
+        .form
+        .get_or_insert(ExecutableForm::Dynamic(Interpreter::Standard));
+    Ok(())
 }
 
 fn archive_link_input(library: &Library, path: PathBuf) -> Result<StaticArchiveLinkInput, String> {

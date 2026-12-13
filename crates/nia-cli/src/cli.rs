@@ -77,6 +77,7 @@ pub(crate) struct Cli {
     pub(crate) target: Option<nia_target::TargetConfig>,
     pub(crate) cpu: Option<nia_target::CpuLevel>,
     pub(crate) module_map: ModuleMap,
+    pub(crate) plugins: Vec<(String, SourcePath)>,
     pub(crate) optimization: NiaOptimizationLevel,
     pub(crate) profile: BuildProfile,
     pub(crate) timings: nia_driver::TimingMode,
@@ -726,6 +727,7 @@ struct GlobalOptions {
     target: Option<nia_target::TargetConfig>,
     cpu: Option<nia_target::CpuLevel>,
     module_map: ModuleMap,
+    plugins: Vec<(String, SourcePath)>,
     optimization: NiaOptimizationLevel,
     profile: BuildProfile,
     timings: nia_driver::TimingMode,
@@ -741,8 +743,13 @@ impl GlobalOptions {
         let err = |message: String| CliError::new(message, topic);
         let mut module_map = ModuleMap::new();
         for occurrence in scanned.all(OptionId::Module) {
-            insert_module_map_entry(&mut module_map, value(occurrence)).map_err(err)?;
+            let (name, path) = module_map_entry(value(occurrence)).map_err(err)?;
+            module_map.try_insert(name, path).map_err(err)?;
         }
+        let plugins = scanned
+            .all(OptionId::Plugin)
+            .map(|occurrence| module_map_entry(value(occurrence)).map_err(err))
+            .collect::<CliResult<Vec<_>>>()?;
         // The profile is the last of `--debug`, `--release`, and `--profile`.
         let mut profile = BuildProfile::default();
         for occurrence in &scanned.options {
@@ -819,6 +826,7 @@ impl GlobalOptions {
             target,
             cpu,
             module_map,
+            plugins,
             optimization,
             profile,
             timings,
@@ -836,6 +844,7 @@ impl GlobalOptions {
             target: self.target,
             cpu: self.cpu,
             module_map: self.module_map,
+            plugins: self.plugins,
             optimization: self.optimization,
             profile: self.profile,
             timings: self.timings,
@@ -1288,7 +1297,7 @@ fn parse_executable_form(value: &str) -> Result<nia_linker::ExecutableForm, Stri
     }
 }
 
-fn insert_module_map_entry(map: &mut ModuleMap, payload: &str) -> Result<(), String> {
+fn module_map_entry(payload: &str) -> Result<(String, SourcePath), String> {
     let Some((name, path)) = payload.split_once('=') else {
         return Err(format!(
             "expected module map entry in `name=path` form, got `{payload}`"
@@ -1304,10 +1313,10 @@ fn insert_module_map_entry(map: &mut ModuleMap, payload: &str) -> Result<(), Str
     let absolute = std::path::absolute(&path)
         .map_err(|error| format!("cannot resolve module map path `{path}`: {error}"))?;
     let physical = absolute.to_string_lossy();
-    map.try_insert(
-        name,
+    Ok((
+        name.to_owned(),
         SourcePath::with_identity_and_display_path(physical.as_ref(), physical.as_ref(), path),
-    )
+    ))
 }
 
 #[cfg(test)]

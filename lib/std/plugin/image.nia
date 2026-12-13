@@ -1,0 +1,92 @@
+using super::LoadError;
+@[if os == "windows"]
+using root::os::windows::bindings::{LoadLibraryExW, FreeLibrary, GetProcAddress, GetModuleHandleExW, maxPathUnits};
+@[if os == "windows"]
+using root::os::windows::encoding::utf8ToWide;
+@[if os == "macos"]
+using root::os::macos::bindings::{dlopen, dlsym, dlclose};
+
+@[if os == "linux"]
+extern fun dlopen(path: &u8, mode: i32) usize;
+@[if os == "linux"]
+extern fun dlsym(image: usize, name: &u8) usize;
+@[if os == "linux"]
+extern fun dlclose(image: usize) i32;
+
+@[if os == "windows"]
+pub(root) fun open(path: &u8, length: usize) LoadError!usize {
+    let drive = path[0];
+    let letter = (drive >= b'A' and drive <= b'Z') or (drive >= b'a' and drive <= b'z');
+    if length < 3 or not letter or path[1] != b':' or (path[2] != 92 and path[2] != 47) {
+        return .InvalidPath!;
+    }
+    let mut storage: [u16; maxPathUnits] = [0; maxPathUnits];
+    let wide = match utf8ToWide(path, &mut storage[..]) {
+        !value => value,
+        _ => return .InvalidPath!,
+    };
+    // Search dependencies beside this DLL and in System32.
+    let image = LoadLibraryExW(wide, 0, 0x900);
+    if image == 0 { return .OpenFailed!; }
+    !image
+}
+
+@[if os == "linux"]
+const localNow: i32 = 2;
+@[if os == "macos"]
+// RTLD_NOW | RTLD_LOCAL | RTLD_FIRST confines lookup to this image.
+const localNow: i32 = 0x106;
+
+@[if os != "windows"]
+pub(root) fun open(path: &u8, length: usize) LoadError!usize {
+    _ = length;
+    if path[0] != b'/' { return .InvalidPath!; }
+    let image = dlopen(path, localNow);
+    if image == 0 { return .OpenFailed!; }
+    !image
+}
+
+@[if os == "windows"]
+pub(root) fun lookup(image: usize, name: &u8) usize {
+    let address = GetProcAddress(image, name);
+    if address == 0 { return 0; }
+    // Reject forwarded exports. FROM_ADDRESS | UNCHANGED_REFCOUNT.
+    let mut owner: usize = 0;
+    if GetModuleHandleExW(6, address, &mut owner) == 0 or owner != image { return 0; }
+    address
+}
+
+@[if os == "linux"]
+extern struct DlInfo {
+    fileName: usize,
+    base: usize,
+    symbolName: usize,
+    symbol: usize,
+}
+@[if os == "linux"]
+extern fun dlinfo(image: usize, request: i32, output: &mut usize) i32;
+@[if os == "linux"]
+extern fun dladdr1(address: usize, info: &mut DlInfo, extra: &mut usize, flags: i32) i32;
+
+@[if os == "linux"]
+pub(root) fun lookup(image: usize, name: &u8) usize {
+    let address = dlsym(image, name);
+    if address == 0 { return 0; }
+    // dlsym also searches dependencies. Compare the glibc link maps from
+    // RTLD_DI_LINKMAP and RTLD_DL_LINKMAP while the image is pinned.
+    let mut expected: usize = 0;
+    let mut actual: usize = 0;
+    let mut info: DlInfo;
+    if dlinfo(image, 2, &mut expected) != 0 or
+        dladdr1(address, &mut info, &mut actual, 2) == 0 or actual != expected {
+            return 0;
+        }
+    address
+}
+
+@[if os == "macos"]
+pub(root) fun lookup(image: usize, name: &u8) usize { dlsym(image, name) }
+@[if os == "windows"]
+pub(root) fun release(image: usize) () { _ = FreeLibrary(image); }
+@[if os != "windows"]
+pub(root) fun release(image: usize) () { _ = dlclose(image); }

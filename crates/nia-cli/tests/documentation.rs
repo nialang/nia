@@ -24,7 +24,8 @@ use nia_test_support::{CommandExt, test_dir as temp_dir};
 /// Each documentation file with `nia` blocks gets its own test, so files are
 /// checked in parallel. `every_documented_file_is_listed` keeps the list
 /// complete.
-const DOCUMENTS: [&str; 22] = [
+const CLI_REFERENCE: &str = "docs/reference/cli.md";
+const DOCUMENTS: [&str; 23] = [
     "README.md",
     "lib/README.md",
     "crates/nia-body-check/README.md",
@@ -47,6 +48,7 @@ const DOCUMENTS: [&str; 22] = [
     "docs/reference/builtins.md",
     "docs/reference/language.md",
     "docs/reference/platform-support.md",
+    CLI_REFERENCE,
 ];
 
 struct CheckedBlock {
@@ -166,6 +168,83 @@ fn check_document(document: &str) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn cli_reference_plugin_example_runs() {
+    use std::{fs, process::Command};
+    let _resources =
+        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Build);
+    let root = temp_dir("documentation_cli_plugin");
+    let markdown = fs::read_to_string(nia_test_support::workspace_root().join(CLI_REFERENCE))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let blocks = checked_blocks(&markdown, CLI_REFERENCE);
+    let [provider, client] = blocks.as_slice() else {
+        panic!("expected the library provider and client in {CLI_REFERENCE}");
+    };
+    assert!(!provider.rejected && !client.rejected);
+    let manifest = markdown
+        .split_once("### Experimental native libraries")
+        .unwrap()
+        .1
+        .split_once("```toml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    fs::write(root.join("exports.toml"), manifest).unwrap();
+    fs::write(root.join("math.nia"), &provider.source).unwrap();
+    fs::write(root.join("client.nia"), &client.source).unwrap();
+    let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let publish = support::nia_command()
+        .current_dir(&root)
+        .args([
+            "emit",
+            "--obj",
+            "math.nia",
+            "--release",
+            "--publish-library",
+            "exports.toml",
+            "--out-dir",
+            "dist",
+        ])
+        .output_timeout_in_session("publish CLI reference library");
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+    let build = support::nia_command()
+        .current_dir(&root)
+        .args([
+            "emit",
+            "--exe",
+            "client.nia",
+            "--plugin",
+            "math=dist/interface.nialib",
+            "-o",
+        ])
+        .arg(&exe)
+        .output_timeout_in_session("build CLI reference plugin client");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let image = fs::read_dir(root.join("dist"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == std::env::consts::DLL_EXTENSION)
+        })
+        .expect("published shared library");
+    let result = Command::new(exe)
+        .arg(image)
+        .output_timeout_in_session("run CLI reference plugin client");
+    assert_eq!(result.status.code(), Some(3), "{result:?}");
 }
 
 fn markdown_files(directory: &Path, files: &mut Vec<PathBuf>) {
