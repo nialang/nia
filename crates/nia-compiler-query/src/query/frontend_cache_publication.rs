@@ -252,30 +252,18 @@ impl CompilerDatabase {
             return Ok(());
         }
         let PendingFrontendCachePublications {
-            round_sources,
+            round_sources: _,
             functions,
             type_resolutions,
             type_lowerings,
             item_signatures,
         } = publications;
-        if let (Some(sources), Some(cache)) = (round_sources, context.signature_cache.as_deref()) {
-            let environment = function_facts_inputs(
-                context.frontend_cache_namespace(),
-                &context.provider_fact_worklist()?,
-            );
-            for (id, pending) in functions {
-                let Some(source) = sources.by_module.get(&id.module_id) else {
-                    continue;
-                };
-                let key = crate::signature_cache::function_facts::key(
-                    environment,
-                    &source.module,
-                    source.signature_fingerprint,
-                    id.def_id,
-                );
-                if pending.key == key {
-                    pending.publish(cache);
-                }
+        // Discovery can grow the graph without invalidating a retained
+        // function. Its bytes are bound to the exact inputs of the pass
+        // that produced it, never to the later settlement snapshot.
+        if let Some(cache) = context.signature_cache.as_deref() {
+            for pending in functions.into_values() {
+                pending.publish(cache);
             }
         }
         let products = type_resolutions
