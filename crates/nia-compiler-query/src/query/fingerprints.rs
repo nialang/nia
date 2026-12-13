@@ -178,6 +178,29 @@ pub(super) fn check_certificate_input_fingerprint(
     let mut builder = QueryFingerprintBuilder::new(CHECK_CERTIFICATE_INPUT_DOMAIN);
     builder.write_fingerprint(QueryFingerprint::from_parts(program_sources.parts()));
     builder.write_fingerprint(persistent_module_resolution_graph_fingerprint(graph)?);
+    write_provider_demands(&mut builder, provider_facts);
+    Ok(FrontendCheckInputFingerprint::from_parts(
+        builder.finish().parts(),
+    ))
+}
+
+const FUNCTION_FACTS_ENVIRONMENT_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.function-facts.environment");
+
+pub(super) fn function_facts_inputs(
+    namespace: crate::FrontendCacheNamespace,
+    provider_facts: &crate::ProviderFactSnapshot,
+) -> QueryFingerprint {
+    let mut builder = QueryFingerprintBuilder::new(FUNCTION_FACTS_ENVIRONMENT_DOMAIN);
+    builder.write_fingerprint(QueryFingerprint::from_parts(namespace.parts()));
+    write_provider_demands(&mut builder, provider_facts);
+    builder.finish()
+}
+
+fn write_provider_demands(
+    builder: &mut QueryFingerprintBuilder,
+    provider_facts: &crate::ProviderFactSnapshot,
+) {
     let mut demands = provider_facts
         .demands()
         .iter()
@@ -188,9 +211,6 @@ pub(super) fn check_certificate_input_fingerprint(
     for demand in demands {
         builder.write_fingerprint(demand);
     }
-    Ok(FrontendCheckInputFingerprint::from_parts(
-        builder.finish().parts(),
-    ))
 }
 
 /// Stable identity of the graph used by cross-process semantic products.

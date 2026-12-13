@@ -336,8 +336,20 @@ invalidates the report. An edited client still requires a new check.
 Signature queries retain the complete source of their own module. Other
 modules can reuse signatures across runtime function and method body edits,
 including edits before a referenced declaration. Const function bodies
-remain part of the shared input. Executable checks and complete reports
-still depend on the full sources.
+remain part of the shared input.
+
+Executable checks can also reuse individual function facts across processes
+when the owning module, dependency declarations, resolution graph, provider
+demands and compiler environment match. This covers functions whose facts
+are limited to local and expression types, bracket classifications, supported
+builtin values, array repeat counts and pattern constants. Functions that
+require additional facts, such as resolved calls, are checked again. Complete
+reports still depend on the full sources.
+
+With detailed timings, `frontend.function_facts_reuse_hits` counts restored
+functions and `frontend.function_facts_checked` counts functions checked in
+cache-enabled reachability passes. Both count work across rounds.
+`compiler.checked_bodies` includes restored functions.
 
 The compiler derives the signature from each selected public function.
 It accepts primitive integers, floats, bool, char, unit, fixed vectors,

@@ -55,6 +55,7 @@ use crate::{
 
 mod entry_codec;
 mod executable_edges;
+pub(crate) mod function_facts;
 #[path = "signature_cache/item_signatures.rs"]
 mod item_signature_codec;
 mod storage;

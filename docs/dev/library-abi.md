@@ -164,8 +164,27 @@ array encoding.
 An interface-only library has no native artifact. In a mixed library only
 closed functions enter the native query table. Changes to a template affect
 the generated module and invalidate client code independently of runtime
-entry compatibility. This path still checks generated bodies and does not
-yet restore general dependency body-check results from disk.
+entry compatibility. Generated bindings enter the same executable fact
+cache as ordinary source modules.
+
+### Persistent function facts
+
+The reachability pass can restore a function's complete semantic facts
+before checking the remaining functions. The key combines the owning
+module's exact source and definition, the declaration manifest and
+resolution graph, the provider demand set and the frontend namespace.
+Settlement stages publications and discards records whose keys no longer
+match the final inputs. Local bindings use definition sites, node maps
+use the current source revision and types use the frontend type graph.
+The key participates in the payload checksum. A corrupt entry is retired
+and a verified mismatch is replaced after recomputation.
+
+Only self-contained facts are eligible. The encoder rejects unsupported
+maps and outgoing references. Checks with diagnostics, unowned demands
+or initializer failures and functions with provider demands or rejections
+remain on the ordinary path. The module pass still handles initializers
+and const evaluation. Final lowering and flow checks use the current
+program. Restoring a fact does not mark its lowering as verified.
 
 Resolve delivery semantics before choosing an optimization. Construct the
 instance key from definition, receiver, ordered types and typed const values,

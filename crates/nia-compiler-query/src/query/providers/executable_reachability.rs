@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 mod final_body;
+mod persistent;
 mod retention;
 pub(in crate::query) use final_body::*;
 pub(in crate::query) use retention::prepare_unchanged_body_retention;
@@ -523,12 +524,6 @@ fn executable_body_check_for_prepared_module(
     } else {
         body_modules
     };
-    let filter = nia_body_check::BodyCheckFilter::ReachableItems {
-        functions: &module_functions,
-        globals: &module_globals,
-        already_checked_functions: already_checked_functions.as_deref(),
-        already_checked_globals: already_checked_globals.as_ref(),
-    };
     let seed = seed.as_ref().map(|seed| nia_body_check::BodyCheckSeed {
         global_types: &seed.global_types,
         const_types: &seed.const_types,
@@ -553,6 +548,34 @@ fn executable_body_check_for_prepared_module(
         },
     )?;
     let resolution_inputs = db.get(FullBodyResolutionInputsQuery(module_id))?;
+    let sources = db.context().signature_program_sources(db)?;
+    let reuse = if let Some(sources) = sources.as_deref() {
+        let providers = db.get(ProviderFactWorklistQuery)?;
+        let environment = crate::query::fingerprints::function_facts_inputs(
+            db.context().frontend_cache_namespace(),
+            &providers,
+        );
+        persistent::Reuse::new(
+            db.context(),
+            environment,
+            sources,
+            module_id,
+            &resolution_inputs,
+        )
+    } else {
+        None
+    };
+    let mut already_checked_functions = already_checked_functions;
+    let restored = match &reuse {
+        Some(reuse) => reuse.restore(&module_functions, &mut already_checked_functions)?,
+        None => HashMap::new(),
+    };
+    let filter = nia_body_check::BodyCheckFilter::ReachableItems {
+        functions: &module_functions,
+        globals: &module_globals,
+        already_checked_functions: already_checked_functions.as_deref(),
+        already_checked_globals: already_checked_globals.as_ref(),
+    };
     let program_layout_cache = RefCell::new(HashMap::from([(module_id, layouts.clone())]));
     let program_layout_failure = RefCell::new(None);
     let raw_program_layouts = executable_program_layouts(
@@ -592,9 +615,12 @@ fn executable_body_check_for_prepared_module(
         )
     });
     drop(raw_program_layouts);
-    let body_check = body_check?;
+    let mut body_check = body_check?;
     if let Some(error) = program_layout_failure.into_inner() {
         return Err(error);
+    }
+    if let Some(reuse) = reuse {
+        reuse.finish(&mut body_check.body_check, restored);
     }
     let checked_functions = body_check.body_check.checked_functions.clone();
     Ok(ExecutableBodyCheckResult {

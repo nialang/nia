@@ -255,6 +255,74 @@ fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
 }
 
 #[test]
+fn verification_repairs_well_formed_incorrect_function_facts() {
+    use crate::signature_cache::function_facts;
+    let root =
+        std::env::temp_dir().join(format!("nia-verify-function-facts-{}", std::process::id()));
+    let source = "fun main() i32 { 42 }";
+    let compile = |verify, inject| {
+        let fixture = LoadedProgramFixture::new("main.nia", source);
+        let module = fixture.entry_id();
+        let db = query_db_with_frontend_cache(
+            fixture.program(),
+            HashMap::from([(
+                module,
+                (crate::source_content_fingerprint(source), source.len()),
+            )]),
+            root.clone(),
+            verify,
+        );
+        let ctx = db.context();
+        let sources = db.expect_get(FrontendProgramSourcesQuery);
+        let sources = sources.as_ref().as_ref().unwrap();
+        let src = &sources.by_module[&module];
+        let defs = db.expect_get(ModuleDefsQuery(module));
+        let def = defs.semantic.module_scope.values.get(&sym("main")).unwrap();
+        let environment = super::super::function_facts_inputs(
+            ctx.frontend_cache_namespace(),
+            &ctx.provider_fact_worklist().unwrap(),
+        );
+        let key = function_facts::key(environment, &src.module, src.signature_fingerprint, def);
+        let context = function_facts::Context {
+            module,
+            version: src.version,
+            len: src.len,
+            paths: &sources.path_by_module,
+            modules: &sources.module_by_path,
+            types: ctx.type_store(),
+            symbols: ctx.symbols(),
+            nodes: &ctx.node_store,
+            locals: &nia_node_id::NodeMap::with_store(&ctx.node_store),
+            local_sites: HashMap::new(),
+        };
+        let cache = ctx.signature_cache.as_ref().unwrap();
+        if inject {
+            let bytes = context
+                .encode(key, &nia_sema_ir::FunctionSemanticFacts::default())
+                .unwrap();
+            cache
+                .publish_function_facts(key, Some(&bytes), true)
+                .unwrap();
+            assert!(
+                cache
+                    .load_function_facts(key, &context)
+                    .unwrap()
+                    .unwrap()
+                    .node_expr_types
+                    .is_empty()
+            );
+        }
+        db.expect_get(ExecutableCheckedModuleFactsQuery);
+        let facts = cache.load_function_facts(key, &context).unwrap().unwrap();
+        assert!(!facts.node_expr_types.is_empty());
+        assert_eq!(facts.store_id(), ctx.node_store.id());
+    };
+    compile(true, true);
+    compile(false, false);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn persistent_executable_value_ref_edges_skip_resolution_and_verify_replacement() {
     static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

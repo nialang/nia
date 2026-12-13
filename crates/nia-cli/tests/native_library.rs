@@ -230,6 +230,72 @@ fn signature_hits(counters: &serde_json::Value) -> u64 {
 }
 
 #[test]
+fn dependency_function_facts_survive_client_edits_and_reject_stale_inputs() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
+    let root = nia_test_support::test_dir("dependency-function-facts");
+    let provider = root.join("frames.nia");
+    let entry = root.join("app.nia");
+    let check = |n, success| {
+        fs::write(
+            &entry,
+            format!("using frames; fun main() i32 {{ frames::value({n}) }}"),
+        )
+        .unwrap();
+        cached_check(&root, &provider, false, success)
+    };
+    let hits = |data: &serde_json::Value| {
+        data["frontend.function_facts_reuse_hits"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    fs::write(&provider, "pub fun value(x:i32) i32 { let y = x; y }").unwrap();
+    let cold = check(1, true);
+    assert_eq!(hits(&cold), 0, "{cold}");
+    assert!(
+        cold["frontend.function_facts_published"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{cold}"
+    );
+    let edited = check(2, true);
+    assert!(hits(&edited) > 0, "{edited}");
+    assert!(
+        edited["frontend.function_facts_checked"].as_u64().unwrap()
+            < cold["frontend.function_facts_checked"].as_u64().unwrap()
+    );
+    fs::write(&provider, "pub fun value(x:i32) i32 { true }").unwrap();
+    let broken = check(3, false);
+    assert_eq!(hits(&broken), 0, "{broken}");
+    fs::write(&provider, "pub fun value(x:i32) i32 { let y = x; y }").unwrap();
+    let recovered = check(4, true);
+    assert!(hits(&recovered) > 0, "{recovered}");
+    let mut dirs = vec![root.join("cache")];
+    let mut damaged = 0;
+    while let Some(dir) = dirs.pop() {
+        for item in fs::read_dir(dir).unwrap() {
+            let path = item.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "nff") {
+                fs::write(path, b"truncated").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 0);
+    let repaired = check(5, true);
+    assert_eq!(hits(&repaired), 0);
+    assert!(
+        repaired["frontend.function_facts_corrupt"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(hits(&check(6, true)) > 0);
+}
+
+#[test]
 fn source_dependency_signatures_survive_runtime_edits_but_not_interface_edits() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
     let root = nia_test_support::test_dir("source-signature-reuse");

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Closed function facts. No session-local node, local or type ID is persisted.
+use super::*;
+use nia_ids::LocalId;
+use nia_sema_ir::{
+    BracketSuffixResolution as Bracket, BuiltinValue, FunctionSemanticFacts,
+    FunctionSemanticFactsBuilder,
+};
+
+pub(crate) struct Context<'a> {
+    pub module: ModuleId,
+    pub version: SourceVersion,
+    pub len: usize,
+    pub paths: &'a HashMap<ModuleId, String>,
+    pub modules: &'a HashMap<String, ModuleId>,
+    pub types: &'a TypeStore,
+    pub symbols: SymbolTable,
+    pub nodes: &'a nia_node_id::NodeStore,
+    pub locals: &'a NodeMap<LocalId>,
+    pub local_sites: HashMap<LocalId, VersionedNodeKey>,
+}
+
+const FUNCTION_FACTS_KEY_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.function-facts.key");
+const FUNCTION_FACTS_ENTRY_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new("nia.function-facts.entry");
+
+pub(crate) fn key(
+    environment: QueryFingerprint,
+    module: &StableModuleKey,
+    inputs: FrontendProgramSourceFingerprint,
+    owner: DefId,
+) -> QueryFingerprint {
+    let mut builder = QueryFingerprintBuilder::new(FUNCTION_FACTS_KEY_DOMAIN);
+    builder.write_fingerprint(environment);
+    builder.write_str(module.source_identity().normalized_path());
+    builder.write_fingerprint(QueryFingerprint::from_parts(inputs.parts()));
+    builder.write_u64(owner.0);
+    builder.finish()
+}
+
+fn checksum(key: QueryFingerprint, payload: &[u8]) -> QueryFingerprint {
+    let mut builder = QueryFingerprintBuilder::new(FUNCTION_FACTS_ENTRY_DOMAIN);
+    builder.write_fingerprint(key);
+    builder.write_bytes(payload);
+    builder.finish()
+}
+
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "non-portable function facts")
+}
+
+impl Context<'_> {
+    pub(crate) fn encode(
+        &self,
+        key: QueryFingerprint,
+        facts: &FunctionSemanticFacts,
+    ) -> io::Result<Vec<u8>> {
+        // Destructure exhaustively so each new semantic product must opt in.
+        let FunctionSemanticFacts {
+            local_types,
+            global_value_uses,
+            generic_instantiations,
+            node_expr_types,
+            node_bracket_suffix_resolutions,
+            node_expr_adjustments,
+            node_builtin_values,
+            node_associated_const_projections,
+            node_array_repeat_counts,
+            node_pattern_values,
+            node_omitted_variants,
+            node_resolved_calls,
+            node_function_references,
+            trait_method_refs,
+        } = facts;
+        if !global_value_uses.is_empty()
+            || !generic_instantiations.is_empty()
+            || !node_expr_adjustments.is_empty()
+            || !node_associated_const_projections.is_empty()
+            || !node_omitted_variants.is_empty()
+            || !node_resolved_calls.is_empty()
+            || !node_function_references.is_empty()
+            || !trait_method_refs.is_empty()
+        {
+            return Err(unsupported());
+        }
+        let mut graph = TypeGraphEncoder {
+            type_store: self.types,
+            module_paths: self.paths,
+            symbols: &self.symbols,
+            indexes: HashMap::new(),
+            visiting: HashSet::new(),
+            nodes: Vec::new(),
+        };
+        let mut body = Vec::new();
+        write_sorted_node_entries(
+            &mut body,
+            local_types.iter().map(|(local, ty)| {
+                let node = self.local_sites.get(local).ok_or_else(unsupported)?;
+                Ok((node.clone(), *ty))
+            }),
+            VersionedNodeKey::site,
+            self.version.id,
+            |out, ty| {
+                write_type_index(out, graph.intern(ty)?);
+                Ok(())
+            },
+        )?;
+        self.write_map(&mut body, node_expr_types, |out, ty| {
+            write_type_index(out, graph.intern(*ty)?);
+            Ok(())
+        })?;
+        self.write_map(&mut body, node_bracket_suffix_resolutions, |out, value| {
+            out.push(match value {
+                Bracket::Index => 0,
+                Bracket::GenericCall => 1,
+                Bracket::TypePrefixInstantiation => 2,
+            });
+            Ok(())
+        })?;
+        self.write_map(&mut body, node_builtin_values, |out, value| {
+            match value {
+                BuiltinValue::Usize(n) => {
+                    out.push(0);
+                    write_u64(out, *n);
+                }
+                BuiltinValue::Int(n) => {
+                    out.push(1);
+                    write_bool(out, n.is_signed());
+                    write_u128(out, n.bits());
+                }
+                BuiltinValue::Layout { builtin, ty } => {
+                    out.push(2);
+                    out.push(layout_builtin_tag(*builtin));
+                    write_type_index(out, graph.intern(*ty)?);
+                }
+                BuiltinValue::FieldOffset { .. } => return Err(unsupported()),
+            }
+            Ok(())
+        })?;
+        self.write_map(&mut body, node_array_repeat_counts, |out, len| {
+            write_array_len(out, len, &mut graph)
+        })?;
+        self.write_map(&mut body, node_pattern_values, |out, n| {
+            write_u128(out, *n as u128);
+            Ok(())
+        })?;
+        let mut bytes = Vec::new();
+        write_type_graph(&mut bytes, graph.nodes);
+        bytes.extend_from_slice(&body);
+        let digest = checksum(key, &bytes);
+        write_parts(&mut bytes, digest.parts());
+        Ok(bytes)
+    }
+
+    fn write_map<T>(
+        &self,
+        out: &mut Vec<u8>,
+        map: &NodeMap<T>,
+        write: impl FnMut(&mut Vec<u8>, &T) -> io::Result<()>,
+    ) -> io::Result<()> {
+        write_sorted_node_entries(
+            out,
+            map.iter().map(|(node, value)| {
+                if node.source_version() != self.version {
+                    return Err(unsupported());
+                }
+                Ok((node, value))
+            }),
+            VersionedNodeKey::site,
+            self.version.id,
+            write,
+        )
+    }
+
+    pub(super) fn decode(
+        &self,
+        key: QueryFingerprint,
+        bytes: &[u8],
+    ) -> nia_ice::IceResult<Option<FunctionSemanticFacts>> {
+        let Some(len) = bytes.len().checked_sub(16) else {
+            return Ok(None);
+        };
+        let (payload, digest) = bytes.split_at(len);
+        if read_parts(&mut Cursor::new(digest)) != Some(checksum(key, payload).parts()) {
+            return Ok(None);
+        }
+        let mut cursor = Cursor::new(payload);
+        let Some(types) = read_type_graph(
+            &mut cursor,
+            payload.len(),
+            self.modules,
+            &self.symbols,
+            self.types,
+            self.module,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(self.read_body(&mut cursor, &types))
+    }
+
+    fn read_body(
+        &self,
+        cursor: &mut Cursor<&[u8]>,
+        types: &[InternedTyId],
+    ) -> Option<FunctionSemanticFacts> {
+        let mut facts = FunctionSemanticFactsBuilder::default();
+        for (node, ty) in self.read_map(cursor, |c| read_type_index(c, types))? {
+            let local = *self.locals.get(&node)?;
+            if facts.local_types.insert(local, ty).is_some() {
+                return None;
+            }
+        }
+        facts.node_expr_types = self.read_map(cursor, |c| read_type_index(c, types))?;
+        facts.node_bracket_suffix_resolutions = self.read_map(cursor, |c| {
+            Some(match read_u8(c)? {
+                0 => Bracket::Index,
+                1 => Bracket::GenericCall,
+                2 => Bracket::TypePrefixInstantiation,
+                _ => return None,
+            })
+        })?;
+        facts.node_builtin_values = self.read_map(cursor, |c| {
+            Some(match read_u8(c)? {
+                0 => BuiltinValue::Usize(read_u64(c)?),
+                1 => {
+                    let signed = read_bool(c)?;
+                    let n = read_u128(c)?;
+                    BuiltinValue::Int(if signed {
+                        IntConst::signed_bits(n)
+                    } else {
+                        IntConst::unsigned(n)
+                    })
+                }
+                2 => BuiltinValue::Layout {
+                    builtin: read_layout_builtin(c)?,
+                    ty: read_type_index(c, types)?,
+                },
+                _ => return None,
+            })
+        })?;
+        facts.node_array_repeat_counts =
+            self.read_map(cursor, |c| read_array_len(c, types, &self.symbols))?;
+        facts.node_pattern_values = self.read_map(cursor, |c| Some(read_u128(c)? as i128))?;
+        (cursor.position() == cursor.get_ref().len() as u64).then(|| facts.finish(self.nodes))
+    }
+
+    fn read_map<T>(
+        &self,
+        cursor: &mut Cursor<&[u8]>,
+        mut read: impl FnMut(&mut Cursor<&[u8]>) -> Option<T>,
+    ) -> Option<nia_hash::FastHashMap<VersionedNodeKey, T>> {
+        let mut map = nia_hash::FastHashMap::default();
+        for bytes in read_entries(cursor, cursor.get_ref().len())? {
+            let mut c = Cursor::new(bytes);
+            let site = read_node_site(&mut c, self.version.id, self.len)?;
+            let key = VersionedNodeKey {
+                site,
+                revision: self.version.revision,
+            };
+            let value = read(&mut c)?;
+            if c.position() != bytes.len() as u64 || map.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        Some(map)
+    }
+}

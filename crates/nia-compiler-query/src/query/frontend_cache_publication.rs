@@ -10,6 +10,7 @@ pub(super) enum FrontendCachePublication {
 #[derive(Default)]
 pub(super) struct PendingFrontendCachePublications {
     round_sources: Option<Arc<FrontendProgramSources>>,
+    functions: HashMap<GlobalDefId, PendingFunctionFacts>,
     type_resolutions: HashMap<
         (StableModuleKey, nia_item_tree::SignatureItemSet),
         PendingFrontendCacheProduct<TypeResolution>,
@@ -24,6 +25,25 @@ pub(super) struct PendingFrontendCachePublications {
     >,
 }
 
+struct PendingFunctionFacts {
+    key: nia_query::QueryFingerprint,
+    bytes: Option<Vec<u8>>,
+    replace: bool,
+}
+
+impl PendingFunctionFacts {
+    fn publish(self, cache: &crate::signature_cache::PersistentSignatureCache) {
+        if cache
+            .publish_function_facts(self.key, self.bytes.as_deref(), self.replace)
+            .is_err()
+        {
+            nia_timing::emit_counter("frontend.function_facts_write_errors", 1);
+        } else if self.bytes.is_some() {
+            nia_timing::emit_counter("frontend.function_facts_published", 1);
+        }
+    }
+}
+
 struct PendingFrontendCacheProduct<T> {
     program_sources: Arc<FrontendProgramSources>,
     source: FrontendProgramSource,
@@ -31,6 +51,32 @@ struct PendingFrontendCacheProduct<T> {
 }
 
 impl CompilerContext {
+    pub(super) fn stage_function_facts(
+        &self,
+        id: GlobalDefId,
+        key: nia_query::QueryFingerprint,
+        bytes: Option<Vec<u8>>,
+        replace: bool,
+    ) {
+        let product = PendingFunctionFacts {
+            key,
+            bytes,
+            replace,
+        };
+        if let Some(session) = self.frontend_cache_publications.lock().as_mut() {
+            // A later failed or nonportable check supersedes any earlier candidate.
+            if product.bytes.is_some() || replace {
+                session.functions.insert(id, product);
+            } else {
+                session.functions.remove(&id);
+            }
+            return;
+        }
+        if let Some(cache) = self.signature_cache.as_deref() {
+            product.publish(cache);
+        }
+    }
+
     pub(super) fn signature_program_sources(
         &self,
         db: &QueryDb<CompilerContext>,
@@ -206,11 +252,32 @@ impl CompilerDatabase {
             return Ok(());
         }
         let PendingFrontendCachePublications {
-            round_sources: _,
+            round_sources,
+            functions,
             type_resolutions,
             type_lowerings,
             item_signatures,
         } = publications;
+        if let (Some(sources), Some(cache)) = (round_sources, context.signature_cache.as_deref()) {
+            let environment = function_facts_inputs(
+                context.frontend_cache_namespace(),
+                &context.provider_fact_worklist()?,
+            );
+            for (id, pending) in functions {
+                let Some(source) = sources.by_module.get(&id.module_id) else {
+                    continue;
+                };
+                let key = crate::signature_cache::function_facts::key(
+                    environment,
+                    &source.module,
+                    source.signature_fingerprint,
+                    id.def_id,
+                );
+                if pending.key == key {
+                    pending.publish(cache);
+                }
+            }
+        }
         let products = type_resolutions
             .into_iter()
             .map(|(key, product)| (key, PendingSignatureProduct::Resolution(product)))

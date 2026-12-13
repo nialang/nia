@@ -9,6 +9,52 @@ fn signature_product_directory(root: &Path, product: &str) -> PathBuf {
 }
 
 impl PersistentSignatureCache {
+    fn function_facts_path(&self, key: QueryFingerprint) -> PathBuf {
+        let [a, b] = key.parts();
+        signature_product_directory(&self.root, "function-facts")
+            .join(format!("{a:016x}{b:016x}.nff"))
+    }
+
+    pub(crate) fn load_function_facts(
+        &self,
+        key: QueryFingerprint,
+        context: &function_facts::Context<'_>,
+    ) -> Result<Option<nia_sema_ir::FunctionSemanticFacts>, SignatureCacheLoadError> {
+        let path = self.function_facts_path(key);
+        match read_signature_cache_entry(&path)? {
+            SignatureCacheEntryRead::NotFound => Ok(None),
+            SignatureCacheEntryRead::Oversized => {
+                retire_oversized(&path);
+                Ok(None)
+            }
+            SignatureCacheEntryRead::Bytes(bytes) => {
+                let facts = context.decode(key, &bytes)?;
+                if facts.is_none() {
+                    retire_corrupt(&path, &bytes);
+                    nia_timing::emit_counter("frontend.function_facts_corrupt", 1);
+                }
+                Ok(facts)
+            }
+        }
+    }
+
+    pub(crate) fn publish_function_facts(
+        &self,
+        key: QueryFingerprint,
+        bytes: Option<&[u8]>,
+        replace: bool,
+    ) -> io::Result<()> {
+        let path = self.function_facts_path(key);
+        let Some(bytes) = bytes else {
+            if replace {
+                remove_cache_entry(&path);
+            }
+            return Ok(());
+        };
+        ensure_cache_directory(&self.root, path.parent().expect("function facts directory"))?;
+        atomic_publish(&path, bytes, replace)
+    }
+
     pub(crate) fn new(root: PathBuf) -> Self {
         let type_resolution_directory_exists =
             signature_product_directory(&root, "signature-type-resolutions").is_dir();
