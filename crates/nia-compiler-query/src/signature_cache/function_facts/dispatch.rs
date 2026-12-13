@@ -270,8 +270,9 @@ impl Context<'_> {
     pub(super) fn read_call(
         &self,
         c: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<ResolvedCall> {
+        let types = reader.types;
         let call = match read_u8(c)? {
             0 => ResolvedCall::BuiltinFunction {
                 builtin: BuiltinFunction::from_stable_tag(read_u8(c)?)?,
@@ -282,12 +283,12 @@ impl Context<'_> {
                 def_id: read_global_def(c, self.modules)?,
                 arg_module_id: *self.modules.get(&read_string(c, c.get_ref().len())?)?,
                 args: read_types(c, types)?,
-                const_args: read_const_args(c, types, &self.symbols)?,
+                const_args: reader.args(c)?,
             },
             3 => ResolvedCall::Method {
                 def_id: read_global_def(c, self.modules)?,
                 args: read_types(c, types)?,
-                const_args: read_const_args(c, types, &self.symbols)?,
+                const_args: reader.args(c)?,
                 receiver_kind: read_optional_receiver(c)??,
             },
             4 => ResolvedCall::TraitMethod {
@@ -296,9 +297,9 @@ impl Context<'_> {
                 method_name: read_symbol(c, &self.symbols)?,
                 self_ty: read_type_index(c, types)?,
                 trait_args: read_types(c, types)?,
-                trait_const_args: read_const_args(c, types, &self.symbols)?,
+                trait_const_args: reader.args(c)?,
                 args: read_types(c, types)?,
-                const_args: read_const_args(c, types, &self.symbols)?,
+                const_args: reader.args(c)?,
                 receiver_kind: read_optional_receiver(c)??,
             },
             5 => ResolvedCall::TraitAssociatedFunction {
@@ -307,9 +308,9 @@ impl Context<'_> {
                 method_name: read_symbol(c, &self.symbols)?,
                 self_ty: read_type_index(c, types)?,
                 trait_args: read_types(c, types)?,
-                trait_const_args: read_const_args(c, types, &self.symbols)?,
+                trait_const_args: reader.args(c)?,
                 args: read_types(c, types)?,
-                const_args: read_const_args(c, types, &self.symbols)?,
+                const_args: reader.args(c)?,
             },
             6 => ResolvedCall::DynamicTraitMethod {
                 object_ty: read_type_index(c, types)?,
@@ -317,7 +318,7 @@ impl Context<'_> {
                 method_id: read_global_def(c, self.modules)?,
                 method_name: read_symbol(c, &self.symbols)?,
                 trait_args: read_types(c, types)?,
-                trait_const_args: read_const_args(c, types, &self.symbols)?,
+                trait_const_args: reader.args(c)?,
                 slot: usize::try_from(read_u64(c)?).ok()?,
                 params: read_types(c, types)?,
                 return_type: read_type_index(c, types)?,
@@ -369,26 +370,28 @@ impl Context<'_> {
     pub(super) fn read_reference(
         &self,
         c: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<FunctionReference> {
+        let types = reader.types;
         Some(FunctionReference {
             def_id: read_global_def(c, self.modules)?,
             arg_module_id: *self.modules.get(&read_string(c, c.get_ref().len())?)?,
             args: read_types(c, types)?,
-            const_args: read_const_args(c, types, &self.symbols)?,
+            const_args: reader.args(c)?,
         })
     }
 
     pub(super) fn read_instance(
         &self,
         c: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<GenericInstantiation> {
+        let types = reader.types;
         Some(GenericInstantiation {
             def_id: read_global_def(c, self.modules)?,
             self_arg: read_optional_type(c, types)?,
             args: read_types(c, types)?,
-            const_args: read_const_args(c, types, &self.symbols)?,
+            const_args: reader.args(c)?,
             generics: read_symbols(c, &self.symbols)?,
             span: read_span(c, self.len)?,
             source_def_id: if read_bool(c)? {
@@ -402,8 +405,9 @@ impl Context<'_> {
     pub(super) fn read_trait_reference(
         &self,
         c: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<SemanticTraitMethodRef> {
+        let types = reader.types;
         let module_id = *self.modules.get(&read_string(c, c.get_ref().len())?)?;
         let trait_id = read_trait_id(c, self.modules)?;
         let method_name = match trait_id {
@@ -422,20 +426,21 @@ impl Context<'_> {
             method_name,
             self_ty: read_type_index(c, types)?,
             trait_args: read_types(c, types)?,
-            trait_const_args: read_const_args(c, types, &self.symbols)?,
+            trait_const_args: reader.args(c)?,
         })
     }
 
     pub(super) fn read_projection(
         &self,
         c: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<AssociatedConstProjection> {
+        let types = reader.types;
         Some(AssociatedConstProjection {
             self_ty: read_type_index(c, types)?,
             trait_id: read_trait_id(c, self.modules)?,
             trait_args: read_types(c, types)?,
-            trait_const_args: read_const_args(c, types, &self.symbols)?,
+            trait_const_args: reader.args(c)?,
             name: read_symbol(c, &self.symbols)?,
         })
     }

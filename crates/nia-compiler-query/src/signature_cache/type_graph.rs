@@ -2,6 +2,10 @@
 //! Stable type-lowering graph encoding and reconstruction.
 
 use super::*;
+mod computations;
+pub(crate) use computations::{
+    ConstReader, TermSource, read_array_len, write_array_len, write_const_args,
+};
 
 pub(crate) fn encode_type_lowering(
     lowering: &TypeLowering,
@@ -36,6 +40,8 @@ pub(crate) fn encode_type_lowering(
     uses.sort_unstable_by(|left, right| compare_encoded_node_sites(left.0, right.0));
 
     let mut graph = TypeGraphEncoder {
+        source: None,
+        terms: 0,
         type_store,
         module_paths,
         symbols,
@@ -78,6 +84,7 @@ pub(crate) fn decode_type_lowering(
         symbols,
         type_store,
         module_id,
+        None,
     )?
     else {
         return Ok(None);
@@ -135,6 +142,7 @@ pub(crate) fn read_type_graph(
     symbols: &SymbolTable,
     type_store: &TypeStore,
     module_id: ModuleId,
+    source: Option<&TermSource<'_>>,
 ) -> nia_ice::IceResult<Option<Vec<InternedTyId>>> {
     let Some(node_entries) = read_entries(cursor, encoded_len) else {
         return Ok(None);
@@ -143,7 +151,15 @@ pub(crate) fn read_type_graph(
     let mut types = Vec::with_capacity(node_entries.len());
     for entry in node_entries {
         let mut entry = Cursor::new(entry);
-        let Some(kind) = read_ty_kind(&mut entry, &types, modules, symbols) else {
+        let Some(kind) = read_ty_kind(
+            &mut entry,
+            ConstReader {
+                types: &types,
+                modules,
+                symbols,
+                source,
+            },
+        ) else {
             return Ok(None);
         };
         let Ok(position) = usize::try_from(entry.position()) else {
@@ -158,6 +174,8 @@ pub(crate) fn read_type_graph(
 }
 
 pub(crate) struct TypeGraphEncoder<'a> {
+    pub(crate) source: Option<&'a TermSource<'a>>,
+    pub(crate) terms: usize,
     pub(crate) type_store: &'a TypeStore,
     pub(crate) module_paths: &'a HashMap<ModuleId, String>,
     pub(crate) symbols: &'a SymbolTable,
@@ -425,12 +443,13 @@ pub(crate) fn write_ty_kind(
     Ok(())
 }
 
-pub(crate) fn read_ty_kind(
-    cursor: &mut Cursor<&[u8]>,
-    types: &[InternedTyId],
-    modules: &HashMap<String, ModuleId>,
-    symbols: &SymbolTable,
-) -> Option<TyKind> {
+pub(crate) fn read_ty_kind(cursor: &mut Cursor<&[u8]>, reader: ConstReader<'_>) -> Option<TyKind> {
+    let ConstReader {
+        types,
+        modules,
+        symbols,
+        ..
+    } = reader;
     Some(match read_u8(cursor)? {
         0 => TyKind::Error,
         1 => TyKind::ConstOnly,
@@ -451,7 +470,7 @@ pub(crate) fn read_ty_kind(
             elem: read_type_index(cursor, types)?,
         },
         7 => TyKind::Array {
-            len: read_array_len(cursor, types, symbols)?,
+            len: read_array_len(cursor, reader)?,
             elem: read_type_index(cursor, types)?,
         },
         8 => TyKind::Vector {
@@ -482,7 +501,7 @@ pub(crate) fn read_ty_kind(
         13 => TyKind::Nominal {
             def_id: read_global_def(cursor, modules)?,
             args: read_types(cursor, types)?,
-            const_args: read_const_args(cursor, types, symbols)?,
+            const_args: reader.args(cursor)?,
         },
         14 => TyKind::BuiltinType(read_builtin_type(cursor)?),
         15 => TyKind::BuiltinTrait {
@@ -493,20 +512,20 @@ pub(crate) fn read_ty_kind(
             is_readonly: read_bool(cursor)?,
             trait_id: read_trait_id(cursor, modules)?,
             trait_args: read_types(cursor, types)?,
-            trait_const_args: read_const_args(cursor, types, symbols)?,
-            associated_type_bindings: read_associated_bindings(cursor, types, modules, symbols)?,
+            trait_const_args: reader.args(cursor)?,
+            associated_type_bindings: read_associated_bindings(cursor, reader)?,
         },
         17 => TyKind::TraitObjectPointee {
             trait_id: read_trait_id(cursor, modules)?,
             trait_args: read_types(cursor, types)?,
-            trait_const_args: read_const_args(cursor, types, symbols)?,
-            associated_type_bindings: read_associated_bindings(cursor, types, modules, symbols)?,
+            trait_const_args: reader.args(cursor)?,
+            associated_type_bindings: read_associated_bindings(cursor, reader)?,
         },
         18 => TyKind::Projection {
             self_ty: read_type_index(cursor, types)?,
             trait_id: read_trait_id(cursor, modules)?,
             trait_args: read_types(cursor, types)?,
-            trait_const_args: read_const_args(cursor, types, symbols)?,
+            trait_const_args: reader.args(cursor)?,
             name: read_symbol(cursor, symbols)?,
         },
         19 => TyKind::GenericParam(read_symbol(cursor, symbols)?),
@@ -524,7 +543,7 @@ pub(crate) fn read_ty_kind(
                     arg_module_id: *modules.get(&read_string(cursor, cursor.get_ref().len())?)?,
                     self_arg: read_optional_type(cursor, types)?,
                     args: read_types(cursor, types)?,
-                    const_args: read_const_args(cursor, types, symbols)?,
+                    const_args: reader.args(cursor)?,
                 }),
                 _ => return None,
             },
@@ -549,7 +568,7 @@ pub(crate) fn read_ty_kind(
             },
             self_arg: read_optional_type(cursor, types)?,
             args: read_types(cursor, types)?,
-            const_args: read_const_args(cursor, types, symbols)?,
+            const_args: reader.args(cursor)?,
             params: read_types(cursor, types)?,
             return_type: read_type_index(cursor, types)?,
             is_variadic: read_bool(cursor)?,
@@ -604,127 +623,6 @@ pub(crate) fn read_optional_type(
     }
 }
 
-pub(crate) fn write_array_len(
-    encoded: &mut Vec<u8>,
-    len: &ArrayLenTy,
-    graph: &mut TypeGraphEncoder<'_>,
-) -> io::Result<()> {
-    match len {
-        ArrayLenTy::Infer => encoded.push(0),
-        ArrayLenTy::GenericParam(name) => {
-            encoded.push(1);
-            graph.write_symbol(encoded, *name)?;
-        }
-        ArrayLenTy::ConstValue(value) => {
-            encoded.push(2);
-            write_u64(encoded, *value);
-        }
-        ArrayLenTy::Computation(_) | ArrayLenTy::ConstExpr(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "const-expression array length is not cacheable",
-            ));
-        }
-        ArrayLenTy::Builtin { builtin, ty } => {
-            encoded.push(3);
-            encoded.push(layout_builtin_tag(*builtin));
-            write_type_index(encoded, graph.intern(*ty)?);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn read_array_len(
-    cursor: &mut Cursor<&[u8]>,
-    types: &[InternedTyId],
-    symbols: &SymbolTable,
-) -> Option<ArrayLenTy> {
-    Some(match read_u8(cursor)? {
-        0 => ArrayLenTy::Infer,
-        1 => ArrayLenTy::GenericParam(read_symbol(cursor, symbols)?),
-        2 => ArrayLenTy::ConstValue(read_u64(cursor)?),
-        3 => ArrayLenTy::Builtin {
-            builtin: read_layout_builtin(cursor)?,
-            ty: read_type_index(cursor, types)?,
-        },
-        _ => return None,
-    })
-}
-
-pub(crate) fn write_const_args(
-    encoded: &mut Vec<u8>,
-    args: &[ConstGenericArg],
-    graph: &mut TypeGraphEncoder<'_>,
-) -> io::Result<()> {
-    write_u64(encoded, args.len() as u64);
-    for arg in args {
-        write_type_index(encoded, graph.intern(arg.ty)?);
-        match arg.value {
-            ConstGenericValue::GenericParam(name) => {
-                encoded.push(0);
-                graph.write_symbol(encoded, name)?;
-            }
-            ConstGenericValue::Computation(_) | ConstGenericValue::ConstExpr(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "const-expression generic argument is not cacheable",
-                ));
-            }
-            ConstGenericValue::Int(value) => {
-                encoded.push(1);
-                write_u128(encoded, value.bits());
-                write_bool(encoded, value.is_signed());
-            }
-            ConstGenericValue::Bool(value) => {
-                encoded.push(2);
-                write_bool(encoded, value);
-            }
-            ConstGenericValue::Char(value) => {
-                encoded.push(3);
-                write_u32(encoded, value as u32);
-            }
-            ConstGenericValue::Layout { builtin, ty } => {
-                encoded.push(4);
-                encoded.push(layout_builtin_tag(builtin));
-                write_type_index(encoded, graph.intern(ty)?);
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn read_const_args(
-    cursor: &mut Cursor<&[u8]>,
-    types: &[InternedTyId],
-    symbols: &SymbolTable,
-) -> Option<Vec<ConstGenericArg>> {
-    let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut args = Vec::with_capacity(len);
-    for _ in 0..len {
-        let ty = read_type_index(cursor, types)?;
-        let value = match read_u8(cursor)? {
-            0 => ConstGenericValue::GenericParam(read_symbol(cursor, symbols)?),
-            1 => {
-                let bits = read_u128(cursor)?;
-                ConstGenericValue::Int(if read_bool(cursor)? {
-                    IntConst::signed_bits(bits)
-                } else {
-                    IntConst::unsigned(bits)
-                })
-            }
-            2 => ConstGenericValue::Bool(read_bool(cursor)?),
-            3 => ConstGenericValue::Char(char::from_u32(read_u32(cursor)?)?),
-            4 => ConstGenericValue::Layout {
-                builtin: read_layout_builtin(cursor)?,
-                ty: read_type_index(cursor, types)?,
-            },
-            _ => return None,
-        };
-        args.push(ConstGenericArg { ty, value });
-    }
-    Some(args)
-}
-
 pub(crate) fn write_associated_bindings(
     encoded: &mut Vec<u8>,
     bindings: &[AssociatedTypeBindingTy],
@@ -749,10 +647,14 @@ pub(crate) fn write_associated_bindings(
 
 pub(crate) fn read_associated_bindings(
     cursor: &mut Cursor<&[u8]>,
-    types: &[InternedTyId],
-    modules: &HashMap<String, ModuleId>,
-    symbols: &SymbolTable,
+    reader: ConstReader<'_>,
 ) -> Option<Vec<AssociatedTypeBindingTy>> {
+    let ConstReader {
+        types,
+        modules,
+        symbols,
+        ..
+    } = reader;
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
     let mut bindings = Vec::with_capacity(len);
     for _ in 0..len {
@@ -764,7 +666,7 @@ pub(crate) fn read_associated_bindings(
         bindings.push(AssociatedTypeBindingTy {
             trait_id,
             trait_args: read_types(cursor, types)?,
-            trait_const_args: read_const_args(cursor, types, symbols)?,
+            trait_const_args: reader.args(cursor)?,
             name: read_symbol(cursor, symbols)?,
             ty: read_type_index(cursor, types)?,
         });

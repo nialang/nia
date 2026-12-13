@@ -200,11 +200,22 @@ to reject execution of an invalid body. Explicit source paths, related
 locations in other files and cause links require a fresh check because
 the other source can move without a declaration change. An unowned
 diagnostic or demand, a global inference issue or an initializer failure
-prevents publication for that batch. Unsupported type graphs, including
-residual const computations, also fall back to checking.
+prevents publication for that batch.
 
-The module pass still handles initializers and const evaluation. Final
-lowering and flow checks use the current program. Restoring a fact does
+Typed const computations preserve operand types, operation spans, ordered
+match arms, lazy failures and resolved calls. Only operations in the exact
+owning source are portable. Callee definitions use stable module paths.
+The interpreter still decides which operands execute after substitution.
+Verification compares encoded fingerprints as well as semantic equality
+because type identity ignores source locations. A source-backed expression
+uses its syntax site and must be present in the current module's type
+lowering on both write and read. Synthetic handles, foreign operation spans
+and computations exceeding the depth or count limits fall back to checking.
+
+The module pass still handles initializers and const evaluation. A function
+owning a local static also produces module-level initialization facts, so
+the pass checks it again even when other functions in its module hit.
+Final lowering and flow checks use the current program. Restoring a fact does
 not mark its lowering as verified.
 
 Resolve delivery semantics before choosing an optimization. Construct the

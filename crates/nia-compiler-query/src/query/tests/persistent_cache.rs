@@ -283,7 +283,9 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
             &ctx.provider_fact_worklist().unwrap(),
         );
         let key = function_facts::key(environment, &src.module, src.signature_fingerprint, def);
+        let lowered = db.expect_get(TypeLoweringQuery(module));
         let context = function_facts::Context {
+            lowering: &lowered.semantic,
             module,
             version: src.version,
             len: src.len,

@@ -342,7 +342,8 @@ Executable checks can also reuse individual function facts across processes
 when the owning module, dependency declarations, resolution graph, provider
 demands and compiler environment match. Reusable facts include resolved
 calls, function references, generic instances, trait obligations and
-implicit conversions. Function-local diagnostics are replayed with their
+implicit conversions and typed symbolic const operations in the owning
+source. Function-local diagnostics are replayed with their
 original locations. Cross-file diagnostics and unsupported types require
 a fresh check. Complete reports still depend on the full sources.
 

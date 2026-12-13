@@ -48,6 +48,9 @@ pub(super) struct Reuse<'a> {
     environment: &'a Environment,
     source: &'a crate::query::context::FrontendProgramSource,
     context: function_facts::Context<'a>,
+    // Checking a local static also populates module initialization products
+    // outside FunctionSemanticFacts. Its enclosing body must run in this pass.
+    static_owners: HashSet<nia_ids::DefId>,
     verify: bool,
 }
 
@@ -57,6 +60,8 @@ impl<'a> Reuse<'a> {
         environment: &'a Environment,
         module: ModuleId,
         inputs: &'a BodyCheckResolutionInputs,
+        lowering: &'a nia_type_lower::TypeLowering,
+        defs: &nia_defs::DefCollection,
     ) -> Option<Self> {
         let sources = &environment.sources;
         let source = sources.by_module.get(&module)?;
@@ -66,9 +71,21 @@ impl<'a> Reuse<'a> {
             cache: ctx.signature_cache.as_deref()?,
             environment,
             source,
+            static_owners: defs
+                .defs
+                .iter()
+                .filter_map(|(_, d)| {
+                    if d.kind == nia_defs::DefKind::Global {
+                        d.parent
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
             context: function_facts::Context {
                 module,
                 version: source.version,
+                lowering,
                 len: source.len,
                 paths: &sources.path_by_module,
                 modules: &sources.module_by_path,
@@ -99,6 +116,7 @@ impl<'a> Reuse<'a> {
         let mut restored = Restored::new();
         for &id in functions {
             if id.module_id != self.context.module
+                || self.static_owners.contains(&id.def_id)
                 || prior.as_deref().is_some_and(|ids| ids.contains(&id))
             {
                 continue;
@@ -158,6 +176,7 @@ impl<'a> Reuse<'a> {
             let diagnostics = grouped.remove(&id).unwrap_or_default();
             let candidate = body.facts.function_facts.get(&id).filter(|_| {
                 !unowned
+                    && !self.static_owners.contains(&id.def_id)
                     && body.internal_error.is_none()
                     && body.global_type_issues.is_empty()
                     && body.body_check_rejections.functions.contains(&id)
@@ -172,14 +191,19 @@ impl<'a> Reuse<'a> {
             if candidate.is_none() {
                 nia_timing::emit_counter("frontend.function_facts_ineligible", 1);
             }
+            let bytes = candidate
+                .and_then(|facts| self.context.encode(key, facts, &demands, &diagnostics).ok());
             if previous.as_ref().is_some_and(|r| {
-                Some(&r.facts) == candidate && r.demands == demands && r.diagnostics == diagnostics
+                Some(&r.facts) == candidate
+                    && r.demands == demands
+                    && r.diagnostics == diagnostics
+                    && bytes
+                        .as_deref()
+                        .is_some_and(|bytes| r.matches_encoding(bytes))
             }) {
                 nia_timing::emit_counter("frontend.function_facts_verified", 1);
                 continue;
             }
-            let bytes = candidate
-                .and_then(|facts| self.context.encode(key, facts, &demands, &diagnostics).ok());
             if candidate.is_some() && bytes.is_none() {
                 nia_timing::emit_counter("frontend.function_facts_unsupported", 1);
             }
@@ -196,6 +220,18 @@ impl<'a> Reuse<'a> {
             let mut restored: Vec<_> = restored.into_iter().collect();
             restored.sort_unstable_by_key(|(id, _)| id.def_id.0);
             for (id, record) in restored {
+                if record.sites != 0 {
+                    nia_timing::emit_counter(
+                        "frontend.function_facts_const_sites",
+                        record.sites as u64,
+                    );
+                }
+                if record.terms != 0 {
+                    nia_timing::emit_counter(
+                        "frontend.function_facts_const_operations",
+                        record.terms as u64,
+                    );
+                }
                 if !record.diagnostics.is_empty() {
                     if nia_body_check::BodyCheck::rejects_execution(&record.diagnostics) {
                         body.body_check_rejections.functions.insert(id);

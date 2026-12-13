@@ -549,8 +549,22 @@ fn executable_body_check_for_prepared_module(
         },
     )?;
     let resolution_inputs = db.get(FullBodyResolutionInputsQuery(module_id))?;
-    let reuse = environment
-        .and_then(|env| persistent::Reuse::new(db.context(), env, module_id, &resolution_inputs));
+    let lowering = environment
+        .map(|_| type_lowering_semantic(db, module_id))
+        .transpose()?;
+    let reuse = if let Some((env, lowering)) = environment.zip(lowering.as_deref()) {
+        let defs = module_defs_semantic(db, module_id)?;
+        persistent::Reuse::new(
+            db.context(),
+            env,
+            module_id,
+            &resolution_inputs,
+            lowering,
+            &defs,
+        )
+    } else {
+        None
+    };
     let mut already_checked_functions = already_checked_functions;
     let restored = match &reuse {
         Some(reuse) => reuse.restore(&module_functions, &mut already_checked_functions)?,

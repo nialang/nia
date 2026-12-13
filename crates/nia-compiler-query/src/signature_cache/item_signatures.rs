@@ -16,6 +16,8 @@ pub(crate) fn encode_item_signatures(
         ));
     }
     let mut graph = TypeGraphEncoder {
+        source: None,
+        terms: 0,
         type_store,
         module_paths,
         symbols,
@@ -75,6 +77,7 @@ pub(crate) fn decode_item_signatures(
         symbols,
         type_store,
         module_id,
+        None,
     )?
     else {
         return Ok(None);

@@ -256,7 +256,11 @@ fn dependency_function_facts_execute_generic_trait_calls_after_client_edits() {
         &provider,
         r#"
 fun sum[T](x:T,y:T) T where T: Add[T, Output = T] { x + y }
-pub fun value(x:i32) i32 { sum[i32](x, 2) }
+fun increment() i32 {
+    static step: i32 = 2;
+    step
+}
+pub fun value(x:i32) i32 { sum[i32](x, increment()) }
 "#,
     )
     .unwrap();
@@ -375,6 +379,40 @@ pub fun entry(x: i32) i32 {
             > 0,
         "{hits}"
     );
+}
+
+#[test]
+fn dependency_function_facts_rehydrate_symbolic_array_layout() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Compiler);
+    let root = nia_test_support::test_dir("dependency-symbolic-layout");
+    let provider = root.join("frames.nia");
+    fs::write(
+        &provider,
+        r#"
+fun len[N: usize]() usize { N }
+fun padded[T]() usize where T: Sized {
+    std::builtin::size[[u8; std::builtin::size[T]() + 1]]()
+}
+fun count[T]() usize where T: Sized { len[std::builtin::size[T]() + 1]() }
+pub fun entry() i32 { (padded[i32]() + count[i32]()) as i32 }
+"#,
+    )
+    .unwrap();
+    for n in [1, 2] {
+        fs::write(
+            root.join("app.nia"),
+            format!("using frames; fun main() i32 {{ frames::entry() + {n} }}"),
+        )
+        .unwrap();
+        let counters = cached_check(&root, &provider, false, true);
+        for key in [
+            "frontend.function_facts_const_operations",
+            "frontend.function_facts_const_sites",
+        ] {
+            let restored = counters[key].as_u64().unwrap_or_default();
+            assert_eq!(restored > 0, n == 2, "{key} {counters}");
+        }
+    }
 }
 
 #[test]

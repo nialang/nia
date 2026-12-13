@@ -14,11 +14,15 @@ pub(crate) struct Record {
     pub facts: FunctionSemanticFacts,
     pub demands: Vec<QueryFingerprint>,
     pub diagnostics: Vec<Diagnostic>,
+    pub terms: usize,
+    pub sites: usize,
+    pub digest: [u64; 2],
 }
 
 pub(crate) struct Context<'a> {
     pub module: ModuleId,
     pub version: SourceVersion,
+    pub lowering: &'a TypeLowering,
     pub len: usize,
     pub paths: &'a HashMap<ModuleId, String>,
     pub modules: &'a HashMap<String, ModuleId>,
@@ -57,11 +61,30 @@ fn checksum(key: QueryFingerprint, payload: &[u8]) -> QueryFingerprint {
     builder.finish()
 }
 
+impl Record {
+    // Semantic type equality deliberately ignores const operation locations.
+    pub(crate) fn matches_encoding(&self, bytes: &[u8]) -> bool {
+        bytes.last_chunk::<16>().is_some_and(|digest| {
+            read_parts(&mut Cursor::new(digest.as_slice())) == Some(self.digest)
+        })
+    }
+}
+
 fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "non-portable function facts")
 }
 
 impl Context<'_> {
+    fn term_source(&self) -> TermSource<'_> {
+        TermSource {
+            module: self.module,
+            len: self.len,
+            syntax: Some((self.version, self.lowering)),
+            terms: Default::default(),
+            sites: Default::default(),
+        }
+    }
+
     pub(crate) fn encode(
         &self,
         key: QueryFingerprint,
@@ -89,7 +112,10 @@ impl Context<'_> {
             node_function_references,
             trait_method_refs,
         } = facts;
+        let source = self.term_source();
         let mut graph = TypeGraphEncoder {
+            source: Some(&source),
+            terms: 0,
             type_store: self.types,
             module_paths: self.paths,
             symbols: &self.symbols,
@@ -228,7 +254,8 @@ impl Context<'_> {
             return Ok(None);
         };
         let (payload, digest) = bytes.split_at(len);
-        if read_parts(&mut Cursor::new(digest)) != Some(checksum(key, payload).parts()) {
+        let expected = checksum(key, payload).parts();
+        if read_parts(&mut Cursor::new(digest)) != Some(expected) {
             return Ok(None);
         }
         let mut cursor = Cursor::new(payload);
@@ -238,6 +265,7 @@ impl Context<'_> {
         let Some(diagnostics) = read_diagnostics(&mut cursor, self.len) else {
             return Ok(None);
         };
+        let source = self.term_source();
         let Some(types) = read_type_graph(
             &mut cursor,
             payload.len(),
@@ -245,11 +273,21 @@ impl Context<'_> {
             &self.symbols,
             self.types,
             self.module,
+            Some(&source),
         )?
         else {
             return Ok(None);
         };
-        Ok(self.read_body(&mut cursor, &types).map(|facts| Record {
+        let reader = ConstReader {
+            types: &types,
+            modules: self.modules,
+            symbols: &self.symbols,
+            source: Some(&source),
+        };
+        Ok(self.read_body(&mut cursor, reader).map(|facts| Record {
+            terms: source.terms.get(),
+            sites: source.sites.get(),
+            digest: expected,
             facts,
             demands,
             diagnostics,
@@ -259,8 +297,9 @@ impl Context<'_> {
     fn read_body(
         &self,
         cursor: &mut Cursor<&[u8]>,
-        types: &[InternedTyId],
+        reader: ConstReader<'_>,
     ) -> Option<FunctionSemanticFacts> {
+        let types = reader.types;
         let mut facts = FunctionSemanticFactsBuilder::default();
         for (node, ty) in self.read_map(cursor, |c| read_type_index(c, types))? {
             let local = *self.locals.get(&node)?;
@@ -300,26 +339,25 @@ impl Context<'_> {
                 _ => return None,
             })
         })?;
-        facts.node_array_repeat_counts =
-            self.read_map(cursor, |c| read_array_len(c, types, &self.symbols))?;
+        facts.node_array_repeat_counts = self.read_map(cursor, |c| read_array_len(c, reader))?;
         facts.node_pattern_values = self.read_map(cursor, |c| Some(read_u128(c)? as i128))?;
         facts.global_value_uses = read_global_def_set(cursor, self.modules)?;
         facts.node_omitted_variants =
             self.read_map(cursor, |c| read_global_def(c, self.modules))?;
-        facts.node_resolved_calls = self.read_map(cursor, |c| self.read_call(c, types))?;
+        facts.node_resolved_calls = self.read_map(cursor, |c| self.read_call(c, reader))?;
         facts.node_function_references =
-            self.read_map(cursor, |c| self.read_reference(c, types))?;
+            self.read_map(cursor, |c| self.read_reference(c, reader))?;
         facts.node_associated_const_projections =
-            self.read_map(cursor, |c| self.read_projection(c, types))?;
+            self.read_map(cursor, |c| self.read_projection(c, reader))?;
         for _ in 0..read_len(cursor, MAX_SEQUENCE_LEN)? {
             facts
                 .generic_instantiations
-                .push(self.read_instance(cursor, types)?);
+                .push(self.read_instance(cursor, reader)?);
         }
         for _ in 0..read_len(cursor, MAX_SEQUENCE_LEN)? {
             facts
                 .trait_method_refs
-                .push(self.read_trait_reference(cursor, types)?);
+                .push(self.read_trait_reference(cursor, reader)?);
         }
         facts.node_expr_adjustments =
             self.read_map(cursor, |c| adjustments::read(c, types, self.types))?;
