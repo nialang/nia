@@ -34,7 +34,7 @@ const BUILD_SCHEDULING_SLOTS: usize = 2;
 const MAX_PARALLEL_RUNTIMES: usize = 32;
 const UNKNOWN_MEMORY_PARALLEL_COMPILERS: usize = 1;
 const UNKNOWN_MEMORY_PARALLEL_RUNTIMES: usize = 1;
-const COMPILER_MEMORY_BYTES: usize = 1536 * 1024 * 1024;
+const COMPILER_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 const RUNTIME_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 const AVAILABLE_MEMORY_HEADROOM_BYTES: usize = 512 * 1024 * 1024;
 const PERMIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -1212,7 +1212,7 @@ mod tests {
     fn compiler_limit_reserves_memory_and_caps_cpu_parallelism() {
         let large_limit = large_memory_limit();
         let expected_large_limit = if cfg!(target_pointer_width = "64") {
-            2
+            4
         } else {
             1
         };
@@ -1264,12 +1264,13 @@ mod tests {
             expected_large_capacity
         );
         assert_eq!(memory_tokens(0), 0);
-        assert_eq!(memory_tokens(COMPILER_MEMORY_BYTES), 6);
+        assert_eq!(memory_tokens(COMPILER_MEMORY_BYTES), 4);
         assert_eq!(memory_tokens(RUNTIME_MEMORY_BYTES), 1);
-        // Two compilers may overlap with four runtimes inside the 4 GiB test
-        // budget, but a third compiler cannot enter concurrently.
-        assert_eq!(2 * memory_tokens(COMPILER_MEMORY_BYTES) + 4, 16);
-        assert!(3 * memory_tokens(COMPILER_MEMORY_BYTES) > 16);
+        // A fourth compiler must wait while four runtimes use the last GiB.
+        let mixed =
+            3 * memory_tokens(COMPILER_MEMORY_BYTES) + 4 * memory_tokens(RUNTIME_MEMORY_BYTES);
+        assert_eq!(mixed, 16);
+        assert!(mixed + memory_tokens(COMPILER_MEMORY_BYTES) > 16);
     }
 
     #[test]
@@ -1298,7 +1299,7 @@ mod tests {
     fn compiler_scheduler_capacity_accounts_for_build_weight() {
         let large_limit = large_memory_limit();
         let expected_large_limit = if cfg!(target_pointer_width = "64") {
-            4
+            8
         } else {
             2
         };
@@ -1319,7 +1320,7 @@ mod tests {
     fn available_memory_gate_scales_down_on_small_hosts() {
         let large_limit = large_memory_limit();
         let expected_large_workload = if cfg!(target_pointer_width = "64") {
-            7 * 512 * 1024 * 1024
+            2 * COMPILER_MEMORY_BYTES + AVAILABLE_MEMORY_HEADROOM_BYTES
         } else {
             3 * 512 * 1024 * 1024
         };
@@ -1415,16 +1416,14 @@ mod tests {
 
     #[test]
     fn scheduling_weight_does_not_inflate_memory_requirement() {
-        let build = ResourceRequest::new(BUILD_SCHEDULING_SLOTS, COMPILER_MEMORY_BYTES);
-        let large_limit = large_memory_limit();
-        let expected = if cfg!(target_pointer_width = "64") {
-            2 * 1024 * 1024 * 1024
-        } else {
-            3 * 512 * 1024 * 1024
-        };
+        let compiler = TestWorkload::Compiler.resource_request();
+        let build = TestWorkload::Build.resource_request();
+        assert!(build.slots > compiler.slots);
+        assert_eq!(build.minimum_memory_bytes, compiler.minimum_memory_bytes);
+        let limit = large_memory_limit();
         assert_eq!(
-            minimum_available_memory(large_limit, build.minimum_memory_bytes),
-            expected
+            minimum_available_memory(limit, build.minimum_memory_bytes),
+            (COMPILER_MEMORY_BYTES + AVAILABLE_MEMORY_HEADROOM_BYTES).min(limit / 2)
         );
     }
 
