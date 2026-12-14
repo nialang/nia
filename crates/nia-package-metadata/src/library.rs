@@ -411,6 +411,29 @@ pub enum NativeLinkInput {
 }
 
 impl Import {
+    /// Open a replacement and validate it against an already-built client's
+    /// recorded roots before any native artifact is selected.
+    pub fn open_for_requirements(
+        path: &Path,
+        target: TargetConfig,
+        requirements: &ClientRequirements,
+    ) -> Result<Self, String> {
+        let import = Library::open(path, target)?;
+        import
+            .library
+            .check_requirements(requirements)
+            .map_err(|error| match error {
+                CompatibilityError::Identity => "library identity or target changed".into(),
+                CompatibilityError::MissingExport(name) => {
+                    format!("required library export is missing: {name}")
+                }
+                CompatibilityError::ContractChanged(name) => {
+                    format!("required library export contract changed: {name}")
+                }
+            })?;
+        Ok(import)
+    }
+
     pub fn verified_link_input(&self, root: &Path) -> Result<NativeLinkInput, String> {
         let paths = self.library.artifact_paths(root);
         if paths.digests()? != self.artifacts {

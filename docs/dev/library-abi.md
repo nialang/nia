@@ -33,6 +33,10 @@ magic, bounded TOML payload and digest. Decoding validates the identity, root
 ordering, closed value shapes and target before a consumer can use it. The
 format is currently an experimental build-side record and is not yet wired
 into the package manifest or native loader automatically.
+Consumers that already have a decoded record can call
+`Import::open_for_requirements` to reject a replacement before linking or
+loading its native artifact. The build coordinator does not yet collect the
+roots automatically, so this remains an explicit integration API.
 
 ## Units of publication
 
