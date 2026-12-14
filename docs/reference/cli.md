@@ -349,14 +349,15 @@ A client importing this library as `data` can implement `data::Read` for
 its own type and call `data::read`. Traits can have type parameters and
 associated types. Methods can use `self`, `&self` or no receiver.
 Their arguments and results can use scalars, `Self`, trait parameters and
-associated types fixed by the calling bound. Default methods can call
-required methods. A provider or client implementation can override them.
+associated types fixed by the calling bound. Supertraits and their associated
+type bindings are preserved, including projection keys that bind a supertrait
+associated type. Default methods can call required and inherited methods. A
+provider or client implementation can override them.
 Provider implementations support the same type and `usize` parameters,
 structural types and bounds as templates. For example, an extension can
 implement a trait for `[T; N]` subject to `where T: Sized`. Method bodies
 follow the same expression restrictions as private helpers.
-Method generics, associated constants, supertraits,
-trait-level predicates and projected supertrait bindings are unsupported.
+Method generics and associated constants are unsupported.
 
 #### Library contract and reuse
 

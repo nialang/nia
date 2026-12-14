@@ -3,8 +3,8 @@
 #[cfg(test)]
 mod tests;
 use super::{
-    Binder, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape, Template, Term,
-    identifier, pop, reserved_binding_name,
+    Binder, Bound, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape, Template,
+    Term, identifier, pop, reserved_binding_name,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write};
@@ -21,8 +21,10 @@ pub enum TraitRef {
 pub struct Trait {
     pub name: String,
     pub arity: u32,
+    pub predicates: Vec<Predicate>,
     pub associated: Vec<String>,
     pub methods: Vec<Method>,
+    pub supertraits: Vec<Bound>,
     pub defaults: Vec<MethodBody>,
     pub implementations: Vec<Implementation>,
 }
@@ -103,7 +105,40 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
             )
         };
         let path = format!("{}{generics}", decl.name);
-        writeln!(code, "pub trait {path} {{").unwrap();
+        let binders = vec![Binder::Type; decl.arity as usize];
+        let scope = Scope {
+            binders: &binders,
+            self_ty: Some(Shape::SelfType),
+            receiver: false,
+        };
+        let super_predicate = Predicate {
+            subject: vec![Op::SelfType],
+            bounds: decl.supertraits.clone(),
+        };
+        let (super_clause, inherited) = if decl.supertraits.is_empty() {
+            (String::new(), Constraints::default())
+        } else {
+            let inherited =
+                Constraints::decode(&scope, std::slice::from_ref(&super_predicate), traits)?;
+            let clause = inherited
+                .clauses
+                .iter()
+                .map(|clause| {
+                    clause
+                        .strip_prefix("Self: ")
+                        .ok_or("invalid supertrait subject")
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(" + ");
+            (clause, inherited)
+        };
+        let trait_constraints = Constraints::decode(&scope, &decl.predicates, traits)?;
+        let where_clause = trait_constraints.clause();
+        if super_clause.is_empty() {
+            writeln!(code, "pub trait {path}{where_clause} {{").unwrap();
+        } else {
+            writeln!(code, "pub trait {path}: {super_clause}{where_clause} {{").unwrap();
+        }
         let mut members = BTreeSet::new();
         for name in &decl.associated {
             if !identifier(name) || !members.insert(name) {
@@ -119,7 +154,6 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
                 return Err("invalid trait method".into());
             }
         }
-        let binders = vec![Binder::Type; decl.arity as usize];
         let mut constraints = Constraints {
             traits,
             ..Constraints::default()
@@ -141,6 +175,8 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
                 .zip(associated.iter().cloned())
                 .collect(),
         });
+        constraints.entries.extend(inherited.entries);
+        constraints.entries.extend(trait_constraints.entries);
         Methods {
             decl,
             definitions,

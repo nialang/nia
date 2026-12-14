@@ -26,6 +26,7 @@ pub struct Binding {
     pub ty: Vec<Op>,
 }
 
+#[derive(Clone)]
 pub(super) struct Constraint {
     pub(super) subject: Shape,
     pub(super) target: TraitRef,
@@ -126,6 +127,18 @@ impl<'a> Constraints<'a> {
                 .clauses
                 .push(format!("{}: {}", subject.spelling(), bounds.join(" + ")));
         }
+        let direct = result.entries.clone();
+        for entry in direct {
+            let mut active = Vec::new();
+            result.expand(
+                entry.target,
+                entry.subject,
+                entry.arguments,
+                entry.bindings,
+                &mut active,
+                0,
+            )?;
+        }
         Ok(result)
     }
 
@@ -159,7 +172,139 @@ impl<'a> Constraints<'a> {
         }
         Ok(result.clone())
     }
+
+    fn expand(
+        &mut self,
+        target: TraitRef,
+        subject: Shape,
+        arguments: Vec<Shape>,
+        bindings: Vec<(String, Shape)>,
+        active: &mut Vec<u32>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let TraitRef::Declared { slot } = target else {
+            return Ok(());
+        };
+        if depth > 32 || active.contains(&slot) {
+            return Err("cyclic or deep template supertrait graph".into());
+        }
+        let decl = self
+            .traits
+            .get(slot as usize)
+            .ok_or("missing template trait")?;
+        if arguments.len() != decl.arity as usize {
+            return Err("supertrait argument arity mismatch".into());
+        }
+        active.push(slot);
+        for bound in &decl.supertraits {
+            let next_args = bound
+                .arguments
+                .iter()
+                .map(|ops| instantiate(ops, &arguments, &subject, decl.arity))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut next_bindings = Vec::new();
+            for binding in &bound.bindings {
+                let ty = instantiate(&binding.ty, &arguments, &subject, decl.arity)?;
+                next_bindings.push((binding.name.clone(), ty));
+            }
+            let names = match bound.target {
+                TraitRef::Builtin { tag } => nia_ids::BuiltinTrait::from_stable_tag(tag)
+                    .ok_or("invalid supertrait")?
+                    .associated_types()
+                    .iter()
+                    .map(|a| a.name().to_owned())
+                    .collect::<Vec<_>>(),
+                TraitRef::Declared { slot } => self
+                    .traits
+                    .get(slot as usize)
+                    .ok_or("missing supertrait")?
+                    .associated
+                    .clone(),
+            };
+            for (name, ty) in &bindings {
+                if names.contains(name) && !next_bindings.iter().any(|(n, _)| n == name) {
+                    next_bindings.push((name.clone(), ty.clone()));
+                }
+            }
+            self.insert(Constraint {
+                subject: subject.clone(),
+                target: bound.target,
+                arguments: next_args.clone(),
+                bindings: next_bindings.clone(),
+            })?;
+            self.expand(
+                bound.target,
+                subject.clone(),
+                next_args,
+                next_bindings,
+                active,
+                depth + 1,
+            )?;
+        }
+        active.pop();
+        Ok(())
+    }
 }
+
+fn instantiate(
+    ops: &[Op],
+    arguments: &[Shape],
+    subject: &Shape,
+    arity: u32,
+) -> Result<Shape, String> {
+    let binders = vec![super::Binder::Type; arity as usize];
+    let scope = Scope {
+        binders: &binders,
+        self_ty: Some(Shape::SelfType),
+        receiver: false,
+    };
+    let original = scope.shape(ops)?;
+    fn subst(shape: &Shape, arguments: &[Shape], subject: &Shape) -> Result<Shape, String> {
+        Ok(match shape {
+            Shape::Param(i) => arguments
+                .get(*i as usize)
+                .ok_or("invalid supertrait binder")?
+                .clone(),
+            Shape::SelfType => subject.clone(),
+            Shape::Primitive(p) => Shape::Primitive(*p),
+            Shape::Projection(path) => Shape::Projection(path.clone()),
+            Shape::Tuple(fields) => Shape::Tuple(
+                fields
+                    .iter()
+                    .map(|t| subst(t, arguments, subject))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Shape::Array(elem, len) => {
+                Shape::Array(Box::new(subst(elem, arguments, subject)?), len.clone())
+            }
+        })
+    }
+    subst(&original, arguments, subject)
+}
+impl Constraints<'_> {
+    fn insert(&mut self, mut value: Constraint) -> Result<(), String> {
+        if let Some(existing) = self.entries.iter_mut().find(|entry| {
+            entry.subject == value.subject
+                && entry.target == value.target
+                && entry.arguments == value.arguments
+        }) {
+            for (name, ty) in value.bindings.drain(..) {
+                if let Some((_, previous)) = existing.bindings.iter().find(|(old, _)| *old == name)
+                {
+                    if *previous != ty {
+                        return Err(format!("conflicting associated type binding {name}"));
+                    }
+                } else {
+                    existing.bindings.push((name, ty));
+                }
+            }
+        } else {
+            self.entries.push(value);
+        }
+        Ok(())
+    }
+}
+
 impl Constraint {
     pub(super) fn associated(&self, name: &str) -> Option<&Shape> {
         self.bindings

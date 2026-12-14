@@ -604,3 +604,45 @@ fun main() i32 {
         "{report}"
     );
 }
+
+#[test]
+fn supertraits_and_projected_associated_bounds_survive_source_removal() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-supertraits");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Element {}
+extend i32 : Element {}
+pub trait Base[A] where A: Element {
+    type Item;
+    fun get(&self) [Self as Base[A]]::Item;
+}
+pub trait Child : Base[i32] {}
+pub fun read[T,R](x:T) R where T: Child[[Self as Base[i32]]::Item=R] {
+    x.get()
+}
+"#,
+        "linkage='interface'\ntemplates=['read']",
+    ));
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+struct Client { value:i32 }
+extend Client : data::Element {}
+extend Client : data::Base[i32] {
+    type Item=i32;
+    fun get(&self) i32 { self.value }
+}
+extend Client : data::Child {}
+pub fun main(init:process::Init) process::ExitCode!() {
+    _=init;
+    process::ExitCode(data::read[Client,i32](Client { value:42 }))!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 42);
+}

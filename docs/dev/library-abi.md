@@ -183,6 +183,16 @@ index. A missing override inherits the default. The reader checks for
 duplicate bodies, missing requirements and type mismatches in that scope.
 The client's normal solver selects the implementation.
 
+Supertrait edges use the same trait slots and bound records, including type
+arguments and associated-type equalities. The reader preserves the declared
+supertrait list and expands inherited bounds when validating method calls.
+Trait registration follows definition identity and shared ancestors occupy one
+slot. Trait-level predicates and their referenced declarations are preserved
+as part of each trait contract. Signature collection lowers bound projection
+keys to their validated implied trait bounds. The index stores those as ordinary bounds, so
+the reader checks their arguments and associated equalities using the same
+path as directly written bounds.
+
 Reachability starts at public functions. Bounds pull in trait declarations
 and their implementations. Implementation predicates can introduce further
 traits. Calls from defaults and overrides pull in private helpers. The reader

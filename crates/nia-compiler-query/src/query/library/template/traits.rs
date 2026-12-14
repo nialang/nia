@@ -69,7 +69,7 @@ impl Traits {
         let store = db.type_store();
         let normalized = db.db.get(TypeNormalizationQuery(owner))?;
         let kind = |ty| store.get(normalized.semantic.normalize(ty));
-        let declaration = match declaration(db, id, name.to_string(), sig, kind) {
+        let mut declaration = match declaration(db, id, name.to_string(), sig, kind) {
             Ok(value) => value,
             Err(reason) => {
                 return Ok(Err(format!(
@@ -89,7 +89,97 @@ impl Traits {
                 })
                 .collect(),
         );
-        self.declarations.push(declaration);
+        self.declarations.push(declaration.clone());
+        for supertrait in &sig.supertraits {
+            let Some(TyKind::Nominal { def_id, .. }) = kind(supertrait.ty) else {
+                return Ok(Err(format!("unsupported supertrait of {name}")));
+            };
+            if let Err(reason) = self.register(functions, db, *def_id)? {
+                return Ok(Err(reason));
+            }
+        }
+        for bound in sig.where_predicates.iter().flat_map(|p| &p.bounds) {
+            if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
+                && let Err(reason) = self.register(functions, db, *def_id)?
+            {
+                return Ok(Err(reason));
+            }
+        }
+        let lengths = db.db.get(super::ConstArrayLengthsQuery(owner))?;
+        let encoded_supertraits =
+            (|| -> Result<Vec<nia_package_metadata::library::template::Bound>, String> {
+                let mut encoded = Vec::new();
+                let mut encoder = super::Encoder {
+                    definitions: functions,
+                    traits: self,
+                    generics: &sig.generic_params,
+                    params: Vec::new(),
+                    lengths: &lengths,
+                    kind,
+                };
+                for supertrait in &sig.supertraits {
+                    let Some(TyKind::Nominal {
+                        def_id,
+                        args,
+                        const_args,
+                    }) = kind(supertrait.ty)
+                    else {
+                        return Err(format!("unsupported supertrait of {name}"));
+                    };
+                    if !const_args.is_empty() {
+                        return Err("const supertrait arguments are unsupported".into());
+                    }
+                    let target = self.slot(*def_id)?;
+                    let associated_names = self.declarations[target as usize].associated.clone();
+                    let mut bindings = Vec::new();
+                    for binding in &supertrait.associated_type_bindings {
+                        let Some(member) = associated_names.iter().find(|member| {
+                            SymbolId::from_stable_hash(nia_symbol::stable_hash(member))
+                                == binding.name
+                        }) else {
+                            return Err("unknown supertrait associated type".into());
+                        };
+                        bindings.push(nia_package_metadata::library::template::Binding {
+                            name: member.clone(),
+                            ty: encoder
+                                .encode(super::Input::Type(binding.ty))
+                                .map_err(str::to_owned)?,
+                        });
+                    }
+                    encoded.push(nia_package_metadata::library::template::Bound {
+                        target: nia_package_metadata::library::template::TraitRef::Declared {
+                            slot: target,
+                        },
+                        arguments: args
+                            .iter()
+                            .map(|&ty| encoder.encode(super::Input::Type(ty)))
+                            .collect::<Result<_, _>>()
+                            .map_err(str::to_owned)?,
+                        bindings,
+                    });
+                }
+                Ok(encoded)
+            })();
+        declaration.supertraits = match encoded_supertraits {
+            Ok(value) => value,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let predicates = {
+            let mut encoder = super::Encoder {
+                definitions: functions,
+                traits: self,
+                generics: &sig.generic_params,
+                params: Vec::new(),
+                lengths: &lengths,
+                kind,
+            };
+            match encoder.predicates(&sig.where_predicates) {
+                Ok(value) => value,
+                Err(reason) => return Ok(Err(reason.into())),
+            }
+        };
+        declaration.predicates = predicates;
+        self.declarations[slot] = declaration;
         if sig.methods.iter().any(|m| m.has_default) {
             let checked = db.db.get(super::BodyCheckQuery(owner))?;
             let lengths = db.db.get(super::ConstArrayLengthsQuery(owner))?;
@@ -192,18 +282,14 @@ fn declaration<'a>(
     sig: &TraitSignature,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
 ) -> Result<Trait, &'static str> {
-    if !sig.supertraits.is_empty()
-        || !sig.where_predicates.is_empty()
-        || !sig.associated_values.is_empty()
+    if !sig.associated_values.is_empty()
         || sig.builtin.is_some()
         || sig
             .generic_params
             .iter()
             .any(|p| !matches!(p.kind, GenericParamSignatureKind::Type))
     {
-        return Err(
-            "expected type parameters without supertraits, predicates or associated constants",
-        );
+        return Err("expected type parameters without associated constants");
     }
     let text = |s: SymbolId| {
         db.source_symbol_text(s)
@@ -289,8 +375,10 @@ fn declaration<'a>(
     Ok(Trait {
         name,
         arity: sig.generics.len() as u32,
+        predicates: Vec::new(),
         associated,
         methods,
+        supertraits: Vec::new(),
         defaults: Vec::new(),
         implementations: Vec::new(),
     })

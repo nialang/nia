@@ -260,9 +260,6 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         for predicate in clauses {
             let mut bounds = Vec::new();
             for bound in &predicate.bounds {
-                if bound.implied_by.is_some() {
-                    return Err("projected supertrait bindings require a trait definition");
-                }
                 let (target, args, names) = match (self.kind)(bound.trait_ty) {
                     Some(TyKind::BuiltinTrait { trait_id, args }) => (
                         TraitRef::Builtin {

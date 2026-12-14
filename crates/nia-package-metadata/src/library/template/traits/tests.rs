@@ -34,6 +34,7 @@ fn fixture() -> (Template, Trait) {
     let decl = Trait {
         name: "Read".into(),
         arity: 0,
+        predicates: vec![],
         associated: vec!["Item".into()],
         methods: vec![Method {
             name: "get".into(),
@@ -41,6 +42,7 @@ fn fixture() -> (Template, Trait) {
             parameters: vec![],
             result: MethodType::Associated { index: 0 },
         }],
+        supertraits: vec![],
         defaults: vec![],
         implementations: vec![],
     };
@@ -184,4 +186,87 @@ fn generic_defaults_check_binders_and_override_slots() {
     check(&decl).unwrap();
     decl.implementations[0].bodies.push(body);
     assert!(check(&decl).is_err());
+}
+
+#[test]
+fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
+    let param = vec![Op::Param { index: 0 }];
+    let item = vec![Op::Primitive { ty: Scalar::I32 }];
+    let parent = Trait {
+        name: "Base".into(),
+        arity: 0,
+        predicates: vec![],
+        associated: vec!["Item".into()],
+        methods: vec![Method {
+            name: "get".into(),
+            receiver: Receiver::Value,
+            parameters: vec![],
+            result: MethodType::Associated { index: 0 },
+        }],
+        supertraits: vec![],
+        defaults: vec![],
+        implementations: vec![],
+    };
+    let child = Trait {
+        name: "Child".into(),
+        arity: 0,
+        predicates: vec![],
+        associated: vec![],
+        methods: vec![],
+        supertraits: vec![Bound {
+            target: TraitRef::Declared { slot: 1 },
+            arguments: vec![],
+            bindings: vec![Binding {
+                name: "Item".into(),
+                ty: item.clone(),
+            }],
+        }],
+        defaults: vec![],
+        implementations: vec![],
+    };
+    let root = Template {
+        name: Some("read".into()),
+        binders: vec![Binder::Type],
+        parameters: vec![param.clone()],
+        result: item.clone(),
+        predicates: vec![Predicate {
+            subject: param.clone(),
+            bounds: vec![Bound {
+                target: TraitRef::Declared { slot: 0 },
+                arguments: vec![],
+                bindings: vec![],
+            }],
+        }],
+        body: vec![
+            param[0],
+            Op::Argument { index: 0 },
+            Op::Dispatch {
+                slot: 1,
+                method: 0,
+                values: 0,
+            },
+        ],
+    };
+    bindings(
+        std::slice::from_ref(&root),
+        &[child.clone(), parent.clone()],
+    )
+    .unwrap();
+    let mut cycle = child.clone();
+    cycle.supertraits.push(Bound {
+        target: TraitRef::Declared { slot: 0 },
+        arguments: vec![],
+        bindings: vec![],
+    });
+    assert!(bindings(std::slice::from_ref(&root), &[cycle, parent.clone()]).is_err());
+    let mut conflict = root.clone();
+    conflict.predicates[0].bounds.push(Bound {
+        target: TraitRef::Declared { slot: 1 },
+        arguments: vec![],
+        bindings: vec![Binding {
+            name: "Item".into(),
+            ty: vec![Op::Primitive { ty: Scalar::Bool }],
+        }],
+    });
+    assert!(bindings(std::slice::from_ref(&conflict), &[child, parent]).is_err());
 }

@@ -40,6 +40,15 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
             continue;
         }
         let decl = &traits[slot];
+        pending.extend(references(&decl.predicates));
+        pending.extend(
+            decl.supertraits
+                .iter()
+                .filter_map(|bound| match bound.target {
+                    super::TraitRef::Declared { slot } => Some(slot as usize),
+                    super::TraitRef::Builtin { .. } => None,
+                }),
+        );
         for implementation in &decl.implementations {
             pending.extend(references(&implementation.predicates));
         }
