@@ -241,8 +241,17 @@ fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError
     match error {
         CompatibilityError::Identity => "library identity changed".into(),
         CompatibilityError::MissingExport(name) => format!("missing required export `{name}`"),
-        CompatibilityError::ContractChanged(name) => {
-            format!("contract changed for required export `{name}`")
+        CompatibilityError::ContractChanged { name, difference } => {
+            format!(
+                "contract changed for required export `{name}` ({})",
+                match difference {
+                    nia_package_metadata::library::ContractDifference::Parameters => "parameters",
+                    nia_package_metadata::library::ContractDifference::Result => "result",
+                    nia_package_metadata::library::ContractDifference::NominalDefinitions => {
+                        "nominal definitions"
+                    }
+                }
+            )
         }
     }
 }

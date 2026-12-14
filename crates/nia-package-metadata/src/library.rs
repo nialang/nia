@@ -74,7 +74,17 @@ pub struct ClientRequirements {
 pub enum CompatibilityError {
     Identity,
     MissingExport(String),
-    ContractChanged(String),
+    ContractChanged {
+        name: String,
+        difference: ContractDifference,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractDifference {
+    Parameters,
+    Result,
+    NominalDefinitions,
 }
 
 impl ClientRequirements {
@@ -539,8 +549,11 @@ impl Import {
                 CompatibilityError::MissingExport(name) => {
                     format!("required library export is missing: {name}")
                 }
-                CompatibilityError::ContractChanged(name) => {
-                    format!("required library export contract changed: {name}")
+                CompatibilityError::ContractChanged { name, difference } => {
+                    format!(
+                        "required library export contract changed: {name} ({})",
+                        difference.label()
+                    )
                 }
             })?;
         Ok(import)
@@ -611,6 +624,16 @@ impl Export {
             .chain([&self.result])
             .flat_map(|value| &value.records)
             .map(|(name, fields)| (name.as_str(), fields.as_str()))
+    }
+}
+
+impl ContractDifference {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Parameters => "parameters",
+            Self::Result => "result",
+            Self::NominalDefinitions => "nominal definitions",
+        }
     }
 }
 
@@ -775,14 +798,26 @@ impl Library {
             else {
                 return Err(CompatibilityError::MissingExport(required.name.clone()));
             };
-            if self.contract(provided) != self.contract(required) {
-                return Err(CompatibilityError::ContractChanged(required.name.clone()));
+            let provided_parts = self.contract_parts(provided);
+            let required_parts = self.contract_parts(required);
+            let difference = if provided_parts.0 != required_parts.0 {
+                ContractDifference::Parameters
+            } else if provided_parts.1 != required_parts.1 {
+                ContractDifference::Result
+            } else {
+                ContractDifference::NominalDefinitions
+            };
+            if provided_parts != required_parts {
+                return Err(CompatibilityError::ContractChanged {
+                    name: required.name.clone(),
+                    difference,
+                });
             }
         }
         Ok(())
     }
 
-    fn contract(&self, export: &Export) -> String {
+    fn contract_parts(&self, export: &Export) -> (String, String, String) {
         let args = export
             .parameters
             .iter()
@@ -795,7 +830,12 @@ impl Library {
         for (name, body) in export.records().collect::<BTreeMap<_, _>>() {
             definitions.push_str(&format!("|{name}{{{body}}}"));
         }
-        format!("({args})->{}{definitions}", export.result.spelling())
+        (args, export.result.spelling().to_owned(), definitions)
+    }
+
+    fn contract(&self, export: &Export) -> String {
+        let (parameters, result, definitions) = self.contract_parts(export);
+        format!("({parameters})->{result}{definitions}")
     }
 
     pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {
@@ -1156,7 +1196,20 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
             Value::try_from(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
         assert_eq!(
             changed.check_requirements(&requirements),
-            Err(CompatibilityError::ContractChanged("read".into()))
+            Err(CompatibilityError::ContractChanged {
+                name: "read".into(),
+                difference: ContractDifference::Result,
+            })
+        );
+
+        let mut changed_parameters = requirements_library();
+        changed_parameters.interface.exports[0].parameters = vec![];
+        assert_eq!(
+            changed_parameters.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                name: "read".into(),
+                difference: ContractDifference::Parameters,
+            })
         );
     }
 
