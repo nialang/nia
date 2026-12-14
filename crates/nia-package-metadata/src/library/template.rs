@@ -840,4 +840,31 @@ mod tests {
         deep.parameters[0] = deep.result.clone();
         assert!(deep.validate().is_err());
     }
+
+    #[test]
+    fn associated_projection_operations_round_trip_in_persisted_templates() {
+        let projection = Op::Projection {
+            slot: 3,
+            associated: 2,
+            arguments: 1,
+        };
+        let template = Template {
+            name: Some("projected".into()),
+            binders: vec![Binder::Type],
+            predicates: vec![Predicate {
+                subject: vec![Op::Param { index: 0 }],
+                bounds: vec![Bound {
+                    target: TraitRef::Declared { slot: 3 },
+                    arguments: vec![],
+                    bindings: vec![],
+                }],
+            }],
+            parameters: vec![vec![Op::Param { index: 0 }, projection]],
+            result: vec![Op::Param { index: 0 }, projection],
+            body: vec![Op::Argument { index: 0 }],
+        };
+        let text = toml::to_string(&template).unwrap();
+        let decoded: Template = toml::from_str(&text).unwrap();
+        assert_eq!(decoded, template);
+    }
 }

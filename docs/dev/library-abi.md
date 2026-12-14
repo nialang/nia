@@ -203,6 +203,25 @@ keys to their validated implied trait bounds. The index stores those as ordinary
 the reader checks their arguments and associated equalities using the same
 path as directly written bounds.
 
+### Current template boundary
+
+The implemented template trait contract currently carries associated types,
+runtime methods, defaults, source implementations and supertrait bounds.
+Projected associated types are supported in generic function parameter and
+result types, including projections reached through supertraits. Associated
+constants and generic trait methods remain unsupported. Trait and method
+const-generic arguments are also outside the current trait dispatch record.
+The publisher rejects these forms instead of emitting an incomplete contract.
+
+Generic function bodies use a deliberately bounded expression set. Their
+types are primitives, type parameters, tuples, arrays and associated type
+projections. The current body encoder handles scalar literals, parameter
+reads, direct calls, trait dispatch, tuple operations, indexing and the
+supported arithmetic operations. Named nominal type arguments, control flow,
+closures, and general aggregate construction are not yet part of this
+template language. These restrictions concern source-free generic templates.
+The closed native export classifier has a separate value-type contract.
+
 Reachability starts at public functions. Bounds pull in trait declarations
 and their implementations. Implementation predicates can introduce further
 traits. Calls from defaults and overrides pull in private helpers. The reader

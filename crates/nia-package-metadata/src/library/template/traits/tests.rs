@@ -110,6 +110,20 @@ fn associated_projection_requires_a_matching_bound_and_member() {
         arguments: 0,
     };
     assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
+    invalid = root.clone();
+    invalid.result[1] = Op::Projection {
+        slot: 0,
+        associated: u32::MAX,
+        arguments: 0,
+    };
+    assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
+    invalid = root.clone();
+    invalid.result[1] = Op::Projection {
+        slot: 0,
+        associated: 0,
+        arguments: 1,
+    };
+    assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
     let mut invalid = root;
     invalid.predicates.clear();
     assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
