@@ -6,6 +6,14 @@ still covers only C. The [executable examples](../../crates/nia-abi-check/tests/
 exercise the internal classifier and a model of compatibility on decoded
 records. They do not load a binary package.
 
+The implementation is an experimental library pipeline. It can publish
+closed Nia exports, source-free templates, static/shared artifacts and an
+explicit plugin query binding. Library indexes are target- and epoch-bound
+and currently require the exact producing compiler executable. The compiler
+does not yet compare a replacement artifact against an installed client's
+complete historical requirements. This work therefore does not establish a
+stable, cross-compiler Nia ABI.
+
 ## Units of publication
 
 A package supplies declarations, instantiation inputs and native definitions.
