@@ -92,6 +92,42 @@ impl ClientRequirements {
         Ok(bytes)
     }
 
+    /// Write a requirements record to a build-owned sidecar path.
+    ///
+    /// The caller chooses the path because a client may keep several
+    /// requirement snapshots for different target or linkage plans. The
+    /// encoded bytes are complete before the file is replaced, so a failed
+    /// serialization never publishes a partial record.
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let bytes = self.encode()?;
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, bytes).map_err(|error| {
+            format!(
+                "cannot write library requirements {}: {error}",
+                temporary.display()
+            )
+        })?;
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!(
+                "cannot publish library requirements {}: {error}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read and validate a requirements sidecar emitted by [`Self::write`].
+    pub fn read(path: &Path, target: TargetConfig) -> Result<Self, String> {
+        let bytes = fs::read(path).map_err(|error| {
+            format!(
+                "cannot read library requirements {}: {error}",
+                path.display()
+            )
+        })?;
+        Self::decode(&bytes, target)
+    }
+
     /// Decode and validate a requirements record without trusting its roots.
     pub fn decode(bytes: &[u8], target: TargetConfig) -> Result<Self, String> {
         let header = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.len() + 32;
@@ -432,6 +468,17 @@ impl Import {
                 }
             })?;
         Ok(import)
+    }
+
+    /// Open a replacement using a previously persisted client requirements
+    /// sidecar. The sidecar is decoded before the replacement is accepted.
+    pub fn open_for_requirements_file(
+        index: &Path,
+        target: TargetConfig,
+        requirements: &Path,
+    ) -> Result<Self, String> {
+        let requirements = ClientRequirements::read(requirements, target)?;
+        Self::open_for_requirements(index, target, &requirements)
     }
 
     pub fn verified_link_input(&self, root: &Path) -> Result<NativeLinkInput, String> {
@@ -998,7 +1045,7 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
             },
             target: TargetConfig::host().unwrap(),
             linkage: Linkage::Shared,
-            compiler: "test".into(),
+            compiler: digest(&std::env::current_exe().unwrap()).unwrap(),
         }
     }
 
@@ -1065,5 +1112,54 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
         let mut trailing = encoded;
         trailing.push(0);
         assert!(ClientRequirements::decode(&trailing, library.target).is_err());
+    }
+
+    #[test]
+    fn client_requirements_sidecar_round_trip_gates_replacement() {
+        let library = requirements_library();
+        let requirements = library.requirements(&["read"]).unwrap();
+        let target = library.target;
+        let root =
+            std::env::temp_dir().join(format!("nia-library-requirements-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let sidecar = root.join("client.nialibrq");
+        requirements.write(&sidecar).unwrap();
+        assert_eq!(
+            ClientRequirements::read(&sidecar, library.target).unwrap(),
+            requirements
+        );
+
+        let index = root.join("interface.nialib");
+        let identity = library.identity();
+        match library.artifact_paths(&root) {
+            ArtifactPaths::Shared { image, imports } => {
+                fs::write(image, b"image").unwrap();
+                if let Some(imports) = imports {
+                    fs::write(imports, b"imports").unwrap();
+                }
+            }
+            _ => unreachable!("requirements fixture uses shared linkage"),
+        }
+        library.seal(&root).unwrap();
+        let import = Import::open_for_requirements_file(&index, target, &sidecar).unwrap();
+        assert_eq!(import.library.identity(), identity);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn client_requirements_sidecar_rejects_truncated_data() {
+        let library = requirements_library();
+        let requirements = library.requirements(&["read"]).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "nia-library-requirements-truncated-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let sidecar = root.join("client.nialibrq");
+        fs::write(&sidecar, &requirements.encode().unwrap()[..16]).unwrap();
+        assert!(ClientRequirements::read(&sidecar, library.target).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 }

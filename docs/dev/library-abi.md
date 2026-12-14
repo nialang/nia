@@ -30,13 +30,13 @@ ownership, callback direction and physical layout refinements remain explicit
 follow-up work and must not be inferred from the current signature string.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
-ordering, closed value shapes and target before a consumer can use it. The
-format is currently an experimental build-side record and is not yet wired
-into the package manifest or native loader automatically.
-Consumers that already have a decoded record can call
-`Import::open_for_requirements` to reject a replacement before linking or
-loading its native artifact. The build coordinator does not yet collect the
-roots automatically, so this remains an explicit integration API.
+ordering, closed value shapes and target before a consumer can use it.
+`ClientRequirements::write` publishes a complete sidecar and
+`ClientRequirements::read` validates it again. `Import::open_for_requirements_file`
+loads that sidecar and rejects a replacement before linking or loading its
+native artifact. Sidecar publication is deliberately explicit while the
+compiler still lacks a complete root-use collector. The build coordinator
+does not claim that every declared export was consumed.
 
 ## Units of publication
 
