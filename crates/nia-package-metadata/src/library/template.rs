@@ -5,11 +5,14 @@ mod bounds;
 mod calls;
 mod traits;
 pub use calls::bindings;
-pub use traits::{Implementation, Method, MethodBody, MethodType, Receiver, Trait, TraitRef};
+pub use traits::{
+    AssociatedValue, Implementation, MemberType, Method, MethodBody, Receiver, Trait, TraitRef,
+};
 pub const MAX_DEFINITIONS: usize = 256;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
 use bounds::Constraints;
 pub use bounds::{Binding, Bound, Predicate};
+use nia_target::TargetConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,13 +49,30 @@ impl Arithmetic {
 pub enum Op {
     Integer {
         ty: Scalar,
-        value: u64,
+        negative: bool,
+        high: u64,
+        low: u64,
+    },
+    Bool {
+        value: bool,
+    },
+    Char {
+        value: u32,
+    },
+    Float {
+        ty: Scalar,
+        bits: u64,
     },
     SelfType,
     Param {
         index: u32,
     },
     Projection {
+        slot: u32,
+        associated: u32,
+        arguments: u32,
+    },
+    ConstProjection {
         slot: u32,
         associated: u32,
         arguments: u32,
@@ -132,6 +152,14 @@ enum Length {
     Param(u32),
     Literal(u64),
     Layout(nia_ids::LayoutBuiltin, Box<Shape>),
+    AssociatedConst {
+        slot: u32,
+        associated: u32,
+        subject: Box<Shape>,
+        trait_name: String,
+        arguments: Vec<Shape>,
+        name: String,
+    },
     Binary(Arithmetic, Box<Length>, Box<Length>),
 }
 
@@ -142,6 +170,30 @@ impl Length {
             Self::Literal(n) => format!("{n}usize"),
             Self::Layout(query, ty) => {
                 format!("std::builtin::{}[{}]()", query.name(), ty.spelling())
+            }
+            Self::AssociatedConst {
+                subject,
+                trait_name,
+                arguments,
+                name,
+                ..
+            } => {
+                let arguments = if arguments.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "[{}]",
+                        arguments
+                            .iter()
+                            .map(Shape::spelling)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                format!(
+                    "[{} as {trait_name}{arguments}]::{name}",
+                    subject.spelling()
+                )
             }
             Self::Binary(op, lhs, rhs) => {
                 format!("({} {} {})", lhs.spelling(), op.symbol(), rhs.spelling())
@@ -259,6 +311,36 @@ fn integer(ty: Scalar) -> bool {
     !matches!(ty, Scalar::Bool | Scalar::Char | Scalar::F32 | Scalar::F64)
 }
 
+fn validate_integer(
+    ty: Scalar,
+    negative: bool,
+    value: u128,
+    pointer_width: u32,
+) -> Result<(), String> {
+    let (width, signed) = match ty {
+        Scalar::I8 => (8, true),
+        Scalar::I16 => (16, true),
+        Scalar::I32 => (32, true),
+        Scalar::I64 => (64, true),
+        Scalar::I128 => (128, true),
+        Scalar::Isize => (pointer_width, true),
+        Scalar::U8 => (8, false),
+        Scalar::U16 => (16, false),
+        Scalar::U32 => (32, false),
+        Scalar::U64 => (64, false),
+        Scalar::U128 => (128, false),
+        _ => return Err("invalid template integer type".into()),
+    };
+    let max = u128::MAX >> (128 - width + u32::from(signed));
+    if (negative && (!signed || value == 0)) || value > max + u128::from(negative) {
+        return Err(format!(
+            "template integer is out of range for {}",
+            ty.spelling()
+        ));
+    }
+    Ok(())
+}
+
 fn pop(stack: &mut Vec<(Term, usize)>, depth: &mut usize) -> Result<Term, String> {
     let (term, child) = stack.pop().ok_or("missing template operand")?;
     *depth = (*depth).max(child + 1);
@@ -266,13 +348,15 @@ fn pop(stack: &mut Vec<(Term, usize)>, depth: &mut usize) -> Result<Term, String
 }
 
 struct Scope<'a> {
+    target: TargetConfig,
     binders: &'a [Binder],
     self_ty: Option<Shape>,
     receiver: bool,
 }
 impl<'a> Scope<'a> {
-    fn new(binders: &'a [Binder]) -> Self {
+    fn new(binders: &'a [Binder], target: TargetConfig) -> Self {
         Self {
+            target,
             binders,
             self_ty: None,
             receiver: false,
@@ -316,11 +400,49 @@ impl<'a> Scope<'a> {
         for &op in ops {
             let mut depth = 1;
             let term = match op {
-                Op::Integer { ty, value } => {
-                    if !integer(ty) || ty == Scalar::Usize {
-                        return Err("invalid runtime integer type".into());
-                    }
-                    Term::Value(Shape::Primitive(ty), format!("{value}{}", ty.spelling()))
+                Op::Integer {
+                    ty,
+                    negative,
+                    high,
+                    low,
+                } => {
+                    let value = (u128::from(high) << 64) | u128::from(low);
+                    validate_integer(ty, negative, value, self.target.pointer_width())?;
+                    Term::Value(
+                        Shape::Primitive(ty),
+                        format!(
+                            "{}{value}{}",
+                            if negative { "-" } else { "" },
+                            ty.spelling()
+                        ),
+                    )
+                }
+                Op::Bool { value } => {
+                    Term::Value(Shape::Primitive(Scalar::Bool), value.to_string())
+                }
+                Op::Char { value } => {
+                    let value = char::from_u32(value).ok_or("invalid template char constant")?;
+                    Term::Value(Shape::Primitive(Scalar::Char), format!("{value:?}"))
+                }
+                Op::Float { ty, bits } => {
+                    let spelling = match ty {
+                        Scalar::F32 if bits <= u64::from(u32::MAX) => {
+                            let value = f32::from_bits(bits as u32);
+                            if !value.is_finite() {
+                                return Err("non-finite template float constant".into());
+                            }
+                            format!("{value:?}f32")
+                        }
+                        Scalar::F64 => {
+                            let value = f64::from_bits(bits);
+                            if !value.is_finite() {
+                                return Err("non-finite template float constant".into());
+                            }
+                            format!("{value:?}f64")
+                        }
+                        _ => return Err("invalid template float type".into()),
+                    };
+                    Term::Value(Shape::Primitive(ty), spelling)
                 }
                 Op::SelfType => Term::Type(self.self_ty.clone().ok_or("Self outside method")?),
                 Op::Param { index } => Term::Type(Shape::Param(self.binder(index, Binder::Type)?)),
@@ -329,11 +451,22 @@ impl<'a> Scope<'a> {
                     associated,
                     arguments,
                 } => constraints.projection(slot, associated, arguments, &mut stack, &mut depth)?,
+                Op::ConstProjection {
+                    slot,
+                    associated,
+                    arguments,
+                } => constraints
+                    .const_projection(slot, associated, arguments, &mut stack, &mut depth)?,
                 Op::Primitive { ty } => Term::Type(Shape::Primitive(ty)),
                 Op::Constant { index } => {
                     Term::Const(Length::Param(self.binder(index, Binder::Usize)?))
                 }
-                Op::Literal { value } => Term::Const(Length::Literal(value)),
+                Op::Literal { value } => {
+                    if value > u64::MAX >> (64 - self.target.pointer_width()) {
+                        return Err("template integer is out of range for usize".into());
+                    }
+                    Term::Const(Length::Literal(value))
+                }
                 Op::Array => {
                     let Term::Const(len) = pop(&mut stack, &mut depth)? else {
                         return Err("expected constant array length".into());
@@ -449,12 +582,12 @@ impl<'a> Scope<'a> {
 impl Template {
     #[cfg(test)]
     fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
-        Scope::new(&self.binders).shape(ops)
+        Scope::new(&self.binders, TargetConfig::host().unwrap()).shape(ops)
     }
 
     #[cfg(test)]
     fn validate(&self) -> Result<(), String> {
-        bindings(std::slice::from_ref(self), &[]).map(drop)
+        tests::bindings(std::slice::from_ref(self), &[]).map(drop)
     }
 
     fn binding(
@@ -462,6 +595,7 @@ impl Template {
         index: u32,
         definitions: &[Template],
         traits: &[Trait],
+        target: TargetConfig,
     ) -> Result<String, String> {
         if self.name.as_ref().is_some_and(|name| {
             !identifier(name) || reserved_binding_name(name) || self.binders.is_empty()
@@ -471,7 +605,7 @@ impl Template {
         {
             return Err("invalid template name, arity or body size".into());
         }
-        let scope = Scope::new(&self.binders);
+        let scope = Scope::new(&self.binders, target);
         let generics = scope.generics();
         let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
         let params = self
@@ -507,6 +641,10 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn bindings(definitions: &[Template], traits: &[Trait]) -> Result<String, String> {
+        super::bindings(definitions, traits, TargetConfig::host().unwrap())
+    }
 
     fn identity() -> Template {
         let param = vec![Op::Param { index: 0 }];
@@ -772,7 +910,9 @@ mod tests {
         let param = Op::Param { index: 0 };
         let index = Op::Integer {
             ty: Scalar::I32,
-            value: 0,
+            negative: false,
+            high: 0,
+            low: 0,
         };
         let mut root = Template {
             parameters: vec![vec![param, Op::Literal { value: 2 }, Op::Array]],
@@ -785,7 +925,9 @@ mod tests {
         root.parameters[0][1] = Op::Literal { value: 2 };
         root.body[1] = Op::Integer {
             ty: Scalar::Bool,
-            value: 0,
+            negative: false,
+            high: 0,
+            low: 0,
         };
         assert!(root.validate().is_err());
     }

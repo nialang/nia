@@ -726,12 +726,12 @@ impl<'a> ModuleLowerer<'a> {
 
     fn instantiate_associated_const_projection(
         &mut self,
-        projection: nia_function_ir::FunctionAssociatedConstProjection,
+        projection: nia_ty::AssociatedConstProjection,
         substitutions: TypeSubstitutionId,
         ty: InternedTyId,
         span: nia_span::Span,
     ) -> FunctionExprKind {
-        let projection = ProjectionInstantiationKey {
+        let projection = nia_ty::AssociatedConstProjection {
             self_ty: self.instantiate_ty_with_id(projection.self_ty, substitutions),
             trait_id: projection.trait_id,
             trait_args: projection
@@ -748,17 +748,7 @@ impl<'a> ModuleLowerer<'a> {
                 .collect(),
             name: projection.name,
         };
-        let unresolved = || {
-            FunctionExprKind::AssociatedConstProjection(
-                nia_function_ir::FunctionAssociatedConstProjection {
-                    self_ty: projection.self_ty,
-                    trait_id: projection.trait_id,
-                    trait_args: projection.trait_args.clone(),
-                    trait_const_args: projection.trait_const_args.clone(),
-                    name: projection.name,
-                },
-            )
-        };
+        let unresolved = || FunctionExprKind::AssociatedConstProjection(projection.clone());
         let Some(resolution) = self.resolve_associated_const_projection(&projection) else {
             return unresolved();
         };

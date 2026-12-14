@@ -1920,6 +1920,13 @@ impl<'a> BodyChecker<'a> {
                 for ty in types {
                     self.check_type_projection_obligations(span, ty, obligations);
                 }
+                expr.visit_associated_const_projections(&mut |projection| {
+                    self.check_associated_const_projection_obligation(
+                        span,
+                        projection.clone(),
+                        obligations,
+                    );
+                });
             }
             ArrayLenTy::Infer | ArrayLenTy::GenericParam(_) | ArrayLenTy::ConstValue(_) => {}
         }

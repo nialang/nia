@@ -399,25 +399,11 @@ impl Analyzer<'_> {
                 Some(arg)
             })
             .collect::<Option<Vec<_>>>()?;
-        let mut type_index = 0;
-        let mut const_index = 0;
-        let mut substitutions = SymbolMap::default();
-        let mut const_substitutions = SymbolMap::default();
-        for param in generic_params {
-            match param.kind {
-                GenericParamSignatureKind::Type => {
-                    substitutions.insert(param.name, *expected_args.get(type_index)?);
-                    type_index += 1;
-                }
-                GenericParamSignatureKind::Const { .. } => {
-                    const_substitutions
-                        .insert(param.name, expected_const_args.get(const_index)?.clone());
-                    const_index += 1;
-                }
-            }
-        }
-        (type_index == expected_args.len() && const_index == expected_const_args.len())
-            .then_some((substitutions, const_substitutions))
+        nia_item_signatures::generic_argument_substitutions(
+            generic_params,
+            &expected_args,
+            &expected_const_args,
+        )
     }
 
     fn substitute_nominal_args(

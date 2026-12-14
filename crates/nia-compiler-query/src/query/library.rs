@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Translate selected entry declarations while the type store is live.
 use super::{
-    CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery, checks::ConstArrayLengthsQuery,
+    CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery,
+    checks::{ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery},
 };
 use nia_package_metadata::library::{
     Export, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value, ValuePart,

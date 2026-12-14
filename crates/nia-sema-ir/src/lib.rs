@@ -21,6 +21,7 @@ use nia_ids::{
 use nia_node_id::{NodeMap, NodeMapBuilder, NodeStore, NodeStoreId, VersionedNodeKey};
 use nia_span::Span;
 use nia_symbol::SymbolId;
+pub use nia_ty::AssociatedConstProjection;
 use nia_ty::{ArrayLenTy, BuiltinTrait, ConstGenericArg, IntConst, PrimitiveTy, TraitId};
 
 /// Semantic uses keyed by revision-stable syntax node identities.
@@ -278,21 +279,6 @@ pub enum SemanticValueUse {
     Local(LocalId),
     /// Program-global definition.
     Global(GlobalDefId),
-}
-
-/// Fully qualified associated-constant projection identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AssociatedConstProjection {
-    /// Concrete `Self` type.
-    pub self_ty: InternedTyId,
-    /// Trait declaring the associated constant.
-    pub trait_id: TraitId,
-    /// Concrete type arguments for the trait.
-    pub trait_args: Vec<InternedTyId>,
-    /// Concrete const arguments for the trait.
-    pub trait_const_args: Vec<ConstGenericArg>,
-    /// Associated constant name.
-    pub name: SymbolId,
 }
 
 /// Compiler-provided associated values resolved without a source definition.

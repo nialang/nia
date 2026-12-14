@@ -2,7 +2,11 @@
 //! Direct calls retain the callee's own binders and evaluation boundary.
 use super::{Binder, Length, MAX_DEFINITIONS, MAX_VALUE_PARTS, Op, Shape, Template, Term, pop};
 
-pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<String, String> {
+pub fn bindings(
+    definitions: &[Template],
+    traits: &[super::Trait],
+    target: nia_target::TargetConfig,
+) -> Result<String, String> {
     if definitions.len() > MAX_DEFINITIONS {
         return Err("too many template definitions".into());
     }
@@ -71,11 +75,11 @@ pub fn bindings(definitions: &[Template], traits: &[super::Trait]) -> Result<Str
     if incoming.iter().any(|&n| n != 0) {
         return Err("recursive template dependency".into());
     }
-    let mut code = super::traits::declarations(traits, definitions)?;
+    let mut code = super::traits::declarations(traits, definitions, target)?;
     for (index, definition) in definitions.iter().enumerate() {
         code.push_str(
             &definition
-                .binding(index as u32, definitions, traits)
+                .binding(index as u32, definitions, traits, target)
                 .map_err(|reason| {
                     format!(
                         "invalid template `{}`: {reason}",
@@ -162,7 +166,7 @@ impl Template {
             }
             substitutions.push(ops);
         }
-        let callee = super::Scope::new(&self.binders);
+        let callee = super::Scope::new(&self.binders, caller.target);
         let callee_constraints =
             super::Constraints::decode(&callee, &self.predicates, caller_constraints.traits)?;
         // Splice each binder once. Re-decoding bounds the expanded type and
@@ -270,6 +274,23 @@ impl Length {
                 ty.append(ops)?;
                 Op::Layout {
                     builtin: query.stable_tag(),
+                }
+            }
+            Self::AssociatedConst {
+                slot,
+                associated,
+                subject,
+                arguments,
+                ..
+            } => {
+                subject.append(ops)?;
+                for argument in arguments {
+                    argument.append(ops)?;
+                }
+                Op::ConstProjection {
+                    slot: *slot,
+                    associated: *associated,
+                    arguments: arguments.len() as u32,
                 }
             }
             Self::Binary(op, l, r) => {

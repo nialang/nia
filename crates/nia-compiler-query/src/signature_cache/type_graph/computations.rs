@@ -4,8 +4,8 @@
 use super::*;
 use nia_ids::{ConstExprId, GlobalConstExprId};
 use nia_ty::{
-    ConstBinaryOp, ConstComputation, ConstComputationKind as Kind, ConstMatchArm, ConstPattern,
-    ConstUnaryOp,
+    AssociatedConstProjection, ConstBinaryOp, ConstComputation, ConstComputationKind as Kind,
+    ConstMatchArm, ConstPattern, ConstUnaryOp,
 };
 use std::sync::Arc;
 
@@ -219,6 +219,17 @@ fn write_term(
         write_arg(out, value, graph, depth)
     };
     match &term.kind {
+        Kind::AssociatedConst(projection) => {
+            out.push(10);
+            write_trait_id(out, projection.trait_id, graph.module_paths)?;
+            write_type_index(out, graph.intern(projection.self_ty)?);
+            write_count(out, projection.trait_args.len())?;
+            for ty in &projection.trait_args {
+                write_type_index(out, graph.intern(*ty)?);
+            }
+            graph.write_symbol(out, projection.name)?;
+            write_args(out, &projection.trait_const_args, graph, depth)?;
+        }
         Kind::Unary { op, operand } => {
             out.extend([0, unary_tag(*op)]);
             arg(out, graph, operand)?;
@@ -364,6 +375,15 @@ impl ConstReader<'_> {
         let span = read_span(c, len)?;
         let arg = |c: &mut Cursor<&[u8]>| self.arg(c, depth);
         let kind = match read_u8(c)? {
+            10 => Kind::AssociatedConst(AssociatedConstProjection {
+                trait_id: read_trait_id(c, self.modules)?,
+                self_ty: read_type_index(c, self.types)?,
+                trait_args: (0..read_len(c, MAX_TERMS)?)
+                    .map(|_| read_type_index(c, self.types))
+                    .collect::<Option<Vec<_>>>()?,
+                name: read_symbol(c, self.symbols)?,
+                trait_const_args: self.operands(c, depth)?,
+            }),
             0 => Kind::Unary {
                 op: read_unary(read_u8(c)?)?,
                 operand: arg(c)?,

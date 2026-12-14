@@ -6,6 +6,7 @@ use super::{
     Binder, Bound, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape, Template,
     Term, identifier, pop, reserved_binding_name,
 };
+use nia_target::TargetConfig;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -23,10 +24,18 @@ pub struct Trait {
     pub arity: u32,
     pub predicates: Vec<Predicate>,
     pub associated: Vec<String>,
+    pub associated_values: Vec<AssociatedValue>,
     pub methods: Vec<Method>,
     pub supertraits: Vec<Bound>,
     pub defaults: Vec<MethodBody>,
     pub implementations: Vec<Implementation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssociatedValue {
+    pub name: String,
+    pub ty: MemberType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +46,7 @@ pub struct Implementation {
     pub subject: Vec<Op>,
     pub arguments: Vec<Vec<Op>>,
     pub associated: Vec<Vec<Op>>,
+    pub associated_values: Vec<Vec<Op>>,
     pub bodies: Vec<MethodBody>,
 }
 
@@ -52,8 +62,8 @@ pub struct MethodBody {
 pub struct Method {
     pub name: String,
     pub receiver: Receiver,
-    pub parameters: Vec<MethodType>,
-    pub result: MethodType,
+    pub parameters: Vec<MemberType>,
+    pub result: MemberType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,14 +76,18 @@ pub enum Receiver {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MethodType {
+pub enum MemberType {
     SelfType,
     Primitive { ty: Scalar },
     Parameter { index: u32 },
     Associated { index: u32 },
 }
 
-pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result<String, String> {
+pub(super) fn declarations(
+    traits: &[Trait],
+    definitions: &[Template],
+    target: TargetConfig,
+) -> Result<String, String> {
     if traits.len() > MAX_DEFINITIONS {
         return Err("too many trait declarations".into());
     }
@@ -86,6 +100,7 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
             || nia_ids::BuiltinTrait::from_name(&decl.name).is_some()
             || decl.arity > 64
             || decl.associated.len() > 64
+            || decl.associated_values.len() > 64
             || decl.methods.len() > 64
         {
             return Err(format!(
@@ -107,6 +122,7 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
         let path = format!("{}{generics}", decl.name);
         let binders = vec![Binder::Type; decl.arity as usize];
         let scope = Scope {
+            target,
             binders: &binders,
             self_ty: Some(Shape::SelfType),
             receiver: false,
@@ -172,7 +188,7 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
                 associated: name.clone(),
             })
             .collect::<Vec<_>>();
-        constraints.entries.push(super::bounds::Constraint {
+        let own_bound = super::bounds::Constraint {
             subject: Shape::SelfType,
             target: TraitRef::Declared { slot: slot as u32 },
             arguments: arguments.clone(),
@@ -182,23 +198,37 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
                 .cloned()
                 .zip(associated.iter().cloned())
                 .collect(),
-        });
+        };
+        constraints.entries.push(own_bound.clone());
         constraints.entries.extend(inherited.entries);
         constraints.entries.extend(trait_constraints.entries);
+        for value in &decl.associated_values {
+            if !identifier(&value.name) || !members.insert(&value.name) {
+                return Err("invalid trait associated value".into());
+            }
+            let ty = own_bound.member_type(decl, value.ty)?;
+            writeln!(code, "const {}: {};", value.name, ty.spelling()).unwrap();
+        }
         Methods {
+            target,
             decl,
             definitions,
             binders: &binders,
             constraints,
-            subject: Shape::SelfType,
-            arguments,
-            associated,
+            own_bound,
         }
         .render(&decl.defaults, true, &mut code)?;
         code.push_str("}\n");
         let mut headers = BTreeSet::new();
         for implementation in &decl.implementations {
-            let header = implementation.binding(decl, traits, definitions, &mut code)?;
+            let header = implementation.binding(
+                slot as u32,
+                decl,
+                traits,
+                definitions,
+                target,
+                &mut code,
+            )?;
             if !headers.insert(header) {
                 return Err("duplicate template implementation".into());
             }
@@ -207,7 +237,71 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
     Ok(code)
 }
 
+impl super::bounds::Constraint {
+    /// Resolve declaration-relative binders once. A substituted type can
+    /// itself refer to the caller's binders with the same indices.
+    pub(super) fn member_type(&self, decl: &Trait, ty: MemberType) -> Result<Shape, String> {
+        Ok(match ty {
+            MemberType::SelfType => self.subject.clone(),
+            MemberType::Primitive { ty } => Shape::Primitive(ty),
+            MemberType::Parameter { index } => self
+                .arguments
+                .get(index as usize)
+                .ok_or("invalid trait parameter")?
+                .clone(),
+            MemberType::Associated { index } => {
+                let name = decl
+                    .associated
+                    .get(index as usize)
+                    .ok_or("invalid associated type")?;
+                let TraitRef::Declared { slot } = self.target else {
+                    return Err("expected a declared trait".into());
+                };
+                self.associated(name)
+                    .cloned()
+                    .unwrap_or_else(|| Shape::Projection {
+                        slot,
+                        associated_index: index,
+                        subject: Box::new(self.subject.clone()),
+                        trait_name: decl.name.clone(),
+                        arguments: self.arguments.clone(),
+                        associated: name.clone(),
+                    })
+            }
+        })
+    }
+}
+
 impl Constraints<'_> {
+    pub(super) fn const_projection(
+        &self,
+        slot: u32,
+        associated: u32,
+        arguments: u32,
+        stack: &mut Vec<(Term, usize)>,
+        depth: &mut usize,
+    ) -> Result<Term, String> {
+        let (decl, bound) = self.projected_bound(slot, arguments, stack, depth)?;
+        let value = decl
+            .associated_values
+            .get(associated as usize)
+            .ok_or("unknown associated value")?;
+        let ty = bound.member_type(decl, value.ty)?;
+        let projection = super::Length::AssociatedConst {
+            slot,
+            associated,
+            subject: Box::new(bound.subject.clone()),
+            trait_name: decl.name.clone(),
+            arguments: bound.arguments.clone(),
+            name: value.name.clone(),
+        };
+        Ok(if ty == Shape::USIZE {
+            Term::Const(projection)
+        } else {
+            Term::Value(ty, projection.spelling())
+        })
+    }
+
     pub(super) fn dispatch(
         &self,
         slot: u32,
@@ -233,48 +327,9 @@ impl Constraints<'_> {
         } else {
             Some(pop(stack, depth)?.into_value()?)
         };
-        let mut arguments = Vec::new();
-        for _ in 0..decl.arity {
-            arguments.push(pop(stack, depth)?.into_type()?);
-        }
-        arguments.reverse();
-        let subject = pop(stack, depth)?.into_type()?;
-        let mut matches = self.entries.iter().filter(|c| {
-            c.target == (TraitRef::Declared { slot })
-                && c.subject == subject
-                && c.arguments == arguments
-        });
-        let bound = matches.next().ok_or("missing template method bound")?;
-        if matches.next().is_some() {
-            return Err("ambiguous template method bound".into());
-        }
-        let resolve = |ty: MethodType| -> Result<Shape, String> {
-            Ok(match ty {
-                MethodType::SelfType => subject.clone(),
-                MethodType::Primitive { ty } => Shape::Primitive(ty),
-                MethodType::Parameter { index } => arguments
-                    .get(index as usize)
-                    .ok_or("invalid trait parameter")?
-                    .clone(),
-                MethodType::Associated { index } => {
-                    let name = decl
-                        .associated
-                        .get(index as usize)
-                        .ok_or("invalid associated type")?;
-                    bound
-                        .associated(name)
-                        .cloned()
-                        .unwrap_or_else(|| Shape::Projection {
-                            slot,
-                            associated_index: index,
-                            subject: Box::new(subject.clone()),
-                            trait_name: decl.name.clone(),
-                            arguments: arguments.clone(),
-                            associated: name.clone(),
-                        })
-                }
-            })
-        };
+        let (_, bound) = self.projected_bound(slot, decl.arity, stack, depth)?;
+        let subject = &bound.subject;
+        let resolve = |ty| bound.member_type(decl, ty);
         let mut values = Vec::new();
         for ((actual, text), formal) in args.into_iter().rev().zip(&method.parameters) {
             if actual != resolve(*formal)? {
@@ -283,7 +338,7 @@ impl Constraints<'_> {
             values.push(text);
         }
         let prefix = match receiver {
-            Some((ty, text)) if ty == subject => format!("({text})."),
+            Some((ty, text)) if &ty == subject => format!("({text})."),
             None => format!("[{}]::", subject.spelling()),
             _ => return Err("invalid trait method receiver".into()),
         };
@@ -304,33 +359,15 @@ impl Trait {
 }
 
 struct Methods<'a> {
+    target: TargetConfig,
     decl: &'a Trait,
     definitions: &'a [Template],
     binders: &'a [Binder],
     constraints: Constraints<'a>,
-    subject: Shape,
-    arguments: Vec<Shape>,
-    associated: Vec<Shape>,
+    own_bound: super::bounds::Constraint,
 }
 
 impl Methods<'_> {
-    fn resolve(&self, ty: MethodType) -> Result<Shape, String> {
-        Ok(match ty {
-            MethodType::SelfType => self.subject.clone(),
-            MethodType::Primitive { ty } => Shape::Primitive(ty),
-            MethodType::Parameter { index } => self
-                .arguments
-                .get(index as usize)
-                .ok_or("invalid trait parameter")?
-                .clone(),
-            MethodType::Associated { index } => self
-                .associated
-                .get(index as usize)
-                .ok_or("invalid associated type")?
-                .clone(),
-        })
-    }
-
     fn render(
         &self,
         bodies: &[MethodBody],
@@ -361,8 +398,9 @@ impl Methods<'_> {
             let mut params = Vec::new();
             let mut types = Vec::new();
             let scope = Scope {
+                target: self.target,
                 binders: self.binders,
-                self_ty: Some(self.subject.clone()),
+                self_ty: Some(self.own_bound.subject.clone()),
                 receiver: method.receiver != Receiver::None,
             };
             if scope.receiver {
@@ -371,14 +409,14 @@ impl Methods<'_> {
                 } else {
                     "&self".to_owned()
                 });
-                types.push(self.subject.clone());
+                types.push(self.own_bound.subject.clone());
             }
             for ty in &method.parameters {
-                let ty = self.resolve(*ty)?;
+                let ty = self.own_bound.member_type(self.decl, *ty)?;
                 params.push(format!("arg{}: {}", types.len(), ty.spelling()));
                 types.push(ty);
             }
-            let result = self.resolve(method.result)?;
+            let result = self.own_bound.member_type(self.decl, method.result)?;
             write!(
                 code,
                 "fun {}({}) {}",
@@ -406,18 +444,21 @@ impl Methods<'_> {
 impl Implementation {
     fn binding(
         &self,
+        slot: u32,
         decl: &Trait,
         traits: &[Trait],
         definitions: &[Template],
+        target: TargetConfig,
         code: &mut String,
     ) -> Result<String, String> {
         if self.binders.len() > 64
             || self.arguments.len() != decl.arity as usize
             || self.associated.len() != decl.associated.len()
+            || self.associated_values.len() != decl.associated_values.len()
         {
             return Err("trait implementation arity mismatch".into());
         }
-        let scope = Scope::new(&self.binders);
+        let scope = Scope::new(&self.binders, target);
         let subject = scope.shape(&self.subject)?;
         let arguments = self
             .arguments
@@ -429,7 +470,7 @@ impl Implementation {
             .iter()
             .map(|ops| scope.shape(ops))
             .collect::<Result<Vec<_>, _>>()?;
-        let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
+        let mut constraints = Constraints::decode(&scope, &self.predicates, traits)?;
         let args = if arguments.is_empty() {
             String::new()
         } else {
@@ -453,17 +494,96 @@ impl Implementation {
         for (name, ty) in decl.associated.iter().zip(&associated) {
             writeln!(code, "type {name} = {};", ty.spelling()).unwrap();
         }
+        let own_bound = super::bounds::Constraint {
+            subject: subject.clone(),
+            target: TraitRef::Declared { slot },
+            arguments: arguments.clone(),
+            bindings: decl
+                .associated
+                .iter()
+                .cloned()
+                .zip(associated.iter().cloned())
+                .collect(),
+        };
+        // A deferred initializer may use the implementation's declared
+        // predicates. The witness being defined cannot prove itself.
+        for (value, body) in decl.associated_values.iter().zip(&self.associated_values) {
+            let ty = own_bound.member_type(decl, value.ty)?;
+            let (actual, expression) =
+                scope
+                    .const_initializer(body, &constraints)
+                    .map_err(|reason| {
+                        format!("invalid associated constant {}: {reason}", value.name)
+                    })?;
+            if actual != ty {
+                return Err(format!("wrong type for associated value {}", value.name));
+            }
+            writeln!(
+                code,
+                "const {}: {} = {expression};",
+                value.name,
+                ty.spelling()
+            )
+            .unwrap();
+        }
+        if let Some(existing) = constraints.entries.iter().find(|entry| {
+            entry.subject == own_bound.subject
+                && entry.target == own_bound.target
+                && entry.arguments == own_bound.arguments
+        }) {
+            if existing.bindings != own_bound.bindings {
+                return Err("conflicting implementation associated type bindings".into());
+            }
+        } else {
+            constraints.entries.push(own_bound.clone());
+        }
         Methods {
+            target,
             decl,
             definitions,
             binders: &self.binders,
             constraints,
-            subject,
-            arguments,
-            associated,
+            own_bound,
         }
         .render(&self.bodies, false, code)?;
         code.push_str("}\n");
         Ok(header)
+    }
+}
+
+impl Scope<'_> {
+    fn const_initializer(
+        &self,
+        body: &[Op],
+        constraints: &Constraints<'_>,
+    ) -> Result<(Shape, String), String> {
+        if matches!(
+            body,
+            [Op::Bool { .. } | Op::Char { .. } | Op::Integer { .. } | Op::Float { .. }]
+        ) {
+            return self.decode(body, &[], constraints, &[])?.into_value();
+        }
+        if body.iter().any(|op| {
+            !matches!(
+                op,
+                Op::Param { .. }
+                    | Op::Primitive { .. }
+                    | Op::SelfType
+                    | Op::Projection { .. }
+                    | Op::Array
+                    | Op::TupleType { .. }
+                    | Op::Constant { .. }
+                    | Op::Literal { .. }
+                    | Op::Layout { .. }
+                    | Op::ConstProjection { .. }
+                    | Op::Binary { .. }
+            )
+        }) {
+            return Err("runtime operation in associated constant".into());
+        }
+        let Term::Const(value) = self.decode(body, &[], constraints, &[])? else {
+            return Err("expected a usize constant expression".into());
+        };
+        Ok((Shape::USIZE, value.spelling()))
     }
 }

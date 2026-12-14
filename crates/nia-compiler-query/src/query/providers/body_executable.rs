@@ -730,6 +730,16 @@ fn const_inputs_for_body_check(
         }
         capture_query_failure(&query_failure, item_signatures_semantic(db, module_id))
     };
+    let trait_signatures_for_module = |module_id| {
+        capture_query_failure(
+            &query_failure,
+            signature_item_signatures_semantic(
+                db,
+                module_id,
+                nia_item_tree::SignatureItemSet::Traits,
+            ),
+        )
+    };
     let value_signatures_for_module = |module_id| {
         capture_query_failure(
             &query_failure,
@@ -823,6 +833,7 @@ fn const_inputs_for_body_check(
             signatures: Some(&item_signatures_for_module),
             function_signature: Some(&function_signature),
             value_signatures: Some(&value_signatures_for_module),
+            trait_signatures: Some(&trait_signatures_for_module),
             const_values: None,
             global_initializer: Some(&program_global_initializer),
             program_fieldless_enum: Some(&program_fieldless_enum),
@@ -1668,6 +1679,16 @@ fn body_check_with_inputs(
         }
         capture_query_failure(&query_failure, item_signatures_semantic(db, module_id))
     };
+    let trait_signatures_for_module = |module_id| {
+        capture_query_failure(
+            &query_failure,
+            signature_item_signatures_semantic(
+                db,
+                module_id,
+                nia_item_tree::SignatureItemSet::Traits,
+            ),
+        )
+    };
     let executable_program_const_array_lengths =
         RefCell::new(HashMap::<ModuleId, Arc<nia_const_check::ConstArrayLengths>>::new());
     let executable_program_const_values =
@@ -1699,7 +1720,7 @@ fn body_check_with_inputs(
                 let array_lengths = with_const_input_and_program_facts(
                     db,
                     module_id,
-                    Some(signatures),
+                    ConstWitnessScope::Program(signatures),
                     |module_id| fact_mode.signature_facts_for(module_id),
                     |input, module| {
                         let mut array_lengths =
@@ -1749,7 +1770,7 @@ fn body_check_with_inputs(
                 let enum_values = with_const_input_and_program_facts(
                     db,
                     module_id,
-                    Some(signatures),
+                    ConstWitnessScope::Program(signatures),
                     |module_id| fact_mode.signature_facts_for(module_id),
                     |input, module| {
                         let mut enum_values = nia_const_check::compute_module_const_enum_values(
@@ -1764,7 +1785,7 @@ fn body_check_with_inputs(
                 let values = with_const_input_and_program_facts(
                     db,
                     module_id,
-                    Some(signatures),
+                    ConstWitnessScope::Program(signatures),
                     |module_id| fact_mode.signature_facts_for(module_id),
                     |input, module| {
                         let mut values = nia_const_check::compute_module_const_values(
@@ -1883,6 +1904,7 @@ fn body_check_with_inputs(
                     type_normalizations: Some(&program_type_normalization),
                     extension_type_normalizations: Some(&extension_method_normalization),
                     signatures: Some(&item_signatures_for_module),
+                    trait_signatures: Some(&trait_signatures_for_module),
                     layouts: Some(&program_layouts),
                     type_layout: Some(&type_layout),
                     visible_extensions: Some(&program_visible_extensions),
@@ -2111,7 +2133,8 @@ pub(super) fn executable_layouts_for_reachable_items(
                         with_const_input_and_program_facts(
                             db,
                             target_module_id,
-                            non_function_signatures_override,
+                            non_function_signatures_override
+                                .map_or(ConstWitnessScope::Declaration, ConstWitnessScope::Program),
                             |module_id| {
                                 reachable_body_modules_override
                                     .map(|modules| !modules.contains(module_id))
@@ -2283,6 +2306,10 @@ pub(super) fn executable_layouts_for_reachable_items(
                                 db,
                                 &query_failure,
                                 arg,
+                                ConstWitnessScope::for_layout(
+                                    module_id,
+                                    non_function_signatures_override,
+                                ),
                             )
                         }),
                         symbols: Some(&symbols),
@@ -2828,6 +2855,7 @@ pub(super) fn filter_checked_module_for_codegen(
     program_array_lengths_override: Option<
         &dyn Fn(nia_ids::GlobalConstExprId) -> Option<nia_layout::ArrayLengthValue>,
     >,
+    non_function_signatures: &ProgramExecutableNonFunctionSignatures,
 ) -> QueryResult<CheckedModule> {
     Arc::make_mut(&mut module.body_ir)
         .function_bodies
@@ -2845,6 +2873,7 @@ pub(super) fn filter_checked_module_for_codegen(
         &module,
         program_layouts_override,
         program_array_lengths_override,
+        non_function_signatures,
     )?;
     module.layouts = layouts.semantic;
     module.layout_diagnostics = layouts.diagnostics;

@@ -921,15 +921,7 @@ impl<'a> BodyChecker<'a> {
                 return Some(TypedExpr {
                     span: expr.span,
                     ty,
-                    kind: TypedExprKind::AssociatedConstProjection(
-                        nia_body_ir::TypedAssociatedConstProjection {
-                            self_ty: projection.self_ty,
-                            trait_id: projection.trait_id,
-                            trait_args: projection.trait_args,
-                            trait_const_args: projection.trait_const_args,
-                            name: projection.name,
-                        },
-                    ),
+                    kind: TypedExprKind::AssociatedConstProjection(projection),
                 });
             }
         }

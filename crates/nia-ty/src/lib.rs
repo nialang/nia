@@ -33,8 +33,8 @@ mod const_expression;
 mod substitution;
 
 pub use const_expression::{
-    ConstBinaryOp, ConstComputation, ConstComputationKind, ConstMatchArm, ConstPattern,
-    ConstUnaryOp,
+    AssociatedConstProjection, ConstBinaryOp, ConstComputation, ConstComputationKind,
+    ConstMatchArm, ConstPattern, ConstUnaryOp,
 };
 
 pub use substitution::{

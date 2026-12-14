@@ -213,13 +213,28 @@ path as directly written bounds.
 
 ### Current template boundary
 
-The implemented template trait contract currently carries associated types,
-runtime methods, defaults, source implementations and supertrait bounds.
-Projected associated types are supported in generic function parameter and
-result types, including projections reached through supertraits. Associated
-constants and generic trait methods remain unsupported. Trait and method
-const-generic arguments are also outside the current trait dispatch record.
-The publisher rejects these forms instead of emitting an incomplete contract.
+Source traits can declare associated types and constants, runtime methods,
+defaults and supertraits. A constant declaration uses the same member type
+as a method signature. Each implementation supplies exactly one value per
+constant, in declaration order. A closed value comes from the checked const
+result, including when a private definition contributed to that result.
+The record stores an integer sign and two magnitude words, a Unicode scalar,
+a boolean or finite floating-point bits. A `usize` uses the ordinary length
+record. Publication and import check the target width, including for `isize`.
+
+A deferred initializer requires an explicit `usize` type. Its operations
+are literals, constant parameters, layout queries, bound projections and
+`+`, `-`, `*`, `/` or `%`. The reader checks the implementation's predicates
+before adding the witness being defined. It rejects runtime calls and
+argument reads in this context. A projection identifies a trait slot and
+member, its subject and its arguments. The reader resolves the member type
+under exactly one bound. A projected `usize` can enter an array length or a
+value expression. Other scalar projections produce values. Specialization
+selects the witness and evaluates open lengths in the client.
+
+Generic trait methods and trait or method const parameters remain outside
+the dispatch record. Mutable receivers require a writable place and are
+rejected at publication.
 
 Generic function bodies use a deliberately bounded expression set. Their
 types are primitives, type parameters, tuples, arrays and associated type
@@ -303,7 +318,14 @@ prevents publication for that batch.
 Typed const computations preserve operand types, operation spans, ordered
 match arms, lazy failures and resolved calls. Only operations in the exact
 owning source are portable. Callee definitions use stable module paths.
-The interpreter still decides which operands execute after substitution.
+An associated constant records the subject, trait identity, ordered type
+and const arguments and member. Rebinding resolves definition paths and
+types in the new session. The source module owns the term and its spans.
+Witness selection uses the requesting module during checking and the
+settled program during executable specialization. This allows a client
+implementation to determine a length in a dependency signature without a
+reverse import. The interpreter still decides which operands execute
+after substitution.
 Verification compares encoded fingerprints as well as semantic equality
 because type identity ignores source locations. A source-backed expression
 uses its syntax site and must be present in the current module's type

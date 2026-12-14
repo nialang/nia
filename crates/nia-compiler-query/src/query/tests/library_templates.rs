@@ -42,9 +42,12 @@ where T: Child + Source[Item = usize]
         .library_interface(&selection)
         .expect("query library interface")
         .expect("publish trait template");
-    let generated =
-        nia_package_metadata::library::template::bindings(&interface.templates, &interface.traits)
-            .expect("validate and render source-free template");
+    let generated = nia_package_metadata::library::template::bindings(
+        &interface.templates,
+        &interface.traits,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .expect("validate and render source-free template");
 
     let client = fixture::LoadedProgramFixture::new(
         "client.nia",
@@ -78,5 +81,200 @@ pub fun main() usize {{ read[Number](Number {{}}) + readUsize[Number](Number {{}
             .all(|diagnostic| !diagnostic.is_error()),
         "generated interface and client implementation should lower without provider source: {:?}",
         generated.diagnostics
+    );
+}
+
+#[test]
+fn associated_const_projection_survives_source_free_template_import() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub trait Measure { const Value: usize; }
+
+extend[T] [T; 1] : Measure where T: Sized {
+    const Value: usize = std::builtin::size[T]();
+}
+
+pub fun measured[T](value: T) usize
+where T: Measure
+{
+    [T as Measure]::Value
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "measure".into(),
+        series: "1".into(),
+        exports: Vec::new(),
+        templates: vec!["measured".into()],
+        linkage: nia_package_metadata::library::Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query library interface")
+        .expect("publish associated const template");
+    let generated = nia_package_metadata::library::template::bindings(
+        &interface.templates,
+        &interface.traits,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .expect("validate and render associated const template");
+    assert!(generated.contains("const Value: usize ="));
+
+    let mut client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        &format!(
+            r#"{generated}
+struct Counter {{}}
+extend Counter : Measure {{ const Value: usize = 42usize; }}
+pub fun main() usize {{ measured[Counter](Counter {{}}) + measured[[u8; 1]]([42u8]) }}
+"#
+        ),
+    );
+    client.add_std_builtin(
+        r#"
+@[builtin("Sized")] pub trait Sized {}
+@[builtin("size")] pub const fun size[T]() usize where T: Sized;
+"#,
+    );
+    let checked = client.database().check_program();
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "source-free associated const template should check: {:?}",
+        checked.diagnostics
+    );
+    let generated = client.database().codegen_program();
+    assert!(
+        generated
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "source-free associated const template should lower: {:?}",
+        generated.diagnostics
+    );
+}
+
+#[test]
+fn associated_const_projection_survives_template_array_types() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub trait Measure { const Value: usize; }
+
+extend[T] [T; 1] : Measure {
+    const Value: usize = 3usize;
+}
+
+pub fun echo[T](value: [u8; [T as Measure]::Value]) [u8; [T as Measure]::Value]
+where T: Measure
+{
+    value
+}
+"#,
+    );
+    let provider_check = provider.database().check_program();
+    assert!(
+        provider_check
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "generic associated const array signature should be valid Nia: {:?}",
+        provider_check.diagnostics
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "measure".into(),
+        series: "1".into(),
+        exports: Vec::new(),
+        templates: vec!["echo".into()],
+        linkage: nia_package_metadata::library::Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query library interface")
+        .expect("publish type-level associated const template");
+    let generated = nia_package_metadata::library::template::bindings(
+        &interface.templates,
+        &interface.traits,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .expect("validate and render type-level associated const template");
+
+    let mut client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        r#"
+using data;
+struct Counter {}
+extend Counter : data::Measure { const Value: usize = 3usize; }
+pub fun main() usize { _ = data::echo[Counter]([1u8, 2u8, 3u8]); 0usize }
+"#,
+    );
+    let data = client.add_child(client.entry_id(), "data", "data.nia", &generated);
+    // Only the consuming module sees both implementations. The generic
+    // declaration has no dependency on the application that instantiates it.
+    client.add_trait_impl_provider(client.entry_id(), data);
+    let checked = client.database().check_program();
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "source-free array type with associated const should check: {:?}",
+        checked.diagnostics
+    );
+    let generated = client.database().codegen_program();
+    assert!(
+        generated
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "source-free array type with associated const should lower: {:?}",
+        generated.diagnostics
+    );
+}
+
+#[test]
+fn associated_const_templates_reject_unrepresentable_initializers_at_publication() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub trait Measure { const Value: usize; }
+
+extend[T] [T; 1] : Measure where T: Sized {
+    const Value: usize = std::builtin::size[T]() & 1usize;
+}
+
+pub fun measured[T](value: T) usize
+where T: Measure
+{
+    [T as Measure]::Value
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "measure".into(),
+        series: "1".into(),
+        exports: Vec::new(),
+        templates: vec!["measured".into()],
+        linkage: nia_package_metadata::library::Linkage::Interface,
+    };
+
+    let error = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query library interface")
+        .expect_err("unsupported const initializer must not be published");
+    assert!(
+        error.contains("Measure")
+            && error.contains("Value")
+            && error.contains("unsupported generic associated constant operator"),
+        "unexpected publication error: {error}"
     );
 }

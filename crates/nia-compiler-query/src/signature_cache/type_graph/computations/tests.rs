@@ -19,6 +19,16 @@ fn tree(
     };
     let n = arg(ConstGenericValue::GenericParam(name));
     let one = arg(ConstGenericValue::Int(IntConst::unsigned(1)));
+    let associated = term(Kind::AssociatedConst(AssociatedConstProjection {
+        self_ty: ty,
+        trait_id: nia_ids::TraitId::Source(GlobalDefId {
+            module_id: callee,
+            def_id: DefId(42),
+        }),
+        name,
+        trait_args: vec![ty],
+        trait_const_args: vec![n.clone()],
+    }));
     let call = term(Kind::Call {
         function: GlobalDefId {
             module_id: callee,
@@ -29,7 +39,7 @@ fn tree(
         args: vec![term(Kind::Binary {
             op: ConstBinaryOp::Add,
             lhs: n.clone(),
-            rhs: one.clone(),
+            rhs: associated,
         })],
     });
     let failure = term(Kind::Fail("unselected".into()));
@@ -92,7 +102,7 @@ fn typed_operations_rebind_sources_and_keep_lazy_branches() {
     let mut bytes = Vec::new();
     let original = tree(owner, callee, ty, name);
     write_term(&mut bytes, &original, &mut graph, MAX_DEPTH).unwrap();
-    assert_eq!(graph.terms, 4);
+    assert_eq!(graph.terms, 5);
     assert!(write_term(&mut Vec::new(), &original, &mut graph, 1).is_err());
     let foreign = TermSource {
         module: callee,
@@ -136,7 +146,7 @@ fn typed_operations_rebind_sources_and_keep_lazy_branches() {
     };
     let decode = |bytes: &[u8], depth| reader.term(&mut Cursor::new(bytes), depth);
     let restored = decode(&bytes, MAX_DEPTH).unwrap();
-    assert_eq!(source.terms.get(), 4);
+    assert_eq!(source.terms.get(), 5);
     assert_eq!(restored.module_id, new_owner);
     assert_eq!(restored.span, original.span);
     let new_ty = new_store

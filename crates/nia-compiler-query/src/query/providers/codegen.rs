@@ -249,14 +249,14 @@ pub(super) fn monomorphization_for_checked_modules(
         });
     }
     let query_failure = RefCell::new(None);
-    let evaluate =
-        |arg: &nia_ty::ConstGenericArg| match const_eval::evaluate_const_argument(db, arg) {
-            Ok(value) => Ok(value),
-            Err(error) => {
-                *query_failure.borrow_mut() = Some(error);
-                Err(nia_ice::Ice::new("const instance evaluation query failed"))
-            }
-        };
+    let evaluate = |arg: &nia_ty::ConstGenericArg| {
+        const_eval::evaluate_const_argument_capturing_failure(
+            db,
+            &query_failure,
+            arg,
+            ConstWitnessScope::Program(&executable_signatures),
+        )
+    };
     let result = nia_monomorphize::collect_monomorphizations(
         &module_inputs,
         source_identities,
@@ -390,7 +390,7 @@ pub(in crate::query) fn provide_backend_item_plan(
                 let mut module_inputs = inputs.module_inputs()?;
                 let query_failure = parking_lot::Mutex::new(None);
                 let evaluate = |arg: &nia_ty::ConstGenericArg| {
-                    const_eval::evaluate_const_argument_for_backend(db, &query_failure, arg)
+                    inputs.evaluate_const_argument(db, &query_failure, arg)
                 };
                 for input in &mut module_inputs {
                     input.const_computation = Some(&evaluate);

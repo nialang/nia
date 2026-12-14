@@ -632,9 +632,11 @@ impl Analyzer<'_> {
                     self.current_runtime_primitive_type(primitive),
                 ))
             }
-            ConstNameResolution::AssociatedConstProjection(projection) => self
-                .associated_const_projection_type(&projection)
-                .map(ConstValueType::Runtime),
+            ConstNameResolution::AssociatedConstProjection(projection) => {
+                let projection = self.substitute_associated_const_projection(&projection);
+                self.associated_const_projection_type(&projection)
+                    .map(ConstValueType::Runtime)
+            }
             ConstNameResolution::GenericParam(name) => self
                 .active_execution_frames()
                 .find_map(|frame| frame.const_substitutions.get(&name))

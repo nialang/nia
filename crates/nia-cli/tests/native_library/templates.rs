@@ -117,6 +117,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let measure = data::measure[Client, 2](3);
     process::ExitCode((empty + padded + measure + (last as usize)) as i32)!
 }
+
 "#,
     )
     .unwrap();
@@ -645,4 +646,58 @@ pub fun main(init:process::Init) process::ExitCode!() {
     )
     .unwrap();
     run(&root, 42);
+}
+
+#[test]
+fn associated_const_templates_round_trip_through_a_source_free_library() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-associated-const");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Measure { const Value: usize; }
+
+extend[T, N: usize] [T; N] : Measure where T: Sized {
+    const Value: usize = std::builtin::size[T]() * N;
+}
+
+pub trait Offset[A] { const Value: A; }
+const Difference: i32 = -8i32;
+extend u32 : Offset[i32] { const Value: i32 = Difference + 1i32; }
+pub fun offset[T](value: T) i32 where T: Offset[i32] { [T as Offset[i32]]::Value }
+
+pub fun measured[T](value: T) usize
+where T: Measure
+{
+    [T as Measure]::Value
+}
+pub fun accept[T](value: [u8; [T as Measure]::Value]) u8
+where T: Measure
+{
+    value[0]
+}
+"#,
+        "linkage='interface'\ntemplates=['measured','accept','offset']",
+    ));
+    assert!(!root.join("provider.nia").exists());
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+struct Counter {}
+extend Counter : data::Measure { const Value: usize = 42usize; }
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let measured = data::measured[Counter](Counter {})
+        + data::measured[[u8; 1]]([0u8]);
+    let accepted = data::accept[Counter]([2u8; 42]);
+    let layout_accepted = data::accept[[u64; 2]]([5u8; 16]);
+    process::ExitCode((measured as i32) + (accepted as i32) + (layout_accepted as i32) + data::offset[u32](0u32))!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 43);
 }

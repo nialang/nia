@@ -357,7 +357,28 @@ Provider implementations support the same type and `usize` parameters,
 structural types and bounds as templates. For example, an extension can
 implement a trait for `[T; N]` subject to `where T: Sized`. Method bodies
 follow the same expression restrictions as private helpers.
-Method generics and associated constants are unsupported.
+Traits can also declare associated constants. For example, a library can
+publish `accept` and let the client implement `data::Measure` for its own
+type. The client must supply an array of the resulting length.
+
+```nia ignore
+pub trait Measure { const Value: usize; }
+extend[T, N: usize] [T; N] : Measure where T: Sized {
+    const Value: usize = std::builtin::size[T]() * N;
+}
+pub fun accept[T](value: [u8; [T as Measure]::Value]) u8
+where T: Measure {
+    value[0]
+}
+```
+
+A closed implementation supplies a checked scalar value. A generic
+initializer deferred until specialization must have an explicit `usize`
+type and use supported length arithmetic, layout queries, constants or
+projections available through its bounds. The index carries the value or
+the operations needed to compute it. No provider source is required.
+Generic trait methods, const parameters on traits and methods, and mutable
+receivers are currently rejected.
 
 #### Library contract and reuse
 

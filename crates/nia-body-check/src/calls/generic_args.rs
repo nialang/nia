@@ -267,6 +267,41 @@ impl<'a> BodyChecker<'a> {
             args.map(&text).collect::<Vec<_>>().join(", ")
         };
         match &term.kind {
+            C::AssociatedConst(projection) => {
+                let trait_name = match projection.trait_id {
+                    nia_ty::TraitId::Source(def_id) => self
+                        .defs_for_module(def_id.module_id)
+                        .and_then(|defs| {
+                            defs.as_ref()
+                                .defs
+                                .get(def_id.def_id)
+                                .map(|def| self.symbol_name(def.name))
+                        })
+                        .unwrap_or_else(|| "_".to_string()),
+                    nia_ty::TraitId::Builtin(trait_id) => trait_id.name().to_string(),
+                };
+                let mut args = projection
+                    .trait_args
+                    .iter()
+                    .map(|ty| self.ty_name(*ty))
+                    .collect::<Vec<_>>();
+                args.extend(
+                    projection
+                        .trait_const_args
+                        .iter()
+                        .map(|arg| self.const_term_text(&arg.value, Some(arg.ty))),
+                );
+                format!(
+                    "[{} as {}]::{}",
+                    self.ty_name(projection.self_ty),
+                    if args.is_empty() {
+                        trait_name
+                    } else {
+                        format!("{trait_name}[{}]", args.join(", "))
+                    },
+                    self.symbol_name(projection.name)
+                )
+            }
             C::Unary { op, operand: arg } => match op {
                 nia_ty::ConstUnaryOp::Neg => format!("-{}", operand(arg)),
                 nia_ty::ConstUnaryOp::Not => format!("not {}", operand(arg)),

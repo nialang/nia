@@ -1,10 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-/// Executes a substituted semantic term without rechecking its declaration.
-pub(super) fn evaluate_const_argument(
+/// A term retains the module which owns its source and names. Its witnesses
+/// come from the requesting module or the program being instantiated.
+#[derive(Clone, Copy)]
+pub(super) enum ConstWitnessScope<'a> {
+    Declaration,
+    Requester(ModuleId),
+    Program(&'a ProgramExecutableNonFunctionSignatures),
+}
+
+impl<'a> ConstWitnessScope<'a> {
+    pub(super) fn for_layout(
+        requester: ModuleId,
+        signatures: Option<&'a ProgramExecutableNonFunctionSignatures>,
+    ) -> Self {
+        signatures.map_or(Self::Requester(requester), Self::Program)
+    }
+}
+
+fn evaluate_const_argument(
     db: &QueryDb<CompilerContext>,
     arg: &nia_ty::ConstGenericArg,
+    scope: ConstWitnessScope<'_>,
 ) -> QueryResult<Result<nia_ty::ConstGenericArg, Vec<Diagnostic>>> {
     let nia_ty::ConstGenericValue::Computation(term) = &arg.value else {
         return Ok(Ok(arg.clone()));
@@ -12,7 +30,7 @@ pub(super) fn evaluate_const_argument(
     with_const_input_and_program_facts(
         db,
         term.module_id,
-        None,
+        scope,
         |_| false,
         |input, _| {
             let evaluated = nia_const_check::evaluate_const_computation(input, arg)?;
@@ -33,12 +51,13 @@ pub(super) fn evaluate_const_argument(
     )
 }
 
-pub(in crate::query) fn evaluate_const_argument_capturing_failure(
+pub(super) fn evaluate_const_argument_capturing_failure(
     db: &QueryDb<CompilerContext>,
     failure: &RefCell<Option<QueryError>>,
     arg: &nia_ty::ConstGenericArg,
+    scope: ConstWitnessScope<'_>,
 ) -> nia_ice::IceResult<Result<nia_ty::ConstGenericArg, Vec<Diagnostic>>> {
-    match evaluate_const_argument(db, arg) {
+    match evaluate_const_argument(db, arg, scope) {
         Ok(value) => Ok(value),
         Err(error) => {
             *failure.borrow_mut() = Some(error);
@@ -83,8 +102,9 @@ pub(in crate::query) fn evaluate_const_argument_for_backend(
     db: &QueryDb<CompilerContext>,
     failure: &parking_lot::Mutex<Option<QueryError>>,
     arg: &nia_ty::ConstGenericArg,
+    non_function_signatures: &ProgramExecutableNonFunctionSignatures,
 ) -> nia_ice::IceResult<Result<nia_ty::ConstGenericArg, Vec<Diagnostic>>> {
-    match evaluate_const_argument(db, arg) {
+    match evaluate_const_argument(db, arg, ConstWitnessScope::Program(non_function_signatures)) {
         Ok(value) => Ok(value),
         Err(error) => {
             *failure.lock() = Some(error);
@@ -236,13 +256,13 @@ fn with_const_input<T>(
     module_id: ModuleId,
     f: impl FnOnce(nia_const_check::ConstInput<'_>, &ConstModuleLowering) -> nia_ice::IceResult<T>,
 ) -> QueryResult<T> {
-    with_const_input_and_program_facts(db, module_id, None, |_| false, f)
+    with_const_input_and_program_facts(db, module_id, ConstWitnessScope::Declaration, |_| false, f)
 }
 
 pub(super) fn with_const_input_and_program_facts<T>(
     db: &QueryDb<CompilerContext>,
     module_id: ModuleId,
-    non_function_signatures_override: Option<&ProgramExecutableNonFunctionSignatures>,
+    scope: ConstWitnessScope<'_>,
     use_signature_facts_for: impl Fn(ModuleId) -> bool,
     f: impl FnOnce(nia_const_check::ConstInput<'_>, &ConstModuleLowering) -> nia_ice::IceResult<T>,
 ) -> QueryResult<T> {
@@ -290,32 +310,18 @@ pub(super) fn with_const_input_and_program_facts<T>(
         }
         capture_query_failure(&query_failure, type_normalization_semantic(db, module_id))
     };
-    let local_trait_impls = RefCell::new(None);
-    let trait_impls_for_module = |requested_module_id| {
-        if requested_module_id == module_id {
-            if let Some(signatures) = non_function_signatures_override {
-                return Some(signatures.trait_impls.clone());
-            }
-            if local_trait_impls.borrow().is_none() {
-                let facts = capture_query_failure(
-                    &query_failure,
-                    db.get(VisibleTraitImplsQuery(module_id)),
-                )?;
-                *local_trait_impls.borrow_mut() = Some(facts);
-            }
-            return local_trait_impls
-                .borrow()
-                .as_ref()
-                .map(|signatures| signatures.trait_impls.clone());
-        }
-        if let Some(signatures) = non_function_signatures_override {
-            return Some(signatures.trait_impls.clone());
-        }
-        capture_query_failure(
-            &query_failure,
-            db.get(VisibleTraitImplsQuery(requested_module_id)),
-        )
-        .map(|signatures| signatures.trait_impls.clone())
+    let non_function_signatures_override = match scope {
+        ConstWitnessScope::Program(signatures) => Some(signatures),
+        _ => None,
+    };
+    let trait_impls_for_module = |execution_module| {
+        let witnesses = match scope {
+            ConstWitnessScope::Declaration => execution_module,
+            ConstWitnessScope::Requester(requester) => requester,
+            ConstWitnessScope::Program(signatures) => return Some(signatures.trait_impls.clone()),
+        };
+        capture_query_failure(&query_failure, db.get(VisibleTraitImplsQuery(witnesses)))
+            .map(|facts| facts.trait_impls.clone())
     };
     let program_fieldless_enum = |def_id: GlobalDefId| match non_function_signatures_override
         .and_then(|signatures| signatures.enums.get(&def_id))
@@ -348,6 +354,16 @@ pub(super) fn with_const_input_and_program_facts<T>(
             );
         }
         capture_query_failure(&query_failure, item_signatures_semantic(db, module_id))
+    };
+    let trait_signatures_for_module = |module_id| {
+        capture_query_failure(
+            &query_failure,
+            signature_item_signatures_semantic(
+                db,
+                module_id,
+                nia_item_tree::SignatureItemSet::Traits,
+            ),
+        )
     };
     let value_signatures_for_module = |module_id| {
         capture_query_failure(
@@ -422,6 +438,7 @@ pub(super) fn with_const_input_and_program_facts<T>(
             signatures: Some(&item_signatures_for_module),
             function_signature: Some(&function_signature),
             value_signatures: Some(&value_signatures_for_module),
+            trait_signatures: Some(&trait_signatures_for_module),
             const_values: None,
             global_initializer: None,
             program_fieldless_enum: Some(&program_fieldless_enum),

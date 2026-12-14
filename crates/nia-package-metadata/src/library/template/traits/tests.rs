@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::super::{Binder, Binding, Bound, Op, Predicate, bindings};
+use super::super::{Binder, Binding, Bound, Op, Predicate, tests::bindings};
 use super::*;
 
 fn fixture() -> (Template, Trait) {
@@ -36,11 +36,12 @@ fn fixture() -> (Template, Trait) {
         arity: 0,
         predicates: vec![],
         associated: vec!["Item".into()],
+        associated_values: vec![],
         methods: vec![Method {
             name: "get".into(),
             receiver: Receiver::Value,
             parameters: vec![],
-            result: MethodType::Associated { index: 0 },
+            result: MemberType::Associated { index: 0 },
         }],
         supertraits: vec![],
         defaults: vec![],
@@ -82,7 +83,7 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
     invalid.body[0] = Op::Primitive { ty: Scalar::Usize };
     assert!(check(&invalid).is_err());
     let mut invalid = decl.clone();
-    invalid.methods[0].result = MethodType::Associated { index: u32::MAX };
+    invalid.methods[0].result = MemberType::Associated { index: u32::MAX };
     assert!(bindings(std::slice::from_ref(&root), &[invalid]).is_err());
     let mut invalid = decl.clone();
     invalid.methods[0].name = "x() {}".into();
@@ -163,6 +164,211 @@ fn associated_projection_survives_direct_template_calls() {
 }
 
 #[test]
+fn associated_const_projection_round_trips_types_and_requires_a_bound() {
+    let parameter = |index| Op::Param { index };
+    let mut decl = Trait {
+        name: "Measure".into(),
+        arity: 1,
+        predicates: vec![],
+        associated: vec![],
+        associated_values: vec![AssociatedValue {
+            name: "Value".into(),
+            ty: MemberType::Parameter { index: 0 },
+        }],
+        methods: vec![],
+        supertraits: vec![],
+        defaults: vec![],
+        implementations: vec![],
+    };
+    let implementation = Implementation {
+        binders: vec![],
+        predicates: vec![],
+        subject: vec![Op::Primitive { ty: Scalar::Usize }],
+        arguments: vec![vec![Op::Primitive { ty: Scalar::Usize }]],
+        associated: vec![],
+        associated_values: vec![vec![Op::Literal { value: 7 }]],
+        bodies: vec![],
+    };
+    decl.implementations.push(implementation.clone());
+    let root = Template {
+        name: Some("value".into()),
+        binders: vec![Binder::Type, Binder::Type],
+        predicates: vec![Predicate {
+            subject: vec![parameter(0)],
+            bounds: vec![Bound {
+                target: TraitRef::Declared { slot: 0 },
+                arguments: vec![vec![parameter(1)]],
+                bindings: vec![],
+            }],
+        }],
+        parameters: vec![],
+        result: vec![parameter(1)],
+        body: vec![
+            parameter(0),
+            parameter(1),
+            Op::ConstProjection {
+                slot: 0,
+                associated: 0,
+                arguments: 1,
+            },
+        ],
+    };
+    let serialized = toml::to_string(&decl).unwrap();
+    let decoded: Trait = toml::from_str(&serialized).unwrap();
+    assert_eq!(decoded, decl);
+    let generated = bindings(std::slice::from_ref(&root), &[decoded]).unwrap();
+    assert!(generated.contains("pub trait Measure[G0] {\nconst Value: G0;"));
+    assert!(generated.contains("[G0 as Measure[G1]]::Value"));
+    assert!(generated.contains("const Value: usize = 7usize;"));
+
+    for (predicate, projection) in [
+        (
+            root.predicates.clone(),
+            Op::ConstProjection {
+                slot: 0,
+                associated: 1,
+                arguments: 1,
+            },
+        ),
+        (Vec::new(), root.body[2]),
+        (
+            root.predicates.clone(),
+            Op::ConstProjection {
+                slot: 0,
+                associated: 0,
+                arguments: 0,
+            },
+        ),
+    ] {
+        let invalid = Template {
+            predicates: predicate,
+            body: vec![parameter(0), parameter(1), projection],
+            ..root.clone()
+        };
+        assert!(bindings(&[invalid], std::slice::from_ref(&decl)).is_err());
+    }
+    let invalid_decl = Trait {
+        associated_values: vec![AssociatedValue {
+            name: "Value".into(),
+            ty: MemberType::Parameter { index: 1 },
+        }],
+        ..decl.clone()
+    };
+    assert!(bindings(std::slice::from_ref(&root), &[invalid_decl]).is_err());
+    let invalid_impl = Implementation {
+        associated_values: vec![vec![Op::Integer {
+            ty: Scalar::I32,
+            negative: false,
+            high: 0,
+            low: 7,
+        }]],
+        ..implementation
+    };
+    let mut invalid_decl = decl;
+    invalid_decl.implementations[0] = invalid_impl;
+    assert!(bindings(&[root], &[invalid_decl]).is_err());
+}
+
+#[test]
+fn associated_const_array_lengths_require_a_usize_projection_and_bound() {
+    let subject = vec![Op::Param { index: 0 }];
+    let projection = Op::ConstProjection {
+        slot: 0,
+        associated: 0,
+        arguments: 0,
+    };
+    let array = vec![
+        Op::Primitive { ty: Scalar::U8 },
+        Op::Param { index: 0 },
+        projection,
+        Op::Array,
+    ];
+    let template = Template {
+        name: Some("array".into()),
+        binders: vec![Binder::Type],
+        predicates: vec![Predicate {
+            subject: subject.clone(),
+            bounds: vec![Bound {
+                target: TraitRef::Declared { slot: 0 },
+                arguments: vec![],
+                bindings: vec![],
+            }],
+        }],
+        parameters: vec![array.clone()],
+        result: array,
+        body: vec![Op::Argument { index: 0 }],
+    };
+    let decl = Trait {
+        name: "Measure".into(),
+        arity: 0,
+        predicates: vec![],
+        associated: vec![],
+        associated_values: vec![AssociatedValue {
+            name: "Value".into(),
+            ty: MemberType::Primitive { ty: Scalar::Usize },
+        }],
+        methods: vec![],
+        supertraits: vec![],
+        defaults: vec![],
+        implementations: vec![],
+    };
+    let generated = bindings(std::slice::from_ref(&template), std::slice::from_ref(&decl))
+        .expect("type-position projection is a symbolic array length");
+    assert!(generated.contains("[u8; [G0 as Measure]::Value]"));
+
+    let invalid_projection = |projection| {
+        let array = vec![
+            Op::Primitive { ty: Scalar::U8 },
+            Op::Param { index: 0 },
+            projection,
+            Op::Array,
+        ];
+        Template {
+            parameters: vec![array.clone()],
+            result: array,
+            ..template.clone()
+        }
+    };
+    for projection in [
+        Op::ConstProjection {
+            slot: 1,
+            associated: 0,
+            arguments: 0,
+        },
+        Op::ConstProjection {
+            slot: 0,
+            associated: u32::MAX,
+            arguments: 0,
+        },
+        Op::ConstProjection {
+            slot: 0,
+            associated: 0,
+            arguments: 1,
+        },
+    ] {
+        assert!(
+            bindings(
+                &[invalid_projection(projection)],
+                std::slice::from_ref(&decl)
+            )
+            .is_err()
+        );
+    }
+    let mut missing_bound = template.clone();
+    missing_bound.predicates.clear();
+    assert!(bindings(&[missing_bound], std::slice::from_ref(&decl)).is_err());
+
+    let wrong_type = Trait {
+        associated_values: vec![AssociatedValue {
+            name: "Value".into(),
+            ty: MemberType::Primitive { ty: Scalar::U8 },
+        }],
+        ..decl
+    };
+    assert!(bindings(std::slice::from_ref(&template), &[wrong_type]).is_err());
+}
+
+#[test]
 fn implementation_bodies_validate_helper_calls_and_signatures() {
     let (root, mut decl) = fixture();
     let helper = Template {
@@ -181,6 +387,7 @@ fn implementation_bodies_validate_helper_calls_and_signatures() {
         subject: vec![Op::Primitive { ty: Scalar::Usize }],
         arguments: vec![],
         associated: vec![vec![Op::Primitive { ty: Scalar::Usize }]],
+        associated_values: vec![],
         bodies: vec![MethodBody {
             method: 0,
             body: vec![
@@ -230,7 +437,7 @@ fn implementation_bodies_validate_helper_calls_and_signatures() {
 #[test]
 fn generic_defaults_check_binders_and_override_slots() {
     let (root, mut decl) = fixture();
-    decl.methods[0].result = MethodType::SelfType;
+    decl.methods[0].result = MemberType::SelfType;
     let mut root = root;
     root.result = root.parameters[0].clone();
     let check = |d: &Trait| bindings(std::slice::from_ref(&root), std::slice::from_ref(d));
@@ -246,6 +453,7 @@ fn generic_defaults_check_binders_and_override_slots() {
         subject: vec![param, param, Op::TupleType { fields: 2 }],
         arguments: vec![],
         associated: vec![vec![param]],
+        associated_values: vec![],
         bodies: vec![],
     });
     check(&decl).unwrap();
@@ -270,11 +478,12 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
         arity: 0,
         predicates: vec![],
         associated: vec!["Item".into()],
+        associated_values: vec![],
         methods: vec![Method {
             name: "get".into(),
             receiver: Receiver::Value,
             parameters: vec![],
-            result: MethodType::Associated { index: 0 },
+            result: MemberType::Associated { index: 0 },
         }],
         supertraits: vec![],
         defaults: vec![],
@@ -285,6 +494,7 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
         arity: 0,
         predicates: vec![],
         associated: vec![],
+        associated_values: vec![],
         methods: vec![],
         supertraits: vec![Bound {
             target: TraitRef::Declared { slot: 1 },
@@ -342,4 +552,98 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
         }],
     });
     assert!(bindings(std::slice::from_ref(&conflict), &[child, parent]).is_err());
+}
+
+#[test]
+fn associated_value_initializers_reject_runtime_operations_and_cycles() {
+    let (root, mut decl) = fixture();
+    let usize_ty = Op::Primitive { ty: Scalar::Usize };
+    decl.associated_values = vec![AssociatedValue {
+        name: "Width".into(),
+        ty: MemberType::Primitive { ty: Scalar::Usize },
+    }];
+    let mut implementation = Implementation {
+        binders: vec![],
+        predicates: vec![],
+        subject: vec![usize_ty],
+        arguments: vec![],
+        associated: vec![vec![usize_ty]],
+        associated_values: vec![vec![Op::Literal { value: 9 }]],
+        bodies: vec![MethodBody {
+            method: 0,
+            body: vec![Op::Argument { index: 0 }],
+        }],
+    };
+    let check = |implementation: &Implementation| {
+        let mut d = decl.clone();
+        d.implementations.push(implementation.clone());
+        bindings(std::slice::from_ref(&root), &[d])
+    };
+    check(&implementation).unwrap();
+    for invalid in [
+        vec![
+            usize_ty,
+            Op::ConstProjection {
+                slot: 0,
+                associated: 0,
+                arguments: 0,
+            },
+        ],
+        vec![
+            Op::Literal { value: 1 },
+            Op::Literal { value: 2 },
+            Op::Tuple { fields: 2 },
+            Op::Field { index: 0 },
+        ],
+        vec![Op::Constant { index: 0 }],
+        vec![Op::Argument { index: 0 }],
+    ] {
+        implementation.associated_values[0] = invalid;
+        assert!(check(&implementation).is_err(), "{implementation:?}");
+    }
+}
+
+#[test]
+fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range() {
+    let int = |ty, negative, magnitude: u128| Op::Integer {
+        ty,
+        negative,
+        high: (magnitude >> 64) as u64,
+        low: magnitude as u64,
+    };
+    let scope = Scope::new(&[], nia_target::TargetConfig::host().unwrap());
+    let decode = |op| scope.decode(&[op], &[], &Constraints::default(), &[]);
+    for op in [
+        int(Scalar::I128, true, 1u128 << 127),
+        int(Scalar::U128, false, u128::MAX),
+        Op::Float {
+            ty: Scalar::F64,
+            bits: (-0.0f64).to_bits(),
+        },
+        Op::Literal { value: u64::MAX },
+        Op::Char { value: 0x1f680 },
+    ] {
+        let text = toml::to_string(&op).unwrap();
+        assert_eq!(toml::from_str::<Op>(&text).unwrap(), op);
+        assert!(decode(op).is_ok());
+    }
+    for op in [
+        int(Scalar::I8, true, 129),
+        int(Scalar::I8, false, 128),
+        int(Scalar::U8, false, 256),
+        int(Scalar::I128, false, 1u128 << 127),
+        int(Scalar::U32, true, 1),
+        int(Scalar::I64, true, 0),
+        Op::Char { value: 0xd800 },
+        Op::Float {
+            ty: Scalar::F32,
+            bits: u64::MAX,
+        },
+        Op::Float {
+            ty: Scalar::F64,
+            bits: f64::NAN.to_bits(),
+        },
+    ] {
+        assert!(decode(op).is_err(), "{op:?}");
+    }
 }

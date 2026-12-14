@@ -7,7 +7,7 @@ use super::{
 use nia_ids::{ReceiverKind, TraitId, Visibility};
 use nia_item_signatures::TraitSignature;
 use nia_package_metadata::library::template::{
-    Implementation, MAX_DEFINITIONS, Method, MethodBody, MethodType, Receiver, Trait,
+    Implementation, MAX_DEFINITIONS, MemberType, Method, MethodBody, Receiver, Trait,
 };
 
 #[derive(Default)]
@@ -35,6 +35,22 @@ impl Traits {
             .iter()
             .position(|&key| key == method)
             .ok_or("unknown trait method")?;
+        Ok((slot, index as u32))
+    }
+
+    pub(super) fn associated_value(
+        &self,
+        id: GlobalDefId,
+        name: SymbolId,
+    ) -> Result<(u32, u32), &'static str> {
+        let slot = self.slot(id)?;
+        let index = self.declarations[slot as usize]
+            .associated_values
+            .iter()
+            .position(|value| {
+                SymbolId::from_stable_hash(nia_symbol::stable_hash(&value.name)) == name
+            })
+            .ok_or("unknown trait associated value")?;
         Ok((slot, index as u32))
     }
     pub(super) fn register(
@@ -245,6 +261,8 @@ impl Traits {
                 }
             }
             let checked = db.db.get(super::BodyCheckQuery(module))?;
+            let const_module = db.db.get(super::ConstModuleQuery(module))?;
+            let const_values = db.db.get(super::ConstValuesQuery(module))?;
             let lengths = db.db.get(super::ConstArrayLengthsQuery(module))?;
             let mut encoder = super::Encoder {
                 definitions: functions,
@@ -259,8 +277,13 @@ impl Traits {
                 sig,
                 candidate,
                 implementation,
-                &items.semantic,
-                &checked.semantic.ir.function_bodies,
+                &self.declarations[slot],
+                ImplementationFacts {
+                    items: &items.semantic,
+                    bodies: &checked.semantic.ir.function_bodies,
+                    const_values: &const_values,
+                    const_module: &const_module,
+                },
             ) {
                 Ok(record) => self.declarations[slot].implementations.push(record),
                 Err(reason) => {
@@ -282,14 +305,13 @@ fn declaration<'a>(
     sig: &TraitSignature,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
 ) -> Result<Trait, &'static str> {
-    if !sig.associated_values.is_empty()
-        || sig.builtin.is_some()
+    if sig.builtin.is_some()
         || sig
             .generic_params
             .iter()
             .any(|p| !matches!(p.kind, GenericParamSignatureKind::Type))
     {
-        return Err("expected type parameters without associated constants");
+        return Err("expected a source trait with type parameters");
     }
     let text = |s: SymbolId| {
         db.source_symbol_text(s)
@@ -303,11 +325,11 @@ fn declaration<'a>(
         .collect::<Result<Vec<_>, _>>()?;
     let ty = |t| {
         Ok(match kind(t) {
-            Some(TyKind::SelfParam) => MethodType::SelfType,
-            Some(TyKind::Primitive(p)) => MethodType::Primitive {
+            Some(TyKind::SelfParam) => MemberType::SelfType,
+            Some(TyKind::Primitive(p)) => MemberType::Primitive {
                 ty: super::super::scalar(*p).ok_or("unsupported method primitive")?,
             },
-            Some(TyKind::GenericParam(sym)) => MethodType::Parameter {
+            Some(TyKind::GenericParam(sym)) => MemberType::Parameter {
                 index: sig
                     .generics
                     .iter()
@@ -329,7 +351,7 @@ fn declaration<'a>(
                     .zip(&sig.generics)
                     .all(|(&arg, s)| matches!(kind(arg),Some(TyKind::GenericParam(g)) if g==s)) =>
             {
-                MethodType::Associated {
+                MemberType::Associated {
                     index: sig
                         .associated_types
                         .iter()
@@ -337,7 +359,7 @@ fn declaration<'a>(
                         .ok_or("unknown associated type")? as u32,
                 }
             }
-            _ => return Err("unsupported method type"),
+            _ => return Err("unsupported trait member type"),
         })
     };
     let mut methods = Vec::new();
@@ -377,6 +399,16 @@ fn declaration<'a>(
         arity: sig.generics.len() as u32,
         predicates: Vec::new(),
         associated,
+        associated_values: sig
+            .associated_values
+            .iter()
+            .map(|value| {
+                Ok(nia_package_metadata::library::template::AssociatedValue {
+                    name: text(value.name)?,
+                    ty: ty(value.ty)?,
+                })
+            })
+            .collect::<Result<_, &'static str>>()?,
         methods,
         supertraits: Vec::new(),
         defaults: Vec::new(),
@@ -384,16 +416,29 @@ fn declaration<'a>(
     })
 }
 
+struct ImplementationFacts<'a> {
+    items: &'a nia_item_signatures::ItemSignatures,
+    bodies: &'a std::collections::HashMap<GlobalDefId, std::sync::Arc<nia_body_ir::TypedBody>>,
+    const_values: &'a nia_const_check::ConstValues,
+    const_module: &'a nia_const_check::ConstModuleLowering,
+}
+
 fn encode_impl<'a>(
     encoder: &mut super::Encoder<'_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
     sig: &TraitSignature,
     candidate: &nia_item_signatures::ProgramTraitImplSignature,
     implementation: &nia_item_signatures::TraitImplSignature,
-    items: &nia_item_signatures::ItemSignatures,
-    bodies: &std::collections::HashMap<GlobalDefId, std::sync::Arc<nia_body_ir::TypedBody>>,
-) -> Result<Implementation, &'static str> {
+    declaration: &Trait,
+    facts: ImplementationFacts<'_>,
+) -> Result<Implementation, String> {
+    let ImplementationFacts {
+        items,
+        bodies,
+        const_values,
+        const_module,
+    } = facts;
     if !candidate.trait_const_args.is_empty() || candidate.builtin.is_some() {
-        return Err("unsupported trait arguments or builtin implementation");
+        return Err("unsupported trait arguments or builtin implementation".into());
     }
     let subject = encoder.encode(super::Input::Type(candidate.target_ty))?;
     let arguments = candidate
@@ -410,6 +455,49 @@ fn encode_impl<'a>(
             .ok_or("missing associated type")?;
         associated.push(encoder.encode(super::Input::Type(binding.ty))?);
     }
+    let mut associated_values = Vec::new();
+    for (value, member) in sig
+        .associated_values
+        .iter()
+        .zip(&declaration.associated_values)
+    {
+        let context = |reason: &str| format!("associated constant `{}`: {reason}", member.name);
+        let implementation_value = candidate
+            .associated_values
+            .iter()
+            .find(|item| item.name == value.name)
+            .ok_or_else(|| context("missing associated constant implementation"))?;
+        let global = GlobalDefId {
+            module_id: candidate.module_id,
+            def_id: implementation_value.def_id,
+        };
+        let key = nia_const_check::ConstKey::Global(global);
+        if let Some(typed_value) = const_values.typed_values.get(&key) {
+            associated_values.push(
+                encoder
+                    .associated_const_value(typed_value)
+                    .map_err(context)?,
+            );
+            continue;
+        }
+        let initializer = const_module
+            .module
+            .deferred_global_initializers()
+            .get(&global)
+            .ok_or_else(|| context("missing evaluated or deferred associated constant"))?;
+        let expected_ty = items
+            .consts
+            .get(&implementation_value.def_id)
+            .and_then(|signature| signature.explicit_type)
+            .ok_or_else(|| {
+                context("generic associated constant template needs an explicit type")
+            })?;
+        associated_values.push(
+            encoder
+                .associated_const_initializer(initializer, expected_ty)
+                .map_err(context)?,
+        );
+    }
     let predicates = encoder.predicates(&candidate.where_predicates)?;
     let mut methods = Vec::new();
     for (index, m) in sig.methods.iter().enumerate() {
@@ -421,7 +509,7 @@ fn encode_impl<'a>(
             if m.has_default {
                 continue;
             }
-            return Err("missing required method");
+            return Err("missing required method".into());
         };
         let key = GlobalDefId {
             module_id: candidate.module_id,
@@ -438,7 +526,7 @@ fn encode_impl<'a>(
             || !f.generic_params.is_empty()
             || !f.where_predicates.is_empty()
         {
-            return Err("unsupported implementation method signature");
+            return Err("unsupported implementation method signature".into());
         }
         let body = bodies.get(&key).ok_or("missing checked method")?;
         methods.push(MethodBody {
@@ -452,6 +540,7 @@ fn encode_impl<'a>(
         subject,
         arguments,
         associated,
+        associated_values,
         bodies: methods,
     })
 }

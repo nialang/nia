@@ -1880,6 +1880,26 @@ impl<'a> Encoder<'a> {
     fn const_computation(&mut self, expr: &nia_ty::ConstComputation) {
         use nia_ty::ConstComputationKind as C;
         match &expr.kind {
+            C::AssociatedConst(projection) => {
+                self.tag(9);
+                match projection.trait_id {
+                    nia_ids::TraitId::Source(def_id) => {
+                        self.tag(0);
+                        self.global_def(def_id);
+                    }
+                    nia_ids::TraitId::Builtin(trait_id) => {
+                        self.tag(1);
+                        self.builder.write_u64(u64::from(trait_id.stable_tag()));
+                    }
+                }
+                self.symbol(projection.name);
+                self.ty(projection.self_ty);
+                self.len(projection.trait_args.len());
+                for ty in &projection.trait_args {
+                    self.ty(*ty);
+                }
+                self.len(projection.trait_const_args.len());
+            }
             C::Unary { op, .. } => {
                 self.tag(0);
                 self.tag(*op as u8);

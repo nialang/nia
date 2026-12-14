@@ -93,6 +93,25 @@ impl Analyzer<'_> {
                     },
                 }))
             }
+            ResolvedConstExprKind::Name(ConstNameResolution::AssociatedConstProjection(
+                projection,
+            )) => {
+                let projection = self.substitute_associated_const_projection(projection);
+                if !self.associated_const_projection_is_generic(&projection) {
+                    return Ok(None);
+                }
+                let Some(ty) = self.associated_const_projection_type(&projection) else {
+                    return Err(self.report_not_a_term(expr));
+                };
+                Ok(Some(ConstGenericArg {
+                    ty,
+                    value: ConstGenericValue::Computation(Arc::new(nia_ty::ConstComputation {
+                        module_id: self.current_execution_module_id(),
+                        span: expr.span(),
+                        kind: nia_ty::ConstComputationKind::AssociatedConst(projection),
+                    })),
+                }))
+            }
             ResolvedConstExprKind::ConstArgument(arg) => Ok(arg
                 .contains_generic(|ty| self.type_contains_generic(ty))
                 .then(|| arg.clone())),
@@ -150,6 +169,12 @@ impl Analyzer<'_> {
             | ResolvedConstExprKind::LayoutBuiltin { .. }
             | ResolvedConstExprKind::ConstArgument(_) => {
                 !matches!(self.symbolic_const_expr(expr), Ok(None))
+            }
+            ResolvedConstExprKind::Name(ConstNameResolution::AssociatedConstProjection(
+                projection,
+            )) => {
+                let projection = self.substitute_associated_const_projection(projection);
+                self.associated_const_projection_is_generic(&projection)
             }
             ResolvedConstExprKind::Unary { expr: inner, .. }
             | ResolvedConstExprKind::Cast { expr: inner, .. } => self.reads_instance_value(inner),
@@ -253,6 +278,9 @@ impl Analyzer<'_> {
                 }
                 return self.concrete_const_term(expr, ty);
             }
+            ResolvedConstExprKind::Name(ConstNameResolution::AssociatedConstProjection(
+                projection,
+            )) => C::AssociatedConst(self.substitute_associated_const_projection(projection)),
             ResolvedConstExprKind::Unary {
                 op: ConstUnaryOp::Neg,
                 expr: inner,
@@ -335,6 +363,21 @@ impl Analyzer<'_> {
         } else {
             self.concrete_const_term(expr, ty)
         }
+    }
+
+    fn associated_const_projection_is_generic(
+        &mut self,
+        projection: &nia_sema_ir::AssociatedConstProjection,
+    ) -> bool {
+        self.type_contains_generic(projection.self_ty)
+            || projection
+                .trait_args
+                .iter()
+                .any(|ty| self.type_contains_generic(*ty))
+            || projection
+                .trait_const_args
+                .iter()
+                .any(|arg| arg.contains_generic(|ty| self.type_contains_generic(ty)))
     }
 
     /// An operand's term, typed by what checking recorded for it, or by its

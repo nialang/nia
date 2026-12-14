@@ -392,7 +392,7 @@ impl Interface {
         Ok(records)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, target: TargetConfig) -> Result<(), String> {
         if ![&self.publisher, &self.name, &self.series]
             .into_iter()
             .all(|s| identifier(s))
@@ -412,7 +412,7 @@ impl Interface {
                 return Err(format!("conflicting template trait {}", declaration.name));
             }
         }
-        template::bindings(&self.templates, &self.traits)?;
+        template::bindings(&self.templates, &self.traits, target)?;
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -441,7 +441,7 @@ impl Library {
         target: TargetConfig,
         linkage: Linkage,
     ) -> Result<Self, String> {
-        interface.validate()?;
+        interface.validate(target)?;
         if interface.exports.is_empty() != (linkage == Linkage::Interface) {
             return Err("interface linkage requires only templates, native linkage requires at least one export".into());
         }
@@ -704,7 +704,7 @@ mod tests {
         };
         assert_eq!(interface.records().unwrap().len(), 1);
         interface.exports[1].result = y;
-        assert!(interface.validate().is_err());
+        assert!(interface.validate(TargetConfig::host().unwrap()).is_err());
         assert!(point("x, y").is_err());
         let field = ValuePart::Scalar { ty: Scalar::I32 };
         for fields in [vec!["x".into(), "x".into()], vec!["x".into()]] {
@@ -723,6 +723,63 @@ mod tests {
     }
 
     #[test]
+    fn template_literals_use_the_artifact_pointer_width() {
+        use template::{Binder, Op};
+        let narrow = TargetConfig::parse("x86-unknown-linux").unwrap();
+        let wide = TargetConfig::parse("x86_64-unknown-linux").unwrap();
+        let check = |target, ty, literal| {
+            Library::new(
+                Interface {
+                    publisher: "example".into(),
+                    name: "width".into(),
+                    series: "stable".into(),
+                    exports: vec![],
+                    templates: vec![Template {
+                        name: Some("read".into()),
+                        binders: vec![Binder::Type],
+                        predicates: vec![],
+                        parameters: vec![],
+                        result: vec![Op::Primitive { ty }],
+                        body: vec![literal],
+                    }],
+                    traits: vec![],
+                },
+                target,
+                Linkage::Interface,
+            )
+        };
+        let signed = |negative, low| Op::Integer {
+            ty: Scalar::Isize,
+            negative,
+            high: 0,
+            low,
+        };
+        for (ty, fits, too_big) in [
+            (
+                Scalar::Usize,
+                Op::Literal {
+                    value: u32::MAX.into(),
+                },
+                Op::Literal { value: 1 << 32 },
+            ),
+            (
+                Scalar::Isize,
+                signed(false, i32::MAX as u64),
+                signed(false, 1 << 31),
+            ),
+            (
+                Scalar::Isize,
+                signed(true, 1 << 31),
+                signed(true, (1 << 31) + 1),
+            ),
+        ] {
+            check(narrow, ty, fits).unwrap();
+            check(wide, ty, too_big).unwrap();
+            assert!(check(narrow, ty, too_big).is_err(), "{too_big:?}");
+        }
+    }
+
+    #[test]
     fn declarations_are_closed_and_unambiguous() {
         let text = r#"publisher="example"
 name="frames"
@@ -732,16 +789,16 @@ name="swap"
 parameters=[[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]]
 result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]"#;
         let mut spec: Interface = toml::from_str(text).unwrap();
-        spec.validate().unwrap();
+        spec.validate(TargetConfig::host().unwrap()).unwrap();
         spec.exports.push(spec.exports[0].clone());
-        assert!(spec.validate().is_err());
+        assert!(spec.validate(TargetConfig::host().unwrap()).is_err());
         for invalid in ["&mut i32", "T", "usize) {}"] {
             assert!(toml::from_str::<Interface>(&text.replace("i32", invalid)).is_err());
         }
         assert!(
             toml::from_str::<Interface>(&text.replace("swap", "a/b"))
                 .unwrap()
-                .validate()
+                .validate(TargetConfig::host().unwrap())
                 .is_err()
         );
     }

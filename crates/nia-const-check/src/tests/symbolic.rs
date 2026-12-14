@@ -107,3 +107,56 @@ trait Flag[B: bool] {
                 == Some(&TyKind::Primitive(PrimitiveTy::Usize)))
     );
 }
+
+#[test]
+fn associated_const_array_lengths_remain_symbolic_until_instantiation() {
+    use nia_const_ir::{ConstNameResolution, ResolvedConstExpr};
+    use nia_ty::{AssociatedConstProjection, ConstComputationKind, TraitId};
+
+    check_source_with_input(
+        "trait Measure[A] { const Value: A; } fun echo[T](value: [u8; 3]) () {}",
+        |input| {
+            let module_id = input.defs.module_id;
+            let append = input.type_store.append_for_module(module_id);
+            let usize_ty = append.primitive(PrimitiveTy::Usize).unwrap();
+            let subject = append.intern(TyKind::GenericParam(sym("T"))).unwrap();
+            let projection = AssociatedConstProjection {
+                trait_id: TraitId::Source(GlobalDefId {
+                    module_id,
+                    def_id: *input.signatures.traits.keys().next().unwrap(),
+                }),
+                self_ty: subject,
+                trait_args: vec![usize_ty],
+                trait_const_args: vec![],
+                name: sym("Value"),
+            };
+            // Inject the resolved term at a real type site. Collecting trait
+            // projections from syntax belongs to the compiler query tests.
+            let (id, site) = input.lowered.const_exprs.iter().next().unwrap();
+            let mut module = input.module.clone();
+            module.insert_const_expr(
+                id.clone(),
+                ResolvedConstExpr::name(
+                    site.span,
+                    ConstNameResolution::AssociatedConstProjection(projection.clone()),
+                ),
+            );
+            let lengths = crate::compute_module_const_array_lengths(ConstInput {
+                module: &module,
+                ..input
+            })
+            .unwrap();
+            assert!(lengths.diagnostics.is_empty(), "{:?}", lengths.diagnostics);
+            assert!(!lengths.values.contains_key(id));
+            let arg = &lengths.symbolic[id];
+            assert_eq!(
+                input.type_store.get(arg.ty),
+                Some(&TyKind::Primitive(PrimitiveTy::Usize))
+            );
+            let ConstGenericValue::Computation(term) = &arg.value else {
+                panic!("expected a deferred projection, got {arg:?}")
+            };
+            assert_eq!(term.kind, ConstComputationKind::AssociatedConst(projection));
+        },
+    );
+}

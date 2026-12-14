@@ -494,10 +494,10 @@ impl Analyzer<'_> {
         self.recover_internal(result).flatten()
     }
 
-    pub(super) fn resolve_associated_const_projection(
+    pub(super) fn substitute_associated_const_projection(
         &mut self,
         projection: &AssociatedConstProjection,
-    ) -> Option<nia_trait_solve::AssociatedConstResolution> {
+    ) -> AssociatedConstProjection {
         let (type_substitutions, const_substitutions) = self.current_execution_substitutions();
         let self_ty = self.substitute_ty_generics_and_consts_from_maps(
             projection.self_ty,
@@ -527,6 +527,24 @@ impl Analyzer<'_> {
                 )
             })
             .collect::<Vec<_>>();
+        AssociatedConstProjection {
+            self_ty,
+            trait_args,
+            trait_const_args,
+            ..*projection
+        }
+    }
+
+    pub(super) fn resolve_associated_const_projection(
+        &mut self,
+        projection: &AssociatedConstProjection,
+    ) -> Option<nia_trait_solve::AssociatedConstResolution> {
+        let AssociatedConstProjection {
+            self_ty,
+            trait_args,
+            trait_const_args,
+            ..
+        } = self.substitute_associated_const_projection(projection);
         let module_id = self.ensure_trait_solver_module(self_ty, &trait_args)?;
         let assumptions = self.current_trait_goals();
         let local_enums = self
@@ -599,18 +617,39 @@ impl Analyzer<'_> {
                     .then(|| self.primitive_ty_for_current_module(PrimitiveTy::Usize))
             }
             TraitId::Source(trait_def_id) => {
-                let signature = self.signatures_for_module(trait_def_id.module_id)?;
-                let associated_value = signature
-                    .as_ref()
-                    .traits
-                    .get(&trait_def_id.def_id)?
+                let declaration = self
+                    .input
+                    .program
+                    .trait_signatures
+                    .and_then(|query| query(trait_def_id.module_id))
+                    .and_then(|signatures| signatures.traits.get(&trait_def_id.def_id).cloned())
+                    .or_else(|| {
+                        self.signatures_for_module(trait_def_id.module_id)
+                            .and_then(|signatures| {
+                                signatures
+                                    .as_ref()
+                                    .traits
+                                    .get(&trait_def_id.def_id)
+                                    .cloned()
+                            })
+                    })?;
+                let member_ty = declaration
                     .associated_values
                     .iter()
-                    .find(|value| value.name == projection.name)?;
-                self.type_for_module_or_none(
-                    associated_value.ty,
-                    self.current_execution_module_id(),
-                )
+                    .find(|value| value.name == projection.name)
+                    .map(|value| value.ty)?;
+                let (types, constants) = nia_item_signatures::generic_argument_substitutions(
+                    &declaration.generic_params,
+                    &projection.trait_args,
+                    &projection.trait_const_args,
+                )?;
+                let ty = self.type_context(trait_def_id.module_id).substitute(
+                    member_ty,
+                    &|name| types.get(name).copied(),
+                    &|name| constants.get(name).cloned(),
+                    Some(projection.self_ty),
+                );
+                Some(self.normalize_projection(ty))
             }
         }
     }

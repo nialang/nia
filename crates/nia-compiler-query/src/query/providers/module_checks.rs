@@ -132,7 +132,12 @@ fn with_module_layout_input<T>(
         target,
         program: nia_layout::ProgramLayoutContext {
             const_argument: Some(&|arg| {
-                const_eval::evaluate_const_argument_capturing_failure(db, &query_failure, arg)
+                const_eval::evaluate_const_argument_capturing_failure(
+                    db,
+                    &query_failure,
+                    arg,
+                    ConstWitnessScope::Requester(module_id),
+                )
             }),
             symbols: Some(&symbols),
             layouts: Some(&layout_query),

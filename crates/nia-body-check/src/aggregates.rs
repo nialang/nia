@@ -1777,6 +1777,7 @@ impl<'a> BodyChecker<'a> {
                 signatures: self.program.signatures,
                 function_signature: Some(&function_signature),
                 value_signatures: self.program.signatures,
+                trait_signatures: self.program.trait_signatures,
                 const_values: Some(self.program_const_values),
                 global_initializer: None,
                 program_fieldless_enum: Some(&program_fieldless_enum),

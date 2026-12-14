@@ -2,7 +2,8 @@
 mod traits;
 use super::super::BodyCheckQuery;
 use super::{
-    CompilerDatabase, ConstArrayLengthsQuery, ItemSignaturesQuery, TypeNormalizationQuery,
+    CompilerDatabase, ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery,
+    ItemSignaturesQuery, TypeNormalizationQuery,
 };
 use nia_body_ir::{
     BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedLocalKind, TypedStmtKind,
@@ -158,6 +159,7 @@ enum Input<'a> {
     Type(InternedTyId),
     Const(ConstGenericValue),
     Expr(&'a TypedExpr),
+    ConstExpr(&'a nia_const_ir::ResolvedConstExpr),
 }
 
 fn extract<'a>(
@@ -340,6 +342,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 Input::Type(ty) => self.ty(ty, &mut stack)?,
                 Input::Const(value) => self.constant(value, &mut stack)?,
                 Input::Expr(expr) => self.expression(expr, &mut stack)?,
+                Input::ConstExpr(expr) => self.const_expression(expr, &mut stack)?,
             });
         }
         ops.reverse();
@@ -418,6 +421,9 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 }
             }
             ConstGenericValue::Computation(c) => {
+                if let ConstComputationKind::AssociatedConst(projection) = &c.kind {
+                    return self.associated_const_projection(projection, stack);
+                }
                 let ConstComputationKind::Binary { op, lhs, rhs } = &c.kind else {
                     return Err("unsupported const computation");
                 };
@@ -441,6 +447,154 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         })
     }
 
+    fn associated_const_projection(
+        &self,
+        projection: &nia_ty::AssociatedConstProjection,
+        stack: &mut Vec<Input<'_>>,
+    ) -> Result<Op, &'static str> {
+        let nia_ids::TraitId::Source(trait_id) = projection.trait_id else {
+            return Err("builtin associated constants are not template projections");
+        };
+        if !projection.trait_const_args.is_empty() {
+            return Err("const-generic associated value projections are unsupported");
+        }
+        let (slot, associated) = self.traits.associated_value(trait_id, projection.name)?;
+        let declaration = &self.traits.declarations[slot as usize];
+        if projection.trait_args.len() != declaration.arity as usize {
+            return Err("associated value trait arity mismatch");
+        }
+        stack.push(Input::Type(projection.self_ty));
+        stack.extend(projection.trait_args.iter().copied().map(Input::Type));
+        Ok(Op::ConstProjection {
+            slot,
+            associated,
+            arguments: projection.trait_args.len() as u32,
+        })
+    }
+
+    fn associated_const_value(
+        &self,
+        value: &nia_const_check::TypedConstValue,
+    ) -> Result<Vec<Op>, &'static str> {
+        let ty = value
+            .ty
+            .runtime()
+            .ok_or("associated constant needs a concrete scalar type")?;
+        let Some(TyKind::Primitive(primitive)) = (self.kind)(ty) else {
+            return Err("associated constant templates currently require a primitive type");
+        };
+        let scalar = super::scalar(*primitive).ok_or("unsupported associated constant type")?;
+        let op = match (&value.value, primitive) {
+            (nia_const_check::ConstValue::Int(value), PrimitiveTy::Usize) => {
+                if value.is_signed() && value.as_i128().is_some_and(|value| value < 0) {
+                    return Err("negative usize associated constant");
+                }
+                Op::Literal {
+                    value: u64::try_from(value.bits())
+                        .map_err(|_| "usize associated constant exceeds u64")?,
+                }
+            }
+            (nia_const_check::ConstValue::Int(value), PrimitiveTy::Char) => {
+                let value = value
+                    .as_i128()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .and_then(char::from_u32)
+                    .ok_or("invalid char associated constant")?;
+                Op::Char {
+                    value: value as u32,
+                }
+            }
+            (nia_const_check::ConstValue::Int(value), primitive) if primitive.is_integer() => {
+                let negative = value.is_signed() && value.as_i128().is_some_and(|value| value < 0);
+                let magnitude = if negative {
+                    value
+                        .as_i128()
+                        .ok_or("invalid signed associated constant")?
+                        .unsigned_abs()
+                } else {
+                    value.bits()
+                };
+                Op::Integer {
+                    ty: scalar,
+                    negative,
+                    high: (magnitude >> 64) as u64,
+                    low: magnitude as u64,
+                }
+            }
+            (nia_const_check::ConstValue::Bool(value), PrimitiveTy::Bool) => {
+                Op::Bool { value: *value }
+            }
+            (nia_const_check::ConstValue::Float(value), PrimitiveTy::F32) => Op::Float {
+                ty: scalar,
+                bits: u64::from((*value as f32).to_bits()),
+            },
+            (nia_const_check::ConstValue::Float(value), PrimitiveTy::F64) => Op::Float {
+                ty: scalar,
+                bits: value.to_bits(),
+            },
+            _ => return Err("unsupported associated constant value"),
+        };
+        Ok(vec![op])
+    }
+
+    fn associated_const_initializer(
+        &mut self,
+        expression: &nia_const_ir::ResolvedConstExpr,
+        ty: InternedTyId,
+    ) -> Result<Vec<Op>, &'static str> {
+        if !self.is_usize(ty) {
+            return Err("generic associated constant templates currently require usize values");
+        }
+        self.encode(Input::ConstExpr(expression))
+    }
+
+    fn const_expression<'a>(
+        &self,
+        expression: &'a nia_const_ir::ResolvedConstExpr,
+        stack: &mut Vec<Input<'a>>,
+    ) -> Result<Op, &'static str> {
+        use nia_const_ir::ResolvedConstExprKind as Kind;
+
+        Ok(match expression.kind() {
+            Kind::ConstArgument(argument) if self.is_usize(argument.ty) => {
+                return self.constant(argument.value.clone(), stack);
+            }
+            Kind::Integer(text) => Op::Literal {
+                value: nia_literals::eval_int_literal(text)
+                    .ok()
+                    .and_then(|value| u64::try_from(value).ok())
+                    .ok_or("associated constant usize literal exceeds u64")?,
+            },
+            Kind::LayoutBuiltin { builtin, type_arg } => {
+                stack.push(Input::Type(type_arg.ty()));
+                Op::Layout {
+                    builtin: builtin.stable_tag(),
+                }
+            }
+            Kind::Name(nia_const_ir::ConstNameResolution::GenericParam(name)) => Op::Constant {
+                index: self.binder(*name)?,
+            },
+            Kind::Name(nia_const_ir::ConstNameResolution::AssociatedConstProjection(
+                projection,
+            )) => self.associated_const_projection(projection, stack)?,
+            Kind::Binary { lhs, op, rhs } => {
+                stack.push(Input::ConstExpr(lhs));
+                stack.push(Input::ConstExpr(rhs));
+                Op::Binary {
+                    op: match op {
+                        ConstBinaryOp::Add => Arithmetic::Add,
+                        ConstBinaryOp::Sub => Arithmetic::Sub,
+                        ConstBinaryOp::Mul => Arithmetic::Mul,
+                        ConstBinaryOp::Div => Arithmetic::Div,
+                        ConstBinaryOp::Rem => Arithmetic::Rem,
+                        _ => return Err("unsupported generic associated constant operator"),
+                    },
+                }
+            }
+            _ => return Err("unsupported generic associated constant initializer"),
+        })
+    }
+
     fn expression<'a>(
         &mut self,
         expr: &'a TypedExpr,
@@ -456,6 +610,9 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             },
             TypedExprKind::ConstGeneric(arg) if self.is_usize(arg.ty) => {
                 return self.constant(arg.value.clone(), stack);
+            }
+            TypedExprKind::AssociatedConstProjection(projection) => {
+                return self.associated_const_projection(projection, stack);
             }
             TypedExprKind::BuiltinValue(value) if self.is_usize(expr.ty) => {
                 let value = match value {
@@ -484,12 +641,14 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 if !p.is_integer() {
                     return Err("unsupported literal type");
                 }
+                let value = nia_literals::eval_int_literal(text)
+                    .ok()
+                    .ok_or("integer literal too large")?;
                 Op::Integer {
                     ty: super::scalar(*p).ok_or("unsupported integer type")?,
-                    value: nia_literals::eval_int_literal(text)
-                        .ok()
-                        .and_then(|n| u64::try_from(n).ok())
-                        .ok_or("integer literal too large")?,
+                    negative: false,
+                    high: (value >> 64) as u64,
+                    low: value as u64,
                 }
             }
             TypedExprKind::Call {

@@ -1264,6 +1264,30 @@ where
     // Valid concrete instances are evaluated before their linkage identity is built.
     let mut parts = Vec::new();
     match &expr.kind {
+        C::AssociatedConst(projection) => {
+            parts.push("associated_const".into());
+            parts.push(match projection.trait_id {
+                TraitId::Source(def_id) => mangle_source_def(def_id, module_id, nominal_name),
+                TraitId::Builtin(trait_id) => format!("builtin__{}", trait_id.name()),
+            });
+            parts.push(mangle_symbol_id(projection.name));
+            parts.push(mangle_type_inner(
+                type_store,
+                projection.self_ty,
+                module_id,
+                nominal_name,
+                array_len,
+            ));
+            for ty in &projection.trait_args {
+                parts.push(mangle_type_inner(
+                    type_store,
+                    *ty,
+                    module_id,
+                    nominal_name,
+                    array_len,
+                ));
+            }
+        }
         C::Unary { op, .. } => parts.push(format!("unary{}", *op as u8)),
         C::Binary { op, .. } => parts.push(format!("binary{}", *op as u8)),
         C::Cast(_) => parts.push("cast".into()),

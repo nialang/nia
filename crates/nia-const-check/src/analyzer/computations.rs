@@ -264,6 +264,9 @@ impl Analyzer<'_> {
                     }),
                     kind => {
                         let kind = match kind {
+                            C::AssociatedConst(projection) => ResolvedConstExprKind::Name(
+                                ConstNameResolution::AssociatedConstProjection(projection.clone()),
+                            ),
                             C::Unary { op, operand: arg } => ResolvedConstExprKind::Unary {
                                 op: *op,
                                 expr: operand(arg),

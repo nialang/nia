@@ -1244,6 +1244,8 @@ impl<'a> ModuleLowerer<'a> {
                 .get(&def_id)
                 .is_some_and(|enum_| enum_.signature.is_fieldless())
         };
+        let program = self.input.program;
+        let const_expr_value = |id, ty| program.const_expr_value(id, ty);
         let context = TraitSolverContext {
             type_store: self.type_store,
             normalization: self.input.type_normalization,
@@ -1255,7 +1257,7 @@ impl<'a> ModuleLowerer<'a> {
             local_module_id: self.input.module_id,
             local_enums: &self.input.signatures.enums,
             program_fieldless_enum: Some(&program_fieldless_enum),
-            const_expr_value: None,
+            const_expr_value: Some(&const_expr_value),
             impl_is_visible: None,
         };
         let mut solver = context.solver(&[]);

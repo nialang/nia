@@ -34,6 +34,7 @@ pub(super) fn rooted_layouts_for_checked_module(
     program_array_lengths_override: Option<
         &dyn Fn(nia_ids::GlobalConstExprId) -> Option<nia_layout::ArrayLengthValue>,
     >,
+    non_function_signatures: &ProgramExecutableNonFunctionSignatures,
 ) -> QueryResult<ModuleLayouts> {
     // Type-only modules were laid out from signature facts and have no body
     // semantic facts that could refine their roots.
@@ -106,6 +107,7 @@ pub(super) fn rooted_layouts_for_checked_module(
                         db,
                         &query_failure,
                         arg,
+                        ConstWitnessScope::Program(non_function_signatures),
                     )
                 }),
                 symbols: Some(&symbols),

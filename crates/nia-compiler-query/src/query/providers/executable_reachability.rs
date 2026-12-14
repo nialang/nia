@@ -1481,6 +1481,7 @@ fn executable_check_in_session(
                         reachable_globals,
                         Some(&executable_program_layouts),
                         Some(&executable_program_array_lengths),
+                        non_function_signatures,
                     )
                 })
                 .collect::<QueryResult<Vec<_>>>()

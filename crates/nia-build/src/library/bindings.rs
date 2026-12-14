@@ -120,6 +120,7 @@ pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, St
     code.push_str(&nia_package_metadata::library::template::bindings(
         &library.interface.templates,
         &library.interface.traits,
+        library.target,
     )?);
     if library.interface.exports.is_empty() {
         return Ok(code);

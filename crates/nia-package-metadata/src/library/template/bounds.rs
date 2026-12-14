@@ -136,7 +136,7 @@ impl<'a> Constraints<'a> {
                 entry.arguments,
                 entry.bindings,
                 &mut active,
-                0,
+                template.target,
             )?;
         }
         Ok(result)
@@ -173,6 +173,39 @@ impl<'a> Constraints<'a> {
         Ok(result.clone())
     }
 
+    /// All projected members use the same validated declaring witness.
+    pub(super) fn projected_bound(
+        &self,
+        slot: u32,
+        arguments: u32,
+        stack: &mut Vec<(super::Term, usize)>,
+        depth: &mut usize,
+    ) -> Result<(&Trait, &Constraint), String> {
+        let declaration = self
+            .traits
+            .get(slot as usize)
+            .ok_or("unknown projection trait")?;
+        if arguments != declaration.arity || arguments > 64 {
+            return Err("projection trait arity mismatch".into());
+        }
+        let mut actual = Vec::new();
+        for _ in 0..arguments {
+            actual.push(super::pop(stack, depth)?.into_type()?);
+        }
+        actual.reverse();
+        let subject = super::pop(stack, depth)?.into_type()?;
+        let mut matching = self.entries.iter().filter(|entry| {
+            entry.target == (TraitRef::Declared { slot })
+                && entry.subject == subject
+                && entry.arguments == actual
+        });
+        let bound = matching.next().ok_or("missing template projection bound")?;
+        if matching.next().is_some() {
+            return Err("ambiguous template projection bound".into());
+        }
+        Ok((declaration, bound))
+    }
+
     pub(super) fn projection(
         &self,
         slot: u32,
@@ -181,45 +214,11 @@ impl<'a> Constraints<'a> {
         stack: &mut Vec<(super::Term, usize)>,
         depth: &mut usize,
     ) -> Result<super::Term, String> {
-        let declaration = self
-            .traits
-            .get(slot as usize)
-            .ok_or("unknown associated type trait")?;
-        let name = declaration
-            .associated
-            .get(associated as usize)
-            .ok_or("unknown associated type")?
-            .clone();
-        if arguments as usize != declaration.arity as usize {
-            return Err("associated type trait arity mismatch".into());
-        }
-        let mut actual_arguments = Vec::with_capacity(arguments as usize);
-        for _ in 0..arguments {
-            actual_arguments.push(super::pop(stack, depth)?.into_type()?);
-        }
-        actual_arguments.reverse();
-        let subject = super::pop(stack, depth)?.into_type()?;
-        let mut matching = self.entries.iter().filter(|entry| {
-            entry.target == (TraitRef::Declared { slot })
-                && entry.subject == subject
-                && entry.arguments == actual_arguments
-        });
-        let bound = matching.next().ok_or("missing template projection bound")?;
-        if matching.next().is_some() {
-            return Err("ambiguous template projection bound".into());
-        }
-        let ty = bound
-            .associated(&name)
-            .cloned()
-            .unwrap_or_else(|| super::Shape::Projection {
-                slot,
-                associated_index: associated,
-                subject: Box::new(subject),
-                trait_name: declaration.name.clone(),
-                arguments: actual_arguments,
-                associated: name,
-            });
-        Ok(super::Term::Type(ty))
+        let (decl, bound) = self.projected_bound(slot, arguments, stack, depth)?;
+        Ok(super::Term::Type(bound.member_type(
+            decl,
+            super::MemberType::Associated { index: associated },
+        )?))
     }
 
     fn expand(
@@ -229,12 +228,12 @@ impl<'a> Constraints<'a> {
         arguments: Vec<Shape>,
         bindings: Vec<(String, Shape)>,
         active: &mut Vec<u32>,
-        depth: usize,
+        config: nia_target::TargetConfig,
     ) -> Result<(), String> {
         let TraitRef::Declared { slot } = target else {
             return Ok(());
         };
-        if depth > 32 || active.contains(&slot) {
+        if active.len() > 32 || active.contains(&slot) {
             return Err("cyclic or deep template supertrait graph".into());
         }
         let decl = self
@@ -249,11 +248,11 @@ impl<'a> Constraints<'a> {
             let next_args = bound
                 .arguments
                 .iter()
-                .map(|ops| instantiate(ops, &arguments, &subject, decl.arity))
+                .map(|ops| instantiate(ops, &arguments, &subject, decl.arity, config))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut next_bindings = Vec::new();
             for binding in &bound.bindings {
-                let ty = instantiate(&binding.ty, &arguments, &subject, decl.arity)?;
+                let ty = instantiate(&binding.ty, &arguments, &subject, decl.arity, config)?;
                 next_bindings.push((binding.name.clone(), ty));
             }
             let names = match bound.target {
@@ -287,7 +286,7 @@ impl<'a> Constraints<'a> {
                 next_args,
                 next_bindings,
                 active,
-                depth + 1,
+                config,
             )?;
         }
         active.pop();
@@ -300,9 +299,11 @@ fn instantiate(
     arguments: &[Shape],
     subject: &Shape,
     arity: u32,
+    target: nia_target::TargetConfig,
 ) -> Result<Shape, String> {
     let binders = vec![super::Binder::Type; arity as usize];
     let scope = Scope {
+        target,
         binders: &binders,
         self_ty: Some(Shape::SelfType),
         receiver: false,

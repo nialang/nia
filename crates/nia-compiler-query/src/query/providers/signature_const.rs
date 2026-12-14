@@ -129,6 +129,16 @@ fn with_signature_const_input<T>(
             ),
         )
     };
+    let trait_signatures_for_module = |module_id| {
+        capture_query_failure(
+            &query_failure,
+            signature_item_signatures_semantic(
+                db,
+                module_id,
+                nia_item_tree::SignatureItemSet::Traits,
+            ),
+        )
+    };
     let value_signatures_for_module = |module_id| {
         capture_query_failure(
             &query_failure,
@@ -184,6 +194,7 @@ fn with_signature_const_input<T>(
             signatures: Some(&item_signatures_for_module),
             function_signature: Some(&function_signature),
             value_signatures: Some(&value_signatures_for_module),
+            trait_signatures: Some(&trait_signatures_for_module),
             const_values: None,
             global_initializer: None,
             program_fieldless_enum: Some(&program_fieldless_enum),
@@ -636,6 +647,10 @@ pub(super) fn signature_layouts_for_types(
                             db,
                             &query_failure,
                             arg,
+                            ConstWitnessScope::for_layout(
+                                module_id,
+                                non_function_signatures_override,
+                            ),
                         )
                     }),
                     symbols: Some(&symbols),

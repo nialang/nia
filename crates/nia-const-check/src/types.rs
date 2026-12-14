@@ -595,6 +595,8 @@ pub struct ConstProgramContext<'a> {
         Option<&'a dyn Fn(GlobalDefId) -> Option<nia_item_signatures::FunctionSignature>>,
     /// Lazily loads value signatures for cross-module access.
     pub value_signatures: Option<&'a dyn Fn(ModuleId) -> Option<Arc<ItemSignatures>>>,
+    /// Lazily loads trait declarations for cross-module projections.
+    pub trait_signatures: Option<&'a dyn Fn(ModuleId) -> Option<Arc<ItemSignatures>>>,
     /// Lazily loads cached const values for another module.
     pub const_values: Option<&'a dyn Fn(ModuleId) -> Option<Arc<ConstValues>>>,
     /// Resolves a global initializer by stable identity.
@@ -624,6 +626,7 @@ impl fmt::Debug for ConstProgramContext<'_> {
             .field("signatures", &self.signatures.is_some())
             .field("function_signature", &self.function_signature.is_some())
             .field("value_signatures", &self.value_signatures.is_some())
+            .field("trait_signatures", &self.trait_signatures.is_some())
             .field("const_values", &self.const_values.is_some())
             .field("global_initializer", &self.global_initializer.is_some())
             .field(
@@ -652,6 +655,7 @@ impl<'a> ConstProgramContext<'a> {
             signatures: None,
             function_signature: None,
             value_signatures: None,
+            trait_signatures: None,
             const_values: None,
             global_initializer: None,
             program_fieldless_enum: None,

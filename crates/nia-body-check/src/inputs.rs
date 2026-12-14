@@ -183,6 +183,8 @@ pub struct BodyProgramContext<'a> {
         Option<&'a dyn Fn(ModuleId) -> Option<Arc<TypeNormalization>>>,
     /// Loads item signatures for another module.
     pub signatures: Option<&'a dyn Fn(ModuleId) -> Option<Arc<ItemSignatures>>>,
+    /// Loads trait declarations for cross-module associated projections.
+    pub trait_signatures: Option<&'a dyn Fn(ModuleId) -> Option<Arc<ItemSignatures>>>,
     /// Loads layouts for another module.
     pub layouts: Option<&'a dyn Fn(ModuleId) -> Option<Arc<Layouts>>>,
     /// Lays out a concrete type that no layout product holds. Products root
@@ -217,6 +219,7 @@ impl BodyProgramContext<'_> {
             type_normalizations: None,
             extension_type_normalizations: None,
             signatures: None,
+            trait_signatures: None,
             layouts: None,
             type_layout: None,
             visible_extensions: None,
@@ -243,6 +246,7 @@ impl fmt::Debug for BodyProgramContext<'_> {
                 &self.extension_type_normalizations.is_some(),
             )
             .field("signatures", &self.signatures.is_some())
+            .field("trait_signatures", &self.trait_signatures.is_some())
             .field("layouts", &self.layouts.is_some())
             .field("type_layout", &self.type_layout.is_some())
             .field(

@@ -4,11 +4,11 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use nia_ids::{GlobalDefId, InternedTyId, ModuleId};
+use nia_ids::{GlobalDefId, InternedTyId, ModuleId, TraitId};
 use nia_span::Span;
 use nia_symbol::SymbolId;
 
-use crate::ConstGenericArg;
+use crate::{ConstGenericArg, ConstGenericValue};
 
 /// A const computation with source provenance independent of semantic identity.
 #[derive(Debug, Clone)]
@@ -19,6 +19,22 @@ pub struct ConstComputation {
     pub span: Span,
     /// Typed semantic operation.
     pub kind: ConstComputationKind,
+}
+
+/// A source trait associated-constant projection retained until its generic
+/// subject and arguments are known at const evaluation time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AssociatedConstProjection {
+    /// Type that implements the projected trait.
+    pub self_ty: InternedTyId,
+    /// Trait that declares the associated constant.
+    pub trait_id: TraitId,
+    /// Ordered type arguments supplied to the trait.
+    pub trait_args: Vec<InternedTyId>,
+    /// Ordered const arguments supplied to the trait.
+    pub trait_const_args: Vec<ConstGenericArg>,
+    /// Identity of the associated constant within the trait.
+    pub name: SymbolId,
 }
 
 impl PartialEq for ConstComputation {
@@ -36,6 +52,8 @@ impl Hash for ConstComputation {
 /// An operation whose operands retain their own semantic types.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstComputationKind {
+    /// Resolve a trait associated constant after generic substitution.
+    AssociatedConst(AssociatedConstProjection),
     /// Primitive unary operator.
     Unary {
         /// Operator.
@@ -186,6 +204,18 @@ impl ConstComputation {
     ) -> bool {
         use ConstComputationKind as C;
         let same_operation = match (&self.kind, &other.kind) {
+            (C::AssociatedConst(left), C::AssociatedConst(right)) => {
+                left.trait_id == right.trait_id
+                    && left.name == right.name
+                    && left.trait_args.len() == right.trait_args.len()
+                    && left.trait_const_args.len() == right.trait_const_args.len()
+                    && same_type(left.self_ty, right.self_ty)
+                    && left
+                        .trait_args
+                        .iter()
+                        .zip(&right.trait_args)
+                        .all(|(left, right)| same_type(*left, *right))
+            }
             (C::Unary { op: left, .. }, C::Unary { op: right, .. }) => left == right,
             (C::Binary { op: left, .. }, C::Binary { op: right, .. }) => left == right,
             (C::Cast(_), C::Cast(_)) | (C::If { .. }, C::If { .. }) => true,
@@ -246,12 +276,45 @@ impl ConstComputation {
                 .all(|(left, right)| left.equivalent(right, same_type))
     }
 
+    /// Visits every associated-constant projection in this computation,
+    /// including projections nested in operands and const arguments.
+    pub fn visit_associated_const_projections(
+        &self,
+        visit: &mut dyn FnMut(&AssociatedConstProjection),
+    ) {
+        if let ConstComputationKind::AssociatedConst(projection) = &self.kind {
+            visit(projection);
+            for arg in &projection.trait_const_args {
+                if let ConstGenericValue::Computation(computation) = &arg.value {
+                    computation.visit_associated_const_projections(visit);
+                }
+            }
+        }
+        for arg in self.operands() {
+            if let ConstGenericValue::Computation(computation) = &arg.value {
+                computation.visit_associated_const_projections(visit);
+            }
+        }
+    }
+
     /// Visits every embedded operand and callee type argument.
     pub fn visit_referenced_types(&self, visit: &mut dyn FnMut(InternedTyId)) {
-        if let ConstComputationKind::Call { type_args, .. } = &self.kind {
-            for (_, ty) in type_args {
-                visit(*ty);
+        match &self.kind {
+            ConstComputationKind::Call { type_args, .. } => {
+                for (_, ty) in type_args {
+                    visit(*ty);
+                }
             }
+            ConstComputationKind::AssociatedConst(projection) => {
+                visit(projection.self_ty);
+                for ty in &projection.trait_args {
+                    visit(*ty);
+                }
+                for arg in &projection.trait_const_args {
+                    arg.visit_types(visit);
+                }
+            }
+            _ => {}
         }
         for arg in self.operands() {
             arg.visit_types(visit);
@@ -280,6 +343,7 @@ impl ConstComputation {
             .iter()
             .any(|arg| arg.contains_generic(&mut *type_contains))
             || matches!(&self.kind, ConstComputationKind::Call { type_args, .. } if type_args.iter().any(|(_, ty)| type_contains(*ty)))
+            || matches!(&self.kind, ConstComputationKind::AssociatedConst(projection) if type_contains(projection.self_ty) || projection.trait_args.iter().any(|ty| type_contains(*ty)))
     }
 
     /// Function identities needed to execute this term, including nested calls.
@@ -325,6 +389,9 @@ impl ConstComputation {
                         .chain(std::iter::once(&arm.value))
                 }))
                 .collect(),
+            ConstComputationKind::AssociatedConst(projection) => {
+                projection.trait_const_args.iter().collect()
+            }
             ConstComputationKind::Fail(_) => Vec::new(),
         }
     }
@@ -336,6 +403,23 @@ impl ConstComputation {
         mut ty: impl FnMut(InternedTyId) -> Result<InternedTyId, E>,
     ) -> Result<Arc<Self>, E> {
         let kind = match &self.kind {
+            ConstComputationKind::AssociatedConst(projection) => {
+                ConstComputationKind::AssociatedConst(AssociatedConstProjection {
+                    self_ty: ty(projection.self_ty)?,
+                    trait_id: projection.trait_id,
+                    trait_args: projection
+                        .trait_args
+                        .iter()
+                        .map(|arg| ty(*arg))
+                        .collect::<Result<_, E>>()?,
+                    trait_const_args: projection
+                        .trait_const_args
+                        .iter()
+                        .map(&mut operand)
+                        .collect::<Result<_, E>>()?,
+                    name: projection.name,
+                })
+            }
             ConstComputationKind::Unary { op, operand: arg } => ConstComputationKind::Unary {
                 op: *op,
                 operand: operand(arg)?,
@@ -528,6 +612,45 @@ mod tests {
             rhs.ty = append.primitive(PrimitiveTy::U64).expect("u64");
         }
         assert_ne!(original, retyped);
+    }
+
+    #[test]
+    fn associated_const_projection_identity_includes_all_trait_arguments() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("module ids")
+            .allocate()
+            .expect("module");
+        let store = TypeStore::new().expect("type store");
+        let append = store.append_for_module(module_id);
+        let usize_ty = append.primitive(PrimitiveTy::Usize).expect("usize");
+        let u8_ty = append.primitive(PrimitiveTy::U8).expect("u8");
+        let const_arg = |value| ConstGenericArg {
+            ty: usize_ty,
+            value: ConstGenericValue::Int(IntConst::unsigned(value)),
+        };
+        let computation = |trait_const_args| ConstComputation {
+            module_id,
+            span: Span::new(1, 2),
+            kind: ConstComputationKind::AssociatedConst(AssociatedConstProjection {
+                self_ty: u8_ty,
+                trait_id: TraitId::Source(GlobalDefId {
+                    module_id,
+                    def_id: nia_ids::DefId(0),
+                }),
+                trait_args: Vec::new(),
+                trait_const_args,
+                name: SymbolId::from_stable_hash(stable_hash("Value")),
+            }),
+        };
+
+        let one = computation(vec![const_arg(1)]);
+        let another_one = computation(vec![const_arg(1)]);
+        let two = computation(vec![const_arg(2)]);
+        let no_args = computation(Vec::new());
+        let mut same_type = |left, right| left == right;
+        assert!(one.equivalent(&another_one, &mut same_type));
+        assert!(!one.equivalent(&two, &mut same_type));
+        assert!(!one.equivalent(&no_args, &mut same_type));
     }
 
     #[test]

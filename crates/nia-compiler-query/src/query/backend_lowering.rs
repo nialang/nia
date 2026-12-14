@@ -306,6 +306,7 @@ impl BackendAssociatedConstEvaluator {
                         .cloned()
                 }),
                 value_signatures: Some(&signatures_provider),
+                trait_signatures: None,
                 const_values: Some(&const_values_provider),
                 global_initializer: Some(&global_initializer_provider),
                 program_fieldless_enum: Some(&enum_provider),
@@ -319,6 +320,20 @@ impl BackendAssociatedConstEvaluator {
 }
 
 impl BackendLoweringInputs {
+    pub(super) fn evaluate_const_argument(
+        &self,
+        db: &QueryDb<CompilerContext>,
+        failure: &parking_lot::Mutex<Option<QueryError>>,
+        arg: &nia_ty::ConstGenericArg,
+    ) -> nia_ice::IceResult<Result<nia_ty::ConstGenericArg, Vec<Diagnostic>>> {
+        providers::const_eval::evaluate_const_argument_for_backend(
+            db,
+            failure,
+            arg,
+            &self.non_function_signatures,
+        )
+    }
+
     pub(super) fn new(parts: BackendLoweringInputsParts) -> QueryResult<Self> {
         let associated_const_evaluator =
             BackendAssociatedConstEvaluator::new(BackendAssociatedConstInputs {
@@ -713,7 +728,7 @@ impl BackendFinalizationTaskContext {
         let mut input = self.inputs.module_input(position)?;
         let query_failure = parking_lot::Mutex::new(None);
         let evaluate = |arg: &nia_ty::ConstGenericArg| {
-            providers::const_eval::evaluate_const_argument_for_backend(db, &query_failure, arg)
+            self.inputs.evaluate_const_argument(db, &query_failure, arg)
         };
         input.const_computation = Some(&evaluate);
         if input.module_id != module_id {

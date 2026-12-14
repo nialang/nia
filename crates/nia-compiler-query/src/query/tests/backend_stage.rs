@@ -795,3 +795,51 @@ fn monomorphization_validates_constants_before_cached_function_lowering() {
     );
     assert!(query_cache_hits(&trace, "lowered_function_body") >= body_count);
 }
+
+#[test]
+fn substituted_array_lengths_resolve_associated_constants_at_the_instantiation_site() {
+    for (count, valid) in [(3, true), (4, false)] {
+        let mut fixture = LoadedProgramFixture::new(
+            "client.nia",
+            &format!(
+                r#"
+using data;
+struct Counter {{}}
+extend Counter : data::Measure[usize] {{ const Value: usize = 3usize; }}
+pub fun main() u8 {{ data::first[Counter]([7u8; {count}]) }}
+"#
+            ),
+        );
+        let data = fixture.add_child(
+            fixture.entry_id(),
+            "data",
+            "data.nia",
+            r#"
+pub trait Measure[A] { const Value: A; }
+pub fun first[T](value: [u8; [T as Measure[usize]]::Value]) u8
+where T: Measure[usize] { value[0] }
+"#,
+        );
+        fixture.add_trait_impl_provider(fixture.entry_id(), data);
+        let db = fixture.database();
+        let checked = db.check_program();
+        let errors = checked
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .collect::<Vec<_>>();
+        if valid {
+            assert!(errors.is_empty(), "{errors:?}");
+            let output = db.codegen_program();
+            assert!(
+                output.diagnostics.iter().all(|d| !d.is_error()),
+                "{:?}",
+                output.diagnostics
+            );
+        } else {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].diagnostic.code.as_str(), "E0301");
+            assert_eq!(errors[0].path.as_str(), "client.nia");
+        }
+    }
+}

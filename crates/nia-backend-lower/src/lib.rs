@@ -483,6 +483,26 @@ pub trait BackendProgramFacts: Sync {
     fn symbolic_const_expr(&self, _id: &GlobalConstExprId) -> Option<nia_ty::ConstGenericArg> {
         None
     }
+    /// Resolves a source const-expression identity for trait selection and
+    /// associated projections. Array lengths are available as evaluated
+    /// values, while other retained type expressions can remain symbolic.
+    fn const_expr_value(
+        &self,
+        id: GlobalConstExprId,
+        ty: InternedTyId,
+    ) -> Option<nia_ty::ConstGenericValue> {
+        if let Some(value) = self
+            .const_array_lengths(id.module_id)
+            .and_then(|lengths| lengths.get(&id).copied())
+        {
+            return Some(nia_ty::ConstGenericValue::Int(nia_ty::IntConst::unsigned(
+                u128::from(value),
+            )));
+        }
+        self.symbolic_const_expr(&id)
+            .filter(|argument| argument.ty == ty)
+            .map(|argument| argument.value)
+    }
     /// Returns an evaluated source const value when its initializer is
     /// available in the checked program snapshot.
     fn const_value(&self, _def_id: GlobalDefId) -> Option<&nia_const_check::ConstValue> {
