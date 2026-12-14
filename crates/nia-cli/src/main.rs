@@ -1373,10 +1373,25 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
     if let Err(message) = context.settings.imports.install(&driver) {
         return library_error(message, format);
     }
+    let roots = match driver.imported_library_call_roots(&request).result {
+        Ok(roots) => roots,
+        Err(error) => {
+            entry.report_driver_error(&error, format);
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(message) = context
+        .settings
+        .imports
+        .validate_client_requirements(&output_path)
+    {
+        return library_error(message, format);
+    }
     let mut link_options = options.link_options;
     if let Err(message) = context.settings.imports.link(&mut link_options) {
         return library_error(message, format);
     }
+    let requirements_output = output_path.clone();
     let output = time_summary_stage(context.settings.timings, "link_executable", || {
         let mut link = nia_driver::LinkExecutableRequest::new(request, output_path)
             .with_link_options(link_options);
@@ -1386,13 +1401,29 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
         nia_build::emit_executable(&driver, link, context.opt_report)
     });
     let executable = match output {
-        Ok(None) => return ExitCode::SUCCESS,
+        Ok(None) => {
+            if let Err(message) = context
+                .settings
+                .imports
+                .persist_client_requirements(&requirements_output, &roots)
+            {
+                return library_error(message, format);
+            }
+            return ExitCode::SUCCESS;
+        }
         Ok(Some(executable)) => executable,
         Err(error) => {
             entry.report_driver_error(&error, format);
             return ExitCode::FAILURE;
         }
     };
+    if let Err(message) = context
+        .settings
+        .imports
+        .persist_client_requirements(&requirements_output, &roots)
+    {
+        return library_error(message, format);
+    }
     report_artifact_warnings(
         &executable.diagnostics,
         || {

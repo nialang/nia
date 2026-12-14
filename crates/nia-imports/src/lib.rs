@@ -221,6 +221,13 @@ impl ModuleMap {
         self.entries.values_mut().map(|binding| &mut binding.path)
     }
 
+    /// Iterates named package roots and their mutable source paths.
+    pub fn root_bindings_mut(&mut self) -> impl Iterator<Item = (&str, &mut SourcePath)> {
+        self.entries
+            .values_mut()
+            .map(|binding| (binding.name.as_ref(), &mut binding.path))
+    }
+
     /// Reports whether this map has no roots.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.scopes.is_empty()
@@ -2319,6 +2326,24 @@ mod tests {
             Some(&SourcePath::new("stdlib/root.nia"))
         );
         assert!(!preserved.is_empty());
+    }
+
+    #[test]
+    fn module_map_mutable_root_bindings_preserve_package_names() {
+        let mut map = ModuleMap::new();
+        map.try_insert("frames", SourcePath::new("frames.nialib"))
+            .expect("native library root");
+        let mut roots = map.root_bindings_mut();
+        let (name, path) = roots.next().expect("one package root");
+        assert_eq!(name, "frames");
+        *path =
+            SourcePath::with_identity("frames.nialib", "@nialib/acme.frames.stable.4/bindings.nia");
+        assert!(roots.next().is_none());
+        drop(roots);
+        assert_eq!(
+            map.get("frames").unwrap().identity_ref().normalized_path(),
+            "@nialib/acme.frames.stable.4/bindings.nia"
+        );
     }
 
     #[test]

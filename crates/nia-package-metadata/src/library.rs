@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
+static REQUIREMENTS_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub mod query;
 pub mod template;
@@ -100,14 +102,37 @@ impl ClientRequirements {
     /// serialization never publishes a partial record.
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let bytes = self.encode()?;
-        let temporary = path.with_extension("tmp");
-        fs::write(&temporary, bytes).map_err(|error| {
-            format!(
-                "cannot write library requirements {}: {error}",
-                temporary.display()
-            )
-        })?;
-        if let Err(error) = fs::rename(&temporary, path) {
+        let file_name = path
+            .file_name()
+            .ok_or("requirements path has no file name")?;
+        let mut temporary_name = file_name.to_os_string();
+        temporary_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            REQUIREMENTS_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = path.with_file_name(temporary_name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| {
+                format!(
+                    "cannot create library requirements {}: {error}",
+                    temporary.display()
+                )
+            })?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| {
+                let _ = fs::remove_file(&temporary);
+                format!(
+                    "cannot write library requirements {}: {error}",
+                    temporary.display()
+                )
+            })?;
+        drop(file);
+        if let Err(error) = replace_requirements_file(&temporary, path) {
             let _ = fs::remove_file(&temporary);
             return Err(format!(
                 "cannot publish library requirements {}: {error}",
@@ -115,6 +140,19 @@ impl ClientRequirements {
             ));
         }
         Ok(())
+    }
+
+    /// Remove a previously published sidecar after a successful rebuild that
+    /// no longer has a native library dependency.
+    pub fn remove(path: &Path) -> Result<(), String> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "cannot remove library requirements {}: {error}",
+                path.display()
+            )),
+        }
     }
 
     /// Read and validate a requirements sidecar emitted by [`Self::write`].
@@ -174,6 +212,44 @@ impl ClientRequirements {
             traits: vec![],
         }
         .validate(target)
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_requirements_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::rename(temporary, destination)
+}
+
+#[cfg(windows)]
+fn replace_requirements_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    let temporary = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let destination = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // SAFETY: both paths are NUL-terminated buffers that remain alive for the
+    // duration of the call. The operation replaces one file in place.
+    let result = unsafe {
+        MoveFileExW(
+            temporary.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -1129,6 +1205,13 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
             ClientRequirements::read(&sidecar, library.target).unwrap(),
             requirements
         );
+        let replacement = library.requirements(&["unrelated"]).unwrap();
+        replacement.write(&sidecar).unwrap();
+        assert_eq!(
+            ClientRequirements::read(&sidecar, library.target).unwrap(),
+            replacement
+        );
+        requirements.write(&sidecar).unwrap();
 
         let index = root.join("interface.nialib");
         let identity = library.identity();

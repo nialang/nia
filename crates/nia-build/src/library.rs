@@ -8,7 +8,8 @@ use nia_linker::{
 use nia_package_metadata::library::{ArtifactPaths, Import, Library, Linkage, NativeLinkInput};
 use nia_target::{Os, TargetConfig};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -25,6 +26,7 @@ enum Binding {
 }
 
 struct Dependency {
+    module_name: String,
     path: SourcePath,
     import: Import,
     binding: Binding,
@@ -40,51 +42,53 @@ impl Imports {
     ) -> Result<Self, String> {
         let mut imports = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut resolve = |path: &mut SourcePath, binding| -> Result<(), String> {
-            let file = Path::new(path.as_str());
-            if file.extension().is_none_or(|ext| ext != "nialib") {
-                return if binding == Binding::Plugin {
-                    Err("--plugin requires a .nialib index".into())
-                } else {
-                    Ok(())
-                };
-            }
-            let import =
-                Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
-            if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
-                return Err(format!(
-                    "--plugin requires a shared library: {}",
-                    file.display()
-                ));
-            }
-            if !seen.insert(import.library.identity()) {
-                return Err(format!(
-                    "duplicate native library {}",
-                    import.library.identity()
-                ));
-            }
-            // Generated declarations have no relative source imports. Their
-            // identity follows the library series across installations. The
-            // frontend fingerprints their contents separately.
-            *path = SourcePath::with_identity(
-                path.as_str(),
-                format!("@nialib/{}/bindings.nia", import.library.identity()),
-            );
-            imports.push(Dependency {
-                path: path.clone(),
-                import,
-                binding,
-            });
-            Ok(())
-        };
-        for path in map.root_paths_mut() {
-            resolve(path, Binding::Linked)?;
+        let mut resolve =
+            |module_name: &str, path: &mut SourcePath, binding| -> Result<(), String> {
+                let file = Path::new(path.as_str());
+                if file.extension().is_none_or(|ext| ext != "nialib") {
+                    return if binding == Binding::Plugin {
+                        Err("--plugin requires a .nialib index".into())
+                    } else {
+                        Ok(())
+                    };
+                }
+                let import =
+                    Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
+                if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
+                    return Err(format!(
+                        "--plugin requires a shared library: {}",
+                        file.display()
+                    ));
+                }
+                if !seen.insert(import.library.identity()) {
+                    return Err(format!(
+                        "duplicate native library {}",
+                        import.library.identity()
+                    ));
+                }
+                // Generated declarations have no relative source imports. Their
+                // identity follows the library series across installations. The
+                // frontend fingerprints their contents separately.
+                *path = SourcePath::with_identity(
+                    path.as_str(),
+                    format!("@nialib/{}/bindings.nia", import.library.identity()),
+                );
+                imports.push(Dependency {
+                    module_name: module_name.to_owned(),
+                    path: path.clone(),
+                    import,
+                    binding,
+                });
+                Ok(())
+            };
+        for (name, path) in map.root_bindings_mut() {
+            resolve(name, path, Binding::Linked)?;
         }
         for (name, mut path) in plugins {
             if map.get(&name).is_some() {
                 return Err(format!("duplicate plugin module `{name}`"));
             }
-            resolve(&mut path, Binding::Plugin)?;
+            resolve(&name, &mut path, Binding::Plugin)?;
             map.try_insert(name, path)?;
         }
         imports.sort_by_key(|dep| dep.import.library.identity());
@@ -108,6 +112,7 @@ impl Imports {
             path,
             import,
             binding,
+            ..
         } in &self.0
         {
             if *binding == Binding::Plugin {
@@ -152,6 +157,93 @@ impl Imports {
             }
         }
         Ok(())
+    }
+
+    /// Check persisted client contracts against the exports this source
+    /// actually resolves before selecting native link inputs.
+    pub fn validate_client_requirements(&self, output: &Path) -> Result<(), String> {
+        for dependency in &self.0 {
+            let path = requirements_path(output, &dependency.module_name);
+            if !path.exists() {
+                continue;
+            }
+            let requirements = nia_package_metadata::library::ClientRequirements::read(
+                &path,
+                dependency.import.library.target,
+            )?;
+            dependency
+                .import
+                .library
+                .check_requirements(&requirements)
+                .map_err(|error| {
+                    format!(
+                        "library `{}` is incompatible with the existing client requirements: {}",
+                        dependency.module_name,
+                        compatibility_error(&error)
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Persist the contracts used by the successfully emitted client.
+    pub fn persist_client_requirements(
+        &self,
+        output: &Path,
+        roots: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(), String> {
+        for dependency in &self.0 {
+            let identity = dependency.import.library.identity();
+            let path = requirements_path(output, &dependency.module_name);
+            let exports = roots
+                .get(&identity)
+                .into_iter()
+                .flatten()
+                .filter(|name| {
+                    dependency
+                        .import
+                        .library
+                        .interface
+                        .exports
+                        .iter()
+                        .any(|export| export.name.as_str() == name.as_str())
+                })
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if exports.is_empty() {
+                if path.exists() {
+                    nia_package_metadata::library::ClientRequirements::remove(&path)?;
+                }
+                continue;
+            }
+            fs::create_dir_all(path.parent().ok_or("requirements path has no parent")?)
+                .map_err(|error| format!("cannot create client requirements directory: {error}"))?;
+            let roots = exports.iter().map(String::as_str).collect::<Vec<_>>();
+            dependency
+                .import
+                .library
+                .requirements(&roots)?
+                .write(&path)?;
+        }
+        Ok(())
+    }
+}
+
+fn requirements_path(output: &Path, module_name: &str) -> PathBuf {
+    let mut directory = OsString::from(output.as_os_str());
+    directory.push(".requirements");
+    let filename = blake3::hash(module_name.as_bytes()).to_hex();
+    PathBuf::from(directory).join(format!("{filename}.nialibrq"))
+}
+
+fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError) -> String {
+    use nia_package_metadata::library::CompatibilityError;
+    match error {
+        CompatibilityError::Identity => "library identity changed".into(),
+        CompatibilityError::MissingExport(name) => format!("missing required export `{name}`"),
+        CompatibilityError::ContractChanged(name) => {
+            format!("contract changed for required export `{name}`")
+        }
     }
 }
 

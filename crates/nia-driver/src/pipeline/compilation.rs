@@ -3,8 +3,28 @@
 
 use super::*;
 use nia_query::with_compiler_stack;
+use std::collections::BTreeMap;
 
 impl Driver {
+    /// Collects the public Nia library functions called or referenced by
+    /// this request, keyed by their logical `@nialib` identity. Consumers
+    /// filter these semantic roots through the library's delivery contract.
+    pub fn imported_library_call_roots(
+        &self,
+        request: &CheckRequest,
+    ) -> DriverOutput<BTreeMap<String, Vec<String>>> {
+        let result = with_compiler_stack(|| {
+            let database = self.compiler_database(request, RootScope::Entry)?;
+            database.imported_library_call_roots()
+        });
+        match result {
+            Ok(roots) => DriverOutput::success(roots),
+            Err(error) => DriverOutput::from_error(DriverError::InternalDiagnostic(
+                query_error_diagnostic(error),
+            )),
+        }
+    }
+
     /// Resolves selected declarations before generating the native query root.
     pub fn library_interface(
         &self,

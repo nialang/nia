@@ -6,6 +6,8 @@ use std::{fs, path::Path, process::Command};
 mod plugin;
 #[path = "native_library/query.rs"]
 mod query;
+#[path = "native_library/requirements.rs"]
+mod requirements;
 #[path = "native_library/templates.rs"]
 mod templates;
 use crate::support;

@@ -157,6 +157,50 @@ pub fun main() i32 {{ read[Number](Number {{}}) + fallback[Number](Number {{}}) 
 }
 
 #[test]
+fn imported_library_roots_include_function_references_but_exclude_unused_exports() {
+    let mut client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        "using native; pub fun main() () { let function: &fun() i32 = &native::used; _ = function; }",
+    );
+    client.add_child(
+        client.entry_id(),
+        "native",
+        "@nialib/acme.native.stable.4/bindings.nia",
+        "pub extern fun used() i32; pub extern fun unused() i32;",
+    );
+    let roots = client
+        .database()
+        .imported_library_call_roots()
+        .expect("collect referenced library export");
+    assert_eq!(
+        roots.get("acme.native.stable.4"),
+        Some(&vec!["used".into()])
+    );
+}
+
+#[test]
+fn imported_library_roots_include_calls_and_templates() {
+    let mut client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        "using data; pub fun main() i32 { data::answer() + data::choose[i32](4i32) }",
+    );
+    client.add_child(
+        client.entry_id(),
+        "data",
+        "@nialib/acme.data.stable.4/bindings.nia",
+        "pub extern fun answer() i32; pub fun choose[T](value:T) T { value }",
+    );
+    let roots = client
+        .database()
+        .imported_library_call_roots()
+        .expect("collect imported library roots");
+    assert_eq!(
+        roots.get("acme.data.stable.4"),
+        Some(&vec!["answer".into(), "choose".into()])
+    );
+}
+
+#[test]
 fn associated_const_projection_survives_source_free_template_import() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

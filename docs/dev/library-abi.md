@@ -34,9 +34,16 @@ ordering, closed value shapes and target before a consumer can use it.
 `ClientRequirements::write` publishes a complete sidecar and
 `ClientRequirements::read` validates it again. `Import::open_for_requirements_file`
 loads that sidecar and rejects a replacement before linking or loading its
-native artifact. Sidecar publication is deliberately explicit while the
-compiler still lacks a complete root-use collector. The build coordinator
-does not claim that every declared export was consumed.
+native artifact. Executable emission now collects called and referenced public
+functions from checked semantic facts, then retains only roots declared as
+native exports by the opened library interface. Client-instantiated templates
+are not runtime ABI roots, while a template's calls to generated native
+wrappers remain visible in the semantic root set. The CLI stores each
+non-empty requirement beside the executable in a hashed, alias-specific
+`.requirements` directory. It checks existing requirements before selecting
+native link inputs and updates or retires the sidecar only after executable
+emission succeeds, including a verified executable-cache hit. A failed
+replacement leaves the previous executable requirements intact.
 
 ## Units of publication
 

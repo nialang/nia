@@ -9,11 +9,11 @@ use crate::{
 use nia_backend_lower::BackendLowerModuleInput;
 use nia_const_check::{ConstCheck, ConstModuleLowering};
 use nia_defs::{
-    DefCollection, ModulePublicSurface, ModuleUsingScope, PublicSurfaceLookup, PublicSurfaces,
-    UsingScopeLookup,
+    DefCollection, DefKind, ModulePublicSurface, ModuleUsingScope, PublicSurfaceLookup,
+    PublicSurfaces, UsingScopeLookup,
 };
 use nia_diagnostic::{Diagnostic, codes};
-use nia_ids::{DefId, GlobalConstExprId, GlobalDefId, InternedTyId, ModuleId};
+use nia_ids::{DefId, GlobalConstExprId, GlobalDefId, InternedTyId, ModuleId, Visibility};
 #[cfg(test)]
 use nia_imports::ModuleGraph;
 use nia_imports::{ModuleGraphLookup, ModuleGraphSnapshot, StableModuleKey};
@@ -99,10 +99,19 @@ use nia_type_resolve::TypeResolution;
 use nia_value_resolve::ValueResolution;
 use parking_lot::{Mutex, RwLock};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
 };
+
+fn library_binding_identity(path: &SourcePath) -> Option<String> {
+    let identity = path.identity_ref().normalized_path();
+    identity
+        .strip_prefix("@nialib/")
+        .and_then(|identity| identity.strip_suffix("/bindings.nia"))
+        .filter(|identity| !identity.is_empty())
+        .map(str::to_owned)
+}
 
 /// Public compiler-facing name for the canonical metadata module identity.
 pub type StableModuleIdentity = StableModuleId;
@@ -841,6 +850,57 @@ impl CompilerDatabase {
             Self::codegen_preparation_once,
             codegen_preparation_provider_demands,
         )
+    }
+
+    /// Returns public top-level functions from Nia library bindings that the
+    /// checked program actually calls or references. Consumers use the opened
+    /// library interface to decide which roots impose native ABI requirements.
+    pub fn imported_library_call_roots(&self) -> QueryResult<BTreeMap<String, Vec<String>>> {
+        let preparation = self.codegen_preparation()?;
+        let modules = preparation
+            .modules
+            .iter()
+            .map(|module| (module.id, module))
+            .collect::<HashMap<_, _>>();
+        let mut roots = BTreeMap::<String, BTreeSet<String>>::new();
+        for caller in &preparation.modules {
+            let direct_targets = caller.semantic_facts.iter_node_resolved_calls().filter_map(
+                |(_, call)| match call {
+                    nia_sema_ir::ResolvedCall::Function(def_id)
+                    | nia_sema_ir::ResolvedCall::FunctionInstance { def_id, .. } => Some(*def_id),
+                    _ => None,
+                },
+            );
+            let referenced_targets = caller
+                .semantic_facts
+                .iter_node_function_references()
+                .map(|(_, reference)| reference.def_id);
+            for target in direct_targets.chain(referenced_targets) {
+                let Some(target_module) = modules.get(&target.module_id) else {
+                    continue;
+                };
+                let Some(identity) = library_binding_identity(&target_module.path) else {
+                    continue;
+                };
+                let Some(def) = target_module.defs.defs.get(target.def_id) else {
+                    continue;
+                };
+                if def.kind != DefKind::Function
+                    || def.parent.is_some()
+                    || def.visibility != Visibility::Public
+                {
+                    continue;
+                }
+                let Some(name) = self.source_symbol_text(def.name) else {
+                    continue;
+                };
+                roots.entry(identity).or_default().insert(name.to_string());
+            }
+        }
+        Ok(roots
+            .into_iter()
+            .map(|(identity, names)| (identity, names.into_iter().collect()))
+            .collect())
     }
 
     /// Exposes completion-order backend finalization to `consume` within its executor scope.
