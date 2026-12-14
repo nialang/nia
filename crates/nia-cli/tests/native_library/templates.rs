@@ -484,6 +484,45 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn trait_method_where_bounds_survive_source_free_specialization() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-method-where");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Extra {}
+extend[T] T : Extra {}
+pub trait Read {
+    fun get(self) i32 where Self: Extra;
+    fun fallback(self) i32 where Self: Extra { 1i32 }
+}
+extend[T] T : Read where T: Extra {
+    fun get(self) i32 where Self: Extra { 41i32 }
+}
+pub fun read[T](value: T) i32 where T: Read + Extra {
+    value.get()
+}
+"#,
+        "linkage='interface'\ntemplates=['read']",
+    ));
+    assert!(!root.join("provider.nia").exists());
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+struct Number {}
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::read[Number](Number {}))!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 41);
+}
+
+#[test]
 fn provider_trait_implementations_include_private_dependencies() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-trait-provider");

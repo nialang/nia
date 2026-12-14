@@ -121,6 +121,20 @@ impl Traits {
                 return Ok(Err(reason));
             }
         }
+        for method in &sig.methods {
+            for bound in method
+                .signature
+                .where_predicates
+                .iter()
+                .flat_map(|p| &p.bounds)
+            {
+                if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
+                    && let Err(reason) = self.register(functions, db, *def_id)?
+                {
+                    return Ok(Err(reason));
+                }
+            }
+        }
         let lengths = db.db.get(super::ConstArrayLengthsQuery(owner))?;
         let encoded_supertraits =
             (|| -> Result<Vec<nia_package_metadata::library::template::Bound>, String> {
@@ -195,6 +209,20 @@ impl Traits {
             }
         };
         declaration.predicates = predicates;
+        for (method, signature) in declaration.methods.iter_mut().zip(&sig.methods) {
+            let mut encoder = super::Encoder {
+                definitions: functions,
+                traits: self,
+                generics: &sig.generic_params,
+                params: Vec::new(),
+                lengths: &lengths,
+                kind,
+            };
+            method.predicates = match encoder.predicates(&signature.signature.where_predicates) {
+                Ok(value) => value,
+                Err(reason) => return Ok(Err(reason.into())),
+            };
+        }
         self.declarations[slot] = declaration;
         if sig.methods.iter().any(|m| m.has_default) {
             let checked = db.db.get(super::BodyCheckQuery(owner))?;
@@ -221,9 +249,18 @@ impl Traits {
                 let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
                     return Ok(Err(format!("missing checked default method for `{name}`")));
                 };
+                let predicates = match encoder.predicates(&method.signature.where_predicates) {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        return Ok(Err(format!(
+                            "unsupported default method of `{name}`: {reason}"
+                        )));
+                    }
+                };
                 match encoder.body(&method.signature, body) {
                     Ok(body) => defaults.push(MethodBody {
                         method: index as u32,
+                        predicates,
                         body,
                     }),
                     Err(reason) => {
@@ -370,7 +407,6 @@ fn declaration<'a>(
             || f.is_variadic
             || !f.attributes.is_empty()
             || !f.generic_params.is_empty()
-            || !f.where_predicates.is_empty()
         {
             return Err("expected runtime methods without generic parameters or attributes");
         }
@@ -385,6 +421,7 @@ fn declaration<'a>(
         methods.push(Method {
             name: text(method.name)?,
             receiver,
+            predicates: Vec::new(),
             parameters: f
                 .params
                 .iter()
@@ -524,13 +561,19 @@ fn encode_impl<'a>(
             || f.is_extern
             || !f.attributes.is_empty()
             || !f.generic_params.is_empty()
-            || !f.where_predicates.is_empty()
         {
             return Err("unsupported implementation method signature".into());
         }
         let body = bodies.get(&key).ok_or("missing checked method")?;
+        let method_predicates = declaration
+            .methods
+            .get(index)
+            .ok_or("missing trait method declaration")?
+            .predicates
+            .clone();
         methods.push(MethodBody {
             method: index as u32,
+            predicates: method_predicates,
             body: encoder.body(f, body)?,
         });
     }

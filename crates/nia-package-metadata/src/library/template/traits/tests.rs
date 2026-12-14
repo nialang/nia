@@ -40,6 +40,7 @@ fn fixture() -> (Template, Trait) {
         methods: vec![Method {
             name: "get".into(),
             receiver: Receiver::Value,
+            predicates: vec![],
             parameters: vec![],
             result: MemberType::Associated { index: 0 },
         }],
@@ -88,6 +89,72 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
     let mut invalid = decl.clone();
     invalid.methods[0].name = "x() {}".into();
     assert!(bindings(&[root], &[invalid]).is_err());
+}
+
+#[test]
+fn serialized_method_predicate_records_are_required() {
+    let method = Method {
+        name: "get".into(),
+        receiver: Receiver::Value,
+        predicates: vec![],
+        parameters: vec![],
+        result: MemberType::Primitive { ty: Scalar::Usize },
+    };
+    let encoded = toml::to_string(&method).unwrap();
+    assert!(encoded.contains("predicates = []"));
+    let missing = encoded.replacen("predicates = []\n", "", 1);
+    assert_ne!(missing, encoded);
+    assert!(toml::from_str::<Method>(&missing).is_err());
+
+    let body = MethodBody {
+        method: 0,
+        predicates: vec![],
+        body: vec![],
+    };
+    let encoded = toml::to_string(&body).unwrap();
+    assert!(encoded.contains("predicates = []"));
+    let missing = encoded.replacen("predicates = []\n", "", 1);
+    assert_ne!(missing, encoded);
+    assert!(toml::from_str::<MethodBody>(&missing).is_err());
+}
+
+#[test]
+fn implementation_methods_must_preserve_declared_where_predicates() {
+    let (root, mut decl) = fixture();
+    let predicate = Predicate {
+        subject: vec![Op::SelfType],
+        bounds: vec![Bound {
+            target: TraitRef::Builtin {
+                tag: nia_ids::BuiltinTrait::Sized.stable_tag(),
+            },
+            arguments: vec![],
+            bindings: vec![],
+        }],
+    };
+    decl.methods[0].predicates = vec![predicate.clone()];
+    decl.implementations.push(Implementation {
+        binders: vec![],
+        predicates: vec![],
+        subject: vec![Op::Primitive { ty: Scalar::Usize }],
+        arguments: vec![],
+        associated: vec![vec![Op::Primitive { ty: Scalar::Usize }]],
+        associated_values: vec![],
+        bodies: vec![MethodBody {
+            method: 0,
+            predicates: vec![predicate.clone()],
+            body: vec![Op::Literal { value: 13 }],
+        }],
+    });
+    bindings(std::slice::from_ref(&root), std::slice::from_ref(&decl)).unwrap();
+
+    let mut invalid = decl.clone();
+    invalid.implementations[0].bodies[0].predicates.clear();
+    assert!(bindings(std::slice::from_ref(&root), &[invalid]).is_err());
+
+    let mut invalid = decl;
+    invalid.implementations[0].bodies[0].predicates[0].subject =
+        vec![Op::Primitive { ty: Scalar::Usize }];
+    assert!(bindings(std::slice::from_ref(&root), &[invalid]).is_err());
 }
 
 #[test]
@@ -390,6 +457,7 @@ fn implementation_bodies_validate_helper_calls_and_signatures() {
         associated_values: vec![],
         bodies: vec![MethodBody {
             method: 0,
+            predicates: vec![],
             body: vec![
                 Op::Argument { index: 0 },
                 Op::Call {
@@ -409,6 +477,7 @@ fn implementation_bodies_validate_helper_calls_and_signatures() {
         Implementation {
             bodies: vec![MethodBody {
                 method: u32::MAX,
+                predicates: vec![],
                 body: vec![],
             }],
             ..implementation.clone()
@@ -443,6 +512,7 @@ fn generic_defaults_check_binders_and_override_slots() {
     let check = |d: &Trait| bindings(std::slice::from_ref(&root), std::slice::from_ref(d));
     let body = MethodBody {
         method: 0,
+        predicates: vec![],
         body: vec![Op::Argument { index: 0 }],
     };
     decl.defaults.push(body.clone());
@@ -482,6 +552,7 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
         methods: vec![Method {
             name: "get".into(),
             receiver: Receiver::Value,
+            predicates: vec![],
             parameters: vec![],
             result: MemberType::Associated { index: 0 },
         }],
@@ -571,6 +642,7 @@ fn associated_value_initializers_reject_runtime_operations_and_cycles() {
         associated_values: vec![vec![Op::Literal { value: 9 }]],
         bodies: vec![MethodBody {
             method: 0,
+            predicates: vec![],
             body: vec![Op::Argument { index: 0 }],
         }],
     };

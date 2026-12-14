@@ -260,6 +260,13 @@ Generic trait methods and trait or method const parameters remain outside
 the dispatch record. Mutable receivers require a writable place and are
 rejected at publication.
 
+Non-generic trait methods may declare `where` predicates. The index stores
+them relative to the trait declaration and carries the same contract for
+default bodies and implementation overrides. Import validates that each
+body retains the declared predicates, then checks the body with both the
+enclosing trait/implementation constraints and the method constraints.
+Generic trait methods remain unsupported, including method-specific binders.
+
 Generic function bodies use a deliberately bounded expression set. Their
 types are primitives, type parameters, tuples, arrays and associated type
 projections. The current body encoder handles scalar literals, parameter

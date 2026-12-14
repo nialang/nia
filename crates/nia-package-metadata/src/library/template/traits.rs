@@ -54,6 +54,7 @@ pub struct Implementation {
 #[serde(deny_unknown_fields)]
 pub struct MethodBody {
     pub method: u32,
+    pub predicates: Vec<Predicate>,
     pub body: Vec<Op>,
 }
 
@@ -62,6 +63,7 @@ pub struct MethodBody {
 pub struct Method {
     pub name: String,
     pub receiver: Receiver,
+    pub predicates: Vec<Predicate>,
     pub parameters: Vec<MemberType>,
     pub result: MemberType,
 }
@@ -374,12 +376,12 @@ impl Methods<'_> {
         declaration: bool,
         code: &mut String,
     ) -> Result<(), String> {
-        let mut slots = vec![None; self.decl.methods.len()];
+        let mut slots: Vec<Option<&MethodBody>> = vec![None; self.decl.methods.len()];
         for entry in bodies {
             let slot = slots
                 .get_mut(entry.method as usize)
                 .ok_or("unknown trait method body")?;
-            if slot.replace(&entry.body).is_some() {
+            if slot.replace(entry).is_some() {
                 return Err("duplicate method body".into());
             }
         }
@@ -417,17 +419,43 @@ impl Methods<'_> {
                 types.push(ty);
             }
             let result = self.own_bound.member_type(self.decl, method.result)?;
+            if let Some(body) = body
+                && !predicates_match(&method.predicates, &body.predicates)
+            {
+                return Err(format!(
+                    "wrong where predicates for trait method {}",
+                    method.name
+                ));
+            }
+            let method_constraints =
+                Constraints::decode(&scope, &method.predicates, self.constraints.traits)?;
+            let mut body_constraints = Constraints {
+                traits: self.constraints.traits,
+                entries: self.constraints.entries.clone(),
+                clauses: self.constraints.clauses.clone(),
+            };
+            body_constraints
+                .entries
+                .extend(method_constraints.entries.iter().cloned());
+            body_constraints
+                .clauses
+                .extend(method_constraints.clauses.iter().cloned());
             write!(
                 code,
-                "fun {}({}) {}",
+                "fun {}({}) {}{}",
                 method.name,
                 params.join(", "),
-                result.spelling()
+                result.spelling(),
+                if declaration || !method.predicates.is_empty() {
+                    method_constraints.clause()
+                } else {
+                    String::new()
+                }
             )
             .unwrap();
-            if let Some(ops) = body {
+            if let Some(body) = body {
                 let (actual, text) = scope
-                    .decode(ops, &types, &self.constraints, self.definitions)?
+                    .decode(&body.body, &types, &body_constraints, self.definitions)?
                     .into_value()?;
                 if actual != result {
                     return Err(format!("wrong result for trait method {}", method.name));
@@ -439,6 +467,68 @@ impl Methods<'_> {
         }
         Ok(())
     }
+}
+
+fn predicates_match(required: &[Predicate], actual: &[Predicate]) -> bool {
+    if required.len() != actual.len() {
+        return false;
+    }
+    let mut matched = vec![false; actual.len()];
+    for required in required {
+        let Some(index) = actual.iter().enumerate().find_map(|(index, actual)| {
+            (!matched[index] && predicate_matches(required, actual)).then_some(index)
+        }) else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
+}
+
+fn predicate_matches(required: &Predicate, actual: &Predicate) -> bool {
+    if required.subject != actual.subject || required.bounds.len() != actual.bounds.len() {
+        return false;
+    }
+    let mut matched = vec![false; actual.bounds.len()];
+    for required in &required.bounds {
+        let Some(index) = actual
+            .bounds
+            .iter()
+            .enumerate()
+            .find_map(|(index, actual)| {
+                (!matched[index] && bound_matches(required, actual)).then_some(index)
+            })
+        else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
+}
+
+fn bound_matches(required: &Bound, actual: &Bound) -> bool {
+    if required.target != actual.target
+        || required.arguments != actual.arguments
+        || required.bindings.len() != actual.bindings.len()
+    {
+        return false;
+    }
+    let mut matched = vec![false; actual.bindings.len()];
+    for required in &required.bindings {
+        let Some(index) = actual
+            .bindings
+            .iter()
+            .enumerate()
+            .find_map(|(index, actual)| {
+                (!matched[index] && required.name == actual.name && required.ty == actual.ty)
+                    .then_some(index)
+            })
+        else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
 }
 
 impl Implementation {

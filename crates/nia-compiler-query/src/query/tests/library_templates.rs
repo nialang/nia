@@ -85,6 +85,78 @@ pub fun main() usize {{ read[Number](Number {{}}) + readUsize[Number](Number {{}
 }
 
 #[test]
+fn trait_method_where_predicates_survive_source_free_import() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub trait Extra {}
+extend[T] T : Extra {}
+pub trait Source {
+    fun get(self) i32 where Self: Extra;
+    fun fallback(self) i32 where Self: Extra { 1i32 }
+}
+extend[T] T : Source where T: Extra {
+    fun get(self) i32 where Self: Extra { 42i32 }
+}
+pub fun read[T](value: T) i32 where T: Source + Extra {
+    value.get()
+}
+pub fun fallback[T](value: T) i32 where T: Source + Extra {
+    value.fallback()
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "method-where".into(),
+        series: "1".into(),
+        exports: Vec::new(),
+        templates: vec!["fallback".into(), "read".into()],
+        linkage: nia_package_metadata::library::Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query method-where interface")
+        .expect("publish method-where template");
+    let source = interface
+        .traits
+        .iter()
+        .find(|trait_decl| trait_decl.name == "Source")
+        .expect("published Source trait");
+    assert_eq!(
+        source.methods[0].predicates,
+        source.implementations[0].bodies[0].predicates
+    );
+    let generated = nia_package_metadata::library::template::bindings(
+        &interface.templates,
+        &interface.traits,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .expect("validate method-where template");
+    assert_eq!(source.methods[1].predicates, source.defaults[0].predicates);
+    let client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        &format!(
+            r#"{generated}
+struct Number {{}}
+extend Number : Extra {{}}
+pub fun main() i32 {{ read[Number](Number {{}}) + fallback[Number](Number {{}}) }}
+"#
+        ),
+    );
+    let checked = client.database().check_program();
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "method where predicate should remain a checked bound: {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
 fn associated_const_projection_survives_source_free_template_import() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",
