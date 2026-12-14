@@ -1083,6 +1083,8 @@ mod tests {
     mod incremental_extension_body;
     #[path = "incremental_static_initializers.rs"]
     mod incremental_static_initializers;
+    #[path = "library_templates.rs"]
+    mod library_templates;
     #[path = "loader_facts.rs"]
     mod loader_facts;
     #[path = "persistent_cache.rs"]

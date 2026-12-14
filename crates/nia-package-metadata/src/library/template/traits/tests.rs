@@ -90,6 +90,65 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
 }
 
 #[test]
+fn associated_projection_requires_a_matching_bound_and_member() {
+    let (mut root, decl) = fixture();
+    root.predicates[0].bounds[0].bindings.clear();
+    root.result = vec![
+        Op::Param { index: 0 },
+        Op::Projection {
+            slot: 0,
+            associated: 0,
+            arguments: 0,
+        },
+    ];
+    bindings(std::slice::from_ref(&root), std::slice::from_ref(&decl)).unwrap();
+
+    let mut invalid = root.clone();
+    invalid.result[1] = Op::Projection {
+        slot: 1,
+        associated: 0,
+        arguments: 0,
+    };
+    assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
+    let mut invalid = root;
+    invalid.predicates.clear();
+    assert!(bindings(std::slice::from_ref(&invalid), std::slice::from_ref(&decl)).is_err());
+}
+
+#[test]
+fn associated_projection_survives_direct_template_calls() {
+    let (mut root, decl) = fixture();
+    root.parameters = vec![vec![
+        Op::Param { index: 0 },
+        Op::Projection {
+            slot: 0,
+            associated: 0,
+            arguments: 0,
+        },
+    ]];
+    root.result = root.parameters[0].clone();
+    root.body = vec![
+        Op::Param { index: 0 },
+        Op::Argument { index: 0 },
+        Op::Call {
+            target: 1,
+            types: 1,
+            constants: 0,
+            values: 1,
+        },
+    ];
+    let helper = Template {
+        name: None,
+        binders: vec![Binder::Type],
+        predicates: root.predicates.clone(),
+        parameters: root.parameters.clone(),
+        result: root.result.clone(),
+        body: vec![Op::Argument { index: 0 }],
+    };
+    bindings(&[root, helper], &[decl]).unwrap();
+}
+
+#[test]
 fn implementation_bodies_validate_helper_calls_and_signatures() {
     let (root, mut decl) = fixture();
     let helper = Template {

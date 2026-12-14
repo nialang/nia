@@ -352,6 +352,31 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             Some(TyKind::GenericParam(name)) => Op::Param {
                 index: self.binder(*name)?,
             },
+            Some(TyKind::Projection {
+                self_ty,
+                trait_id: nia_ids::TraitId::Source(def_id),
+                trait_args,
+                trait_const_args,
+                name,
+            }) if trait_const_args.is_empty() => {
+                let slot = self.traits.slot(*def_id)?;
+                let declaration = &self.traits.declarations[slot as usize];
+                let associated = declaration
+                    .associated
+                    .iter()
+                    .position(|member| SymbolId::from_stable_hash(stable_hash(member)) == *name)
+                    .ok_or("unknown projected associated type")?;
+                if trait_args.len() != declaration.arity as usize {
+                    return Err("associated type trait arity mismatch");
+                }
+                stack.push(Input::Type(*self_ty));
+                stack.extend(trait_args.iter().copied().map(Input::Type));
+                Op::Projection {
+                    slot,
+                    associated: associated as u32,
+                    arguments: trait_args.len() as u32,
+                }
+            }
             Some(TyKind::Primitive(p)) => Op::Primitive {
                 ty: super::scalar(*p).ok_or("unsupported primitive")?,
             },

@@ -116,6 +116,7 @@ impl Template {
         caller: &super::Scope<'_>,
         index: u32,
         [types, constants, values]: [u32; 3],
+        caller_constraints: &super::Constraints<'_>,
         stack: &mut Vec<(Term, usize)>,
         depth: &mut usize,
     ) -> Result<Term, String> {
@@ -161,10 +162,15 @@ impl Template {
             }
             substitutions.push(ops);
         }
+        let callee = super::Scope::new(&self.binders);
+        let callee_constraints =
+            super::Constraints::decode(&callee, &self.predicates, caller_constraints.traits)?;
         // Splice each binder once. Re-decoding bounds the expanded type and
         // keeps caller binder indices out of the callee's substitution scope.
         let instantiate = |ops: &[Op]| -> Result<Shape, String> {
-            self.shape(ops)?;
+            callee
+                .decode(ops, &[], &callee_constraints, &[])?
+                .into_type()?;
             let mut expanded = Vec::new();
             for op in ops {
                 match op {
@@ -177,7 +183,9 @@ impl Template {
                     return Err("expanded template type too large".into());
                 }
             }
-            caller.shape(&expanded)
+            caller
+                .decode(&expanded, &[], caller_constraints, &[])?
+                .into_type()
         };
         let mut arguments = Vec::new();
         for ((actual, text), formal) in args.into_iter().zip(&self.parameters) {
@@ -213,7 +221,27 @@ impl Shape {
     fn append(&self, ops: &mut Vec<Op>) -> Result<(), String> {
         let op = match self {
             Self::SelfType => Op::SelfType,
-            Self::Projection(_) => return Err("cannot substitute an open associated type".into()),
+            Self::Projection {
+                slot,
+                associated_index,
+                subject,
+                arguments,
+                ..
+            } => {
+                subject.append(ops)?;
+                for argument in arguments {
+                    argument.append(ops)?;
+                }
+                push(
+                    ops,
+                    Op::Projection {
+                        slot: *slot,
+                        associated: *associated_index,
+                        arguments: arguments.len() as u32,
+                    },
+                )?;
+                return Ok(());
+            }
             Self::Param(index) => Op::Param { index: *index },
             Self::Primitive(ty) => Op::Primitive { ty: *ty },
             Self::Tuple(fields) => {

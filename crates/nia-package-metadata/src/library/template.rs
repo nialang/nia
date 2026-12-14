@@ -52,6 +52,11 @@ pub enum Op {
     Param {
         index: u32,
     },
+    Projection {
+        slot: u32,
+        associated: u32,
+        arguments: u32,
+    },
     Primitive {
         ty: Scalar,
     },
@@ -108,7 +113,14 @@ pub struct Template {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
     SelfType,
-    Projection(String),
+    Projection {
+        slot: u32,
+        associated_index: u32,
+        subject: Box<Shape>,
+        trait_name: String,
+        arguments: Vec<Shape>,
+        associated: String,
+    },
     Param(u32),
     Primitive(Scalar),
     Tuple(Vec<Shape>),
@@ -145,7 +157,31 @@ impl Shape {
         match self {
             Self::Param(i) => format!("G{i}"),
             Self::SelfType => "Self".into(),
-            Self::Projection(path) => path.clone(),
+            Self::Projection {
+                slot: _,
+                associated_index: _,
+                subject,
+                trait_name,
+                arguments,
+                associated,
+            } => {
+                let arguments = if arguments.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "[{}]",
+                        arguments
+                            .iter()
+                            .map(Shape::spelling)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                format!(
+                    "[{} as {trait_name}{arguments}]::{associated}",
+                    subject.spelling()
+                )
+            }
             Self::Primitive(s) => s.spelling().into(),
             Self::Tuple(fields) => format!(
                 "({})",
@@ -288,6 +324,11 @@ impl<'a> Scope<'a> {
                 }
                 Op::SelfType => Term::Type(self.self_ty.clone().ok_or("Self outside method")?),
                 Op::Param { index } => Term::Type(Shape::Param(self.binder(index, Binder::Type)?)),
+                Op::Projection {
+                    slot,
+                    associated,
+                    arguments,
+                } => constraints.projection(slot, associated, arguments, &mut stack, &mut depth)?,
                 Op::Primitive { ty } => Term::Type(Shape::Primitive(ty)),
                 Op::Constant { index } => {
                     Term::Const(Length::Param(self.binder(index, Binder::Usize)?))
@@ -329,6 +370,7 @@ impl<'a> Scope<'a> {
                         self,
                         target,
                         [types, constants, values],
+                        constraints,
                         &mut stack,
                         &mut depth,
                     )?
@@ -405,9 +447,11 @@ impl<'a> Scope<'a> {
 }
 
 impl Template {
+    #[cfg(test)]
     fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
         Scope::new(&self.binders).shape(ops)
     }
+
     #[cfg(test)]
     fn validate(&self) -> Result<(), String> {
         bindings(std::slice::from_ref(self), &[]).map(drop)
@@ -429,10 +473,11 @@ impl Template {
         }
         let scope = Scope::new(&self.binders);
         let generics = scope.generics();
+        let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
         let params = self
             .parameters
             .iter()
-            .map(|p| self.shape(p))
+            .map(|p| scope.decode(p, &[], &constraints, definitions)?.into_type())
             .collect::<Result<Vec<_>, _>>()?;
         let arguments = params
             .iter()
@@ -440,8 +485,9 @@ impl Template {
             .map(|(i, s)| format!("arg{i}: {}", s.spelling()))
             .collect::<Vec<_>>()
             .join(", ");
-        let result = self.shape(&self.result)?;
-        let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
+        let result = scope
+            .decode(&self.result, &[], &constraints, definitions)?
+            .into_type()?;
         let clause = constraints.clause();
         let (ty, body) = scope
             .decode(&self.body, &params, &constraints, definitions)?

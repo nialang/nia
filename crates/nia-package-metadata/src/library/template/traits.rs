@@ -162,7 +162,18 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
         let associated = decl
             .associated
             .iter()
-            .map(|name| Shape::Projection(format!("[Self as {path}]::{name}")))
+            .map(|name| Shape::Projection {
+                slot: slot as u32,
+                associated_index: decl
+                    .associated
+                    .iter()
+                    .position(|member| member == name)
+                    .unwrap() as u32,
+                subject: Box::new(Shape::SelfType),
+                trait_name: decl.name.clone(),
+                arguments: arguments.clone(),
+                associated: name.clone(),
+            })
             .collect::<Vec<_>>();
         constraints.entries.push(super::bounds::Constraint {
             subject: Shape::SelfType,
@@ -248,14 +259,23 @@ impl Constraints<'_> {
                     .get(index as usize)
                     .ok_or("invalid trait parameter")?
                     .clone(),
-                MethodType::Associated { index } => bound
-                    .associated(
-                        decl.associated
-                            .get(index as usize)
-                            .ok_or("invalid associated type")?,
-                    )
-                    .ok_or("missing method associated type binding")?
-                    .clone(),
+                MethodType::Associated { index } => {
+                    let name = decl
+                        .associated
+                        .get(index as usize)
+                        .ok_or("invalid associated type")?;
+                    bound
+                        .associated(name)
+                        .cloned()
+                        .unwrap_or_else(|| Shape::Projection {
+                            slot,
+                            associated_index: index,
+                            subject: Box::new(subject.clone()),
+                            trait_name: decl.name.clone(),
+                            arguments: arguments.clone(),
+                            associated: name.clone(),
+                        })
+                }
             })
         };
         let mut values = Vec::new();

@@ -173,6 +173,55 @@ impl<'a> Constraints<'a> {
         Ok(result.clone())
     }
 
+    pub(super) fn projection(
+        &self,
+        slot: u32,
+        associated: u32,
+        arguments: u32,
+        stack: &mut Vec<(super::Term, usize)>,
+        depth: &mut usize,
+    ) -> Result<super::Term, String> {
+        let declaration = self
+            .traits
+            .get(slot as usize)
+            .ok_or("unknown associated type trait")?;
+        let name = declaration
+            .associated
+            .get(associated as usize)
+            .ok_or("unknown associated type")?
+            .clone();
+        if arguments as usize != declaration.arity as usize {
+            return Err("associated type trait arity mismatch".into());
+        }
+        let mut actual_arguments = Vec::with_capacity(arguments as usize);
+        for _ in 0..arguments {
+            actual_arguments.push(super::pop(stack, depth)?.into_type()?);
+        }
+        actual_arguments.reverse();
+        let subject = super::pop(stack, depth)?.into_type()?;
+        let mut matching = self.entries.iter().filter(|entry| {
+            entry.target == (TraitRef::Declared { slot })
+                && entry.subject == subject
+                && entry.arguments == actual_arguments
+        });
+        let bound = matching.next().ok_or("missing template projection bound")?;
+        if matching.next().is_some() {
+            return Err("ambiguous template projection bound".into());
+        }
+        let ty = bound
+            .associated(&name)
+            .cloned()
+            .unwrap_or_else(|| super::Shape::Projection {
+                slot,
+                associated_index: associated,
+                subject: Box::new(subject),
+                trait_name: declaration.name.clone(),
+                arguments: actual_arguments,
+                associated: name,
+            });
+        Ok(super::Term::Type(ty))
+    }
+
     fn expand(
         &mut self,
         target: TraitRef,
@@ -267,7 +316,24 @@ fn instantiate(
                 .clone(),
             Shape::SelfType => subject.clone(),
             Shape::Primitive(p) => Shape::Primitive(*p),
-            Shape::Projection(path) => Shape::Projection(path.clone()),
+            Shape::Projection {
+                slot,
+                associated_index,
+                subject: projection_subject,
+                trait_name,
+                arguments: projection_arguments,
+                associated,
+            } => Shape::Projection {
+                slot: *slot,
+                associated_index: *associated_index,
+                subject: Box::new(subst(projection_subject, arguments, subject)?),
+                trait_name: trait_name.clone(),
+                arguments: projection_arguments
+                    .iter()
+                    .map(|argument| subst(argument, arguments, subject))
+                    .collect::<Result<_, _>>()?,
+                associated: associated.clone(),
+            },
             Shape::Tuple(fields) => Shape::Tuple(
                 fields
                     .iter()
