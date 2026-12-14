@@ -6,7 +6,7 @@ use super::super::compiler_check::{
 use super::*;
 use nia_driver::{
     Driver, DriverError, ExecutableArtifact, ExecutableCacheRestore, LinkExecutableRequest,
-    LinkTimeOptimization, NiaOptimizationLevel, TimingMode,
+    LinkTimeOptimization, NiaOptimizationLevel, RootScope, TimingMode,
 };
 
 /// Emits a standalone executable. A restored output needs no diagnostic rendering.
@@ -56,20 +56,38 @@ pub fn emit_executable(
             let Ok(manifest) = driver.source_input_manifest(&request.check).result else {
                 return false;
             };
-            let Some(key) = identity(&manifest) else {
-                return false;
-            };
-            let Ok(CompilerEmitCacheLookup::Hit(reference)) = cache.lookup(&key) else {
-                return false;
-            };
-            match driver.restore_executable_cache(reference, &request.link_options, &request.output)
-            {
-                ExecutableCacheRestore::Hit => true,
-                _ => {
-                    let _ = cache.retire(&key, reference);
-                    false
+            let restore = |manifest: &SourceInputManifest| {
+                let Some(key) = identity(manifest) else {
+                    return false;
+                };
+                let Ok(CompilerEmitCacheLookup::Hit(reference)) = cache.lookup(&key) else {
+                    return false;
+                };
+                match driver.restore_executable_cache(
+                    reference,
+                    &request.link_options,
+                    &request.output,
+                ) {
+                    ExecutableCacheRestore::Hit => true,
+                    _ => {
+                        let _ = cache.retire(&key, reference);
+                        false
+                    }
                 }
+            };
+            if restore(&manifest) {
+                return true;
             }
+            // The loader-only manifest is a conservative precheck. Provider
+            // replay during body checking can discover more runtime modules,
+            // so retry with the exact closure used by compiler emit.
+            let Ok(checked) = driver
+                .check_with_source_manifest(request.check.clone(), RootScope::Entry)
+                .result
+            else {
+                return false;
+            };
+            restore(&checked.source_manifest)
         },
     );
     if timings != TimingMode::Off {
