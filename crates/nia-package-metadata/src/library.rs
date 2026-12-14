@@ -75,6 +75,72 @@ pub enum CompatibilityError {
     ContractChanged(String),
 }
 
+impl ClientRequirements {
+    const MAX_BYTES: usize = MAX_RECORD;
+
+    /// Encode a bounded, integrity-checked requirements record for storage
+    /// beside a client build.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let payload = toml::to_string(self).map_err(|error| error.to_string())?;
+        if payload.len() > Self::MAX_BYTES {
+            return Err("library requirements exceed size limit".into());
+        }
+        let mut bytes = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.to_vec();
+        bytes.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
+        bytes.extend_from_slice(payload.as_bytes());
+        Ok(bytes)
+    }
+
+    /// Decode and validate a requirements record without trusting its roots.
+    pub fn decode(bytes: &[u8], target: TargetConfig) -> Result<Self, String> {
+        let header = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.len() + 32;
+        let (prefix, payload) = bytes
+            .split_at_checked(header)
+            .ok_or("truncated library requirements")?;
+        if payload.len() > Self::MAX_BYTES
+            || prefix[..8] != *nia_compat::formats::LIBRARY_REQUIREMENTS.magic
+            || prefix[8..] != *blake3::hash(payload).as_bytes()
+        {
+            return Err("library requirements integrity check failed".into());
+        }
+        let requirements: Self =
+            toml::from_str(std::str::from_utf8(payload).map_err(|error| error.to_string())?)
+                .map_err(|error| format!("invalid library requirements: {error}"))?;
+        requirements.validate()?;
+        if requirements.target != target.name() {
+            return Err("library requirements target mismatch".into());
+        }
+        Ok(requirements)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.epoch != nia_compat::PROTOCOL_EPOCH
+            || ![&self.publisher, &self.name, &self.series]
+                .into_iter()
+                .all(|value| identifier(value))
+            || self.exports.is_empty()
+            || self
+                .exports
+                .windows(2)
+                .any(|pair| pair[0].name >= pair[1].name)
+        {
+            return Err("invalid library requirements identity or roots".into());
+        }
+        let target = TargetConfig::parse(&self.target)
+            .map_err(|error| format!("invalid library requirements target: {error}"))?;
+        Interface {
+            publisher: self.publisher.clone(),
+            name: self.name.clone(),
+            series: self.series.clone(),
+            exports: self.exports.clone(),
+            templates: vec![],
+            traits: vec![],
+        }
+        .validate(target)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
@@ -958,5 +1024,23 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
             changed.check_requirements(&requirements),
             Err(CompatibilityError::Identity)
         );
+    }
+
+    #[test]
+    fn client_requirements_round_trip_and_reject_corruption() {
+        let library = requirements_library();
+        let requirements = library.requirements(&["read"]).unwrap();
+        let encoded = requirements.encode().unwrap();
+        assert_eq!(
+            ClientRequirements::decode(&encoded, library.target).unwrap(),
+            requirements
+        );
+
+        let mut corrupt = encoded.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(ClientRequirements::decode(&corrupt, library.target).is_err());
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(ClientRequirements::decode(&trailing, library.target).is_err());
     }
 }

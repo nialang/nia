@@ -28,6 +28,11 @@ missing root or changed closed signature before native slots are selected.
 The requirements record is not a complete ABI promise yet. Effects,
 ownership, callback direction and physical layout refinements remain explicit
 follow-up work and must not be inferred from the current signature string.
+The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
+magic, bounded TOML payload and digest. Decoding validates the identity, root
+ordering, closed value shapes and target before a consumer can use it. The
+format is currently an experimental build-side record and is not yet wired
+into the package manifest or native loader automatically.
 
 ## Units of publication
 

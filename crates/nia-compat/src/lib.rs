@@ -472,6 +472,9 @@ pub mod formats {
     /// Native Nia library interface with a checked payload digest.
     pub const LIBRARY_INTERFACE: PersistedFormat =
         PersistedFormat::new("library-interface", b"NIALIBIF");
+    /// Client-selected roots and their closed library contracts.
+    pub const LIBRARY_REQUIREMENTS: PersistedFormat =
+        PersistedFormat::new("library-requirements", b"NIALIBRQ");
 
     /// Immutable action graph handed from a build runner to the coordinator.
     pub const BUILD_PLAN: PersistedFormat = PersistedFormat::new("build-plan", b"NIA-PLN\x05");
@@ -614,6 +617,7 @@ pub mod formats {
     /// Complete payload registry used for uniqueness checks and audits.
     pub const ALL: &[PersistedFormat] = &[
         LIBRARY_INTERFACE,
+        LIBRARY_REQUIREMENTS,
         BUILD_PLAN,
         CONFIGURED_PLAN,
         RUNNER_CONFIG,
