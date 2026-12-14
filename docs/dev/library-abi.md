@@ -9,10 +9,25 @@ records. They do not load a binary package.
 The implementation is an experimental library pipeline. It can publish
 closed Nia exports, source-free templates, static/shared artifacts and an
 explicit plugin query binding. Library indexes are target- and epoch-bound
-and currently require the exact producing compiler executable. The compiler
-does not yet compare a replacement artifact against an installed client's
-complete historical requirements. This work therefore does not establish a
+and currently require the exact producing compiler executable. A client can
+record the closed export roots it actually consumed and a replacement can
+check those roots without considering unrelated new exports. The recorded
+contract currently compares identity, target and canonical closed signatures.
+It does not yet encode effects, callback obligations, layout refinements or a
+cross-compiler requirement format. This work therefore does not establish a
 stable, cross-compiler Nia ABI.
+
+## Client requirements (implemented experimental scope)
+
+`nia-package-metadata::library::Library::requirements` records a sorted list
+of selected export declarations together with the publisher, library name,
+compatibility series, protocol epoch and target. The record is suitable for
+persisting beside a client build. `check_requirements` checks only those
+roots. It accepts an added unrelated export, and rejects an identity change,
+missing root or changed closed signature before native slots are selected.
+The requirements record is not a complete ABI promise yet. Effects,
+ownership, callback direction and physical layout refinements remain explicit
+follow-up work and must not be inferred from the current signature string.
 
 ## Units of publication
 

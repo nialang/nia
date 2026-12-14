@@ -53,6 +53,28 @@ pub struct Interface {
     pub traits: Vec<template::Trait>,
 }
 
+/// The part of a library contract that an already-built client actually
+/// consumed.  A requirements record deliberately contains only the selected
+/// roots.  An unrelated export can therefore be added without invalidating a
+/// client that never referenced it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClientRequirements {
+    pub publisher: String,
+    pub name: String,
+    pub series: String,
+    pub epoch: u32,
+    pub target: String,
+    pub exports: Vec<Export>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompatibilityError {
+    Identity,
+    MissingExport(String),
+    ContractChanged(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
@@ -488,6 +510,66 @@ impl Library {
         )
     }
 
+    /// Capture the exact public roots used by a client.
+    pub fn requirements(&self, roots: &[&str]) -> Result<ClientRequirements, String> {
+        let mut exports = Vec::with_capacity(roots.len());
+        for &name in roots {
+            let export = self
+                .interface
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .ok_or_else(|| format!("unknown library export {name}"))?;
+            exports.push(export.clone());
+        }
+        exports.sort_by(|left, right| left.name.cmp(&right.name));
+        if exports.windows(2).any(|pair| pair[0].name == pair[1].name) {
+            return Err("duplicate library requirement root".into());
+        }
+        Ok(ClientRequirements {
+            publisher: self.interface.publisher.clone(),
+            name: self.interface.name.clone(),
+            series: self.interface.series.clone(),
+            epoch: nia_compat::PROTOCOL_EPOCH,
+            target: self.target.name(),
+            exports,
+        })
+    }
+
+    /// Check a replacement against the roots recorded by an old client.
+    ///
+    /// This is intentionally scoped to the currently published closed-export
+    /// contract.  It does not infer effects or callback refinements from a
+    /// native symbol.  Those facts must be added to the requirements format
+    /// before they can participate in compatibility decisions.
+    pub fn check_requirements(
+        &self,
+        requirements: &ClientRequirements,
+    ) -> Result<(), CompatibilityError> {
+        if requirements.publisher != self.interface.publisher
+            || requirements.name != self.interface.name
+            || requirements.series != self.interface.series
+            || requirements.epoch != nia_compat::PROTOCOL_EPOCH
+            || requirements.target != self.target.name()
+        {
+            return Err(CompatibilityError::Identity);
+        }
+        for required in &requirements.exports {
+            let Some(provided) = self
+                .interface
+                .exports
+                .iter()
+                .find(|export| export.name == required.name)
+            else {
+                return Err(CompatibilityError::MissingExport(required.name.clone()));
+            };
+            if self.contract(provided) != self.contract(required) {
+                return Err(CompatibilityError::ContractChanged(required.name.clone()));
+            }
+        }
+        Ok(())
+    }
+
     fn contract(&self, export: &Export) -> String {
         let args = export
             .parameters
@@ -800,6 +882,81 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
                 .unwrap()
                 .validate(TargetConfig::host().unwrap())
                 .is_err()
+        );
+    }
+
+    fn requirements_library() -> Library {
+        let i32_value = || Value::try_from(vec![ValuePart::Scalar { ty: Scalar::I32 }]).unwrap();
+        Library {
+            interface: Interface {
+                publisher: "example".into(),
+                name: "frames".into(),
+                series: "stable".into(),
+                exports: vec![
+                    Export {
+                        name: "read".into(),
+                        parameters: vec![i32_value()],
+                        result: i32_value(),
+                    },
+                    Export {
+                        name: "unrelated".into(),
+                        parameters: vec![],
+                        result: i32_value(),
+                    },
+                ],
+                templates: vec![],
+                traits: vec![],
+            },
+            target: TargetConfig::host().unwrap(),
+            linkage: Linkage::Shared,
+            compiler: "test".into(),
+        }
+    }
+
+    #[test]
+    fn client_requirements_are_root_scoped() {
+        let old = requirements_library();
+        let requirements = old.requirements(&["read"]).unwrap();
+        let mut replacement = requirements_library();
+        replacement.interface.exports[1].name = "new_export".into();
+        replacement.interface.exports[1].result =
+            Value::try_from(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
+        assert_eq!(replacement.check_requirements(&requirements), Ok(()));
+    }
+
+    #[test]
+    fn client_requirements_reject_missing_or_changed_roots() {
+        let old = requirements_library();
+        let requirements = old.requirements(&["read"]).unwrap();
+
+        let mut missing = requirements_library();
+        missing
+            .interface
+            .exports
+            .retain(|export| export.name != "read");
+        assert_eq!(
+            missing.check_requirements(&requirements),
+            Err(CompatibilityError::MissingExport("read".into()))
+        );
+
+        let mut changed = requirements_library();
+        changed.interface.exports[0].result =
+            Value::try_from(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
+        assert_eq!(
+            changed.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged("read".into()))
+        );
+    }
+
+    #[test]
+    fn client_requirements_reject_identity_changes() {
+        let old = requirements_library();
+        let requirements = old.requirements(&["read"]).unwrap();
+        let mut changed = requirements_library();
+        changed.interface.series = "next".into();
+        assert_eq!(
+            changed.check_requirements(&requirements),
+            Err(CompatibilityError::Identity)
         );
     }
 }
