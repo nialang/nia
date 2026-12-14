@@ -277,12 +277,418 @@ pub struct Export {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValuePart {
     Scalar { ty: Scalar },
+    Opaque,
+    Pointer { is_mutable: bool },
+    VolatilePointer { is_mutable: bool },
     Vector { elem: Scalar, lanes: u32 },
     Tuple { fields: u32 },
     Array { length: u64 },
     Record { name: String, fields: Vec<String> },
     Optional,
-    Callback { parameters: u32 },
+    ErrorUnion,
+    Callback { parameters: u32, abi: CallbackAbi },
+}
+
+/// Calling convention of a thin callback crossing a library boundary.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CallbackAbi {
+    Nia,
+    C,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ValueType {
+    Scalar(Scalar),
+    Opaque,
+    Pointer {
+        is_mutable: bool,
+        elem: Box<Self>,
+    },
+    VolatilePointer {
+        is_mutable: bool,
+        elem: Box<Self>,
+    },
+    Vector {
+        elem: Scalar,
+        lanes: u32,
+    },
+    Tuple(Vec<Self>),
+    Array {
+        length: u64,
+        elem: Box<Self>,
+    },
+    Record {
+        name: String,
+        fields: Vec<(String, Self)>,
+    },
+    Optional(Box<Self>),
+    ErrorUnion {
+        error: Box<Self>,
+        value: Box<Self>,
+    },
+    Callback {
+        parameters: Vec<Self>,
+        result: Box<Self>,
+        abi: CallbackAbi,
+    },
+}
+
+impl ValueType {
+    fn parse(parts: &[ValuePart], next: &mut usize, depth: usize) -> Result<Self, String> {
+        if depth >= 32 {
+            return Err("library value exceeds type nesting limit".into());
+        }
+        let part = parts.get(*next).ok_or("missing library type operand")?;
+        *next += 1;
+        let child = |next: &mut usize| Self::parse(parts, next, depth + 1);
+        match part {
+            ValuePart::Scalar { ty } => Ok(Self::Scalar(*ty)),
+            ValuePart::Opaque => Ok(Self::Opaque),
+            ValuePart::Pointer { is_mutable } => {
+                let elem = child(next)?;
+                if elem.is_unsized() && !matches!(elem, Self::Opaque) {
+                    return Err("opaque library type must be the direct pointee".into());
+                }
+                Ok(Self::Pointer {
+                    is_mutable: *is_mutable,
+                    elem: Box::new(elem),
+                })
+            }
+            ValuePart::VolatilePointer { is_mutable } => {
+                let elem = child(next)?;
+                if elem.is_unsized() && !matches!(elem, Self::Opaque) {
+                    return Err("opaque library type must be the direct pointee".into());
+                }
+                Ok(Self::VolatilePointer {
+                    is_mutable: *is_mutable,
+                    elem: Box::new(elem),
+                })
+            }
+            ValuePart::Vector { elem, lanes } if *elem != Scalar::Char && *lanes != 0 => {
+                Ok(Self::Vector {
+                    elem: *elem,
+                    lanes: *lanes,
+                })
+            }
+            ValuePart::Tuple { fields } if *fields != 1 && *fields <= 64 => {
+                let fields = (0..*fields)
+                    .map(|_| child(next))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Self::Tuple(fields))
+            }
+            ValuePart::Array { length } => Ok(Self::Array {
+                length: *length,
+                elem: Box::new(child(next)?),
+            }),
+            ValuePart::Record { name, fields }
+                if identifier(name)
+                    && name != "niaProvider"
+                    && !reserved_binding_name(name)
+                    && fields.len() <= 64 =>
+            {
+                let mut seen = BTreeSet::new();
+                if fields
+                    .iter()
+                    .any(|field| !identifier(field) || !seen.insert(field))
+                {
+                    return Err(format!("invalid or duplicate field in {name}"));
+                }
+                let fields = fields
+                    .iter()
+                    .map(|field| Ok((field.clone(), child(next)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(Self::Record {
+                    name: name.clone(),
+                    fields,
+                })
+            }
+            ValuePart::Optional => Ok(Self::Optional(Box::new(child(next)?))),
+            ValuePart::ErrorUnion => Ok(Self::ErrorUnion {
+                error: Box::new(child(next)?),
+                value: Box::new(child(next)?),
+            }),
+            ValuePart::Callback { parameters, abi } if *parameters <= 64 => {
+                let parameters = (0..*parameters)
+                    .map(|_| child(next))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let result = Box::new(child(next)?);
+                Ok(Self::Callback {
+                    parameters,
+                    result,
+                    abi: *abi,
+                })
+            }
+            _ => Err("invalid library type shape".into()),
+        }
+    }
+
+    fn spelling(&self) -> String {
+        match self {
+            Self::Scalar(ty) => ty.spelling().to_owned(),
+            Self::Opaque => "opaque".into(),
+            Self::Pointer { is_mutable, elem } => {
+                let prefix = if *is_mutable { "&mut " } else { "&" };
+                format!("{prefix}{}", elem.nested_spelling())
+            }
+            Self::VolatilePointer { is_mutable, elem } => {
+                let prefix = if *is_mutable { "^mut " } else { "^" };
+                format!("{prefix}{}", elem.nested_spelling())
+            }
+            Self::Vector { elem, lanes } => format!("{}x{lanes}", elem.spelling()),
+            Self::Tuple(fields) => format!(
+                "({})",
+                fields
+                    .iter()
+                    .map(Self::spelling)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Array { length, elem } => {
+                format!("[{}; {length}]", elem.spelling())
+            }
+            Self::Record { name, .. } => name.clone(),
+            Self::Optional(elem) => format!("?{}", elem.nested_spelling()),
+            Self::ErrorUnion { error, value } => {
+                let error = match error.as_ref() {
+                    Self::ErrorUnion { .. } => format!("({})", error.spelling()),
+                    _ => error.spelling(),
+                };
+                format!("{error}!{}", value.spelling())
+            }
+            Self::Callback {
+                parameters,
+                result,
+                abi,
+            } => {
+                let prefix = match abi {
+                    CallbackAbi::Nia => "&fun",
+                    CallbackAbi::C => "&extern fun",
+                };
+                format!(
+                    "{prefix}({}) {}",
+                    parameters
+                        .iter()
+                        .map(Self::spelling)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    result.spelling()
+                )
+            }
+        }
+    }
+
+    fn nested_spelling(&self) -> String {
+        match self {
+            // The type grammar gives `!` lower precedence than pointers and
+            // optionals, so parenthesize it when it is their operand.
+            Self::ErrorUnion { .. } => format!("({})", self.spelling()),
+            _ => self.spelling(),
+        }
+    }
+
+    fn is_unsized(&self) -> bool {
+        match self {
+            Self::Opaque => true,
+            Self::Pointer { .. }
+            | Self::VolatilePointer { .. }
+            | Self::Scalar(_)
+            | Self::Vector { .. } => false,
+            Self::Tuple(fields) => fields.iter().any(Self::is_unsized),
+            Self::Array { elem, .. } | Self::Optional(elem) => elem.is_unsized(),
+            Self::Record { fields, .. } => fields.iter().any(|(_, field)| field.is_unsized()),
+            Self::ErrorUnion { error, value } => error.is_unsized() || value.is_unsized(),
+            Self::Callback {
+                parameters, result, ..
+            } => result.is_unsized() || parameters.iter().any(Self::is_unsized),
+        }
+    }
+
+    fn c_abi_value(&self, target: TargetConfig, is_return: bool) -> bool {
+        match self {
+            Self::Scalar(Scalar::Bool | Scalar::Char) => false,
+            Self::Scalar(Scalar::I128 | Scalar::U128) => target.arch() != nia_target::Arch::X86,
+            Self::Scalar(_) | Self::Pointer { .. } | Self::VolatilePointer { .. } => true,
+            Self::Tuple(fields) => is_return && fields.is_empty(),
+            Self::Callback {
+                parameters,
+                result,
+                abi: CallbackAbi::C,
+            } => {
+                parameters
+                    .iter()
+                    .all(|parameter| parameter.c_abi_value(target, false))
+                    && result.c_abi_value(target, true)
+            }
+            Self::Opaque
+            | Self::Vector { .. }
+            | Self::Array { .. }
+            | Self::Record { .. }
+            | Self::Optional(_)
+            | Self::ErrorUnion { .. }
+            | Self::Callback {
+                abi: CallbackAbi::Nia,
+                ..
+            } => false,
+        }
+    }
+
+    fn validate_callbacks(&self, target: TargetConfig) -> Result<(), String> {
+        match self {
+            Self::Callback {
+                parameters,
+                result,
+                abi: CallbackAbi::C,
+            } => {
+                for (index, parameter) in parameters.iter().enumerate() {
+                    if !parameter.c_abi_value(target, false) {
+                        return Err(format!(
+                            "unsupported C callback parameter type `{}` at position {}",
+                            parameter.spelling(),
+                            index + 1
+                        ));
+                    }
+                }
+                if !result.c_abi_value(target, true) {
+                    return Err(format!(
+                        "unsupported C callback result type `{}`",
+                        result.spelling()
+                    ));
+                }
+                for parameter in parameters {
+                    parameter.validate_callbacks(target)?;
+                }
+                result.validate_callbacks(target)
+            }
+            Self::Callback {
+                parameters,
+                result,
+                abi: CallbackAbi::Nia,
+            } => {
+                for parameter in parameters {
+                    parameter.validate_callbacks(target)?;
+                }
+                result.validate_callbacks(target)
+            }
+            Self::Pointer { elem, .. } | Self::VolatilePointer { elem, .. } => {
+                elem.validate_callbacks(target)
+            }
+            Self::Tuple(fields) => {
+                for field in fields {
+                    field.validate_callbacks(target)?;
+                }
+                Ok(())
+            }
+            Self::Array { elem, .. } | Self::Optional(elem) => elem.validate_callbacks(target),
+            Self::Record { fields, .. } => {
+                for (_, field) in fields {
+                    field.validate_callbacks(target)?;
+                }
+                Ok(())
+            }
+            Self::ErrorUnion { error, value } => {
+                error.validate_callbacks(target)?;
+                value.validate_callbacks(target)
+            }
+            Self::Scalar(_) | Self::Opaque | Self::Vector { .. } => Ok(()),
+        }
+    }
+
+    fn validate_boundary(&self) -> Result<(), String> {
+        match self {
+            Self::Pointer { elem, .. } | Self::VolatilePointer { elem, .. }
+                if matches!(elem.as_ref(), Self::Opaque) =>
+            {
+                Ok(())
+            }
+            Self::Pointer { .. } | Self::VolatilePointer { .. } | Self::Opaque => {
+                Err("pointers and opaque values require an explicit boundary contract".into())
+            }
+            Self::Callback {
+                parameters,
+                result,
+                abi: CallbackAbi::C,
+            } => {
+                for parameter in parameters {
+                    if !matches!(parameter, Self::Pointer { elem, .. } | Self::VolatilePointer { elem, .. } if matches!(elem.as_ref(), Self::Opaque))
+                    {
+                        parameter.validate_boundary()?;
+                    }
+                }
+                result.validate_boundary()
+            }
+            Self::Callback {
+                parameters,
+                result,
+                abi: CallbackAbi::Nia,
+            } => {
+                for parameter in parameters {
+                    parameter.validate_boundary()?;
+                }
+                result.validate_boundary()
+            }
+            Self::Tuple(fields) => {
+                for field in fields {
+                    field.validate_boundary()?;
+                }
+                Ok(())
+            }
+            Self::Array { elem, .. } | Self::Optional(elem) => elem.validate_boundary(),
+            Self::Record { fields, .. } => {
+                for (_, field) in fields {
+                    field.validate_boundary()?;
+                }
+                Ok(())
+            }
+            Self::ErrorUnion { error, value } => {
+                error.validate_boundary()?;
+                value.validate_boundary()
+            }
+            Self::Scalar(_) | Self::Vector { .. } => Ok(()),
+        }
+    }
+
+    fn collect_records(&self, records: &mut BTreeMap<String, String>) -> Result<(), String> {
+        match self {
+            Self::Pointer { elem, .. }
+            | Self::VolatilePointer { elem, .. }
+            | Self::Array { elem, .. }
+            | Self::Optional(elem) => elem.collect_records(records)?,
+            Self::Tuple(fields) => {
+                for field in fields {
+                    field.collect_records(records)?;
+                }
+            }
+            Self::Record { name, fields } => {
+                for (_, field) in fields {
+                    field.collect_records(records)?;
+                }
+                let body = fields
+                    .iter()
+                    .map(|(field, ty)| format!("{field}: {}", ty.spelling()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if records.get(name).is_some_and(|previous| previous != &body) {
+                    return Err(format!("conflicting definitions of {name}"));
+                }
+                records.insert(name.clone(), body);
+            }
+            Self::ErrorUnion { error, value } => {
+                error.collect_records(records)?;
+                value.collect_records(records)?;
+            }
+            Self::Callback {
+                parameters, result, ..
+            } => {
+                for parameter in parameters {
+                    parameter.collect_records(records)?;
+                }
+                result.collect_records(records)?;
+            }
+            Self::Scalar(_) | Self::Opaque | Self::Vector { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -293,6 +699,8 @@ pub struct Value {
     spelling: String,
     #[serde(skip)]
     records: BTreeMap<String, String>,
+    #[serde(skip)]
+    ty: ValueType,
 }
 
 pub const MAX_VALUE_PARTS: usize = 256;
@@ -345,6 +753,10 @@ impl Value {
     pub fn spelling(&self) -> &str {
         &self.spelling
     }
+
+    fn validate_callbacks(&self, target: TargetConfig) -> Result<(), String> {
+        self.ty.validate_callbacks(target)
+    }
 }
 
 impl<'de> Deserialize<'de> for Value {
@@ -361,75 +773,22 @@ impl TryFrom<Vec<ValuePart>> for Value {
         if parts.len() > MAX_VALUE_PARTS {
             return Err("library value exceeds type size limit".into());
         }
-        let mut records = BTreeMap::new();
-        let mut stack: Vec<(String, usize)> = Vec::new();
-        for part in parts.iter().rev() {
-            let mut depth = 0;
-            let mut child = || {
-                let (text, nested) = stack.pop().ok_or("missing library type operand")?;
-                depth = depth.max(nested);
-                Ok::<_, String>(text)
-            };
-            let text = match *part {
-                ValuePart::Scalar { ty } => ty.spelling().to_owned(),
-                ValuePart::Vector { elem, lanes } if elem != Scalar::Char && lanes != 0 => {
-                    format!("{}x{lanes}", elem.spelling())
-                }
-                ValuePart::Tuple { fields } if fields != 1 && fields <= 64 => {
-                    let fields = (0..fields)
-                        .map(|_| child())
-                        .collect::<Result<Vec<_>, _>>()?;
-                    format!("({})", fields.join(", "))
-                }
-                ValuePart::Array { length } => format!("[{}; {length}]", child()?),
-                ValuePart::Record {
-                    ref name,
-                    ref fields,
-                } => {
-                    if !identifier(name)
-                        || name == "niaProvider"
-                        || reserved_binding_name(name)
-                        || fields.len() > 64
-                    {
-                        return Err("invalid library record name or field count".into());
-                    }
-                    let mut seen = BTreeSet::new();
-                    let mut members = Vec::with_capacity(fields.len());
-                    for field in fields {
-                        if !identifier(field) || !seen.insert(field) {
-                            return Err(format!("invalid or duplicate field in {name}"));
-                        }
-                        members.push(format!("{field}: {}", child()?));
-                    }
-                    let body = members.join(", ");
-                    if records.get(name).is_some_and(|previous| previous != &body) {
-                        return Err(format!("conflicting definitions of {name}"));
-                    }
-                    records.insert(name.clone(), body);
-                    name.clone()
-                }
-                ValuePart::Optional => format!("?{}", child()?),
-                ValuePart::Callback { parameters } if parameters <= 64 => {
-                    let args = (0..parameters)
-                        .map(|_| child())
-                        .collect::<Result<Vec<_>, _>>()?;
-                    format!("&fun({}) {}", args.join(", "), child()?)
-                }
-                _ => return Err("invalid library type shape".into()),
-            };
-            if depth >= 32 {
-                return Err("library value exceeds type nesting limit".into());
-            }
-            stack.push((text, depth + 1));
-        }
-        if stack.len() != 1 {
+        let mut next = 0;
+        let ty = ValueType::parse(&parts, &mut next, 0)?;
+        if next != parts.len() {
             return Err("expected one complete library value".into());
         }
-        let (spelling, _) = stack.pop().unwrap();
+        if ty.is_unsized() {
+            return Err("opaque library value must be behind a pointer".into());
+        }
+        let spelling = ty.spelling();
+        let mut records = BTreeMap::new();
+        ty.collect_records(&mut records)?;
         Ok(Self {
             parts,
             spelling,
             records,
+            ty,
         })
     }
 }
@@ -683,6 +1042,23 @@ impl Interface {
             if export.parameters.len() > 64 {
                 return Err(format!("unsupported arity in {}", export.name));
             }
+            for (index, value) in export.parameters.iter().enumerate() {
+                value.validate_callbacks(target)?;
+                value.ty.validate_boundary().map_err(|reason| {
+                    format!(
+                        "unsupported library type in `{}` parameter {}: {reason}",
+                        export.name,
+                        index + 1
+                    )
+                })?;
+            }
+            export.result.validate_callbacks(target)?;
+            export.result.ty.validate_boundary().map_err(|reason| {
+                format!(
+                    "unsupported library type in `{}` result: {reason}",
+                    export.name
+                )
+            })?;
         }
         Ok(())
     }
@@ -817,24 +1193,32 @@ impl Library {
         Ok(())
     }
 
-    fn contract_parts(&self, export: &Export) -> (String, String, String) {
-        let args = export
-            .parameters
-            .iter()
-            .map(Value::spelling)
-            .collect::<Vec<_>>()
-            .join(",");
+    fn contract_parts(&self, export: &Export) -> (Vec<Value>, Value, BTreeMap<String, String>) {
         // Bind only the nominal closure of this entry. Adding an unrelated
         // record must leave existing clients compatible.
-        let mut definitions = String::new();
-        for (name, body) in export.records().collect::<BTreeMap<_, _>>() {
-            definitions.push_str(&format!("|{name}{{{body}}}"));
-        }
-        (args, export.result.spelling().to_owned(), definitions)
+        let definitions = export
+            .records()
+            .map(|(name, body)| (name.to_owned(), body.to_owned()))
+            .collect();
+        (
+            export.parameters.clone(),
+            export.result.clone(),
+            definitions,
+        )
     }
 
     fn contract(&self, export: &Export) -> String {
         let (parameters, result, definitions) = self.contract_parts(export);
+        let parameters = parameters
+            .iter()
+            .map(Value::spelling)
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = result.spelling();
+        let definitions = definitions
+            .iter()
+            .map(|(name, body)| format!("|{name}{{{body}}}"))
+            .collect::<String>();
         format!("({parameters})->{result}{definitions}")
     }
 
@@ -926,7 +1310,10 @@ mod tests {
             ty: super::Scalar::I32,
         };
         let pair = Tuple { fields: 2 };
-        let callback = Callback { parameters: 1 };
+        let callback = Callback {
+            parameters: 1,
+            abi: CallbackAbi::Nia,
+        };
         for parts in [
             vec![],
             vec![int(), int()],
@@ -939,6 +1326,8 @@ mod tests {
                 lanes: 0,
             }],
             vec![Array { length: 3 }],
+            vec![ErrorUnion, int()],
+            vec![Opaque],
             vec![int(); MAX_VALUE_PARTS + 1],
         ] {
             assert!(Value::try_from(parts).is_err());
@@ -957,6 +1346,106 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(value.spelling(), "&fun((i32, i32)) ?[i32; 3]");
+
+        let c_callback = Value::try_from(vec![
+            Callback {
+                parameters: 2,
+                abi: CallbackAbi::C,
+            },
+            int(),
+            Pointer { is_mutable: true },
+            Opaque,
+            int(),
+        ])
+        .unwrap();
+        assert_eq!(c_callback.spelling(), "&extern fun(i32, &mut opaque) i32");
+
+        let fallible_callback = Value::try_from(vec![
+            Callback {
+                parameters: 1,
+                abi: CallbackAbi::Nia,
+            },
+            int(),
+            ErrorUnion,
+            ValuePart::Scalar {
+                ty: super::Scalar::U8,
+            },
+            int(),
+        ])
+        .unwrap();
+        assert_eq!(fallible_callback.spelling(), "&fun(i32) u8!i32");
+        let fallible = Value::try_from(vec![
+            ErrorUnion,
+            ValuePart::Scalar {
+                ty: super::Scalar::U8,
+            },
+            int(),
+        ])
+        .unwrap();
+        assert_eq!(fallible.spelling(), "u8!i32");
+    }
+
+    #[test]
+    fn c_callbacks_require_c_compatible_parameter_and_result_types() {
+        let target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
+        let callback = |parameters: u32, parts: Vec<ValuePart>| {
+            let mut all = vec![ValuePart::Callback {
+                parameters,
+                abi: CallbackAbi::C,
+            }];
+            all.extend(parts);
+            Value::try_from(all).unwrap()
+        };
+        let valid = callback(
+            2,
+            vec![
+                ValuePart::Scalar { ty: Scalar::I32 },
+                ValuePart::Pointer { is_mutable: true },
+                ValuePart::Opaque,
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ],
+        );
+        assert_eq!(valid.validate_callbacks(target), Ok(()));
+
+        let boolean = callback(
+            1,
+            vec![
+                ValuePart::Scalar { ty: Scalar::Bool },
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ],
+        );
+        assert!(
+            boolean
+                .validate_callbacks(target)
+                .unwrap_err()
+                .contains("C callback parameter type `bool`")
+        );
+
+        let error_union = callback(
+            0,
+            vec![
+                ValuePart::ErrorUnion,
+                ValuePart::Scalar { ty: Scalar::U8 },
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ],
+        );
+        assert!(
+            error_union
+                .validate_callbacks(target)
+                .unwrap_err()
+                .contains("unsupported C callback result type `u8!i32`")
+        );
+
+        let i128 = callback(
+            1,
+            vec![
+                ValuePart::Scalar { ty: Scalar::I128 },
+                ValuePart::Tuple { fields: 0 },
+            ],
+        );
+        assert!(i128.validate_callbacks(target).is_ok());
+        let x86 = TargetConfig::parse("x86-unknown-linux").unwrap();
+        assert!(i128.validate_callbacks(x86).is_err());
     }
 
     #[test]
@@ -1211,6 +1700,49 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
                 difference: ContractDifference::Parameters,
             })
         );
+    }
+
+    #[test]
+    fn callback_abi_and_error_channel_are_part_of_the_requirement() {
+        let callback = |abi, error| {
+            let mut parts = vec![
+                ValuePart::Callback { parameters: 1, abi },
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ];
+            if let Some(error) = error {
+                parts.extend([
+                    ValuePart::ErrorUnion,
+                    ValuePart::Scalar { ty: error },
+                    ValuePart::Scalar { ty: Scalar::I32 },
+                ]);
+            } else {
+                parts.push(ValuePart::Scalar { ty: Scalar::I32 });
+            }
+            Value::try_from(parts).unwrap()
+        };
+        let mut old = requirements_library();
+        old.interface.exports[0].parameters = vec![callback(CallbackAbi::Nia, None)];
+        let requirements = old.requirements(&["read"]).unwrap();
+
+        let mut changed = requirements_library();
+        changed.interface.exports[0].parameters = vec![callback(CallbackAbi::C, None)];
+        assert!(matches!(
+            changed.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Parameters,
+                ..
+            })
+        ));
+
+        changed.interface.exports[0].parameters =
+            vec![callback(CallbackAbi::Nia, Some(Scalar::U8))];
+        assert!(matches!(
+            changed.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Parameters,
+                ..
+            })
+        ));
     }
 
     #[test]

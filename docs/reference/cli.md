@@ -233,6 +233,14 @@ on the next start. The compiler checks index integrity on import and verifies
 the native artifact digests before linking. Distribution and installation must
 authenticate the publisher separately.
 
+Closed exports can include thin Nia function pointers and non-variadic C
+function pointers. Their calling convention is preserved in the index and in
+the generated source-free binding. Callback parameter and result types are
+checked against the supported C value subset when the callback uses the C
+convention. Error unions are valid Nia callback results and retain their error
+and success types. Callback retention, effects, ownership and cross-compiler
+compatibility are not part of this experimental contract.
+
 #### Loading a plugin
 
 Use `--plugin` with a shared library index to choose the image at runtime.

@@ -5,7 +5,7 @@ use super::{
     checks::{ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery},
 };
 use nia_package_metadata::library::{
-    Export, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value, ValuePart,
+    CallbackAbi, Export, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value, ValuePart,
 };
 mod template;
 use nia_query::QueryResult;
@@ -59,6 +59,19 @@ impl CompilerDatabase {
                             return Ok(None);
                         };
                         ValuePart::Scalar { ty }
+                    }
+                    Some(TyKind::Opaque) => ValuePart::Opaque,
+                    Some(TyKind::Pointer { is_readonly, elem }) => {
+                        pending.push(*elem);
+                        ValuePart::Pointer {
+                            is_mutable: !is_readonly,
+                        }
+                    }
+                    Some(TyKind::VolatilePointer { is_readonly, elem }) => {
+                        pending.push(*elem);
+                        ValuePart::VolatilePointer {
+                            is_mutable: !is_readonly,
+                        }
                     }
                     Some(TyKind::Vector { elem, lanes }) => {
                         let Some(elem) = scalar(*elem) else {
@@ -119,6 +132,11 @@ impl CompilerDatabase {
                         pending.push(*elem);
                         ValuePart::Optional
                     }
+                    Some(TyKind::ErrorUnion { error, value }) => {
+                        pending.push(*value);
+                        pending.push(*error);
+                        ValuePart::ErrorUnion
+                    }
                     Some(TyKind::Array { elem, len }) => {
                         let length = match len {
                             ArrayLenTy::ConstValue(n) => *n,
@@ -138,12 +156,16 @@ impl CompilerDatabase {
                         params,
                         return_type,
                         is_variadic: false,
-                        abi: FunctionPointerAbi::Nia,
+                        abi: callback_abi,
                     }) if params.len() <= 64 => {
                         pending.push(*return_type);
                         pending.extend(params.iter().rev().copied());
                         ValuePart::Callback {
                             parameters: params.len() as u32,
+                            abi: match callback_abi {
+                                FunctionPointerAbi::Nia => CallbackAbi::Nia,
+                                FunctionPointerAbi::C => CallbackAbi::C,
+                            },
                         }
                     }
                     _ => return Ok(None),

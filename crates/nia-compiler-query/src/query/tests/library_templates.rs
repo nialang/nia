@@ -2,6 +2,67 @@
 use super::*;
 
 #[test]
+fn library_exports_preserve_callback_calling_convention_and_error_result() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun invoke_nia(callback: &fun(i32) i32) i32 {
+    callback(1i32)
+}
+
+pub fun invoke_c(
+    callback: &extern fun(i32, &mut opaque) i32,
+    context: &mut opaque,
+) i32 {
+    callback(1i32, context)
+}
+
+pub fun invoke_fallible(callback: &fun(i32) u8!i32) u8!i32 {
+    callback(1i32)
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "callbacks".into(),
+        series: "1".into(),
+        exports: vec![
+            "invoke_nia".into(),
+            "invoke_c".into(),
+            "invoke_fallible".into(),
+        ],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query callback library interface")
+        .expect("publish callback library interface");
+
+    let export = |name: &str| {
+        interface
+            .exports
+            .iter()
+            .find(|export| export.name == name)
+            .unwrap_or_else(|| panic!("missing library export {name}"))
+    };
+    assert_eq!(
+        export("invoke_nia").parameters[0].spelling(),
+        "&fun(i32) i32"
+    );
+    assert_eq!(
+        export("invoke_c").parameters[0].spelling(),
+        "&extern fun(i32, &mut opaque) i32"
+    );
+    assert_eq!(
+        export("invoke_fallible").parameters[0].spelling(),
+        "&fun(i32) u8!i32"
+    );
+    assert_eq!(export("invoke_fallible").result.spelling(), "u8!i32");
+}
+
+#[test]
 fn generated_trait_template_compiles_without_provider_source() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

@@ -12,10 +12,16 @@ explicit plugin query binding. Library indexes are target- and epoch-bound
 and currently require the exact producing compiler executable. A client can
 record the closed export roots it actually consumed and a replacement can
 check those roots without considering unrelated new exports. The recorded
-contract currently compares identity, target and canonical closed signatures.
-It does not yet encode effects, callback obligations, layout refinements or a
-cross-compiler requirement format. This work therefore does not establish a
-stable, cross-compiler Nia ABI.
+contract currently compares identity, target and structural closed signatures.
+Nested thin function pointers retain their Nia or C calling convention, and
+error unions retain both their error and success types. The closed type record
+also retains pointer mutability, volatile access, opaque pointees and their
+nested value types. C callback signatures are admitted only when their
+parameter and result types satisfy the current target's supported C scalar,
+pointer or unit rules. These records do not yet encode effects, callback
+retention obligations, physical layout refinements or a cross-compiler
+requirement format. This work therefore does not establish a stable,
+cross-compiler Nia ABI.
 
 ## Client requirements (implemented experimental scope)
 
@@ -25,9 +31,9 @@ compatibility series, protocol epoch and target. The record is suitable for
 persisting beside a client build. `check_requirements` checks only those
 roots. It accepts an added unrelated export, and rejects an identity change,
 missing root or changed closed signature before native slots are selected.
-The requirements record is not a complete ABI promise yet. Effects,
-ownership, callback direction and physical layout refinements remain explicit
-follow-up work and must not be inferred from the current signature string.
+The requirements record is not a complete ABI promise yet. Effects, callback
+direction and retention, ownership and physical layout refinements remain
+explicit follow-up work and must not be inferred from the signature spelling.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
 ordering, closed value shapes and target before a consumer can use it.
