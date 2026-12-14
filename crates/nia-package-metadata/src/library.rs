@@ -334,6 +334,23 @@ enum ValueType {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CompatibilityFlow {
+    /// The replacement receives a value produced by the old client.
+    ProviderConsumes,
+    /// The replacement produces a value consumed by the old client.
+    ProviderProduces,
+}
+
+impl CompatibilityFlow {
+    fn reversed(self) -> Self {
+        match self {
+            Self::ProviderConsumes => Self::ProviderProduces,
+            Self::ProviderProduces => Self::ProviderConsumes,
+        }
+    }
+}
+
 impl ValueType {
     fn parse(parts: &[ValuePart], next: &mut usize, depth: usize) -> Result<Self, String> {
         if depth >= 32 {
@@ -501,6 +518,148 @@ impl ValueType {
             Self::Callback {
                 parameters, result, ..
             } => result.is_unsized() || parameters.iter().any(Self::is_unsized),
+        }
+    }
+
+    fn compatible(
+        old: &Self,
+        replacement: &Self,
+        flow: CompatibilityFlow,
+        inside_callback: bool,
+        seen: &mut BTreeSet<(String, String, CompatibilityFlow, bool)>,
+    ) -> bool {
+        let key = (
+            old.spelling(),
+            replacement.spelling(),
+            flow,
+            inside_callback,
+        );
+        if !seen.insert(key) {
+            return true;
+        }
+        match (old, replacement) {
+            (Self::Scalar(old), Self::Scalar(replacement)) => old == replacement,
+            (Self::Opaque, Self::Opaque) => true,
+            (
+                Self::Pointer {
+                    is_mutable: old_mutable,
+                    elem: old_elem,
+                },
+                Self::Pointer {
+                    is_mutable: replacement_mutable,
+                    elem: replacement_elem,
+                },
+            ) => {
+                let mutability = if inside_callback {
+                    match flow {
+                        CompatibilityFlow::ProviderConsumes => !replacement_mutable || *old_mutable,
+                        CompatibilityFlow::ProviderProduces => !old_mutable || *replacement_mutable,
+                    }
+                } else {
+                    old_mutable == replacement_mutable
+                };
+                mutability
+                    && Self::compatible(old_elem, replacement_elem, flow, inside_callback, seen)
+            }
+            (
+                Self::VolatilePointer {
+                    is_mutable: old_mutable,
+                    elem: old_elem,
+                },
+                Self::VolatilePointer {
+                    is_mutable: replacement_mutable,
+                    elem: replacement_elem,
+                },
+            ) => {
+                old_mutable == replacement_mutable
+                    && Self::compatible(old_elem, replacement_elem, flow, inside_callback, seen)
+            }
+            (
+                Self::Vector {
+                    elem: old_elem,
+                    lanes: old_lanes,
+                },
+                Self::Vector {
+                    elem: replacement_elem,
+                    lanes: replacement_lanes,
+                },
+            ) => old_elem == replacement_elem && old_lanes == replacement_lanes,
+            (Self::Tuple(old), Self::Tuple(replacement)) => {
+                old.len() == replacement.len()
+                    && old.iter().zip(replacement).all(|(old, replacement)| {
+                        Self::compatible(old, replacement, flow, inside_callback, seen)
+                    })
+            }
+            (
+                Self::Array {
+                    length: old_length,
+                    elem: old_elem,
+                },
+                Self::Array {
+                    length: replacement_length,
+                    elem: replacement_elem,
+                },
+            ) => {
+                old_length == replacement_length
+                    && Self::compatible(old_elem, replacement_elem, flow, inside_callback, seen)
+            }
+            (
+                Self::Record {
+                    name: old_name,
+                    fields: old_fields,
+                },
+                Self::Record {
+                    name: replacement_name,
+                    fields: replacement_fields,
+                },
+            ) => {
+                old_name == replacement_name
+                    && old_fields.len() == replacement_fields.len()
+                    && old_fields.iter().zip(replacement_fields).all(
+                        |((old_name, old), (replacement_name, replacement))| {
+                            old_name == replacement_name
+                                && Self::compatible(old, replacement, flow, inside_callback, seen)
+                        },
+                    )
+            }
+            (Self::Optional(old), Self::Optional(replacement)) => {
+                Self::compatible(old, replacement, flow, inside_callback, seen)
+            }
+            (
+                Self::ErrorUnion {
+                    error: old_error,
+                    value: old_value,
+                },
+                Self::ErrorUnion {
+                    error: replacement_error,
+                    value: replacement_value,
+                },
+            ) => {
+                Self::compatible(old_error, replacement_error, flow, inside_callback, seen)
+                    && Self::compatible(old_value, replacement_value, flow, inside_callback, seen)
+            }
+            (
+                Self::Callback {
+                    parameters: old_parameters,
+                    result: old_result,
+                    abi: old_abi,
+                },
+                Self::Callback {
+                    parameters: replacement_parameters,
+                    result: replacement_result,
+                    abi: replacement_abi,
+                },
+            ) => {
+                old_abi == replacement_abi
+                    && old_parameters.len() == replacement_parameters.len()
+                    && old_parameters.iter().zip(replacement_parameters).all(
+                        |(old, replacement)| {
+                            Self::compatible(old, replacement, flow.reversed(), true, seen)
+                        },
+                    )
+                    && Self::compatible(old_result, replacement_result, flow, true, seen)
+            }
+            _ => false,
         }
     }
 
@@ -1150,9 +1309,9 @@ impl Library {
     /// Check a replacement against the roots recorded by an old client.
     ///
     /// This is intentionally scoped to the currently published closed-export
-    /// contract.  It does not infer effects or callback refinements from a
-    /// native symbol.  Those facts must be added to the requirements format
-    /// before they can participate in compatibility decisions.
+    /// contract. It applies the encoded callback direction rule, while effects,
+    /// retention and other refinements still require explicit requirement
+    /// records before they can participate in compatibility decisions.
     pub fn check_requirements(
         &self,
         requirements: &ClientRequirements,
@@ -1174,16 +1333,39 @@ impl Library {
             else {
                 return Err(CompatibilityError::MissingExport(required.name.clone()));
             };
-            let provided_parts = self.contract_parts(provided);
-            let required_parts = self.contract_parts(required);
-            let difference = if provided_parts.0 != required_parts.0 {
+            let mut seen = BTreeSet::new();
+            let parameters_compatible = required.parameters.len() == provided.parameters.len()
+                && required.parameters.iter().zip(&provided.parameters).all(
+                    |(old, replacement)| {
+                        ValueType::compatible(
+                            &old.ty,
+                            &replacement.ty,
+                            CompatibilityFlow::ProviderConsumes,
+                            false,
+                            &mut seen,
+                        )
+                    },
+                );
+            let result_compatible = ValueType::compatible(
+                &required.result.ty,
+                &provided.result.ty,
+                CompatibilityFlow::ProviderProduces,
+                false,
+                &mut seen,
+            );
+            let required_definitions = required.records().collect::<BTreeMap<_, _>>();
+            let provided_definitions = provided.records().collect::<BTreeMap<_, _>>();
+            let difference = if !parameters_compatible {
                 ContractDifference::Parameters
-            } else if provided_parts.1 != required_parts.1 {
+            } else if !result_compatible {
                 ContractDifference::Result
             } else {
                 ContractDifference::NominalDefinitions
             };
-            if provided_parts != required_parts {
+            if !parameters_compatible
+                || !result_compatible
+                || provided_definitions != required_definitions
+            {
                 return Err(CompatibilityError::ContractChanged {
                     name: required.name.clone(),
                     difference,
@@ -1740,6 +1922,85 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
             changed.check_requirements(&requirements),
             Err(CompatibilityError::ContractChanged {
                 difference: ContractDifference::Parameters,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn callback_pointer_mutability_uses_the_reversed_call_direction() {
+        let callback_parameter = |is_mutable| {
+            Value::try_from(vec![
+                ValuePart::Callback {
+                    parameters: 1,
+                    abi: CallbackAbi::Nia,
+                },
+                ValuePart::Pointer { is_mutable },
+                ValuePart::Opaque,
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ])
+            .unwrap()
+        };
+        let mut old = requirements_library();
+        old.interface.exports[0].parameters = vec![callback_parameter(false)];
+        let requirements = old.requirements(&["read"]).unwrap();
+
+        let mut replacement = requirements_library();
+        replacement.interface.exports[0].parameters = vec![callback_parameter(true)];
+        assert_eq!(replacement.check_requirements(&requirements), Ok(()));
+
+        let mut incompatible = requirements_library();
+        incompatible.interface.exports[0].parameters = vec![callback_parameter(false)];
+        let reverse_requirements = {
+            let mut old = requirements_library();
+            old.interface.exports[0].parameters = vec![callback_parameter(true)];
+            old.requirements(&["read"]).unwrap()
+        };
+        assert!(matches!(
+            incompatible.check_requirements(&reverse_requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Parameters,
+                ..
+            })
+        ));
+
+        let callback_result = |is_mutable| {
+            Value::try_from(vec![
+                ValuePart::Callback {
+                    parameters: 0,
+                    abi: CallbackAbi::Nia,
+                },
+                ValuePart::Pointer { is_mutable },
+                ValuePart::Opaque,
+            ])
+            .unwrap()
+        };
+        let mut old_result = requirements_library();
+        old_result.interface.exports[0].parameters = vec![callback_parameter(false)];
+        old_result.interface.exports[0].result = callback_result(false);
+        let result_requirements = old_result.requirements(&["read"]).unwrap();
+
+        let mut result_replacement = requirements_library();
+        result_replacement.interface.exports[0].parameters = vec![callback_parameter(false)];
+        result_replacement.interface.exports[0].result = callback_result(true);
+        assert_eq!(
+            result_replacement.check_requirements(&result_requirements),
+            Ok(())
+        );
+
+        let mut result_incompatible = requirements_library();
+        result_incompatible.interface.exports[0].parameters = vec![callback_parameter(false)];
+        result_incompatible.interface.exports[0].result = callback_result(false);
+        let reverse_result_requirements = {
+            let mut old = requirements_library();
+            old.interface.exports[0].parameters = vec![callback_parameter(false)];
+            old.interface.exports[0].result = callback_result(true);
+            old.requirements(&["read"]).unwrap()
+        };
+        assert!(matches!(
+            result_incompatible.check_requirements(&reverse_result_requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Result,
                 ..
             })
         ));

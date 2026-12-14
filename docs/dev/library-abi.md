@@ -20,8 +20,12 @@ nested value types. C callback signatures are admitted only when their
 parameter and result types satisfy the current target's supported C scalar,
 pointer or unit rules. These records do not yet encode effects, callback
 retention obligations, physical layout refinements or a cross-compiler
-requirement format. This work therefore does not establish a stable,
-cross-compiler Nia ABI.
+requirement format. Compatibility checking does preserve call direction while
+walking nested callbacks. The callback's parameter and result positions are
+reversed relative to the provider call, and the current refinement rule only
+allows the corresponding opaque pointer mutability weakening. Volatile
+pointers and all other shape changes remain exact. This work therefore does
+not establish a stable, cross-compiler Nia ABI.
 
 ## Client requirements (implemented experimental scope)
 
@@ -31,9 +35,10 @@ compatibility series, protocol epoch and target. The record is suitable for
 persisting beside a client build. `check_requirements` checks only those
 roots. It accepts an added unrelated export, and rejects an identity change,
 missing root or changed closed signature before native slots are selected.
-The requirements record is not a complete ABI promise yet. Effects, callback
-direction and retention, ownership and physical layout refinements remain
-explicit follow-up work and must not be inferred from the signature spelling.
+The requirements record is not a complete ABI promise yet. Effects, retention,
+ownership and physical layout refinements remain explicit follow-up work and
+must not be inferred from the signature spelling. Callback direction currently
+covers only the documented opaque-pointer mutability refinement.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
 ordering, closed value shapes and target before a consumer can use it.
