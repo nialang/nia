@@ -162,13 +162,10 @@ pub(super) fn declarations(traits: &[Trait], definitions: &[Template]) -> Result
         let associated = decl
             .associated
             .iter()
-            .map(|name| Shape::Projection {
+            .enumerate()
+            .map(|(associated_index, name)| Shape::Projection {
                 slot: slot as u32,
-                associated_index: decl
-                    .associated
-                    .iter()
-                    .position(|member| member == name)
-                    .unwrap() as u32,
+                associated_index: associated_index as u32,
                 subject: Box::new(Shape::SelfType),
                 trait_name: decl.name.clone(),
                 arguments: arguments.clone(),

@@ -14,14 +14,16 @@ pub trait Source {
     }
 }
 
+pub trait Child: Source {}
+
 pub fun read[T](value: T) [T as Source]::Item
-where T: Source
+where T: Child
 {
     value.copy()
 }
 
 pub fun readUsize[T](value: T) usize
-where T: Source[Item = usize]
+where T: Child + Source[Item = usize]
 {
     value.copy()
 }
@@ -53,6 +55,7 @@ extend Number : Source {{
     type Item = usize;
     fun get(self) usize {{ 42usize }}
 }}
+extend Number : Child {{}}
 
 pub fun main() usize {{ read[Number](Number {{}}) + readUsize[Number](Number {{}}) }}
 "#

@@ -170,8 +170,9 @@ An associated type projection in a generic parameter or result carries its
 trait slot, associated member index, subject and ordered trait arguments.
 Validation requires one matching predicate on that subject and checks the
 member against the trait declaration. A supplied equality is substituted
-immediately. Without one, the generated Nia signature retains the projection
-so the client's normal solver resolves it from the selected implementation.
+immediately. Supertrait expansion can supply the matching predicate and its
+equality. Without one, the generated Nia signature retains the projection so
+the client's normal solver resolves it from the selected implementation.
 Trait default method signatures use the same bound lookup and retain an
 unresolved projection when the generic context does not state an equality.
 
