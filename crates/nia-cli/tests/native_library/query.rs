@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{TestWorkload, fs, publish};
+use crate::support;
+use nia_test_support::CommandExt;
 use std::{
     ffi::{CStr, CString, c_void},
     mem::size_of,
@@ -283,4 +285,110 @@ fn loaded_image_returns_a_complete_validated_table() {
         );
         assert_ne!(response[slots / word], response[slots / word + 1]);
     }
+}
+
+#[test]
+fn generated_client_rejects_malformed_query_responses() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-library-malformed-response-client");
+    publish(&root, "dist", "i32", 2);
+    let index = root.join("dist/interface.nialib");
+    let image = fs::read_dir(root.join("dist"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == std::env::consts::DLL_EXTENSION)
+        })
+        .expect("published shared image");
+    let symbol = image
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("lib")
+        .unwrap_or(image.file_stem().unwrap().to_str().unwrap())
+        .to_owned();
+    let source = root.join("main.nia");
+    fs::write(
+        &source,
+        format!(
+            r#"
+using frames;
+using std::builtin;
+using std::process;
+
+static mut response_case: usize = 0;
+
+fun write_little(address: usize, width: usize, value: u64) () {{
+    let mut index: usize = 0;
+    while index < width {{
+        ((address + index) as &mut u8).* = (value >> (index * 8)) as u8;
+        index += 1;
+    }}
+}}
+
+extern fun {symbol}(request: usize, length: usize, response: usize,
+    capacity: usize, written: usize) u32 {{
+    let mut index: usize = 0;
+    while index < length {{
+        ((response + index) as &mut u8).* = ((request + index) as &u8).*;
+        index += 1;
+    }}
+    let word = builtin::size[usize]();
+    let slot_offset = (length + word - 1) / word * word;
+    let response_size = slot_offset + 2 * word;
+    write_little(response + 12, 4, 1);
+    write_little(response + 16, 8, response_size as u64);
+    write_little(response + 28, 4, 2);
+    write_little(response + 32, 8, slot_offset as u64);
+    ((response + slot_offset) as &mut usize).* = 1;
+    ((response + slot_offset + word) as &mut usize).* = 2;
+
+    let test = response_case;
+    response_case += 1;
+    if test == 0 {{ write_little(response + 12, 4, 0); }}
+    if test == 1 {{ write_little(response + 16, 8, (response_size + 1) as u64); }}
+    if test == 2 {{ write_little(response + 24, 4, 4); }}
+    if test == 3 {{ write_little(response + 28, 4, 1); }}
+    if test == 4 {{ write_little(response + 32, 8, (slot_offset + word) as u64); }}
+    if test == 5 {{ ((response + slot_offset) as &mut usize).* = 0; }}
+    if test == 6 {{ ((response + slot_offset + word) as &mut usize).* = 0; }}
+    if test == 7 {{ ((response + 40) as &mut u8).* = 0xff; }}
+    let output_length = written as &mut usize;
+    output_length.* = if test == 8 {{ capacity - 1 }} else {{ capacity }};
+    0
+}}
+
+pub fun main(init: process::Init) process::ExitCode!() {{
+    _ = init;
+    let mut test: usize = 0;
+    while test < 9 {{
+        if frames::isCompatible() {{ return process::ExitCode((70 + test) as i32)!; }}
+        test += 1;
+    }}
+    if not frames::isCompatible() {{ return process::ExitCode(90)!; }}
+    process::ExitCode(0)!
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let build = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .arg("-M")
+        .arg(format!("frames={}", index.display()))
+        .arg("-o")
+        .arg(&executable)
+        .output_timeout_in_session("build malformed query response client");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = std::process::Command::new(&executable)
+        .output_timeout_in_session("run malformed query response client");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
