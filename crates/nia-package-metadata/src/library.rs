@@ -348,6 +348,12 @@ pub struct LayoutNode {
     pub align: u64,
     #[serde(default)]
     pub fields: Vec<LayoutField>,
+    #[serde(default)]
+    pub tag: Option<Box<LayoutNode>>,
+    #[serde(default)]
+    pub payload_offset: Option<u64>,
+    #[serde(default)]
+    pub variants: Vec<LayoutVariant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -358,10 +364,43 @@ pub struct LayoutField {
     pub layout: LayoutNode,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutVariant {
+    pub name: String,
+    pub tag: u64,
+    pub payload: LayoutNode,
+    #[serde(default)]
+    pub fields: Vec<LayoutField>,
+}
+
 impl LayoutNode {
     fn validate(&self, depth: usize) -> Result<(), String> {
         if depth >= 32 || self.align == 0 || self.fields.len() > 64 {
             return Err("invalid library physical layout".into());
+        }
+        if self.variants.len() > 256
+            || (self.variants.is_empty() != self.tag.is_none())
+            || self.payload_offset.is_some() != self.tag.is_some()
+        {
+            return Err("invalid library enum physical layout".into());
+        }
+        if let Some(tag) = &self.tag {
+            tag.validate(depth + 1)?;
+            let mut tags = BTreeSet::new();
+            let mut names = BTreeSet::new();
+            for variant in &self.variants {
+                if (!identifier(&variant.name) && variant.name != "_")
+                    || !names.insert(&variant.name)
+                    || !tags.insert(variant.tag)
+                {
+                    return Err("invalid library enum variant layout".into());
+                }
+                variant.payload.validate(depth + 1)?;
+                for field in &variant.fields {
+                    field.layout.validate(depth + 1)?;
+                }
+            }
         }
         let mut names = BTreeSet::new();
         let mut ranges = self.fields.iter().collect::<Vec<_>>();
@@ -403,6 +442,23 @@ impl LayoutNode {
             write!(output, "{}@{}:", field.name, field.offset).unwrap();
             field.layout.canonical(output);
             output.push(';');
+        }
+        if let Some(tag) = &self.tag {
+            write!(output, "tag=").unwrap();
+            tag.canonical(output);
+            write!(output, "@{}{{", self.payload_offset.unwrap()).unwrap();
+            for variant in &self.variants {
+                write!(output, "{}#{}:", variant.name, variant.tag).unwrap();
+                variant.payload.canonical(output);
+                output.push('{');
+                for field in &variant.fields {
+                    write!(output, "{}@{}:", field.name, field.offset).unwrap();
+                    field.layout.canonical(output);
+                    output.push(';');
+                }
+                output.push('}');
+            }
+            output.push('}');
         }
         output.push(']');
     }
@@ -2262,6 +2318,9 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                     size: 4,
                     align: 4,
                     fields: vec![],
+                    tag: None,
+                    payload_offset: None,
+                    variants: vec![],
                 },
             )
             .unwrap()
@@ -2284,6 +2343,9 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                                 size: 4,
                                 align: 4,
                                 fields: vec![],
+                                tag: None,
+                                payload_offset: None,
+                                variants: vec![],
                             },
                         },
                         LayoutField {
@@ -2293,9 +2355,15 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                                 size: 4,
                                 align: 4,
                                 fields: vec![],
+                                tag: None,
+                                payload_offset: None,
+                                variants: vec![],
                             },
                         },
                     ],
+                    tag: None,
+                    payload_offset: None,
+                    variants: vec![],
                 },
             )
             .unwrap()
@@ -2313,6 +2381,9 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                     size: 8,
                     align: 8,
                     fields: vec![],
+                    tag: None,
+                    payload_offset: None,
+                    variants: vec![],
                 },
             )
             .unwrap(),
@@ -2351,6 +2422,9 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                         size: 4,
                         align: 4,
                         fields: vec![],
+                        tag: None,
+                        payload_offset: None,
+                        variants: vec![],
                     },
                 },
                 LayoutField {
@@ -2360,9 +2434,15 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                         size: 4,
                         align: 2,
                         fields: vec![],
+                        tag: None,
+                        payload_offset: None,
+                        variants: vec![],
                     },
                 },
             ],
+            tag: None,
+            payload_offset: None,
+            variants: vec![],
         };
         assert!(
             Value::try_from_parts_with_layout(
@@ -2375,6 +2455,57 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn enum_layout_evidence_requires_unique_tags_and_canonicalizes_payload() {
+        let value = Value::try_from_parts_with_layout(
+            vec![ValuePart::Scalar { ty: Scalar::U8 }],
+            LayoutNode {
+                size: 8,
+                align: 4,
+                fields: vec![],
+                tag: Some(Box::new(LayoutNode {
+                    size: 1,
+                    align: 1,
+                    fields: vec![],
+                    tag: None,
+                    payload_offset: None,
+                    variants: vec![],
+                })),
+                payload_offset: Some(4),
+                variants: vec![
+                    LayoutVariant {
+                        name: "Empty".into(),
+                        tag: 0,
+                        payload: LayoutNode {
+                            size: 0,
+                            align: 1,
+                            fields: vec![],
+                            tag: None,
+                            payload_offset: None,
+                            variants: vec![],
+                        },
+                        fields: vec![],
+                    },
+                    LayoutVariant {
+                        name: "Value".into(),
+                        tag: 1,
+                        payload: LayoutNode {
+                            size: 4,
+                            align: 4,
+                            fields: vec![],
+                            tag: None,
+                            payload_offset: None,
+                            variants: vec![],
+                        },
+                        fields: vec![],
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert!(value.layout_canonical().unwrap().contains("tag=1:1[]@4"));
     }
 
     #[test]

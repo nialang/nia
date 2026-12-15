@@ -213,6 +213,9 @@ mod tests {
                 size: 4,
                 align: 4,
                 fields: vec![],
+                tag: None,
+                payload_offset: None,
+                variants: vec![],
             },
         )
         .unwrap();

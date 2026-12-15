@@ -98,6 +98,9 @@ fn layout_node(
         size: layout.size,
         align: layout.align,
         fields,
+        tag: None,
+        payload_offset: None,
+        variants: Vec::new(),
     })
 }
 
