@@ -599,9 +599,13 @@ The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the
 binding becomes retryable, including across repeated failed loads. A successful
 binding must keep the image mapped while its validated function slot is in
-use. These tests cover Linux failure release and process-lifetime pinning. No
-explicit shutdown or unload operation is currently provided, and the tests do
-not claim initialization ordering or safe teardown of in-flight calls.
+use. Its successful-query fixture calls the slot again after the client has
+waited while remaining alive. The Windows x64 suite builds a real PE image
+with a valid query response and similarly calls the installed slot repeatedly
+after the client has waited. These tests cover Linux failure release and
+Linux/Windows process-lifetime pinning. No explicit shutdown or unload
+operation is currently provided, and the tests do not claim initialization
+ordering or safe teardown of in-flight calls.
 
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same

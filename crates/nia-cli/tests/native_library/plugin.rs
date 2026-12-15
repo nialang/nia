@@ -3,7 +3,7 @@ use super::{publish, publish_series, publish_with_linkage, shared_image, support
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
-#[cfg(all(unix, target_os = "linux"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), all(unix, target_os = "linux")))]
 use std::{
     io::{Read, Write},
     process::Stdio,
@@ -66,6 +66,35 @@ fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &P
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn publish_single_answer_interface(root: &Path, name: &str) -> std::path::PathBuf {
+    let provider = root.join("provider.nia");
+    let selection = root.join("exports.toml");
+    let package = root.join("provider");
+    fs::write(&provider, "pub fun answer() i32 { 42 }\n").unwrap();
+    fs::write(
+        &selection,
+        format!(
+            "publisher='example'\nname='{name}'\nseries='stable'\nlinkage='shared'\nexports=['answer']\n"
+        ),
+    )
+    .unwrap();
+    let published = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&provider)
+        .args(["--publish-library"])
+        .arg(&selection)
+        .arg("--out-dir")
+        .arg(&package)
+        .arg("--release")
+        .output_timeout_in_session("publish plugin lifecycle interface");
+    assert!(
+        published.status.success(),
+        "{}",
+        String::from_utf8_lossy(&published.stderr)
+    );
+    package.join("interface.nialib")
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -195,6 +224,84 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
     );
     // SAFETY: this test owns the reference returned by LoadLibraryExW.
     assert_ne!(unsafe { FreeLibrary(image) }, 0);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn build_windows_pin_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
+    let source = root.join("query-pin-probe.c");
+    let object = root.join("query-pin-probe.obj");
+    let image = root.join("query_pin_probe.dll");
+    let import_library = root.join("query_pin_probe.lib");
+    fs::write(
+        &source,
+        format!(
+            r#"#include <stddef.h>
+#include <stdint.h>
+
+static int32_t answer(void) {{ return 73; }}
+
+static uint64_t read_little(const unsigned char *bytes, size_t width) {{
+    uint64_t value = 0;
+    for (size_t index = 0; index < width; ++index) value |= (uint64_t)bytes[index] << (index * 8);
+    return value;
+}}
+
+static void write_little(unsigned char *bytes, size_t width, uint64_t value) {{
+    for (size_t index = 0; index < width; ++index) bytes[index] = (unsigned char)(value >> (index * 8));
+}}
+
+__declspec(dllexport) unsigned int {symbol}(
+    const unsigned char *request, size_t request_len, unsigned char *response,
+    size_t capacity, size_t *written) {{
+    if (request == NULL || response == NULL || written == NULL || request_len < 40) return 4;
+    if (read_little(request + 24, 4) != 2) return 3;
+    size_t word = sizeof(uintptr_t);
+    size_t prefix = (request_len + word - 1) / word * word;
+    size_t response_size = prefix + word;
+    if (capacity < response_size) {{ *written = response_size; return 1; }}
+    for (size_t index = 0; index < request_len; ++index) response[index] = request[index];
+    for (size_t index = request_len; index < prefix; ++index) response[index] = 0;
+    write_little(response + 12, 4, 1);
+    write_little(response + 16, 8, response_size);
+    write_little(response + 28, 4, 1);
+    write_little(response + 32, 8, prefix);
+    uintptr_t entry = (uintptr_t)&answer;
+    for (size_t index = 0; index < word; ++index) response[prefix + index] = (unsigned char)(entry >> (index * 8));
+    *written = response_size;
+    return 0;
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let compiled = Command::new("clang-cl")
+        .args(["/nologo", "/c", "/GS-", "/Zl"])
+        .arg(format!("/Fo{}", object.display()))
+        .arg(&source)
+        .output_timeout_in_session("compile Windows plugin pin probe");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let linked = Command::new("lld-link")
+        .args([
+            "/nologo",
+            "/dll",
+            "/noentry",
+            "/machine:x64",
+            "/nodefaultlib",
+        ])
+        .arg(format!("/out:{}", image.display()))
+        .arg(format!("/implib:{}", import_library.display()))
+        .arg(&object)
+        .output_timeout_in_session("link Windows plugin pin probe");
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    image
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -570,30 +677,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 fn plugin_keeps_a_successful_linux_image_pinned_until_process_exit() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("plugin-linux-successful-image-pin");
-    let provider = root.join("provider.nia");
-    let selection = root.join("exports.toml");
-    let package = root.join("provider");
-    fs::write(&provider, "pub fun answer() i32 { 42 }\n").unwrap();
-    fs::write(
-        &selection,
-        "publisher='example'\nname='pin_probe'\nseries='stable'\nlinkage='shared'\nexports=['answer']\n",
-    )
-    .unwrap();
-    let published = support::nia_command()
-        .args(["emit", "--obj"])
-        .arg(&provider)
-        .args(["--publish-library"])
-        .arg(&selection)
-        .arg("--out-dir")
-        .arg(&package)
-        .arg("--release")
-        .output_timeout_in_session("publish Linux pin lifecycle interface");
-    assert!(
-        published.status.success(),
-        "{}",
-        String::from_utf8_lossy(&published.stderr)
-    );
-    let index = package.join("interface.nialib");
+    let index = publish_single_answer_interface(&root, "linux_pin_probe");
     let symbol = super::PublishedIndex::read(&index).symbol();
     let marker = root.join("lifecycle.log");
     let valid_reply = r#"
@@ -647,6 +731,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let mut inputByte: [u8; 1] = [0];
     let mut stdin = io::FileReader::stdin(&mut inputByte[..]);
     _ = stdin.read(&mut inputByte[..]);
+    let mut call: usize = 0;
+    while call < 64 {
+        if frames::answer() != 73 { return process::ExitCode(13)!; }
+        call += 1;
+    }
     process::ExitCode(0)!
 }
 "#,
@@ -705,6 +794,108 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "loaded\n",
         "successful binding must keep the image mapped while its slots are live"
     );
+    child
+        .stdin
+        .take()
+        .expect("pin lifecycle client stdin")
+        .write_all(&[1])
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn plugin_keeps_a_successful_windows_image_pinned_until_process_exit() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-windows-successful-image-pin");
+    let index = publish_single_answer_interface(&root, "windows_pin_probe");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let image = build_windows_pin_probe_image(&root, &symbol);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::io;
+using std::io::Reader;
+using std::io::Writer;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        ! _ => {},
+        _ => return process::ExitCode(11)!,
+    }
+    if frames::answer() != 73 { return process::ExitCode(12)!; }
+    let mut buffer: [u8; 8] = [0; 8];
+    let mut stdout = io::FileWriter::stdout(&mut buffer[..]);
+    stdout.writeByte(b'R').?;
+    stdout.flush().?;
+    let mut inputByte: [u8; 1] = [0];
+    let mut stdin = io::FileReader::stdin(&mut inputByte[..]);
+    _ = stdin.read(&mut inputByte[..]);
+    let mut call: usize = 0;
+    while call < 64 {
+        if frames::answer() != 73 { return process::ExitCode(13)!; }
+        call += 1;
+    }
+    process::ExitCode(0)!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build Windows successful pin lifecycle client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let mut child = Command::new(&executable)
+        .arg(&image)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().expect("pin lifecycle client stdout");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut ready = [0; 1];
+        let result = stdout.read_exact(&mut ready).map(|()| ready[0]);
+        let _ = ready_tx.send(result);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ready_rx.try_recv() {
+            Ok(Ok(b'R')) => break,
+            Ok(Ok(byte)) => panic!("unexpected plugin readiness byte {byte}"),
+            Ok(Err(error)) => panic!("cannot read plugin readiness: {error}"),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("readiness observer stopped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("successfully loaded plugin client exited early with {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("plugin client did not report successful binding");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+
     child
         .stdin
         .take()
