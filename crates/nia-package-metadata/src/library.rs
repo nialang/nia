@@ -387,6 +387,12 @@ impl LayoutNode {
         }
         if let Some(tag) = &self.tag {
             tag.validate(depth + 1)?;
+            let payload_offset = self
+                .payload_offset
+                .ok_or("enum layout is missing payload offset")?;
+            if payload_offset > self.size {
+                return Err("enum payload offset exceeds layout size".into());
+            }
             let mut tags = BTreeSet::new();
             let mut names = BTreeSet::new();
             for variant in &self.variants {
@@ -397,41 +403,10 @@ impl LayoutNode {
                     return Err("invalid library enum variant layout".into());
                 }
                 variant.payload.validate(depth + 1)?;
-                for field in &variant.fields {
-                    field.layout.validate(depth + 1)?;
-                }
+                validate_layout_fields(&variant.fields, variant.payload.size, depth + 1)?;
             }
         }
-        let mut names = BTreeSet::new();
-        let mut ranges = self.fields.iter().collect::<Vec<_>>();
-        ranges.sort_by_key(|field| field.offset);
-        let mut end = 0;
-        for field in &self.fields {
-            if !identifier(&field.name)
-                && field.name != "element"
-                && !field.name.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return Err("invalid library physical layout field".into());
-            }
-            if !names.insert(&field.name)
-                || field.layout.align == 0
-                || field.offset % field.layout.align != 0
-                || field.offset > self.size
-                || field.layout.size > self.size - field.offset
-            {
-                return Err("invalid library physical layout field placement".into());
-            }
-            field.layout.validate(depth + 1)?;
-        }
-        for field in ranges {
-            if field.offset < end {
-                return Err("overlapping library physical layout fields".into());
-            }
-            end = field
-                .offset
-                .checked_add(field.layout.size)
-                .ok_or("library physical layout overflows")?;
-        }
+        validate_layout_fields(&self.fields, self.size, depth)?;
         Ok(())
     }
 
@@ -462,6 +437,40 @@ impl LayoutNode {
         }
         output.push(']');
     }
+}
+
+fn validate_layout_fields(fields: &[LayoutField], size: u64, depth: usize) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    let mut ranges = fields.iter().collect::<Vec<_>>();
+    ranges.sort_by_key(|field| field.offset);
+    let mut end = 0;
+    for field in fields {
+        if !identifier(&field.name)
+            && field.name != "element"
+            && !field.name.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err("invalid library physical layout field".into());
+        }
+        if !names.insert(&field.name)
+            || field.layout.align == 0
+            || field.offset % field.layout.align != 0
+            || field.offset > size
+            || field.layout.size > size - field.offset
+        {
+            return Err("invalid library physical layout field placement".into());
+        }
+        field.layout.validate(depth + 1)?;
+    }
+    for field in ranges {
+        if field.offset < end {
+            return Err("overlapping library physical layout fields".into());
+        }
+        end = field
+            .offset
+            .checked_add(field.layout.size)
+            .ok_or("library physical layout overflows")?;
+    }
+    Ok(())
 }
 
 /// Calling convention of a thin callback crossing a library boundary.
@@ -2506,6 +2515,16 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
         )
         .unwrap();
         assert!(value.layout_canonical().unwrap().contains("tag=1:1[]@4"));
+
+        let mut duplicate = value.layout.clone().unwrap();
+        duplicate.variants[1].tag = duplicate.variants[0].tag;
+        assert!(
+            Value::try_from_parts_with_layout(
+                vec![ValuePart::Scalar { ty: Scalar::U8 }],
+                duplicate,
+            )
+            .is_err()
+        );
     }
 
     #[test]
