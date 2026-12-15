@@ -404,6 +404,37 @@ pub fun from_address(address: usize) &mut opaque {
 }
 
 #[test]
+fn ordinary_integer_results_do_not_acquire_native_address_effects() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun identity(value: usize) usize { value }
+pub fun compare(value: usize) bool { value == 0 }
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "plain_integer_effects".into(),
+        series: "1".into(),
+        exports: vec!["identity".into(), "compare".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query plain-integer library interface")
+        .expect("publish plain-integer library interface");
+
+    for export in interface.exports {
+        assert_eq!(
+            export.effects,
+            nia_package_metadata::library::ExportEffects::default()
+        );
+    }
+}
+
+#[test]
 fn library_exports_record_integer_parameters_crossing_unknown_calls() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",
@@ -433,6 +464,45 @@ pub fun forward_address_bits(value: usize) &mut opaque {
         vec![0]
     );
     assert_eq!(interface.exports[0].effects.retained_parameters, vec![0]);
+}
+
+#[test]
+fn native_effects_converge_across_integer_callback_loops_and_recursion() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+fun walk(step: &fun(usize) usize, value: usize, remaining: usize) usize {
+    if remaining == 0 { return value; }
+    walk(step, step(value), remaining - 1)
+}
+pub fun repeat(step: &fun(usize) usize, address: &mut opaque, count: usize) &mut opaque {
+    let mut bits = address as usize;
+    let mut i: usize = 0;
+    while i < count {
+        bits = step(bits);
+        i += 1;
+    }
+    walk(step, bits, count) as &mut opaque
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "callback_loops".into(),
+        series: "1".into(),
+        exports: vec!["repeat".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query recursive effects")
+        .expect("publish recursive effects");
+    let effects = &interface.exports[0].effects;
+    assert_eq!(effects.returned_value_parameters, [1]);
+    assert_eq!(effects.retained_parameters, [1]);
+    assert!(effects.returned_error_parameters.is_empty());
 }
 
 #[test]

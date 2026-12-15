@@ -56,6 +56,16 @@ since its implementation may preserve those bits for later address use.
 Ordinary integer identity returns and comparisons do not acquire pointer
 effects. This tracks address-derived values and does not define the lifetime or
 validity of an arbitrary integer later interpreted as an address.
+Copying an ordinary scalar into returned or retained closure state does not by
+itself count as capturing an address.
+
+The escape solver tracks the current address representation independently
+of its source. Casting or feeding an integer through an opaque callback on
+a loop edge cannot grow a history of casts. Output fields and closure slots
+share a bounded access path. Exceeding its depth forgets position while
+preserving the source, capture and address effects. Direct transfers and
+recursive summary substitution use the same rules. The wire representation
+remains six parameter sets, split by channel and capture.
 
 Closed native exports currently reject `@[trackCaller]` definitions. Their
 implicit source-location parameter is part of the internal Nia call record, but
@@ -256,9 +266,9 @@ C calls under the target C classifier.
   release.
 * Declare upper bounds for returned and retained parameters, including
   addresses captured on either path. Check defaults and specializations too.
-  The public closure summary merges success and error returns. Replaying
-  analysis requires the more precise per-channel propagation facts. Neither
-  product proves arbitrary pointer lifetimes.
+  The public summary and internal propagation facts both keep success and
+  error returns separate. Only the internal facts preserve access paths
+  for replay. Neither product proves arbitrary pointer lifetimes.
 * Transfer a complete allocator block or use the producer's destroy operation.
   An aligned interior address can differ from the allocation base. Define
   ownership on every exit, retries and explicit retain/release. Copying a

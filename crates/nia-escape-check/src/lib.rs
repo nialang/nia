@@ -30,6 +30,13 @@ use nia_span::Span;
 use nia_ty::{TyKind, TypeStore};
 
 mod discovery;
+mod provenance;
+
+use provenance::{
+    AggregateProjection, InputSource, Provenance, Provenances, address_as_integer,
+    closure_capture_origins, embed_projection, embed_projections, input_provenances,
+    pointer_from_integer, project_origins, remove_projection, substitute_summary,
+};
 
 use discovery::{collect_body_closures, collect_stack_address_sources};
 
@@ -212,112 +219,6 @@ struct CallableBody<'a> {
     body: &'a TypedBody,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum InputRoot {
-    Capture(usize),
-    Parameter(usize),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct InputSource {
-    root: InputRoot,
-    projections: Vec<AggregateProjection>,
-    imprecise: bool,
-}
-
-impl InputSource {
-    fn capture(index: usize) -> Self {
-        Self {
-            root: InputRoot::Capture(index),
-            projections: Vec::new(),
-            imprecise: false,
-        }
-    }
-
-    fn parameter(index: usize) -> Self {
-        Self {
-            root: InputRoot::Parameter(index),
-            projections: Vec::new(),
-            imprecise: false,
-        }
-    }
-
-    fn projected(&self, projection: AggregateProjection) -> Self {
-        if self.imprecise {
-            return self.clone();
-        }
-        let mut projected = self.clone();
-        if projected.projections.len() == MAX_PROJECTION_DEPTH {
-            projected.projections.clear();
-            projected.imprecise = true;
-        } else {
-            projected.projections.push(projection);
-        }
-        projected
-    }
-}
-
-// Recursive aggregate types make access paths theoretically unbounded. Keep
-// common paths precise and widen deeper paths to one conservative top value so
-// interprocedural summary iteration always reaches a finite fixed point.
-const MAX_PROJECTION_DEPTH: usize = 8;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum AggregateProjection {
-    Field(GlobalDefId),
-    TupleField(usize),
-    Element,
-}
-
-/// Monotone origin attached to a value or error channel during escape analysis.
-///
-/// The variants distinguish borrowed stack addresses from callable values and
-/// preserve the input slot that introduced each origin. Keeping these facts
-/// separate lets diagnostics reject only lexical escapes while still allowing
-/// ordinary scalar values to flow through the same expressions.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Provenance {
-    Input(InputSource),
-    /// Address bits represented as an integer. ABI summaries preserve this
-    /// taint across scalar operations, while lexical stack-escape checking
-    /// treats it as an integer until it is converted back to a pointer.
-    AddressAsInteger {
-        origin: Box<Provenance>,
-    },
-    /// An integer converted to a pointer. An integer parameter may carry an
-    /// address even when it did not originate as a pointer in this body.
-    PointerFromInteger {
-        origin: Box<Provenance>,
-    },
-    StackAddress {
-        scope_depth: usize,
-        storage: StackStorage,
-        site: Span,
-    },
-    CapturedInputAddress(InputSource),
-    CapturedStackAddress {
-        scope_depth: usize,
-    },
-    CallableClosure {
-        closure_id: ClosureId,
-        stack_backed: bool,
-    },
-    ClosureCapture {
-        closure_id: ClosureId,
-        index: usize,
-        origin: Box<Provenance>,
-    },
-    Aggregate {
-        projection: AggregateProjection,
-        origin: Box<Provenance>,
-    },
-    OpaqueAggregate {
-        origin: Box<Provenance>,
-    },
-}
-
-type Provenances = BTreeSet<Provenance>;
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct ValueProvenance {
     value: Provenances,
@@ -353,9 +254,6 @@ struct CallableSummary {
     returned_inputs: Provenances,
     returned_error_inputs: Provenances,
     escaping_inputs: Provenances,
-    returned_captured_addresses: Provenances,
-    returned_error_captured_addresses: Provenances,
-    escaping_captured_addresses: Provenances,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -395,8 +293,7 @@ pub fn check_closure_safety_with_support(
 }
 
 /// Converged transfer facts bound to the bodies and type store that produced them.
-/// Replaying diagnostics never feeds the public, channel-merged summary back
-/// into the solver.
+/// Diagnostic replay retains the access paths absent from public summaries.
 pub struct ClosureAnalysis<'a> {
     type_store: &'a TypeStore,
     callables: HashMap<CallableKey, CallableBody<'a>>,
@@ -621,21 +518,21 @@ impl CallableSummary {
                 true,
             ),
             returned_value_captured_address_parameters: public_parameter_sources(
-                &self.returned_captured_addresses,
+                &self.returned_inputs,
                 callable,
                 type_store,
                 true,
                 false,
             ),
             returned_error_captured_address_parameters: public_parameter_sources(
-                &self.returned_error_captured_addresses,
+                &self.returned_error_inputs,
                 callable,
                 type_store,
                 true,
                 false,
             ),
             escaping_captured_address_parameters: public_parameter_sources(
-                &self.escaping_captured_addresses,
+                &self.escaping_inputs,
                 callable,
                 type_store,
                 true,
@@ -649,18 +546,13 @@ fn public_parameter_sources(
     origins: &Provenances,
     callable: &CallableBody<'_>,
     type_store: &TypeStore,
-    captured_address: bool,
+    captured: bool,
     retained: bool,
 ) -> BTreeSet<usize> {
     origins
         .iter()
         .filter_map(|origin| {
-            let source = if captured_address {
-                captured_input_source(origin)
-            } else {
-                input_source(origin)
-            }?;
-            let index = parameter_source(source)?;
+            let index = origin.parameter(captured)?;
             let parameter = callable.params.get(index).and_then(|local_id| {
                 callable
                     .body
@@ -668,11 +560,11 @@ fn public_parameter_sources(
                     .iter()
                     .find(|local| local.id == *local_id)
             })?;
-            let address_like = contains_address_taint(origin)
+            let address_like = origin.has_address_bits()
                 || type_may_carry_escape_provenance(type_store, parameter.ty, &mut HashSet::new());
             let retained_integer = retained
                 && type_may_carry_integer_value(type_store, parameter.ty, &mut HashSet::new());
-            if captured_address || address_like || retained_integer {
+            if address_like || retained_integer {
                 Some(index)
             } else {
                 None
@@ -820,11 +712,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn stack_address(&self, storage: StackStorage, site: Span) -> Provenance {
-        Provenance::StackAddress {
-            scope_depth: self.scope_depth,
-            storage,
-            site,
-        }
+        Provenance::stack(self.scope_depth, storage, site)
     }
 
     /// Projects origins for a read out of a value. A stack check reads the
@@ -834,7 +722,7 @@ impl<'a> Analyzer<'a> {
         let origins = if self.stack.is_some() {
             origins
                 .into_iter()
-                .filter(|origin| !is_unstructured_stack_origin(origin))
+                .filter(|origin| !origin.direct_stack_address())
                 .collect()
         } else {
             origins
@@ -846,10 +734,10 @@ impl<'a> Analyzer<'a> {
         let Some(check) = &mut self.stack else {
             return;
         };
-        let mut found = BTreeSet::new();
-        for origin in value {
-            direct_stack_addresses(origin, &mut found);
-        }
+        let found = value
+            .iter()
+            .filter_map(Provenance::stack_address)
+            .collect::<BTreeSet<_>>();
         for (storage, site) in found {
             check
                 .escapes
@@ -875,12 +763,9 @@ impl<'a> Analyzer<'a> {
         let tail = self.analyze_callable(callable);
         self.record_return(&tail, callable.body.span);
         let summary = CallableSummary {
-            returned_inputs: input_provenances(&self.returned, false),
-            returned_error_inputs: input_provenances(&self.returned_errors, false),
-            escaping_inputs: input_provenances(&self.escaped, false),
-            returned_captured_addresses: input_provenances(&self.returned, true),
-            returned_error_captured_addresses: input_provenances(&self.returned_errors, true),
-            escaping_captured_addresses: input_provenances(&self.escaped, true),
+            returned_inputs: input_provenances(&self.returned),
+            returned_error_inputs: input_provenances(&self.returned_errors),
+            escaping_inputs: input_provenances(&self.escaped),
         };
         match self.failure {
             Some(error) => Err(error),
@@ -897,7 +782,7 @@ impl<'a> Analyzer<'a> {
         for (index, local_id) in callable.captures.iter().copied().enumerate() {
             env.insert(
                 local_id,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::capture(index),
                 )])),
             );
@@ -905,7 +790,7 @@ impl<'a> Analyzer<'a> {
         for (index, local_id) in callable.params.iter().copied().enumerate() {
             env.insert(
                 local_id,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::parameter(index),
                 )])),
             );
@@ -1240,7 +1125,7 @@ impl<'a> Analyzer<'a> {
                     }
                     // The pointee's value, not the pointer, is read.
                     nia_ast::UnaryOp::Deref if self.stack.is_some() => {
-                        value.retain(|origin| !is_unstructured_stack_origin(origin));
+                        value.retain(|origin| !origin.direct_stack_address());
                     }
                     _ => {}
                 }
@@ -1318,13 +1203,8 @@ impl<'a> Analyzer<'a> {
             }
             TypedExprKind::CallableCoercion { state, closure_id } => {
                 let mut value = self.analyze_expr(state, env).all();
-                let stack_backed = value
-                    .iter()
-                    .any(|origin| matches!(origin, Provenance::StackAddress { .. }));
-                value.insert(Provenance::CallableClosure {
-                    closure_id: *closure_id,
-                    stack_backed,
-                });
+                let stack_backed = value.iter().any(Provenance::direct_stack_address);
+                value.insert(Provenance::callable(*closure_id, stack_backed));
                 ValueProvenance::from_value(value)
             }
             TypedExprKind::Call { callee, args } => self.analyze_call(callee, args, expr, env),
@@ -1619,20 +1499,12 @@ impl<'a> Analyzer<'a> {
                 let args = self.analyze_call_args(args, env);
                 let closure_ids = callee
                     .iter()
-                    .flat_map(callable_closure_ids)
+                    .filter_map(Provenance::closure_id)
                     .collect::<BTreeSet<_>>();
                 let mut result = ValueProvenance::default();
                 for closure_id in &closure_ids {
                     let mut captures = callee.clone();
-                    captures.retain(|origin| {
-                        !matches!(
-                            origin,
-                            Provenance::CallableClosure {
-                                closure_id: candidate,
-                                ..
-                            } if candidate == closure_id
-                        )
-                    });
+                    captures.retain(|origin| !origin.is_callable(*closure_id));
                     result.extend(self.apply_summary(
                         CallableKey::Closure(*closure_id),
                         &captures,
@@ -1641,7 +1513,7 @@ impl<'a> Analyzer<'a> {
                         call.ty,
                     ));
                 }
-                if closure_ids.is_empty() || callee.iter().any(contains_input) {
+                if closure_ids.is_empty() || callee.iter().any(Provenance::uncaptured_input) {
                     result.extend(self.apply_unknown_call(&args, call.span, call.ty));
                 }
                 result
@@ -1713,42 +1585,11 @@ impl<'a> Analyzer<'a> {
         let Some(summary) = self.summaries.get(&key) else {
             return self.apply_unknown_call(args, span, return_ty);
         };
-        let mut result = substitute_summary(&summary.returned_inputs, key, captures, args, false);
-        result.extend(substitute_summary(
-            &summary.returned_captured_addresses,
-            key,
-            captures,
-            args,
-            true,
-        ));
-        let mut error =
-            substitute_summary(&summary.returned_error_inputs, key, captures, args, false);
-        error.extend(substitute_summary(
-            &summary.returned_error_captured_addresses,
-            key,
-            captures,
-            args,
-            true,
-        ));
-        self.record_escape(
-            &substitute_summary(&summary.escaping_inputs, key, captures, args, false),
-            span,
-            EscapeKind::Call,
-        );
-        self.record_escape(
-            &substitute_summary(
-                &summary.escaping_captured_addresses,
-                key,
-                captures,
-                args,
-                true,
-            ),
-            span,
-            EscapeKind::Call,
-        );
+        let apply = |origins| substitute_summary(origins, key, captures, args);
+        self.record_escape(&apply(&summary.escaping_inputs), span, EscapeKind::Call);
         ValueProvenance {
-            value: result,
-            error,
+            value: apply(&summary.returned_inputs),
+            error: apply(&summary.returned_error_inputs),
         }
     }
 
@@ -1830,11 +1671,10 @@ impl<'a> Analyzer<'a> {
                 // addresses storage owned by the caller/outer state. Storing a
                 // stack-backed view there is an escape even though the place
                 // is represented as a Local after auto-dereference lowering.
-                if env.get(local_id).is_some_and(|root| {
-                    root.all().iter().any(|origin| {
-                        input_source(origin).is_some() || captured_input_source(origin).is_some()
-                    })
-                }) {
+                if env
+                    .get(local_id)
+                    .is_some_and(|root| root.all().iter().any(|origin| origin.is_input()))
+                {
                     self.record_escape(&value.all(), span, EscapeKind::Store);
                 }
                 let projections = place
@@ -1884,7 +1724,7 @@ impl<'a> Analyzer<'a> {
         let Some(check) = &self.stack else {
             return;
         };
-        let reaches_caller = target.iter().any(contains_input);
+        let reaches_caller = target.iter().any(Provenance::uncaptured_input);
         let sink = match &place.base {
             PlaceBase::Global(_) => Some(StackEscapeSink::Static),
             PlaceBase::Deref(_) if reaches_caller => Some(StackEscapeSink::CallerMemory),
@@ -1919,8 +1759,8 @@ impl<'a> Analyzer<'a> {
         let Some(sink) = &mut self.diagnostics else {
             return;
         };
-        let stack_closure = value.iter().any(contains_stack_backed_callable);
-        let captured_stack_address = value.iter().any(contains_captured_stack_address);
+        let stack_closure = value.iter().any(Provenance::stack_backed_callable);
+        let captured_stack_address = value.iter().any(Provenance::captured_stack_address);
         if (stack_closure || captured_stack_address)
             && sink.reported.insert((sink.owner, span, kind))
         {
@@ -1949,7 +1789,7 @@ impl<'a> Analyzer<'a> {
     fn report_scope_exit(&mut self, value: &Provenances, span: Span, depth: usize) {
         let escaping = value
             .iter()
-            .filter(|origin| provenance_expires_at(origin, &self.closure_scopes, depth))
+            .filter(|origin| origin.expires_at(&self.closure_scopes, depth))
             .cloned()
             .collect();
         self.report_escaping_state(&escaping, span, EscapeKind::Scope);
@@ -1979,11 +1819,7 @@ impl<'a> Analyzer<'a> {
         } else if self.type_may_carry_integer_value(ty, &mut HashSet::new()) {
             origins
                 .into_iter()
-                .filter(|origin| {
-                    contains_address_taint(origin)
-                        || input_source(origin).is_some()
-                        || captured_input_source(origin).is_some()
-                })
+                .filter(|origin| origin.has_address_bits() || origin.is_input())
                 .collect()
         } else {
             Provenances::new()
@@ -2116,220 +1952,12 @@ fn type_may_carry_integer_value(
     may_carry
 }
 
-fn input_provenances(origins: &Provenances, captured: bool) -> Provenances {
-    origins
-        .iter()
-        .flat_map(|origin| input_provenance(origin, captured))
-        .collect()
-}
-
-fn input_provenance(origin: &Provenance, captured: bool) -> Provenances {
-    match origin {
-        Provenance::Input(_) if !captured => Provenances::from([origin.clone()]),
-        Provenance::CapturedInputAddress(_) if captured => Provenances::from([origin.clone()]),
-        Provenance::AddressAsInteger { origin: inner } => input_provenance(inner, captured)
-            .into_iter()
-            .map(|origin| Provenance::AddressAsInteger {
-                origin: Box::new(origin),
-            })
-            .collect(),
-        Provenance::PointerFromInteger { origin: inner } => input_provenance(inner, captured)
-            .into_iter()
-            .map(|origin| Provenance::PointerFromInteger {
-                origin: Box::new(origin),
-            })
-            .collect(),
-        Provenance::Aggregate { projection, origin } => {
-            embed_projection(*projection, input_provenance(origin, captured))
-        }
-        Provenance::ClosureCapture { origin, .. } => input_provenance(origin, captured),
-        Provenance::OpaqueAggregate { origin } => input_provenance(origin, captured)
-            .into_iter()
-            .map(|origin| Provenance::OpaqueAggregate {
-                origin: Box::new(origin),
-            })
-            .collect(),
-        Provenance::Input(_)
-        | Provenance::StackAddress { .. }
-        | Provenance::CapturedInputAddress(_)
-        | Provenance::CapturedStackAddress { .. }
-        | Provenance::CallableClosure { .. } => Provenances::new(),
-    }
-}
-
-fn parameter_source(source: InputSource) -> Option<usize> {
-    match source.root {
-        InputRoot::Parameter(index) => Some(index),
-        InputRoot::Capture(_) => None,
-    }
-}
-
-fn capture_address_origins(origins: Provenances) -> Provenances {
-    origins.into_iter().map(capture_address_origin).collect()
-}
-
-fn capture_address_origin(origin: Provenance) -> Provenance {
-    match origin {
-        Provenance::AddressAsInteger { origin } => Provenance::AddressAsInteger {
-            origin: Box::new(capture_address_origin(*origin)),
-        },
-        Provenance::PointerFromInteger { origin } => Provenance::PointerFromInteger {
-            origin: Box::new(capture_address_origin(*origin)),
-        },
-        Provenance::Input(source) => Provenance::CapturedInputAddress(source),
-        Provenance::StackAddress { scope_depth, .. } => {
-            Provenance::CapturedStackAddress { scope_depth }
-        }
-        Provenance::Aggregate { projection, origin } => Provenance::Aggregate {
-            projection,
-            origin: Box::new(capture_address_origin(*origin)),
-        },
-        Provenance::OpaqueAggregate { origin } => Provenance::OpaqueAggregate {
-            origin: Box::new(capture_address_origin(*origin)),
-        },
-        Provenance::CapturedInputAddress(_)
-        | Provenance::CapturedStackAddress { .. }
-        | Provenance::CallableClosure { .. }
-        | Provenance::ClosureCapture { .. } => origin,
-    }
-}
-
-fn embed_projection(projection: AggregateProjection, origins: Provenances) -> Provenances {
-    origins
-        .into_iter()
-        .map(|origin| {
-            if matches!(origin, Provenance::OpaqueAggregate { .. }) {
-                return origin;
-            }
-            if aggregate_depth(&origin) >= MAX_PROJECTION_DEPTH {
-                return Provenance::OpaqueAggregate {
-                    origin: Box::new(origin),
-                };
-            }
-            Provenance::Aggregate {
-                projection,
-                origin: Box::new(origin),
-            }
-        })
-        .collect()
-}
-
-fn aggregate_depth(origin: &Provenance) -> usize {
-    match origin {
-        Provenance::Aggregate { origin, .. } => 1 + aggregate_depth(origin),
-        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
-            aggregate_depth(origin)
-        }
-        _ => 0,
-    }
-}
-
-fn embed_projections(projections: &[AggregateProjection], mut origins: Provenances) -> Provenances {
-    for projection in projections.iter().rev() {
-        origins = embed_projection(*projection, origins);
-    }
-    origins
-}
-
-fn project_origins(origins: Provenances, projection: AggregateProjection) -> Provenances {
-    origins
-        .into_iter()
-        .filter_map(|origin| match origin {
-            Provenance::Aggregate {
-                projection: candidate,
-                origin,
-            } => (candidate == projection).then_some(*origin),
-            Provenance::Input(source) => Some(Provenance::Input(source.projected(projection))),
-            Provenance::CapturedInputAddress(source) => Some(Provenance::CapturedInputAddress(
-                source.projected(projection),
-            )),
-            origin @ Provenance::OpaqueAggregate { .. } => Some(origin),
-            // Origins without aggregate structure predate or cross an opaque
-            // boundary. Retaining them is the sound fallback; known sibling
-            // fields above are still discarded precisely.
-            origin => Some(origin),
-        })
-        .collect()
-}
-
 fn place_projection(elem: &PlaceElem) -> Option<AggregateProjection> {
     match elem {
         PlaceElem::Field(field) => Some(AggregateProjection::Field(*field)),
         PlaceElem::TupleField(index) => Some(AggregateProjection::TupleField(*index)),
         PlaceElem::Index(_) => Some(AggregateProjection::Element),
         PlaceElem::Error => None,
-    }
-}
-
-fn remove_projection(origins: &mut Provenances, projections: &[AggregateProjection]) {
-    let Some((projection, rest)) = projections.split_first() else {
-        origins.clear();
-        return;
-    };
-    let old = std::mem::take(origins);
-    for origin in old {
-        match origin {
-            Provenance::Aggregate {
-                projection: candidate,
-                origin,
-            } if candidate == *projection => {
-                let mut nested = Provenances::from([*origin]);
-                remove_projection(&mut nested, rest);
-                origins.extend(embed_projection(candidate, nested));
-            }
-            origin => {
-                origins.insert(origin);
-            }
-        }
-    }
-}
-
-fn closure_capture_origins(
-    closure_id: ClosureId,
-    index: usize,
-    origins: Provenances,
-) -> Provenances {
-    // Capture slots are part of closure identity. Keeping the slot on each
-    // origin lets a summary for `Capture(0)` select only that capture instead
-    // of conservatively treating every field in the state as interchangeable.
-    capture_address_origins(origins)
-        .into_iter()
-        .map(|origin| Provenance::ClosureCapture {
-            closure_id,
-            index,
-            origin: Box::new(origin),
-        })
-        .collect()
-}
-
-/// A stack address that a value holds directly or inside an aggregate, as
-/// opposed to one captured by closure state.
-fn direct_stack_addresses(origin: &Provenance, found: &mut BTreeSet<(StackStorage, Span)>) {
-    match origin {
-        Provenance::StackAddress { storage, site, .. } => {
-            found.insert((*storage, *site));
-        }
-        Provenance::PointerFromInteger { origin }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => {
-            direct_stack_addresses(origin, found);
-        }
-        _ => {}
-    }
-}
-
-/// A stack address with no aggregate structure above it: the pointer value
-/// itself, or one lost in a widened aggregate.
-fn is_unstructured_stack_origin(origin: &Provenance) -> bool {
-    match origin {
-        Provenance::StackAddress { .. } => true,
-        Provenance::PointerFromInteger { origin } => is_unstructured_stack_origin(origin),
-        Provenance::OpaqueAggregate { origin } => {
-            let mut found = BTreeSet::new();
-            direct_stack_addresses(origin, &mut found);
-            !found.is_empty()
-        }
-        _ => false,
     }
 }
 
@@ -2352,255 +1980,6 @@ fn is_integer_type(type_store: &TypeStore, ty: nia_ids::InternedTyId) -> bool {
         type_store.get(ty),
         Some(TyKind::Primitive(primitive)) if primitive.is_integer()
     )
-}
-
-fn address_as_integer(origins: Provenances) -> Provenances {
-    origins
-        .into_iter()
-        .map(|origin| Provenance::AddressAsInteger {
-            origin: Box::new(origin),
-        })
-        .collect()
-}
-
-fn pointer_from_integer(origins: Provenances) -> Provenances {
-    origins
-        .into_iter()
-        .map(|origin| match origin {
-            Provenance::AddressAsInteger { origin } => *origin,
-            origin @ Provenance::PointerFromInteger { .. } => origin,
-            origin => Provenance::PointerFromInteger {
-                origin: Box::new(origin),
-            },
-        })
-        .collect()
-}
-
-fn contains_address_taint(origin: &Provenance) -> bool {
-    match origin {
-        Provenance::AddressAsInteger { .. } | Provenance::PointerFromInteger { .. } => true,
-        Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => contains_address_taint(origin),
-        _ => false,
-    }
-}
-
-fn input_origins(
-    key: CallableKey,
-    source: &InputSource,
-    captures: &Provenances,
-    args: &[Provenances],
-) -> Provenances {
-    let mut origins = match source.root {
-        InputRoot::Capture(index) => {
-            let CallableKey::Closure(closure_id) = key else {
-                return captures.clone();
-            };
-            let has_slots = captures.iter().any(|origin| {
-                matches!(
-                    origin,
-                    Provenance::ClosureCapture {
-                        closure_id: candidate,
-                        ..
-                    } if *candidate == closure_id
-                )
-            });
-            if !has_slots {
-                // An opaque flow can erase closure-state slot wrappers. Retain
-                // every capture origin when the requested slot cannot be
-                // selected instead of silently dropping a possible escape.
-                return captures.clone();
-            }
-            captures
-                .iter()
-                .filter_map(|origin| match origin {
-                    Provenance::ClosureCapture {
-                        closure_id: candidate,
-                        index: candidate_index,
-                        origin,
-                    } if *candidate == closure_id && *candidate_index == index => {
-                        Some(origin.as_ref().clone())
-                    }
-                    _ => None,
-                })
-                .collect()
-        }
-        InputRoot::Parameter(index) => args.get(index).cloned().unwrap_or_default(),
-    };
-    if source.imprecise {
-        return origins;
-    }
-    for projection in &source.projections {
-        origins = project_origins(origins, *projection);
-    }
-    origins
-}
-
-fn substitute_summary(
-    template: &Provenances,
-    key: CallableKey,
-    captures: &Provenances,
-    args: &[Provenances],
-    capture_address: bool,
-) -> Provenances {
-    template
-        .iter()
-        .flat_map(|origin| match origin {
-            Provenance::Input(source) | Provenance::CapturedInputAddress(source) => {
-                let origins = input_origins(key, source, captures, args);
-                if capture_address {
-                    capture_address_origins(origins)
-                } else {
-                    origins
-                }
-            }
-            Provenance::AddressAsInteger { origin } => substitute_summary(
-                &Provenances::from([origin.as_ref().clone()]),
-                key,
-                captures,
-                args,
-                capture_address,
-            )
-            .into_iter()
-            .map(|origin| Provenance::AddressAsInteger {
-                origin: Box::new(origin),
-            })
-            .collect(),
-            Provenance::PointerFromInteger { origin } => pointer_from_integer(substitute_summary(
-                &Provenances::from([origin.as_ref().clone()]),
-                key,
-                captures,
-                args,
-                capture_address,
-            )),
-            Provenance::Aggregate { projection, origin } => embed_projection(
-                *projection,
-                substitute_summary(
-                    &Provenances::from([origin.as_ref().clone()]),
-                    key,
-                    captures,
-                    args,
-                    capture_address,
-                ),
-            ),
-            Provenance::OpaqueAggregate { origin } => substitute_summary(
-                &Provenances::from([origin.as_ref().clone()]),
-                key,
-                captures,
-                args,
-                capture_address,
-            )
-            .into_iter()
-            .map(|origin| Provenance::OpaqueAggregate {
-                origin: Box::new(origin),
-            })
-            .collect(),
-            _ => Provenances::new(),
-        })
-        .collect()
-}
-
-fn input_source(origin: &Provenance) -> Option<InputSource> {
-    match origin {
-        Provenance::Input(source) => Some(source.clone()),
-        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
-            input_source(origin)
-        }
-        Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => input_source(origin),
-        Provenance::StackAddress { .. }
-        | Provenance::CapturedInputAddress(_)
-        | Provenance::CapturedStackAddress { .. }
-        | Provenance::CallableClosure { .. } => None,
-    }
-}
-
-fn captured_input_source(origin: &Provenance) -> Option<InputSource> {
-    match origin {
-        Provenance::CapturedInputAddress(source) => Some(source.clone()),
-        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
-            captured_input_source(origin)
-        }
-        Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => captured_input_source(origin),
-        Provenance::Input(_)
-        | Provenance::StackAddress { .. }
-        | Provenance::CapturedStackAddress { .. }
-        | Provenance::CallableClosure { .. } => None,
-    }
-}
-
-fn contains_stack_backed_callable(origin: &Provenance) -> bool {
-    match origin {
-        Provenance::CallableClosure {
-            stack_backed: true, ..
-        } => true,
-        Provenance::PointerFromInteger { origin }
-        | Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => contains_stack_backed_callable(origin),
-        _ => false,
-    }
-}
-
-fn contains_captured_stack_address(origin: &Provenance) -> bool {
-    match origin {
-        Provenance::CapturedStackAddress { .. } => true,
-        Provenance::PointerFromInteger { origin }
-        | Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => contains_captured_stack_address(origin),
-        _ => false,
-    }
-}
-
-fn provenance_expires_at(
-    origin: &Provenance,
-    closure_scopes: &HashMap<ClosureId, usize>,
-    depth: usize,
-) -> bool {
-    match origin {
-        Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        } => closure_scopes
-            .get(closure_id)
-            .is_some_and(|closure_depth| *closure_depth >= depth),
-        Provenance::CapturedStackAddress { scope_depth } => *scope_depth >= depth,
-        Provenance::PointerFromInteger { origin }
-        | Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => {
-            provenance_expires_at(origin, closure_scopes, depth)
-        }
-        _ => false,
-    }
-}
-
-fn callable_closure_ids(origin: &Provenance) -> BTreeSet<ClosureId> {
-    match origin {
-        Provenance::CallableClosure { closure_id, .. } => BTreeSet::from([*closure_id]),
-        Provenance::PointerFromInteger { origin }
-        | Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => callable_closure_ids(origin),
-        _ => BTreeSet::new(),
-    }
-}
-
-fn contains_input(origin: &Provenance) -> bool {
-    match origin {
-        Provenance::Input(_) => true,
-        Provenance::AddressAsInteger { origin }
-        | Provenance::PointerFromInteger { origin }
-        | Provenance::ClosureCapture { origin, .. }
-        | Provenance::Aggregate { origin, .. }
-        | Provenance::OpaqueAggregate { origin } => contains_input(origin),
-        _ => false,
-    }
 }
 
 fn bind_pattern(pattern: &TypedPattern, value: &ValueProvenance, env: &mut Environment) {
@@ -2694,6 +2073,7 @@ mod tests {
     use nia_ids::{DefId, InternedTyId, ModuleIdAllocator};
     use nia_ty::TyKind;
 
+    use super::provenance::{MAX_PROJECTION_DEPTH, input_origins};
     use super::*;
 
     trait TestTypeStoreAppend {
@@ -3045,6 +2425,110 @@ mod tests {
     }
 
     #[test]
+    fn copied_scalar_closure_captures_do_not_become_address_effects() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let integer_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::I32));
+        let callable_ty = append.test_intern(TyKind::Callable {
+            is_readonly: true,
+            params: Vec::new(),
+            return_type: integer_ty,
+        });
+        let returned_id = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let retained_id = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let parameter = LocalId(0);
+        let closure_body = || {
+            typed_body(
+                Vec::new(),
+                typed_expr(integer_ty, TypedExprKind::Integer("1".into())),
+                integer_ty,
+            )
+        };
+        let closure = |owner, ordinal| {
+            typed_expr(
+                callable_ty,
+                TypedExprKind::Closure {
+                    closure_id: ClosureId { owner, ordinal },
+                    captures: vec![nia_body_ir::TypedClosureCapture {
+                        local_id: LocalId(1),
+                        value: typed_expr(integer_ty, TypedExprKind::Local(parameter)),
+                    }],
+                    params: Vec::new(),
+                    body: closure_body(),
+                },
+            )
+        };
+        let parameter = typed_local(parameter, integer_ty, nia_body_ir::TypedLocalKind::Param);
+        let returned_body = typed_body(
+            vec![parameter.clone()],
+            closure(returned_id, 0),
+            callable_ty,
+        );
+        let retained_body = typed_body(
+            vec![parameter],
+            typed_expr(
+                unit_ty,
+                TypedExprKind::Discard(Box::new(typed_expr(
+                    callable_ty,
+                    TypedExprKind::Assign {
+                        place: TypedPlace {
+                            span: Span::default(),
+                            ty: callable_ty,
+                            base: PlaceBase::Global(GlobalDefId {
+                                module_id,
+                                def_id: DefId(2),
+                            }),
+                            elems: Vec::new(),
+                        },
+                        op: nia_ast::AssignOp::Assign,
+                        rhs: Box::new(closure(retained_id, 1)),
+                    },
+                ))),
+            ),
+            unit_ty,
+        );
+        let functions = [
+            ClosureCheckFunction {
+                def_id: returned_id,
+                body: &returned_body,
+            },
+            ClosureCheckFunction {
+                def_id: retained_id,
+                body: &retained_body,
+            },
+        ];
+
+        let check = check_closure_safety(&functions, &types).unwrap();
+        assert!(
+            check.summaries[&returned_id]
+                .returned_value_captured_address_parameters
+                .is_empty()
+        );
+        assert!(
+            check.summaries[&returned_id]
+                .returned_value_parameters
+                .is_empty()
+        );
+        assert!(
+            check.summaries[&retained_id]
+                .escaping_captured_address_parameters
+                .is_empty()
+        );
+        assert!(check.summaries[&retained_id].escaping_parameters.is_empty());
+    }
+
+    #[test]
     fn pointer_integer_provenance_survives_integer_helpers_without_exposing_plain_scalars() {
         let module_id = ModuleIdAllocator::new()
             .expect("create module ID allocator")
@@ -3262,6 +2746,23 @@ mod tests {
                 expr: Box::new(typed_expr(i32_ty, TypedExprKind::Local(local_id))),
             },
         );
+        let pointer_tuple_ty = append.test_intern(TyKind::Tuple(vec![pointer_ty]));
+        let tuple_body = typed_body(
+            vec![typed_local(
+                local_id,
+                i32_ty,
+                nia_body_ir::TypedLocalKind::MutableBinding,
+            )],
+            typed_expr(
+                pointer_tuple_ty,
+                TypedExprKind::Tuple(vec![address.clone()]),
+            ),
+            pointer_tuple_ty,
+        );
+        let tuple_escapes = stack_address_escapes(&tuple_body, &types).unwrap();
+        assert_eq!(tuple_escapes.len(), 1);
+        assert_eq!(tuple_escapes[0].sink, StackEscapeSink::Return);
+
         let address_integer = typed_expr(
             usize_ty,
             TypedExprKind::Cast {
@@ -3351,41 +2852,97 @@ mod tests {
         let projection = AggregateProjection::TupleField(0);
         let mut source = InputSource::parameter(0);
         for _ in 0..=MAX_PROJECTION_DEPTH {
-            source = source.projected(projection);
+            source.project(projection);
         }
-
-        assert!(source.imprecise);
-        assert!(source.projections.is_empty());
-        assert_eq!(source.projected(projection), source);
+        let widened = source.clone();
+        source.project(AggregateProjection::Element);
+        assert_eq!(source, widened);
 
         let closure_id = closure_id();
-        let stack_backed = Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        };
-        assert_eq!(
-            input_origins(
-                CallableKey::Function(closure_id.owner),
-                &source,
-                &Provenances::new(),
-                &[Provenances::from([stack_backed.clone()])],
-            ),
-            Provenances::from([stack_backed]),
+        let stack_backed = Provenance::callable(closure_id, true);
+        let projected = input_origins(
+            CallableKey::Function(closure_id.owner),
+            &source,
+            &Provenances::new(),
+            &[embed_projection(
+                projection,
+                Provenances::from([stack_backed]),
+            )],
         );
+        let selected = project_origins(projected, AggregateProjection::Element);
+        assert_eq!(selected.len(), 1);
+        assert!(selected.first().unwrap().stack_backed_callable());
+    }
+
+    #[test]
+    fn opaque_integer_backedges_reach_a_fixed_point_without_losing_addresses() {
+        let module_id = closure_id().owner.module_id;
+        let types = TypeStore::new().unwrap();
+        let usize_ty = types
+            .append_for_module(module_id)
+            .test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::Usize));
+        let summaries = HashMap::new();
+        let analyzer = Analyzer::new(&types, &summaries, None);
+        let input = Provenances::from([Provenance::input(InputSource::parameter(0))]);
+        let transfer = |origins| analyzer.unknown_result_origins(origins, usize_ty);
+        let first = transfer(input.clone());
+        assert_ne!(
+            first, input,
+            "an opaque integer result may contain address bits"
+        );
+        assert_eq!(
+            transfer(first.clone()),
+            first,
+            "the second loop edge must stabilize"
+        );
+        let pointer = pointer_from_integer(first.clone());
+        assert!(pointer.iter().all(Provenance::has_address_bits));
+        assert_eq!(address_as_integer(pointer), first);
+        let template = input_provenances(&first);
+        assert_eq!(
+            substitute_summary(
+                &template,
+                CallableKey::Function(closure_id().owner),
+                &Provenances::new(),
+                std::slice::from_ref(&first),
+            ),
+            first,
+            "a recursive callee summary must use the same transfer as a direct operation"
+        );
+    }
+
+    #[test]
+    fn cyclic_capture_and_aggregate_paths_widen_without_dropping_provenance() {
+        let closure = closure_id();
+        let source = InputSource::parameter(0);
+        let mut origins = Provenances::from([Provenance::input(source)]);
+        let step = |origins| {
+            let captured = closure_capture_origins(closure, 0, address_as_integer(origins));
+            embed_projection(AggregateProjection::Element, captured)
+        };
+        for _ in 0..=MAX_PROJECTION_DEPTH {
+            origins = step(origins);
+        }
+        assert_eq!(step(origins.clone()), origins);
+        let origin = origins.first().unwrap();
+        assert_eq!(origin.parameter(true), Some(0));
+        assert!(origin.has_address_bits());
+        let projected = project_origins(origins.clone(), AggregateProjection::TupleField(1));
+        assert_eq!(projected, origins, "a widened path may occupy any field");
     }
 
     #[test]
     fn deep_output_embedding_widens_and_stabilizes() {
         let projection = AggregateProjection::TupleField(0);
-        let mut origins = Provenances::from([Provenance::Input(InputSource::parameter(0))]);
+        let mut origins = Provenances::from([Provenance::input(InputSource::parameter(0))]);
         for _ in 0..=MAX_PROJECTION_DEPTH {
             origins = embed_projection(projection, origins);
         }
 
-        assert!(matches!(
-            origins.iter().next(),
-            Some(Provenance::OpaqueAggregate { .. })
-        ));
+        assert_eq!(
+            project_origins(origins.clone(), AggregateProjection::Element),
+            origins
+        );
         assert_eq!(embed_projection(projection, origins.clone()), origins);
     }
 
@@ -3525,42 +3082,34 @@ mod tests {
         };
         let mut env = Environment::from([(
             selected,
-            ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                closure_id,
-                stack_backed: true,
-            }])),
+            ValueProvenance::from_value(Provenances::from([Provenance::callable(
+                closure_id, true,
+            )])),
         )]);
         let summaries = HashMap::new();
         let mut analyzer = Analyzer::new(&types, &summaries, None);
 
         analyzer.analyze_pattern(&pattern, &mut env);
 
-        assert!(analyzer.escaped.contains(&Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }));
+        assert!(
+            analyzer
+                .escaped
+                .contains(&Provenance::callable(closure_id, true))
+        );
     }
 
     #[test]
     fn known_closure_capture_lookup_selects_only_the_requested_slot() {
         let closure_id = closure_id();
-        let selected = Provenance::CapturedInputAddress(InputSource::parameter(0));
-        let ignored = Provenance::CallableClosure {
+        let selected = Provenance::input(InputSource::parameter(0)).captured();
+        let ignored = Provenance::callable(closure_id, true);
+        let mut captures =
+            closure_capture_origins(closure_id, 0, Provenances::from([selected.clone()]));
+        captures.extend(closure_capture_origins(
             closure_id,
-            stack_backed: true,
-        };
-        let captures = Provenances::from([
-            Provenance::ClosureCapture {
-                closure_id,
-                index: 0,
-                origin: Box::new(selected.clone()),
-            },
-            Provenance::ClosureCapture {
-                closure_id,
-                index: 1,
-                origin: Box::new(ignored),
-            },
-        ]);
+            1,
+            Provenances::from([ignored]),
+        ));
 
         assert_eq!(
             input_origins(
@@ -3577,8 +3126,8 @@ mod tests {
     fn flattened_closure_capture_lookup_remains_conservative() {
         let closure_id = closure_id();
         let captures = Provenances::from([
-            Provenance::CapturedInputAddress(InputSource::parameter(0)),
-            Provenance::CapturedInputAddress(InputSource::parameter(1)),
+            Provenance::input(InputSource::parameter(0)).captured(),
+            Provenance::input(InputSource::parameter(1)).captured(),
         ]);
 
         assert_eq!(
@@ -3589,6 +3138,38 @@ mod tests {
                 &[],
             ),
             captures,
+        );
+    }
+
+    #[test]
+    fn capture_selection_keeps_uncertain_origins_alongside_known_slots() {
+        let closure = closure_id();
+        let selected = Provenance::input(InputSource::parameter(0)).captured();
+        let unknown = Provenance::input(InputSource::parameter(1)).captured();
+        let mut captures =
+            closure_capture_origins(closure, 0, Provenances::from([selected.clone()]));
+        captures.insert(unknown.clone());
+        captures.extend(closure_capture_origins(
+            closure,
+            1,
+            Provenances::from([Provenance::input(InputSource::parameter(2))]),
+        ));
+        let mut widened =
+            Provenances::from([Provenance::input(InputSource::parameter(3)).captured()]);
+        for _ in 0..=MAX_PROJECTION_DEPTH {
+            widened = embed_projection(AggregateProjection::Element, widened);
+        }
+        captures.extend(widened.clone());
+        let mut expected = Provenances::from([selected, unknown]);
+        expected.extend(widened);
+        assert_eq!(
+            input_origins(
+                CallableKey::Closure(closure),
+                &InputSource::capture(0),
+                &captures,
+                &[]
+            ),
+            expected,
         );
     }
 
@@ -3614,16 +3195,15 @@ mod tests {
         let mut env = Environment::from([
             (
                 selected,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::parameter(0),
                 )])),
             ),
             (
                 stack_backed,
-                ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                    closure_id,
-                    stack_backed: true,
-                }])),
+                ValueProvenance::from_value(Provenances::from([Provenance::callable(
+                    closure_id, true,
+                )])),
             ),
         ]);
         let local = |local_id| TypedExpr {
@@ -3660,10 +3240,11 @@ mod tests {
             &mut env,
         );
 
-        assert!(analyzer.escaped.contains(&Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }));
+        assert!(
+            analyzer
+                .escaped
+                .contains(&Provenance::callable(closure_id, true))
+        );
     }
 
     #[test]
@@ -3687,7 +3268,7 @@ mod tests {
         let pending = LocalId(0);
         let selected = LocalId(1);
         let stack_backed = LocalId(2);
-        let input = ValueProvenance::from_value(Provenances::from([Provenance::Input(
+        let input = ValueProvenance::from_value(Provenances::from([Provenance::input(
             InputSource::parameter(0),
         )]));
         let mut env = Environment::from([
@@ -3695,10 +3276,9 @@ mod tests {
             (selected, input),
             (
                 stack_backed,
-                ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                    closure_id,
-                    stack_backed: true,
-                }])),
+                ValueProvenance::from_value(Provenances::from([Provenance::callable(
+                    closure_id, true,
+                )])),
             ),
         ]);
         let local = |local_id| TypedExpr {
@@ -3757,10 +3337,7 @@ mod tests {
             env.get(&selected)
                 .expect("selected local must remain in the loop environment")
                 .value
-                .contains(&Provenance::CallableClosure {
-                    closure_id,
-                    stack_backed: true,
-                })
+                .contains(&Provenance::callable(closure_id, true))
         );
     }
 
@@ -3779,10 +3356,7 @@ mod tests {
         let pair_ty = append.test_intern(TyKind::Tuple(vec![i32_ty, i32_ty]));
         let summaries = HashMap::new();
         let analyzer = Analyzer::new(&types, &summaries, None);
-        let origins = Provenances::from([Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }]);
+        let origins = Provenances::from([Provenance::callable(closure_id, true)]);
 
         assert!(
             analyzer
@@ -3857,16 +3431,15 @@ mod tests {
         let mut env = Environment::from([
             (
                 selected,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::parameter(0),
                 )])),
             ),
             (
                 stack_backed,
-                ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                    closure_id,
-                    stack_backed: true,
-                }])),
+                ValueProvenance::from_value(Provenances::from([Provenance::callable(
+                    closure_id, true,
+                )])),
             ),
         ]);
         let summaries = HashMap::new();
@@ -3874,10 +3447,11 @@ mod tests {
 
         analyzer.analyze_body_contents(&body, &mut env);
 
-        assert!(analyzer.escaped.contains(&Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }));
+        assert!(
+            analyzer
+                .escaped
+                .contains(&Provenance::callable(closure_id, true))
+        );
     }
 
     #[test]
@@ -3918,16 +3492,14 @@ mod tests {
                 rhs: Box::new(rhs),
             },
         };
-        let stack_backed =
-            ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                closure_id,
-                stack_backed: true,
-            }]));
+        let stack_backed = ValueProvenance::from_value(Provenances::from([Provenance::callable(
+            closure_id, true,
+        )]));
         let env = Environment::from([
             (selected, stack_backed.clone()),
             (
                 safe,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::parameter(0),
                 )])),
             ),
@@ -3947,10 +3519,11 @@ mod tests {
 
         analyzer.analyze_active_defers(&env);
 
-        assert!(analyzer.escaped.contains(&Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }));
+        assert!(
+            analyzer
+                .escaped
+                .contains(&Provenance::callable(closure_id, true))
+        );
         assert_eq!(env.get(&selected), Some(&stack_backed));
     }
 
@@ -4009,16 +3582,15 @@ mod tests {
         let mut env = Environment::from([
             (
                 selected,
-                ValueProvenance::from_value(Provenances::from([Provenance::Input(
+                ValueProvenance::from_value(Provenances::from([Provenance::input(
                     InputSource::parameter(0),
                 )])),
             ),
             (
                 stack_backed,
-                ValueProvenance::from_value(Provenances::from([Provenance::CallableClosure {
-                    closure_id,
-                    stack_backed: true,
-                }])),
+                ValueProvenance::from_value(Provenances::from([Provenance::callable(
+                    closure_id, true,
+                )])),
             ),
         ]);
         let summaries = HashMap::new();
@@ -4026,9 +3598,10 @@ mod tests {
 
         analyzer.analyze_expr(&assignment, &mut env);
 
-        assert!(analyzer.escaped.contains(&Provenance::CallableClosure {
-            closure_id,
-            stack_backed: true,
-        }));
+        assert!(
+            analyzer
+                .escaped
+                .contains(&Provenance::callable(closure_id, true))
+        );
     }
 }
