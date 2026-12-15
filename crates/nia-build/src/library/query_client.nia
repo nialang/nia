@@ -1,14 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+fun nia_query_response_word(address: usize, width: usize) u64 {
+    let mut value: u64 = 0;
+    let mut index: usize = 0;
+    while index < width {
+        value |= (nia_query_byte(address + index) as u64) << (index * 8);
+        index += 1;
+    }
+    value
+}
+
 fun nia_query_read_reply(query: &extern fun(usize, usize, usize, usize, usize) u32,
     request: &u8, requestSize: usize, expected: &u8, prefixSize: usize,
     response: usize, responseSize: usize, slotCount: usize) bool {
     let mut written: usize = 0;
-    if query(request as usize, requestSize, response, responseSize, &mut written as usize) != 0 or
-        written != responseSize or not nia_query_matches(response, expected, prefixSize) {
+    let word = std::builtin::size[usize]();
+    if response == 0 or response % word != 0 or
+        responseSize < nia_query_header_size or responseSize % word != 0 or
+        prefixSize < nia_query_header_size or prefixSize > responseSize or
+        prefixSize % word != 0 or slotCount > usize::MAX / word or
+        response > usize::MAX - responseSize or
+        responseSize - prefixSize != slotCount * word or
+        query(request as usize, requestSize, response, responseSize, &mut written as usize) != 0 or
+        written != responseSize or
+        nia_query_response_word(response + 12, 4) != 1 or
+        nia_query_response_word(response + 16, 8) != responseSize as u64 or
+        nia_query_response_word(response + 24, 4) != slotCount as u64 + 1 or
+        nia_query_response_word(response + 28, 4) != slotCount as u64 or
+        nia_query_response_word(response + 32, 8) != prefixSize as u64 or
+        not nia_query_matches(response, expected, prefixSize) {
         return false;
     }
-    let word = std::builtin::size[usize]();
     let mut index: usize = 0;
     while index < slotCount {
         if ((response + prefixSize + index * word) as &usize).* == 0 { return false; }

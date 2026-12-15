@@ -152,6 +152,12 @@ pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, St
             "extern fun {symbol}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;"
         ).unwrap();
     }
+    writeln!(
+        code,
+        "const nia_query_header_size: usize = {};",
+        query::HEADER_SIZE
+    )
+    .unwrap();
     code.push_str(COMMON);
     code.push_str(CLIENT);
     for declaration in library.interface.records()?.values() {
@@ -263,4 +269,16 @@ fun nia_query_install(query: std::plugin::Query) bool {{
     )
     .unwrap();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CLIENT;
+
+    #[test]
+    fn client_query_validates_response_shape_before_slots() {
+        assert!(CLIENT.contains("responseSize < nia_query_header_size"));
+        assert!(CLIENT.contains("responseSize - prefixSize != slotCount * word"));
+        assert!(CLIENT.contains("nia_query_response_word(response + 32, 8)"));
+    }
 }

@@ -537,7 +537,8 @@ the declared arity and requires every provider effect mask to be a subset of
 the corresponding client mask. It validates every requested record before
 writing the reply. The reply preserves the request records and appends the
 native addresses in the same order. The generated binding checks the header,
-records, padding and every address before using any slot. Static and shared
+record list, response size, slot offset/count, padding and every address before
+using any slot. Static and shared
 libraries use the same format, including runtime plugin bindings.
 
 With `--plugin`, the compiler generates the same typed wrappers from the
