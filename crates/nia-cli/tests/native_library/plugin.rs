@@ -3,6 +3,14 @@ use super::{publish, publish_series, publish_with_linkage, shared_image, support
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
+#[cfg(all(unix, target_os = "linux"))]
+use std::{
+    io::Write,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
+
 fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: bool) {
     let source = root.join(format!("{directory}.nia"));
     let selection = root.join(format!("{directory}.toml"));
@@ -398,6 +406,153 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .arg(&wrapper)
         .output_timeout_in_session("reject Linux dependency query owner");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn build_linux_unload_probe_image(root: &Path, symbol: &str, marker: &Path) -> std::path::PathBuf {
+    let source = root.join("query-unload-probe.c");
+    let image = root.join("libquery_unload_probe.so");
+    let marker = marker
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    fs::write(
+        &source,
+        format!(
+            r#"#include <stddef.h>
+#include <stdio.h>
+
+static const char *marker = "{marker}";
+
+static void append_marker(const char *value) {{
+    FILE *file = fopen(marker, "a");
+    if (file == NULL) return;
+    fputs(value, file);
+    fclose(file);
+}}
+
+__attribute__((constructor)) static void loaded(void) {{ append_marker("loaded\n"); }}
+__attribute__((destructor)) static void unloaded(void) {{ append_marker("unloaded\n"); }}
+
+__attribute__((visibility("default")))
+unsigned int {symbol}(const unsigned char *request, size_t request_len,
+                     unsigned char *response, size_t capacity, size_t *written) {{
+    (void)request;
+    (void)request_len;
+    (void)response;
+    (void)capacity;
+    (void)written;
+    return 4;
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let compiled = Command::new("cc")
+        .args(["-fPIC", "-shared", "-Wl,--no-undefined", "-o"])
+        .arg(&image)
+        .arg(&source)
+        .output_timeout_in_session("build Linux unload probe image");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    image
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn plugin_releases_a_failed_linux_image_before_publishing_or_retrying() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-linux-failed-image-unload");
+    publish(&root, "provider", "i32", 2);
+    let index = root.join("provider/interface.nialib");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let marker = root.join("lifecycle.log");
+    let image = build_linux_unload_probe_image(&root, &symbol, &marker);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::io;
+using std::io::Reader;
+using std::plugin::LoadError;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(11)!,
+    }
+    match frames::load(path.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(12)!,
+    }
+    let mut byte: [u8; 1] = [0];
+    let mut input = io::FileReader::stdin(&mut byte[..]);
+    _ = input.read(&mut byte[..]);
+    process::ExitCode(0)!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join("client");
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build Linux failed-image lifecycle client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let mut child = Command::new(&executable)
+        .arg(&image)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut unloaded = false;
+    while Instant::now() < deadline {
+        if fs::read_to_string(&marker)
+            .map(|contents| contents.matches("unloaded\n").count() >= 2)
+            .unwrap_or(false)
+        {
+            unloaded = true;
+            break;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("failed-image lifecycle client exited early with {status}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if !unloaded {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!(
+            "failed plugin image was not unloaded before the binding remained retryable: {}",
+            fs::read_to_string(&marker).unwrap_or_default()
+        );
+    }
+
+    child
+        .stdin
+        .take()
+        .expect("lifecycle client stdin")
+        .write_all(&[1])
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
