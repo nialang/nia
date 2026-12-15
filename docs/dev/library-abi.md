@@ -399,16 +399,21 @@ x64 and Linux x86-64, equivalent constants produce the same
 monomorphized-instance count, while a distinct length or scalar type adds one
 instance. All clients execute and check their results. This covers these
 closed const and scalar cases. A collector-level regression also rejects a
-`usize` instance value outside an explicitly supplied 32-bit target width. The
+`usize` instance value outside an explicitly supplied 32-bit target width.
+`source_free_template_instances_canonicalize_on_i686_target` additionally
+publishes an interface-only template and compiles, links and runs source-free
+clients for `x86-unknown-linux`. `N=4` and `N=3+1` share one instance, while
+`N=5` adds one. This exercises the 32-bit target layout through the full client
+pipeline on Linux. The
 source-free CLI regression `source_free_template_instances_preserve_distinct_trait_witnesses`
 uses the same receiver type with two `Select[Output]` implementations and
 distinct `i32`/`u32` output witnesses. Both calls execute, and the second
 concrete template specialization adds one instance on Windows x64 and Linux
-x86-64. These checks cover target-width validation and witness choices carried
-by distinct generic arguments. They do not compare emitted symbols across
-different targets, establish an explicit witness component independent of the
-generic arguments, prove prebuilt generic object reuse, or provide
-process-unique instance ownership.
+x86-64. Together, these checks cover 32-bit and 64-bit target execution and
+witness choices carried by distinct generic arguments. They do not compare
+emitted symbols across different targets, establish an explicit witness
+component independent of the generic arguments, prove prebuilt generic object
+reuse, or provide process-unique instance ownership.
 
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.

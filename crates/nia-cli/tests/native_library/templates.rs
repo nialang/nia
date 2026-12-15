@@ -3,6 +3,16 @@ use super::{Command, CommandExt, Path, TestWorkload, fs, support};
 use std::process::Output;
 
 fn publish(root: &Path, dir: &str, source: &str, selection: &str) -> Output {
+    publish_for_target(root, dir, source, selection, None)
+}
+
+fn publish_for_target(
+    root: &Path,
+    dir: &str,
+    source: &str,
+    selection: &str,
+    target: Option<&str>,
+) -> Output {
     let file = root.join("provider.nia");
     let spec = root.join("exports.toml");
     fs::write(&file, source).unwrap();
@@ -11,11 +21,16 @@ fn publish(root: &Path, dir: &str, source: &str, selection: &str) -> Output {
         format!("publisher='example'\nname='data'\nseries='stable'\n{selection}\n"),
     )
     .unwrap();
-    let output = support::nia_command()
+    let mut command = support::nia_command();
+    command
         .args(["emit", "--obj"])
         .arg(&file)
         .arg("--publish-library")
-        .arg(&spec)
+        .arg(&spec);
+    if let Some(target) = target {
+        command.args(["--target", target]);
+    }
+    let output = command
         .arg("--out-dir")
         .arg(root.join(dir))
         .output_timeout_in_session("publish templates");
@@ -333,6 +348,66 @@ pub fun main(init: process::Init) process::ExitCode!() {
         single.1 + 1,
         "different concrete trait witnesses must retain separate template instances"
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn source_free_template_instances_canonicalize_on_i686_target() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-instance-i686");
+    success(publish_for_target(
+        &root,
+        "dist",
+        "pub fun value[N: usize]() usize { N }",
+        "linkage='interface'\ntemplates=['value']",
+        Some("x86-unknown-linux"),
+    ));
+    let index = root.join("dist/interface.nialib");
+    let emit = |name: &str, calls: &str| {
+        let project = root.join(name);
+        fs::create_dir_all(&project).unwrap();
+        let source = project.join("main.nia");
+        fs::write(
+            &source,
+            format!(
+                "using data;\nusing std::process;\npub fun main(init: process::Init) process::ExitCode!() {{\n    _ = init;\n    process::ExitCode(({calls}) as i32)!\n}}\n"
+            ),
+        )
+        .unwrap();
+        let executable = project.join("client");
+        let mapping = format!("data={}", index.display());
+        let output = support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&source)
+            .args(["-M", mapping.as_str(), "--target", "x86-unknown-linux"])
+            .arg("--cache-dir")
+            .arg(project.join("cache"))
+            .args(["--timings=detail", "--timings-format=json", "-o"])
+            .arg(&executable)
+            .output_timeout_in_session("emit i686 source-free generic client");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        let record = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|record| record["counters"].is_object())
+            .expect("structured monomorphization counters");
+        let instances = record["counters"]["compiler.monomorphized_instances"]
+            .as_u64()
+            .expect("monomorphized instance count");
+        let result = Command::new(executable).output_timeout_in_session("run i686 template client");
+        (result.status.code().unwrap(), instances)
+    };
+
+    let single = emit("single", "data::value[4]()");
+    let equivalent = emit("equivalent", "data::value[4]() + data::value[3 + 1]()");
+    let distinct = emit("distinct", "data::value[4]() + data::value[5]()");
+
+    assert_eq!(single.0, 4);
+    assert_eq!(equivalent.0, 8);
+    assert_eq!(equivalent.1, single.1);
+    assert_eq!(distinct.0, 9);
+    assert_eq!(distinct.1, single.1 + 1);
 }
 
 #[test]
