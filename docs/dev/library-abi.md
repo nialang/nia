@@ -635,6 +635,16 @@ rejected before link planning, which prevents duplicate strong owners. This
 verifies archive granularity and symbol ownership for these fixtures, not
 arbitrary multi-root archive extraction or per-instance ownership.
 
+Backend lowering also assigns one deterministic owner to semantically equal
+generic enum layout instances discovered from multiple modules. The owner uses
+normalized source identity and module name. Conflicting physical layouts for
+the same normalized instance produce an invalid-backend diagnostic instead of
+leaving code generation to whichever module publishes last. A crate-level
+regression covers equivalent generic arguments represented by distinct
+module-local interned types and a conflicting-layout negative case. This
+validates layout ownership at the lowering boundary. It does not establish a
+cross-package enum object or address-identity guarantee.
+
 The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the
 binding becomes retryable, including across repeated failed loads. The Windows

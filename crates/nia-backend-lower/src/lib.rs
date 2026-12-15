@@ -877,9 +877,9 @@ fn assign_unique_aggregate_instance_owners(
     modules: &mut [BackendModule],
     type_store: &nia_ty::TypeStore,
 ) -> Vec<Diagnostic> {
-    // Generic instances may be discovered from several modules. Equal definitions are assigned
-    // to the lexicographically earliest normalized source path, giving stable ownership without
-    // depending on traversal or worker completion order.
+    // Generic aggregate instances and enum layouts may be discovered from several modules.
+    // Equal definitions are assigned to the earliest normalized source identity and module name,
+    // giving stable ownership without depending on traversal or worker completion order.
     let array_lengths = backend_array_lengths(modules);
     let mut diagnostics = Vec::new();
     let mut struct_owners = Vec::<(BackendStructInstanceKey, (usize, usize))>::new();
@@ -909,9 +909,7 @@ fn assign_unique_aggregate_instance_owners(
                     ),
                 ));
             }
-            if module.source_identity.normalized_path()
-                < owner_module.source_identity.normalized_path()
-            {
+            if has_stable_instance_owner_precedence(module, owner_module) {
                 struct_owners[owner_position] = (key, (module_index, item_index));
             }
         }
@@ -971,9 +969,7 @@ fn assign_unique_aggregate_instance_owners(
                     ),
                 ));
             }
-            if module.source_identity.normalized_path()
-                < owner_module.source_identity.normalized_path()
-            {
+            if has_stable_instance_owner_precedence(module, owner_module) {
                 union_owners[owner_position] = (key, (module_index, item_index));
             }
         }
@@ -1005,7 +1001,70 @@ fn assign_unique_aggregate_instance_owners(
             })
             .collect();
     }
+
+    let mut enum_owners = Vec::<(BackendStructInstanceKey, (usize, usize))>::new();
+    for (module_index, module) in modules.iter().enumerate() {
+        for (layout_index, (key, layout)) in module.layouts.enum_instances.iter().enumerate() {
+            let Some(owner_position) = enum_owners.iter().position(|(candidate, _)| {
+                backend_struct_instance_keys_match(type_store, &array_lengths, candidate, key)
+            }) else {
+                enum_owners.push((key.clone(), (module_index, layout_index)));
+                continue;
+            };
+            let (_, (owner_module_index, owner_layout_index)) = enum_owners[owner_position];
+            let owner_module = &modules[owner_module_index];
+            let (_, owner_layout) = &owner_module.layouts.enum_instances[owner_layout_index];
+            if owner_layout != layout {
+                diagnostics.push(Diagnostic::internal_error_at(
+                    codes::INVALID_BACKEND_IR,
+                    nia_span::Span::default(),
+                    format!(
+                        "conflicting backend enum instance definitions in modules {:?} and {:?}",
+                        owner_module.id, module.id
+                    ),
+                ));
+            }
+            if has_stable_instance_owner_precedence(module, owner_module) {
+                enum_owners[owner_position] = (key.clone(), (module_index, layout_index));
+            }
+        }
+    }
+    for (module_index, module) in modules.iter_mut().enumerate() {
+        let instances = std::mem::take(&mut module.layouts.enum_instances);
+        module.layouts.enum_instances = instances
+            .into_iter()
+            .enumerate()
+            .filter_map(|(layout_index, (key, layout))| {
+                enum_owners
+                    .iter()
+                    .any(|(candidate, (owner_module, owner_index))| {
+                        *owner_module == module_index
+                            && *owner_index == layout_index
+                            && backend_struct_instance_keys_match(
+                                type_store,
+                                &array_lengths,
+                                candidate,
+                                &key,
+                            )
+                    })
+                    .then_some((key, layout))
+            })
+            .collect();
+    }
     diagnostics
+}
+
+fn has_stable_instance_owner_precedence(
+    candidate: &BackendModule,
+    current: &BackendModule,
+) -> bool {
+    (
+        candidate.source_identity.normalized_path(),
+        candidate.name.as_str(),
+    ) < (
+        current.source_identity.normalized_path(),
+        current.name.as_str(),
+    )
 }
 
 fn backend_array_lengths(modules: &[BackendModule]) -> HashMap<GlobalConstExprId, u64> {

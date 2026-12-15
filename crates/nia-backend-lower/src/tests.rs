@@ -501,6 +501,103 @@ fn aggregate_owner_deduplicates_semantically_equal_instance_keys() {
     );
 }
 
+#[test]
+fn aggregate_owner_deduplicates_enum_layouts_and_rejects_conflicts() {
+    let module_ids = ModuleIdAllocator::new().expect("create module ID allocator");
+    let first_module = module_ids.allocate().expect("allocate module ID");
+    let second_module = module_ids.allocate().expect("allocate module ID");
+    let type_store = nia_ty::TypeStore::new().expect("create type store");
+    let first_i32 = type_store
+        .append_for_module(first_module)
+        .test_primitive(nia_ty::PrimitiveTy::I32);
+    let second_i32 = type_store
+        .append_for_module(second_module)
+        .test_primitive(nia_ty::PrimitiveTy::I32);
+    let def_id = GlobalDefId {
+        module_id: first_module,
+        def_id: DefId(94),
+    };
+    let first_key = nia_backend_ir::BackendStructInstanceKey {
+        def_id,
+        args: vec![first_i32],
+        const_args: Vec::new(),
+    };
+    let second_key = nia_backend_ir::BackendStructInstanceKey {
+        def_id,
+        args: vec![second_i32],
+        const_args: Vec::new(),
+    };
+    let layout = nia_layout::EnumLayout {
+        layout: nia_layout::TypeLayout { size: 4, align: 4 },
+        tag: nia_layout::TypeLayout { size: 1, align: 1 },
+        payload_offset: None,
+        variants: Vec::new(),
+    };
+    let module = |id: nia_ids::ModuleId,
+                  source_identity: &str,
+                  enum_instances: Vec<(
+        nia_backend_ir::BackendStructInstanceKey,
+        nia_layout::EnumLayout,
+    )>| {
+        nia_backend_ir::BackendModule {
+            id,
+            source_identity: nia_source::SourceIdentity::new(source_identity),
+            symbol_package_identity: "test/package@0".into(),
+            name: source_identity.to_string(),
+            trap_locations: None,
+            const_eval: nia_backend_ir::BackendConstFacts::default(),
+            layouts: nia_backend_ir::BackendLayouts {
+                target: TargetDataLayout::LP64,
+                types: Vec::new(),
+                structs: Vec::new(),
+                unions: Vec::new(),
+                enums: Vec::new(),
+                enum_instances,
+                struct_instances: Vec::new(),
+                union_instances: Vec::new(),
+            },
+            structs: Vec::new(),
+            unions: Vec::new(),
+            struct_instances: Vec::new(),
+            union_instances: Vec::new(),
+            enums: Vec::new(),
+            globals: Vec::new(),
+            global_instances: Vec::new(),
+            functions: Vec::new(),
+            function_instances: Vec::new(),
+            closure_entries: Vec::new(),
+            trait_object_vtables: Vec::new(),
+            generic_instantiations: Vec::new(),
+        }
+    };
+    let mut modules = vec![
+        module(
+            second_module,
+            "b",
+            vec![(second_key.clone(), layout.clone())],
+        ),
+        module(first_module, "a", vec![(first_key, layout.clone())]),
+    ];
+
+    assert!(assign_unique_aggregate_instance_owners(&mut modules, &type_store).is_empty());
+    assert!(modules[0].layouts.enum_instances.is_empty());
+    assert_eq!(modules[1].layouts.enum_instances.len(), 1);
+
+    let mut conflicting = layout;
+    conflicting.layout.size += 1;
+    modules[0]
+        .layouts
+        .enum_instances
+        .push((second_key, conflicting));
+    let diagnostics = assign_unique_aggregate_instance_owners(&mut modules, &type_store);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(
+        diagnostics[0]
+            .summary
+            .contains("conflicting backend enum instance")
+    );
+}
+
 mod cfg_and_scalar_passes;
 mod diagnostics;
 mod finalization_contracts;
