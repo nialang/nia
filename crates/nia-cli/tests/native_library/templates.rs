@@ -152,6 +152,90 @@ pub fun measure[T, N: usize](offset: usize) usize where T: Sized {{
 }
 
 #[test]
+fn source_free_template_instances_canonicalize_const_arguments() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-instance-identity");
+    success(publish(
+        &root,
+        "dist",
+        "pub fun first[T, N: usize](values: [T; N]) T { values[0] }",
+        "linkage='interface'\ntemplates=['first']",
+    ));
+    let index = root.join("dist/interface.nialib");
+    let emit = |name: &str, body: &str| {
+        let project = root.join(name);
+        fs::create_dir_all(&project).unwrap();
+        let source = project.join("main.nia");
+        fs::write(&source, body).unwrap();
+        let executable = project.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+        let mapping = format!("data={}", index.display());
+        let output = support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&source)
+            .args(["-M", mapping.as_str()])
+            .arg("--cache-dir")
+            .arg(project.join("cache"))
+            .args(["--timings=detail", "--timings-format=json", "-o"])
+            .arg(&executable)
+            .output_timeout_in_session("emit source-free generic template client");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        let record = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|record| record["counters"].is_object())
+            .expect("structured monomorphization counters");
+        let instances = record["counters"]["compiler.monomorphized_instances"]
+            .as_u64()
+            .expect("monomorphized instance count");
+        let result = Command::new(executable)
+            .output_timeout_in_session("run source-free generic template client");
+        (result.status.code().unwrap(), instances)
+    };
+
+    let single = emit(
+        "single",
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::first[i32, 4]([37, 0, 0, 0]))!
+}"#,
+    );
+    let equivalent = emit(
+        "equivalent",
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::first[i32, 4]([37, 0, 0, 0]) + data::first[i32, 3 + 1]([5, 0, 0, 0]))!
+}"#,
+    );
+    assert_eq!(single.0, 37);
+    assert_eq!(equivalent.0, 42);
+    assert_eq!(
+        equivalent.1, single.1,
+        "equivalent closed const arguments must share one monomorphized instance"
+    );
+
+    let distinct_type = emit(
+        "distinct-type",
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::first[i32, 4]([37, 0, 0, 0]) + (data::first[u32, 4]([5, 0, 0, 0]) as i32))!
+}"#,
+    );
+    assert_eq!(distinct_type.0, 42);
+    assert_eq!(
+        distinct_type.1,
+        single.1 + 1,
+        "signed and unsigned type arguments must retain separate instances"
+    );
+}
+
+#[test]
 fn builtin_predicates_survive_source_free_specialization() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-bounds");
