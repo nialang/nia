@@ -127,6 +127,14 @@ non-empty requirement beside the executable in a hashed, alias-specific
 native link inputs and updates or retires the sidecar only after executable
 emission succeeds, including a verified executable-cache hit. A failed
 replacement leaves the previous executable requirements intact.
+The Windows x64 CLI regression `independent_projects_exchange_persisted_requirements_across_library_releases`
+publishes v1 and v2 from separate provider directories, removes provider source
+files, and builds the client in a third directory. It verifies that the v2 image
+serves an unrecompiled v1 executable, that the saved v1 roots accept an added
+unrelated export, and that a v2 client's persisted roots reject a v1 provider
+even after the client source is edited to remove its calls. This is evidence for
+the same-build Windows x64 path only. It does not establish cross-compiler ABI
+compatibility or a stable Nia ABI.
 
 ## Units of publication
 

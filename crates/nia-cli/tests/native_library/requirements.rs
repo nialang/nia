@@ -4,18 +4,39 @@ use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
 fn publish(root: &Path, directory: &str, answer_type: &str, unused_type: &str) {
+    publish_release(root, directory, answer_type, unused_type, "39", false);
+}
+
+fn publish_release(
+    root: &Path,
+    directory: &str,
+    answer_type: &str,
+    unused_type: &str,
+    answer_value: &str,
+    publish_added_export: bool,
+) {
     let source = root.join("provider.nia");
     let selection = root.join("exports.toml");
+    let added_export = if publish_added_export {
+        "pub fun added() i32 { 5 }\n"
+    } else {
+        ""
+    };
+    let exports = if publish_added_export {
+        "['answer','unused','added']"
+    } else {
+        "['answer','unused']"
+    };
     fs::write(
         &source,
         format!(
-            "pub fun answer() {answer_type} {{ 39 }}\npub fun unused() {unused_type} {{ 7 }}\npub fun echo[T](value: T) T {{ value }}\n"
+            "pub fun answer() {answer_type} {{ {answer_value} }}\npub fun unused() {unused_type} {{ 7 }}\npub fun echo[T](value: T) T {{ value }}\n{added_export}"
         ),
     )
     .unwrap();
     fs::write(
         &selection,
-        "publisher='example'\nname='requirements'\nseries='stable'\nlinkage='shared'\nexports=['answer','unused']\ntemplates=['echo']\n",
+        format!("publisher='example'\nname='requirements'\nseries='stable'\nlinkage='shared'\nexports={exports}\ntemplates=['echo']\n"),
     )
     .unwrap();
     let output = support::nia_command()
@@ -250,6 +271,154 @@ pub fun main(init: process::Init) process::ExitCode!() {
         replacement_without_library_calls.status.success(),
         "an executable with no native roots has no old ABI obligation: {}",
         String::from_utf8_lossy(&replacement_without_library_calls.stderr)
+    );
+}
+
+#[test]
+fn independent_projects_exchange_persisted_requirements_across_library_releases() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-library-independent-upgrade");
+    let old_provider_project = root.join("provider-v1");
+    let new_provider_project = root.join("provider-v2");
+    let client_project = root.join("client");
+    fs::create_dir_all(&old_provider_project).unwrap();
+    fs::create_dir_all(&new_provider_project).unwrap();
+    fs::create_dir_all(&client_project).unwrap();
+
+    publish_release(&old_provider_project, "release", "i32", "i32", "39", false);
+    publish_release(&new_provider_project, "release", "i32", "u32", "42", true);
+
+    let source = client_project.join("main.nia");
+    let executable = client_project.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(frames::answer() as i32)!
+}
+"#,
+    )
+    .unwrap();
+
+    let old_index = old_provider_project.join("release/interface.nialib");
+    let old_client = build_client(&source, &old_index, &executable);
+    assert!(
+        old_client.status.success(),
+        "{}",
+        String::from_utf8_lossy(&old_client.stderr)
+    );
+    let sidecar_directory = client_project.join(format!(
+        "{}{}",
+        executable.file_name().unwrap().to_string_lossy(),
+        ".requirements"
+    ));
+    let sidecar = fs::read_dir(&sidecar_directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "nialibrq")
+        })
+        .expect("old client requirements sidecar");
+    let old_requirements = nia_package_metadata::library::ClientRequirements::read(
+        &sidecar,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        old_requirements
+            .exports
+            .iter()
+            .map(|export| export.name.as_str())
+            .collect::<Vec<_>>(),
+        ["answer"]
+    );
+
+    copy_image_to_client(&client_project, &old_provider_project.join("release"));
+    let old_result = Command::new(&executable)
+        .output_timeout_in_session("run client against independent v1 provider");
+    assert_eq!(old_result.status.code(), Some(39), "{old_result:?}");
+
+    let new_index = new_provider_project.join("release/interface.nialib");
+    copy_image_to_client(&client_project, &new_provider_project.join("release"));
+    let unrecompiled_result = Command::new(&executable)
+        .output_timeout_in_session("run old client against independent v2 provider");
+    assert_eq!(
+        unrecompiled_result.status.code(),
+        Some(42),
+        "the v2 image must serve an old executable before the client is rebuilt"
+    );
+
+    let compatible_upgrade = build_client(&source, &new_index, &executable);
+    assert!(
+        compatible_upgrade.status.success(),
+        "a v2 provider may add unused exports while preserving the v1 root: {}",
+        String::from_utf8_lossy(&compatible_upgrade.stderr)
+    );
+
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode((frames::answer() + frames::added()) as i32)!
+}
+"#,
+    )
+    .unwrap();
+    let client_v2 = build_client(&source, &new_index, &executable);
+    assert!(
+        client_v2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&client_v2.stderr)
+    );
+    let new_requirements = nia_package_metadata::library::ClientRequirements::read(
+        &sidecar,
+        nia_target::TargetConfig::host().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        new_requirements
+            .exports
+            .iter()
+            .map(|export| export.name.as_str())
+            .collect::<Vec<_>>(),
+        ["added", "answer"]
+    );
+    let new_client_result =
+        Command::new(&executable).output_timeout_in_session("run v2 client against v2 provider");
+    assert_eq!(
+        new_client_result.status.code(),
+        Some(47),
+        "{new_client_result:?}"
+    );
+
+    fs::write(
+        &source,
+        r#"using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(0)!
+}
+"#,
+    )
+    .unwrap();
+    let rejected_downgrade = build_client(&source, &old_index, &executable);
+    let log = String::from_utf8_lossy(&rejected_downgrade.stderr);
+    assert!(!rejected_downgrade.status.success(), "{log}");
+    assert!(
+        log.contains("missing required export `added`"),
+        "the persisted v2 requirements must reject v1 after source edits remove every call: {log}"
+    );
+    let preserved_v2_client = Command::new(&executable)
+        .output_timeout_in_session("verify rejected downgrade preserves v2 executable");
+    assert_eq!(
+        preserved_v2_client.status.code(),
+        Some(47),
+        "{preserved_v2_client:?}"
     );
 }
 
