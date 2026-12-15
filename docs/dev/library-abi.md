@@ -69,8 +69,11 @@ internal representation has a data pointer and vtable, while a replaceable
 library contract would need a frozen table identity, method order, associated
 type bindings, upcasts, receiver rules, and tracked locations. Those records
 are not carried by the native query today, so publication fails before an
-index or artifact is written. Source-free trait templates remain available
-when the client can choose the implementation at specialization time.
+index or artifact is written. The compiler identifies direct and nested
+trait-object parameters/results with a publication diagnostic that names the
+missing stable native table contract. Source-free trait templates remain
+available when the client can choose the implementation at specialization
+time.
 
 ### Runtime-shared generic bodies are not a published ABI
 

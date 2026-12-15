@@ -124,7 +124,37 @@ pub fun measure(value: &Measure) i32 { value.measure() }
         .library_interface(&selection)
         .expect("query trait-object library interface")
         .expect_err("trait objects must remain outside the closed export ABI");
-    assert!(error.contains("unsupported library type in `measure` parameter 1"));
+    assert!(error.contains(
+        "library export `measure` parameter 1 contains a trait object, which has no stable native table contract"
+    ));
+}
+
+#[test]
+fn library_exports_identify_nested_trait_object_entries_before_publication() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+trait Measure { fun measure(&self) i32; }
+pub struct Holder { value: &Measure }
+pub fun measure(value: Holder) i32 { value.value.measure() }
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "nested_trait_object".into(),
+        series: "1".into(),
+        exports: vec!["measure".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let error = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query nested trait-object library interface")
+        .expect_err("nested trait objects must remain outside the closed export ABI");
+    assert!(error.contains(
+        "library export `measure` parameter 1 contains a trait object, which has no stable native table contract"
+    ));
 }
 
 #[test]

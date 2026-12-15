@@ -328,6 +328,18 @@ fun write_little(address: usize, width: usize, value: u64) () {{
     }}
 }}
 
+fun read_little(address: usize, width: usize) u64 {{
+    let mut value: u64 = 0;
+    let mut index: usize = 0;
+    while index < width {{
+        value |= (((address + index) as &u8).*) as u64 << (index * 8);
+        index += 1;
+    }}
+    value
+}}
+
+fun mock_answer() i32 {{ 42 }}
+
 extern fun {symbol}(request: usize, length: usize, response: usize,
     capacity: usize, written: usize) u32 {{
     let mut index: usize = 0;
@@ -336,14 +348,19 @@ extern fun {symbol}(request: usize, length: usize, response: usize,
         index += 1;
     }}
     let word = builtin::size[usize]();
+    let answer: &fun() i32 = &mock_answer;
     let slot_offset = (length + word - 1) / word * word;
-    let response_size = slot_offset + 2 * word;
+    let slot_count = (read_little(request + 24, 4) as usize) - 1;
+    let response_size = slot_offset + slot_count * word;
     write_little(response + 12, 4, 1);
     write_little(response + 16, 8, response_size as u64);
-    write_little(response + 28, 4, 2);
+    write_little(response + 28, 4, slot_count as u64);
     write_little(response + 32, 8, slot_offset as u64);
-    ((response + slot_offset) as &mut usize).* = 1;
-    ((response + slot_offset + word) as &mut usize).* = 2;
+    let mut slot: usize = 0;
+    while slot < slot_count {{
+        ((response + slot_offset + slot * word) as &mut usize).* = answer as usize;
+        slot += 1;
+    }}
 
     let test = response_case;
     response_case += 1;
@@ -368,6 +385,7 @@ pub fun main(init: process::Init) process::ExitCode!() {{
         test += 1;
     }}
     if not frames::isCompatible() {{ return process::ExitCode(90)!; }}
+    if frames::answer() != 42 {{ return process::ExitCode(91)!; }}
     process::ExitCode(0)!
 }}
 "#

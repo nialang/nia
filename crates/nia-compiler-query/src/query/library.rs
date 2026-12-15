@@ -16,7 +16,7 @@ use nia_ids::GlobalDefId;
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
 use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 struct LayoutContext<'a> {
     normalized: &'a nia_type_normalize::TypeNormalization,
@@ -26,6 +26,64 @@ struct LayoutContext<'a> {
     enum_values: &'a HashMap<nia_ids::DefId, nia_const_check::ConstValue>,
     module: nia_ids::ModuleId,
     symbol_text: &'a dyn Fn(nia_symbol::SymbolId) -> Option<String>,
+}
+
+fn contains_trait_object(
+    root: nia_ids::InternedTyId,
+    normalized: &nia_type_normalize::TypeNormalization,
+    store: &nia_ty::TypeStore,
+    signatures: &nia_item_signatures::ItemSignatures,
+    module: nia_ids::ModuleId,
+) -> bool {
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    while let Some(ty) = pending.pop() {
+        if !visited.insert(ty) || visited.len() > MAX_VALUE_PARTS {
+            continue;
+        }
+        let ty = normalized.normalize(ty);
+        match store.get(ty) {
+            Some(TyKind::TraitObject { .. } | TyKind::TraitObjectPointee { .. }) => return true,
+            Some(TyKind::Pointer { elem, .. } | TyKind::VolatilePointer { elem, .. })
+            | Some(TyKind::Array { elem, .. } | TyKind::Optional { elem }) => pending.push(*elem),
+            Some(TyKind::Tuple(fields)) => pending.extend(fields.iter().copied()),
+            Some(TyKind::ErrorUnion { error, value }) => {
+                pending.push(*error);
+                pending.push(*value);
+            }
+            Some(TyKind::FunctionPointer {
+                params,
+                return_type,
+                ..
+            }) => {
+                pending.push(*return_type);
+                pending.extend(params.iter().copied());
+            }
+            Some(TyKind::Nominal {
+                def_id,
+                args,
+                const_args,
+            }) if def_id.module_id == module && args.is_empty() && const_args.is_empty() => {
+                if let Some(record) = signatures.structs.get(&def_id.def_id) {
+                    pending.extend(record.fields.iter().map(|field| field.ty));
+                } else if let Some(enumeration) = signatures.enums.get(&def_id.def_id) {
+                    for variant in &enumeration.variants {
+                        match &variant.payload {
+                            nia_item_signatures::EnumVariantPayloadSignature::Unit => {}
+                            nia_item_signatures::EnumVariantPayloadSignature::Tuple(fields) => {
+                                pending.extend(fields.iter().copied());
+                            }
+                            nia_item_signatures::EnumVariantPayloadSignature::Named(fields) => {
+                                pending.extend(fields.iter().map(|field| field.ty));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn layout_node(ty: nia_ids::InternedTyId, context: &LayoutContext<'_>) -> Option<LayoutNode> {
@@ -468,6 +526,18 @@ impl CompilerDatabase {
             }
             let mut parameters = Vec::new();
             for (index, param) in signature.params.iter().enumerate() {
+                if contains_trait_object(
+                    param.ty,
+                    &normalized.semantic,
+                    &store,
+                    &signatures.semantic,
+                    module,
+                ) {
+                    return Ok(Err(format!(
+                        "library export `{name}` parameter {} contains a trait object, which has no stable native table contract",
+                        index + 1
+                    )));
+                }
                 let Some(parameter) = value(param.ty)? else {
                     return Ok(Err(format!(
                         "unsupported library type in `{name}` parameter {}",
@@ -475,6 +545,17 @@ impl CompilerDatabase {
                     )));
                 };
                 parameters.push(parameter);
+            }
+            if contains_trait_object(
+                signature.return_type,
+                &normalized.semantic,
+                &store,
+                &signatures.semantic,
+                module,
+            ) {
+                return Ok(Err(format!(
+                    "library export `{name}` result contains a trait object, which has no stable native table contract"
+                )));
             }
             let Some(result) = value(signature.return_type)? else {
                 return Ok(Err(format!("unsupported library type in `{name}` result")));

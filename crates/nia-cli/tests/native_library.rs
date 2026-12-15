@@ -88,6 +88,10 @@ fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
             "parameter 1",
         ),
         ("pub fun read(x: &i32) i32 { x.* }", "parameter 1"),
+        (
+            "trait Measure { fun measure(&self) i32; } pub fun read(x: &Measure) i32 { x.measure() }",
+            "no stable native table contract",
+        ),
     ] {
         fs::write(&source, body).unwrap();
         let result = support::nia_command()
