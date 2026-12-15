@@ -103,6 +103,31 @@ fn library_exports_reject_tracked_caller_entries_before_publication() {
 }
 
 #[test]
+fn library_exports_reject_trait_object_entries_before_publication() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+trait Measure { fun measure(&self) i32; }
+pub fun measure(value: &Measure) i32 { value.measure() }
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "trait_object".into(),
+        series: "1".into(),
+        exports: vec!["measure".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let error = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query trait-object library interface")
+        .expect_err("trait objects must remain outside the closed export ABI");
+    assert!(error.contains("unsupported library type in `measure` parameter 1"));
+}
+
+#[test]
 fn library_exports_record_pointer_effects_without_callback_parameters() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

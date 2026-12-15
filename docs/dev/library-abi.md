@@ -64,6 +64,14 @@ contract. Publication fails before an index or native artifact is produced.
 This is an explicit boundary, rather than an assumption that the hidden
 parameter can be omitted.
 
+Closed native exports also reject trait-object parameters and results. The
+internal representation has a data pointer and vtable, while a replaceable
+library contract would need a frozen table identity, method order, associated
+type bindings, upcasts, receiver rules, and tracked locations. Those records
+are not carried by the native query today, so publication fails before an
+index or artifact is written. Source-free trait templates remain available
+when the client can choose the implementation at specialization time.
+
 ### Runtime-shared generic bodies are not a published ABI
 
 Nia does not currently promise that an already-built client will dispatch a
