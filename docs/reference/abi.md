@@ -52,6 +52,13 @@ compiler does, but programs must not depend on them, and objects produced by
 different compiler versions cannot be linked together. Within one compiler
 version, every module of a program uses the same Nia ABI.
 
+The library distribution experiment does not add a runtime-shared generic ABI.
+Published native entries are closed definitions. Generic templates are checked
+semantic input specialized by the client, so their implementation continues to
+use the client's types, const values, layout facts, and trait witnesses. A
+provider that needs runtime replacement must expose a closed entry with an
+explicit descriptor contract or publish each supported closed instance.
+
 Use `std::builtin::size[T]()`, `std::builtin::align[T]()`, and
 `std::builtin::offset[T]("field")` to query a layout instead of hard-coding it.
 

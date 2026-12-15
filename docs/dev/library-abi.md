@@ -64,6 +64,19 @@ contract. Publication fails before an index or native artifact is produced.
 This is an explicit boundary, rather than an assumption that the hidden
 parameter can be omitted.
 
+### Runtime-shared generic bodies are not a published ABI
+
+Nia does not currently promise that an already-built client will dispatch a
+generic function body to a replacement library at runtime. Generic templates
+are delivered as checked semantic input and specialized in the client, where
+the client's types, const values, layout facts, and trait witnesses are
+available. A native export selected for a static or plugin binding must be a
+closed, non-generic definition. Publication rejects an open export before
+writing an index, and the source-free template path remains available for
+client-side specialization. A library that needs runtime replacement of a
+generic algorithm must publish a closed entry with an explicit descriptor
+contract or enumerate the supported closed instances.
+
 ## Client requirements (implemented experimental scope)
 
 `nia-package-metadata::library::Library::requirements` records a sorted list
