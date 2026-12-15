@@ -394,12 +394,12 @@ parameters and the total number of bounds each allow up to 64 entries.
 
 The source-free CLI regression `source_free_template_instances_canonicalize_const_arguments`
 compares cold clients that instantiate one template with `N=4`, with both
-`N=4` and `N=3+1`, and with `i32` and `u32`. On Windows x64 and Linux x86-64,
-the equivalent constants produce the same monomorphized-instance count, while
-the distinct scalar type adds one instance. All three clients execute and
-check their results. This covers that closed const and scalar case. It does
-not establish target-width or witness identity, prebuilt generic object reuse,
-or process-unique instance ownership.
+`N=4` and `N=3+1`, with `N=4` and `N=3`, and with `i32` and `u32`. On Windows
+x64 and Linux x86-64, equivalent constants produce the same
+monomorphized-instance count, while a distinct length or scalar type adds one
+instance. All clients execute and check their results. This covers these
+closed const and scalar cases. It does not establish target-width or witness
+identity, prebuilt generic object reuse, or process-unique instance ownership.
 
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.

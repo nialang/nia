@@ -218,6 +218,22 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "equivalent closed const arguments must share one monomorphized instance"
     );
 
+    let distinct_const = emit(
+        "distinct-const",
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::first[i32, 4]([37, 0, 0, 0]) + data::first[i32, 3]([5, 0, 0]))!
+}"#,
+    );
+    assert_eq!(distinct_const.0, 42);
+    assert_eq!(
+        distinct_const.1,
+        single.1 + 1,
+        "different array-length const arguments must retain separate instances"
+    );
+
     let distinct_type = emit(
         "distinct-type",
         r#"using data;
