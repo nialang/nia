@@ -576,6 +576,9 @@ eager binding. Linux compares the glibc link maps for the handle and the
 resolved query because `dlsym` also searches dependencies. These checks
 establish the supplying image and its ABI. The host remains responsible for
 trust in the deployment, including native initialization and dependencies.
+The Windows x64 plugin integration suite also builds a PE forwarder whose
+query resolves into a sibling dependency. It verifies that loading reports
+`MissingQuery` when the address does not belong to the selected image.
 
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same

@@ -34,6 +34,7 @@ unicode-width.workspace = true
 toml_edit = "0.24"
 
 [dev-dependencies]
+blake3.workspace = true
 libc.workspace = true
 nia-test-support.workspace = true
 serde_json.workspace = true

@@ -74,6 +74,207 @@ fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &P
     );
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn build_forwarded_query_image(root: &Path, symbol: &str) -> PathBuf {
+    let dependency_source = root.join("query-dependency.c");
+    let dependency_object = root.join("query-dependency.obj");
+    let dependency_image = root.join("query_dependency.dll");
+    let dependency_import = root.join("query_dependency.lib");
+    let forwarder_source = root.join("forwarder.c");
+    let forwarder_object = root.join("forwarder.obj");
+    let forwarder_definition = root.join("forwarder.def");
+    let forwarder_image = root.join("forwarder.dll");
+    fs::write(
+        &dependency_source,
+        format!(
+            "__declspec(dllexport) unsigned int {symbol}(const unsigned char *request, unsigned long long request_len, unsigned char *response, unsigned long long capacity, unsigned long long *written) {{ (void)request; (void)request_len; (void)response; (void)capacity; (void)written; return 4; }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &forwarder_source,
+        format!(
+            "__declspec(dllimport) unsigned int {symbol}(const unsigned char *request, unsigned long long request_len, unsigned char *response, unsigned long long capacity, unsigned long long *written);\n__declspec(dllexport) unsigned int force_dependency_load(void) {{ return {symbol}(0, 0, 0, 0, 0); }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &forwarder_definition,
+        format!("LIBRARY forwarder\nEXPORTS\n    {symbol}=query_dependency.{symbol}\n"),
+    )
+    .unwrap();
+
+    let compiled_dependency = Command::new("clang-cl")
+        .args(["/nologo", "/c", "/GS-", "/Zl"])
+        .arg(format!("/Fo{}", dependency_object.display()))
+        .arg(&dependency_source)
+        .output_timeout_in_session("compile forwarded query dependency");
+    assert!(
+        compiled_dependency.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled_dependency.stderr)
+    );
+    let linked_dependency = Command::new("lld-link")
+        .args([
+            "/nologo",
+            "/dll",
+            "/noentry",
+            "/machine:x64",
+            "/nodefaultlib",
+        ])
+        .arg(format!("/out:{}", dependency_image.display()))
+        .arg(format!("/implib:{}", dependency_import.display()))
+        .arg(&dependency_object)
+        .output_timeout_in_session("link forwarded query dependency");
+    assert!(
+        linked_dependency.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked_dependency.stderr)
+    );
+
+    let compiled_forwarder = Command::new("clang-cl")
+        .args(["/nologo", "/c", "/GS-", "/Zl"])
+        .arg(format!("/Fo{}", forwarder_object.display()))
+        .arg(&forwarder_source)
+        .output_timeout_in_session("compile forwarded query image");
+    assert!(
+        compiled_forwarder.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled_forwarder.stderr)
+    );
+    let linked_forwarder = Command::new("lld-link")
+        .args([
+            "/nologo",
+            "/dll",
+            "/noentry",
+            "/machine:x64",
+            "/nodefaultlib",
+        ])
+        .arg(format!("/out:{}", forwarder_image.display()))
+        .arg(format!("/implib:{}", root.join("forwarder.lib").display()))
+        .arg(format!("/def:{}", forwarder_definition.display()))
+        .arg(&forwarder_object)
+        .arg(&dependency_import)
+        .output_timeout_in_session("link forwarded query image");
+    assert!(
+        linked_forwarder.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked_forwarder.stderr)
+    );
+    forwarder_image
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) {
+    use std::{
+        ffi::{CString, c_char, c_void},
+        os::windows::ffi::OsStrExt,
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(image: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn GetModuleHandleExW(flags: u32, address: usize, owner: *mut *mut c_void) -> i32;
+        fn FreeLibrary(image: *mut c_void) -> i32;
+    }
+
+    let wide_path = image_path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let symbol = CString::new(symbol).unwrap();
+    // SAFETY: the fixture image exists, and both buffers are NUL terminated.
+    let image = unsafe { LoadLibraryExW(wide_path.as_ptr(), std::ptr::null_mut(), 0x900) };
+    assert!(!image.is_null(), "cannot load {}", image_path.display());
+    // SAFETY: image is live and symbol is NUL terminated.
+    let address = unsafe { GetProcAddress(image, symbol.as_ptr()) };
+    assert!(!address.is_null(), "forwarded query export is unresolved");
+    let mut owner = std::ptr::null_mut();
+    // SAFETY: FROM_ADDRESS identifies the live function pointer, and owner is writable.
+    let found = unsafe { GetModuleHandleExW(6, address as usize, &mut owner) };
+    assert_ne!(found, 0, "cannot identify forwarded query owner");
+    assert_ne!(
+        owner, image,
+        "fixture query unexpectedly belongs to its wrapper"
+    );
+    // SAFETY: this test owns the reference returned by LoadLibraryExW.
+    assert_ne!(unsafe { FreeLibrary(image) }, 0);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn published_query_symbol(index: &Path) -> String {
+    let bytes = fs::read(index).unwrap();
+    let (header, payload) = bytes.split_at_checked(40).unwrap();
+    assert_eq!(&header[..8], nia_compat::formats::LIBRARY_INTERFACE.magic);
+    assert_eq!(&header[8..], blake3::hash(payload).as_bytes());
+    let manifest: toml::Value = toml::from_str(std::str::from_utf8(payload).unwrap()).unwrap();
+    let interface = &manifest["interface"];
+    let identity = format!(
+        "{}.{}.{}.{}",
+        interface["publisher"].as_str().unwrap(),
+        interface["name"].as_str().unwrap(),
+        interface["series"].as_str().unwrap(),
+        manifest["epoch"].as_integer().unwrap(),
+    );
+    format!(
+        "nia_query_table_{}",
+        blake3::hash(identity.as_bytes()).to_hex()
+    )
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn plugin_rejects_a_query_forwarded_from_a_dependency_image() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-forwarded-query-owner");
+    publish(&root, "provider", "i32", 2);
+    let index = root.join("provider/interface.nialib");
+    let symbol = published_query_symbol(&index);
+    let forwarded_image = build_forwarded_query_image(&root, &symbol);
+    assert_forwarded_query_has_dependency_owner(&forwarded_image, &symbol);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        LoadError::MissingQuery! => process::ExitCode(0)!,
+        LoadError::Incompatible! => process::ExitCode(11)!,
+        LoadError::OpenFailed! => process::ExitCode(12)!,
+        _ => process::ExitCode(13)!,
+    }
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build client for forwarded query owner test");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&executable)
+        .arg(&forwarded_image)
+        .output_timeout_in_session("reject query address forwarded from another image");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+}
+
 #[test]
 fn plugin_binds_only_a_complete_compatible_image_at_runtime() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
