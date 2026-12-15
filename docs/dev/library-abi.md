@@ -603,10 +603,13 @@ builtins and query linkage units, so the fixture requires exactly those two
 object members, one definition of the query root, and preservation of a
 transitive unresolved `host_service` reference. The Darwin cross-build
 fixture checks the same member set and query owner for both architectures.
-The consumer then proves the missing service fails at link time and the
-client definition satisfies the same archive and runs. This verifies archive
-granularity and symbol ownership for these fixtures, not arbitrary multi-root
-archive extraction or per-instance ownership.
+Two independently built source-free clients consume separate roots from the
+same index and archive. Both roots reach one private helper, which preserves
+one unresolved `host_service` reference. The test proves a missing service
+fails at link time and each client's definition satisfies the archive and
+runs. This verifies archive granularity and symbol ownership for these
+fixtures, not arbitrary multi-root archive extraction or per-instance
+ownership.
 
 The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the

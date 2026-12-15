@@ -390,12 +390,12 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
     let package = root.join("dist");
     fs::write(
         &provider,
-        "extern fun host_service(value: i32) i32;\npub fun answer() i32 { host_service(41) }\n",
+        "extern fun host_service(value: i32) i32;\nfun adjust(value: i32) i32 { host_service(value) }\npub fun answer() i32 { adjust(41) }\npub fun apply(value: i32) i32 { adjust(value) }\npub fun unselected() i32 { 99 }\n",
     )
     .unwrap();
     fs::write(
         &selection,
-        "publisher='example'\nname='extern_closure'\nseries='stable'\nlinkage='static'\nexports=['answer']\n",
+        "publisher='example'\nname='extern_closure'\nseries='stable'\nlinkage='static'\nexports=['answer','apply']\n",
     )
     .unwrap();
     let publication = support::nia_command()
@@ -413,7 +413,17 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
         String::from_utf8_lossy(&publication.stderr)
     );
     let index = package.join("interface.nialib");
-    let symbol = PublishedIndex::read(&index).symbol();
+    let published = PublishedIndex::read(&index);
+    assert_eq!(
+        published
+            .interface
+            .exports
+            .iter()
+            .map(|export| export.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from(["answer", "apply"])
+    );
+    let symbol = published.symbol();
     #[cfg(windows)]
     let archive = package.join(format!("lib{symbol}.lib"));
     #[cfg(not(windows))]
@@ -472,17 +482,24 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
         1,
         "the query root must have exactly one archive owner: {symbols}"
     );
-    assert!(
-        symbols.lines().any(|line| {
+    let host_service_references = symbols
+        .lines()
+        .filter(|line| {
             line.split_whitespace().last() == Some("host_service")
                 && line.split_whitespace().any(|word| word == "U")
-        }),
-        "the exported function's unresolved transitive service must remain visible in the archive: {symbols}"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        host_service_references.len(),
+        1,
+        "the shared helper must retain one unresolved host_service reference: {symbols}"
     );
     fs::remove_file(provider).unwrap();
     fs::remove_file(selection).unwrap();
 
-    let source = root.join("main.nia");
+    let first_project = root.join("client-answer");
+    fs::create_dir_all(&first_project).unwrap();
+    let source = first_project.join("main.nia");
     fs::write(
         &source,
         r#"using extern_closure;
@@ -494,18 +511,18 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     )
     .unwrap();
-    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
-    let link = || {
+    let executable = first_project.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let link = |source: &Path, executable: &Path| {
         support::nia_command()
             .args(["emit", "--exe"])
-            .arg(&source)
+            .arg(source)
             .arg("-M")
             .arg(format!("extern_closure={}", index.display()))
             .arg("-o")
-            .arg(&executable)
+            .arg(executable)
             .output_timeout_in_session("link source-free static extern closure")
     };
-    let missing = link();
+    let missing = link(&source, &executable);
     let diagnostic = String::from_utf8_lossy(&missing.stderr);
     assert!(
         !missing.status.success() && diagnostic.contains("host_service"),
@@ -525,7 +542,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     )
     .unwrap();
-    let completed = link();
+    let completed = link(&source, &executable);
     assert!(
         completed.status.success(),
         "{}",
@@ -534,4 +551,30 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let output = std::process::Command::new(&executable)
         .output_timeout_in_session("run source-free static extern closure");
     assert_eq!(output.status.code(), Some(42), "{output:?}");
+
+    let second_project = root.join("client-apply");
+    fs::create_dir_all(&second_project).unwrap();
+    let second_source = second_project.join("main.nia");
+    fs::write(
+        &second_source,
+        r#"using extern_closure;
+using std::process;
+extern fun host_service(value: i32) i32 { value + 2 }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(extern_closure::apply(40))!
+}
+"#,
+    )
+    .unwrap();
+    let second_executable = second_project.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let second_link = link(&second_source, &second_executable);
+    assert!(
+        second_link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second_link.stderr)
+    );
+    let second_output = std::process::Command::new(second_executable)
+        .output_timeout_in_session("run second source-free static consumer");
+    assert_eq!(second_output.status.code(), Some(42), "{second_output:?}");
 }
