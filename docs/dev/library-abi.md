@@ -398,8 +398,17 @@ compares cold clients that instantiate one template with `N=4`, with both
 x64 and Linux x86-64, equivalent constants produce the same
 monomorphized-instance count, while a distinct length or scalar type adds one
 instance. All clients execute and check their results. This covers these
-closed const and scalar cases. It does not establish target-width or witness
-identity, prebuilt generic object reuse, or process-unique instance ownership.
+closed const and scalar cases. A collector-level regression also rejects a
+`usize` instance value outside an explicitly supplied 32-bit target width. The
+source-free CLI regression `source_free_template_instances_preserve_distinct_trait_witnesses`
+uses the same receiver type with two `Select[Output]` implementations and
+distinct `i32`/`u32` output witnesses. Both calls execute, and the second
+concrete template specialization adds one instance on Windows x64 and Linux
+x86-64. These checks cover target-width validation and witness choices carried
+by distinct generic arguments. They do not compare emitted symbols across
+different targets, establish an explicit witness component independent of the
+generic arguments, prove prebuilt generic object reuse, or provide
+process-unique instance ownership.
 
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.

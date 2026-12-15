@@ -81,6 +81,7 @@ fn collect_test_monomorphizations(
             .iter()
             .map(|input| (input.module_id, input.source_identity.clone())),
         type_store,
+        nia_layout::TargetDataLayout::LP64,
         ConstInstantiationContext::default(),
     )
     .expect("collect monomorphizations")

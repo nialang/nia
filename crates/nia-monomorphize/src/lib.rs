@@ -36,7 +36,7 @@ use nia_ids::{DefId, GlobalConstExprId, GlobalDefId, InternedTyId, ModuleId};
 use nia_item_signatures::{
     EnumSignature, ProgramEnumSignature, ProgramTraitImplIndex, ProgramTraitImplSignature,
 };
-use nia_layout::Layouts;
+use nia_layout::{Layouts, TargetDataLayout};
 use nia_mangle::{
     MangleModuleId, MangleResolvers, MangleSymbolKind, StableSymbolKey, mangle_stable_symbol,
     mangle_symbol_id, mangle_type_with, stable_definition_key,
@@ -130,11 +130,35 @@ pub fn collect_monomorphizations(
     inputs: &[MonomorphizeModuleInput<'_>],
     source_identities: impl IntoIterator<Item = (ModuleId, SourceIdentity)>,
     type_store: &TypeStore,
+    target_layout: TargetDataLayout,
     const_context: ConstInstantiationContext<'_>,
 ) -> IceResult<Monomorphization> {
+    let target_pointer_width = target_layout
+        .pointer_size
+        .checked_mul(8)
+        .and_then(|bits| u32::try_from(bits).ok())
+        .filter(|bits| matches!(bits, 32 | 64))
+        .ok_or_else(|| Ice::new("monomorphization requires a supported target pointer width"))?;
+    for input in inputs {
+        if let Some(layouts) = input.layouts {
+            if layouts.module_id != input.module_id {
+                return Err(Ice::new(format!(
+                    "monomorphization layout owner {:?} does not match input module {:?}",
+                    layouts.module_id, input.module_id
+                )));
+            }
+            if layouts.target != target_layout {
+                return Err(Ice::new(format!(
+                    "monomorphization layout for module {:?} does not match the artifact target",
+                    input.module_id
+                )));
+            }
+        }
+    }
     let empty_trait_impl_index = ProgramTraitImplIndex::default();
     let mut collector = MonoCollector {
         type_store,
+        target_pointer_width,
         const_context,
         const_evaluations: HashMap::new(),
         const_evaluation_failures: 0,
@@ -220,6 +244,7 @@ struct MonoCollector<'a> {
     const_evaluations: HashMap<(ModuleId, Span, ConstGenericArg), Result<ConstGenericArg, ()>>,
     const_evaluation_failures: usize,
     type_store: &'a TypeStore,
+    target_pointer_width: u32,
     source_identities: HashMap<ModuleId, SourceIdentity>,
     symbol_package_identities: HashMap<ModuleId, String>,
     defs_by_module: HashMap<ModuleId, &'a DefCollection>,
@@ -1047,11 +1072,6 @@ impl MonoCollector<'_> {
     /// alias such as `type Len = usize` is the same carrier as `usize`. This
     /// keeps `4`, `3 + 1`, and `size[u32]()` on one linkage identity.
     fn canonicalize_const_arg(&mut self, mut arg: ConstGenericArg) -> ConstGenericArg {
-        let pointer_width = self
-            .layouts_by_module
-            .values()
-            .next()
-            .map_or(64, |layouts| layouts.target.pointer_size as u32 * 8);
         arg.ty = self.normalized_carrier(arg.ty);
         let Some(TyKind::Primitive(primitive)) = self.type_store.get(arg.ty) else {
             return arg;
@@ -1075,7 +1095,7 @@ impl MonoCollector<'_> {
             value => Some(value),
         };
         if let Some(value) = folded {
-            match value.canonical_for(primitive, pointer_width) {
+            match value.canonical_for(primitive, self.target_pointer_width) {
                 Ok(value) => arg.value = value,
                 Err(error) => self.record_internal_error(Ice::new(format!(
                     "checked const argument is not a value of its type: {error}"

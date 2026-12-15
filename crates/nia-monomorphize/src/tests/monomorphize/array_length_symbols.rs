@@ -98,6 +98,7 @@ fn missing_source_identity_in_symbols_is_diagnostic_not_panic() {
         )],
         std::iter::empty(),
         &fixture.type_store,
+        nia_layout::TargetDataLayout::LP64,
         ConstInstantiationContext::default(),
     )
     .expect("collect monomorphizations");
@@ -161,4 +162,58 @@ fun wrap[T](value: T) T { value }
 
     assert_eq!(mono.instances.len(), 2);
     assert_eq!(mono.diagnostics.len(), 1);
+}
+
+#[test]
+fn rejects_usize_instance_values_outside_the_requested_target_width() {
+    let (module, errors) = parse_module("fun take[N: usize]() () {}");
+    assert!(errors.is_empty(), "{errors:?}");
+    let fixture = test_fixture();
+    let defs = collect_module_defs(fixture.module_id, &module).expect("collect definitions");
+    let take_id = GlobalDefId {
+        module_id: fixture.module_id,
+        def_id: value_def(&defs, "take"),
+    };
+    let usize_ty = fixture.types.primitive(PrimitiveTy::Usize);
+    let too_wide = ConstGenericArg {
+        ty: usize_ty,
+        value: ConstGenericValue::Int(IntConst::unsigned((u64::from(u32::MAX) + 1).into())),
+    };
+    let instantiations = vec![GenericInstantiation {
+        def_id: take_id,
+        self_arg: None,
+        args: Vec::new(),
+        const_args: vec![too_wide],
+        generics: vec![sym("N")],
+        span: Span::new(1, 2),
+        source_def_id: None,
+    }];
+    let normalization = normalization_for();
+    let const_eval = ConstCheck::default();
+    let const_exprs = HashMap::new();
+    let error = collect_monomorphizations(
+        &[mono_input(
+            &defs,
+            &normalization,
+            &const_eval,
+            &const_exprs,
+            &instantiations,
+        )],
+        std::iter::once((
+            fixture.module_id,
+            nia_source::SourceIdentity::new("test/module.nia"),
+        )),
+        &fixture.type_store,
+        nia_layout::TargetDataLayout {
+            pointer_size: 4,
+            pointer_align: 4,
+            wide_scalar_align: 4,
+        },
+        ConstInstantiationContext::default(),
+    )
+    .expect_err("a 32-bit target must reject an out-of-range usize instance");
+    assert!(
+        error.to_string().contains("checked const argument"),
+        "{error}"
+    );
 }

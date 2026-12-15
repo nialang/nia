@@ -144,6 +144,7 @@ fn empty_collector() -> (ModuleId, MonoCollector<'static>) {
         const_evaluations: HashMap::new(),
         const_evaluation_failures: 0,
         type_store,
+        target_pointer_width: 64,
         source_identities: HashMap::from([(
             *module_id,
             nia_source::SourceIdentity::new("test/collector.nia"),

@@ -252,6 +252,90 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn source_free_template_instances_preserve_distinct_trait_witnesses() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-instance-witness");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Select[Output] {
+    fun value(self) Output;
+}
+pub fun choose[T, Output](value: T) Output where T: Select[Output] {
+    value.value()
+}
+"#,
+        "linkage='interface'\ntemplates=['choose']",
+    ));
+    let index = root.join("dist/interface.nialib");
+    let emit = |name: &str, body: &str| {
+        let project = root.join(name);
+        fs::create_dir_all(&project).unwrap();
+        let source = project.join("main.nia");
+        fs::write(&source, body).unwrap();
+        let executable = project.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+        let mapping = format!("data={}", index.display());
+        let output = support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&source)
+            .args(["-M", mapping.as_str()])
+            .arg("--cache-dir")
+            .arg(project.join("cache"))
+            .args(["--timings=detail", "--timings-format=json", "-o"])
+            .arg(&executable)
+            .output_timeout_in_session("emit source-free generic witness client");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        let record = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|record| record["counters"].is_object())
+            .expect("structured monomorphization counters");
+        let instances = record["counters"]["compiler.monomorphized_instances"]
+            .as_u64()
+            .expect("monomorphized instance count");
+        let result = Command::new(executable)
+            .output_timeout_in_session("run source-free generic witness client");
+        (result.status.code().unwrap(), instances)
+    };
+
+    let single = emit(
+        "single-witness",
+        r#"using data;
+using std::process;
+struct Item {}
+extend Item : data::Select[i32] { fun value(self) i32 { 20 } }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::choose[Item, i32](Item {}))!
+}"#,
+    );
+    let distinct = emit(
+        "distinct-witnesses",
+        r#"using data;
+using std::process;
+struct Item {}
+extend Item : data::Select[i32] { fun value(self) i32 { 20 } }
+extend Item : data::Select[u32] { fun value(self) u32 { 22 } }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let signed = data::choose[Item, i32](Item {});
+    let unsigned = data::choose[Item, u32](Item {});
+    process::ExitCode(signed + (unsigned as i32))!
+}"#,
+    );
+
+    assert_eq!(single.0, 20);
+    assert_eq!(distinct.0, 42);
+    assert_eq!(
+        distinct.1,
+        single.1 + 1,
+        "different concrete trait witnesses must retain separate template instances"
+    );
+}
+
+#[test]
 fn builtin_predicates_survive_source_free_specialization() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-bounds");

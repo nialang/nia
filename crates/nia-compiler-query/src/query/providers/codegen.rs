@@ -261,6 +261,7 @@ pub(super) fn monomorphization_for_checked_modules(
         &module_inputs,
         source_identities,
         &db.context().type_store,
+        compiler_target_data_layout(db)?,
         nia_monomorphize::ConstInstantiationContext {
             evaluate: Some(&evaluate),
             obligations: Some(&const_obligations),

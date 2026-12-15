@@ -236,6 +236,7 @@ pub(super) fn lower_source_with_body_check_mutation_and_optimization(
         }],
         [(module_id, nia_source::SourceIdentity::new("main"))],
         &type_store,
+        nia_layout::TargetDataLayout::LP64,
         nia_monomorphize::ConstInstantiationContext::default(),
     )
     .expect("collect backend-lower pipeline monomorphizations");
