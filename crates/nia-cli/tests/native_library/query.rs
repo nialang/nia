@@ -392,3 +392,92 @@ pub fun main(init: process::Init) process::ExitCode!() {{
         .output_timeout_in_session("run malformed query response client");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
+
+#[test]
+fn static_archive_preserves_exported_transitive_extern_dependencies() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("static-library-extern-closure");
+    let provider = root.join("provider.nia");
+    let selection = root.join("exports.toml");
+    let package = root.join("dist");
+    fs::write(
+        &provider,
+        "extern fun host_service(value: i32) i32;\npub fun answer() i32 { host_service(41) }\n",
+    )
+    .unwrap();
+    fs::write(
+        &selection,
+        "publisher='example'\nname='extern_closure'\nseries='stable'\nlinkage='static'\nexports=['answer']\n",
+    )
+    .unwrap();
+    let publication = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&provider)
+        .arg("--publish-library")
+        .arg(&selection)
+        .arg("--out-dir")
+        .arg(&package)
+        .arg("--release")
+        .output_timeout_in_session("publish static library with an extern dependency");
+    assert!(
+        publication.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publication.stderr)
+    );
+    fs::remove_file(provider).unwrap();
+    fs::remove_file(selection).unwrap();
+
+    let index = package.join("interface.nialib");
+    let source = root.join("main.nia");
+    fs::write(
+        &source,
+        r#"using extern_closure;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(extern_closure::answer())!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let link = || {
+        support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&source)
+            .arg("-M")
+            .arg(format!("extern_closure={}", index.display()))
+            .arg("-o")
+            .arg(&executable)
+            .output_timeout_in_session("link source-free static extern closure")
+    };
+    let missing = link();
+    let diagnostic = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        !missing.status.success() && diagnostic.contains("host_service"),
+        "a missing transitive archive dependency must reach the linker: {diagnostic}"
+    );
+    assert!(!executable.exists());
+
+    fs::write(
+        &source,
+        r#"using extern_closure;
+using std::process;
+extern fun host_service(value: i32) i32 { value + 1 }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(extern_closure::answer())!
+}
+"#,
+    )
+    .unwrap();
+    let completed = link();
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    let output = std::process::Command::new(&executable)
+        .output_timeout_in_session("run source-free static extern closure");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+}
