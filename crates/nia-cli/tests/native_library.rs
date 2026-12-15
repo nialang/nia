@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_test_support::{CommandExt, TestWorkload};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[path = "native_library/callbacks.rs"]
 mod callbacks;
@@ -17,6 +21,66 @@ mod requirements;
 #[path = "native_library/templates.rs"]
 mod templates;
 use crate::support;
+
+// Inspect the CLI's external wire format independently of this test
+// executable's compiler identity. Production imports still use Library::open.
+#[derive(serde::Deserialize)]
+struct PublishedIndex {
+    epoch: u32,
+    target: String,
+    compiler: String,
+    interface: nia_package_metadata::library::Interface,
+}
+
+impl PublishedIndex {
+    fn read(path: &Path) -> Self {
+        let bytes = fs::read(path).unwrap();
+        let (header, payload) = bytes.split_at_checked(40).unwrap();
+        assert_eq!(&header[..8], nia_compat::formats::LIBRARY_INTERFACE.magic);
+        assert_eq!(&header[8..], blake3::hash(payload).as_bytes());
+        let index: Self = toml::from_str(str::from_utf8(payload).unwrap()).unwrap();
+        assert_eq!(index.epoch, nia_compat::PROTOCOL_EPOCH);
+        index
+    }
+
+    fn identity(&self) -> String {
+        let interface = &self.interface;
+        format!(
+            "{}.{}.{}.{}",
+            interface.publisher, interface.name, interface.series, self.epoch
+        )
+    }
+
+    fn symbol(&self) -> String {
+        format!(
+            "nia_query_table_{}",
+            blake3::hash(self.identity().as_bytes()).to_hex()
+        )
+    }
+}
+
+fn shared_image(directory: &Path) -> PathBuf {
+    let mut images = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == std::env::consts::DLL_EXTENSION)
+        });
+    let image = images.next().expect("published shared library image");
+    assert!(
+        images.next().is_none(),
+        "ambiguous shared image in {}",
+        directory.display()
+    );
+    image
+}
+
+fn copy_image_to_client(root: &Path, library_directory: &Path) -> PathBuf {
+    let image = shared_image(library_directory);
+    fs::copy(&image, root.join(image.file_name().unwrap())).unwrap();
+    image
+}
 
 fn publish(root: &Path, name: &str, ty: &str, delta: i32) {
     publish_with_linkage(root, name, ty, delta, "shared");
@@ -177,17 +241,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     publish(&root, "fixed", "i32", 3);
     publish(&root, "broken", "u32", 4);
     for (dir, expected) in [("relocated", 42), ("fixed", 43), ("broken", 90)] {
-        let image = fs::read_dir(root.join(dir))
-            .unwrap()
-            .map(|item| item.unwrap().path())
-            .find(|p| {
-                matches!(
-                    p.extension().and_then(|s| s.to_str()),
-                    Some("dll" | "so" | "dylib")
-                )
-            })
-            .unwrap();
-        fs::copy(&image, root.join(image.file_name().unwrap())).unwrap();
+        let image = copy_image_to_client(&root, &root.join(dir));
         let result = Command::new(&exe).output_timeout_in_session("execute native client");
         assert_eq!(result.status.code(), Some(expected), "{result:?}");
         if dir == "relocated" {

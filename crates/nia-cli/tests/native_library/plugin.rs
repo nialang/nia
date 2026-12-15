@@ -1,22 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{publish, publish_series, publish_with_linkage, support};
+use super::{publish, publish_series, publish_with_linkage, shared_image, support};
 use nia_test_support::{CommandExt, TestWorkload};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-fn image(dir: &Path) -> PathBuf {
-    fs::read_dir(dir)
-        .unwrap()
-        .map(|item| item.unwrap().path())
-        .find(|file| {
-            file.extension()
-                .is_some_and(|ext| ext == std::env::consts::DLL_EXTENSION)
-        })
-        .expect("shared library")
-}
+use std::{fs, path::Path, process::Command};
 
 fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: bool) {
     let source = root.join(format!("{directory}.nia"));
@@ -75,7 +60,7 @@ fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &P
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn build_forwarded_query_image(root: &Path, symbol: &str) -> PathBuf {
+fn build_forwarded_query_image(root: &Path, symbol: &str) -> std::path::PathBuf {
     let dependency_source = root.join("query-dependency.c");
     let dependency_object = root.join("query-dependency.obj");
     let dependency_image = root.join("query_dependency.dll");
@@ -204,34 +189,13 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(super) fn published_query_symbol(index: &Path) -> String {
-    let bytes = fs::read(index).unwrap();
-    let (header, payload) = bytes.split_at_checked(40).unwrap();
-    assert_eq!(&header[..8], nia_compat::formats::LIBRARY_INTERFACE.magic);
-    assert_eq!(&header[8..], blake3::hash(payload).as_bytes());
-    let manifest: toml::Value = toml::from_str(std::str::from_utf8(payload).unwrap()).unwrap();
-    let interface = &manifest["interface"];
-    let identity = format!(
-        "{}.{}.{}.{}",
-        interface["publisher"].as_str().unwrap(),
-        interface["name"].as_str().unwrap(),
-        interface["series"].as_str().unwrap(),
-        manifest["epoch"].as_integer().unwrap(),
-    );
-    format!(
-        "nia_query_table_{}",
-        blake3::hash(identity.as_bytes()).to_hex()
-    )
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn plugin_rejects_a_query_forwarded_from_a_dependency_image() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("plugin-forwarded-query-owner");
     publish(&root, "provider", "i32", 2);
     let index = root.join("provider/interface.nialib");
-    let symbol = published_query_symbol(&index);
+    let symbol = super::PublishedIndex::read(&index).symbol();
     let forwarded_image = build_forwarded_query_image(&root, &symbol);
     assert_forwarded_query_has_dependency_owner(&forwarded_image, &symbol);
 
@@ -376,9 +340,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
     for (dir, expected) in [("original", 41), ("fixed", 43)] {
         let out = Command::new(&exe)
             .arg(root.join("absent"))
-            .arg(image(&root.join("other")))
-            .arg(image(&root.join("broken")))
-            .arg(image(&root.join(dir)))
+            .arg(shared_image(&root.join("other")))
+            .arg(shared_image(&root.join("broken")))
+            .arg(shared_image(&root.join(dir)))
             .output_timeout_in_session("load selected plugin");
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
     }
@@ -434,8 +398,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     build_escape_effect_plugin_client(&source, &root.join("old/interface.nialib"), &executable);
 
     let output = Command::new(&executable)
-        .arg(image(&root.join("retaining")))
-        .arg(image(&root.join("old")))
+        .arg(shared_image(&root.join("retaining")))
+        .arg(shared_image(&root.join("old")))
         .output_timeout_in_session("reject a runtime plugin adding pointer retention");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
@@ -484,7 +448,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
 
     let output = Command::new(&executable)
-        .arg(image(&root.join("refined")))
+        .arg(shared_image(&root.join("refined")))
         .output_timeout_in_session("accept a runtime plugin removing pointer retention");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }

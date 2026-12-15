@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::support;
+use super::{copy_image_to_client, support};
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
@@ -140,18 +140,6 @@ fn build_client(source: &Path, index: &Path, executable: &Path) -> std::process:
         .arg("-o")
         .arg(executable)
         .output_timeout_in_session("build executable with native library requirements")
-}
-
-fn copy_image_to_client(root: &Path, library_directory: &Path) {
-    let image = fs::read_dir(library_directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == std::env::consts::DLL_EXTENSION)
-        })
-        .expect("published shared library image");
-    fs::copy(&image, root.join(image.file_name().unwrap())).unwrap();
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{TestWorkload, fs, publish};
+use super::{PublishedIndex, TestWorkload, copy_image_to_client, fs, publish, shared_image};
 use crate::support;
 use nia_test_support::CommandExt;
 use std::{
@@ -126,28 +126,10 @@ fn loaded_image_returns_a_complete_validated_table() {
     let root = nia_test_support::test_dir("native-library-wire");
     publish(&root, "dist", "i32", 2);
     let dist = root.join("dist");
-    let image = fs::read_dir(&dist)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|ext| ext == std::env::consts::DLL_EXTENSION)
-        })
-        .unwrap();
-    let symbol = image.file_stem().unwrap().to_str().unwrap();
-    let symbol = CString::new(symbol.strip_prefix("lib").unwrap_or(symbol)).unwrap();
-    let image = NativeImage::open(&image);
-    let query = image.query(&symbol);
-    let index = fs::read(dist.join("interface.nialib")).unwrap();
-    #[derive(serde::Deserialize)]
-    struct Index {
-        target: String,
-        compiler: String,
-        interface: nia_package_metadata::library::Interface,
-    }
-    let index: Index = toml::from_str(str::from_utf8(&index[40..]).unwrap()).unwrap();
-    let identity = format!("example.frames.stable.{}", nia_compat::PROTOCOL_EPOCH);
-    let domain = record(1, &[&identity, &index.target, &index.compiler]);
+    let index = PublishedIndex::read(&dist.join("interface.nialib"));
+    let image = NativeImage::open(&shared_image(&dist));
+    let query = image.query(&CString::new(index.symbol()).unwrap());
+    let domain = record(1, &[&index.identity(), &index.target, &index.compiler]);
     let interface = index.interface;
     let callable = |name: &str| {
         let export = interface
@@ -293,22 +275,10 @@ fn generated_client_rejects_malformed_query_responses() {
     let root = nia_test_support::test_dir("native-library-malformed-response-client");
     publish(&root, "dist", "i32", 2);
     let index = root.join("dist/interface.nialib");
-    let image = fs::read_dir(root.join("dist"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == std::env::consts::DLL_EXTENSION)
-        })
-        .expect("published shared image");
-    let symbol = image
-        .file_stem()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .strip_prefix("lib")
-        .unwrap_or(image.file_stem().unwrap().to_str().unwrap())
-        .to_owned();
+    // ELF keeps the shared input in DT_NEEDED even though the executable
+    // supplies its own query. Exercise the generated client after real startup.
+    copy_image_to_client(&root, &root.join("dist"));
+    let symbol = PublishedIndex::read(&index).symbol();
     let source = root.join("main.nia");
     fs::write(
         &source,

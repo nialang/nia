@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(all(windows, target_arch = "x86_64"))]
-use super::{plugin::published_query_symbol, support};
+use super::{PublishedIndex, support};
 #[cfg(all(windows, target_arch = "x86_64"))]
 use nia_test_support::{CommandExt, TestWorkload};
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -106,7 +106,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
                     .is_some_and(|extension| extension == "dylib")
             })
             .expect("Mach-O dynamic library image");
-        let symbol = published_query_symbol(&index);
+        let symbol = PublishedIndex::read(&index).symbol();
 
         let image_headers = inspect_macho(&image, arch);
         assert!(
