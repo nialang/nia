@@ -1937,7 +1937,8 @@ fun main(dir: &fs::Dir, path: fs::RelativePathView) () {
 "#,
     );
 
-    let program = check_program(root.join("main.nia").to_string_lossy().into_owned());
+    // OpenHow is not necessarily on the entry's reachable body path.
+    let program = check_all_modules(root.join("main.nia").to_string_lossy().into_owned());
     assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
     let types_module = program
         .modules

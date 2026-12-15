@@ -415,6 +415,17 @@ emitted symbols across different targets, establish an explicit witness
 component independent of the generic arguments, prove prebuilt generic object
 reuse, or provide process-unique instance ownership.
 
+The current library format does not carry prebuilt generic-instance objects.
+The optional native objects currently reused when source is available are
+compiler work products from the persistent codegen cache. Reuse requires the
+expected fingerprint set and a valid payload checksum. A corrupt entry is
+retired. An invalidated entry is treated as a miss. In either case, code
+generation rebuilds the object from the checked program.
+This recovery does not apply to a declared static or shared library artifact.
+Those artifacts are mandatory for native imports, and a digest mismatch fails
+link planning. Source-free clients can consume checked templates from an
+interface-only library, which does not declare a native artifact.
+
 Template supply includes the transitive closure of direct top-level calls
 across resolved modules. The entry module supplies the public roots.
 For each callee the producer reads definitions, signatures, checked bodies,
