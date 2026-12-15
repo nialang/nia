@@ -87,6 +87,7 @@ pub enum ContractDifference {
     Parameters,
     Result,
     Effects,
+    Layout,
     NominalDefinitions,
 }
 
@@ -297,17 +298,114 @@ pub struct ExportEffects {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValuePart {
-    Scalar { ty: Scalar },
+    /// Physical representation facts for the complete value immediately
+    /// following this marker. The marker is kept in the prefix encoding so
+    /// serialized values carry the same evidence used by replacement checks.
+    Layout {
+        layout: LayoutNode,
+    },
+    Scalar {
+        ty: Scalar,
+    },
     Opaque,
-    Pointer { is_mutable: bool },
-    VolatilePointer { is_mutable: bool },
-    Vector { elem: Scalar, lanes: u32 },
-    Tuple { fields: u32 },
-    Array { length: u64 },
-    Record { name: String, fields: Vec<String> },
+    Pointer {
+        is_mutable: bool,
+    },
+    VolatilePointer {
+        is_mutable: bool,
+    },
+    Vector {
+        elem: Scalar,
+        lanes: u32,
+    },
+    Tuple {
+        fields: u32,
+    },
+    Array {
+        length: u64,
+    },
+    Record {
+        name: String,
+        fields: Vec<String>,
+    },
     Optional,
     ErrorUnion,
-    Callback { parameters: u32, abi: CallbackAbi },
+    Callback {
+        parameters: u32,
+        abi: CallbackAbi,
+    },
+}
+
+/// A target-specific physical representation contract for one value.
+///
+/// Children are named by their source field, tuple index, or the fixed
+/// `element` spelling for an array. Offsets are relative to this node. The
+/// representation is deliberately independent of compiler/session IDs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutNode {
+    pub size: u64,
+    pub align: u64,
+    #[serde(default)]
+    pub fields: Vec<LayoutField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutField {
+    pub name: String,
+    pub offset: u64,
+    pub layout: LayoutNode,
+}
+
+impl LayoutNode {
+    fn validate(&self, depth: usize) -> Result<(), String> {
+        if depth >= 32 || self.align == 0 || self.fields.len() > 64 {
+            return Err("invalid library physical layout".into());
+        }
+        let mut names = BTreeSet::new();
+        let mut ranges = self.fields.iter().collect::<Vec<_>>();
+        ranges.sort_by_key(|field| field.offset);
+        let mut end = 0;
+        for field in &self.fields {
+            if !identifier(&field.name)
+                && field.name != "element"
+                && !field.name.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err("invalid library physical layout field".into());
+            }
+            if !names.insert(&field.name)
+                || field.layout.align == 0
+                || field.offset % field.layout.align != 0
+                || field.offset > self.size
+                || field.layout.size > self.size - field.offset
+            {
+                return Err("invalid library physical layout field placement".into());
+            }
+            field.layout.validate(depth + 1)?;
+        }
+        for field in ranges {
+            if field.offset < end {
+                return Err("overlapping library physical layout fields".into());
+            }
+            end = field
+                .offset
+                .checked_add(field.layout.size)
+                .ok_or("library physical layout overflows")?;
+        }
+        Ok(())
+    }
+
+    fn canonical(&self, output: &mut String) {
+        use std::fmt::Write;
+        write!(output, "{}:{}[", self.size, self.align).unwrap();
+        for field in &self.fields {
+            write!(output, "{}@{}:", field.name, field.offset).unwrap();
+            field.layout.canonical(output);
+            output.push(';');
+        }
+        output.push(']');
+    }
 }
 
 /// Calling convention of a thin callback crossing a library boundary.
@@ -898,6 +996,8 @@ pub struct Value {
     records: BTreeMap<String, String>,
     #[serde(skip)]
     ty: ValueType,
+    #[serde(skip)]
+    layout: Option<LayoutNode>,
 }
 
 pub const MAX_VALUE_PARTS: usize = 256;
@@ -977,6 +1077,51 @@ impl Value {
     pub fn may_carry_address_provenance(&self) -> bool {
         self.ty.may_carry_address_provenance()
     }
+
+    /// Physical layout evidence carried by a compiler-produced value.
+    pub fn layout(&self) -> Option<&LayoutNode> {
+        self.layout.as_ref()
+    }
+
+    fn layout_canonical(&self) -> Option<String> {
+        let mut result = String::new();
+        self.layout.as_ref()?.canonical(&mut result);
+        Some(result)
+    }
+
+    /// Build a value while retaining target-specific layout evidence produced
+    /// by the compiler's layout query.
+    pub fn try_from_parts_with_layout(
+        parts: Vec<ValuePart>,
+        layout: LayoutNode,
+    ) -> Result<Self, String> {
+        let mut value = Self::try_from(parts)?;
+        layout.validate(0)?;
+        if value.layout.is_some() {
+            return Err("library value already contains layout evidence".into());
+        }
+        value.parts.insert(
+            0,
+            ValuePart::Layout {
+                layout: layout.clone(),
+            },
+        );
+        value.layout = Some(layout);
+        Ok(value)
+    }
+
+    pub fn with_layout(mut self, layout: LayoutNode) -> Self {
+        debug_assert!(layout.validate(0).is_ok());
+        debug_assert!(self.layout.is_none());
+        self.parts.insert(
+            0,
+            ValuePart::Layout {
+                layout: layout.clone(),
+            },
+        );
+        self.layout = Some(layout);
+        self
+    }
 }
 
 impl<'de> Deserialize<'de> for Value {
@@ -993,9 +1138,21 @@ impl TryFrom<Vec<ValuePart>> for Value {
         if parts.len() > MAX_VALUE_PARTS {
             return Err("library value exceeds type size limit".into());
         }
+        let mut layout = None;
+        let mut type_parts = Vec::with_capacity(parts.len());
+        for (index, part) in parts.iter().enumerate() {
+            if let ValuePart::Layout { layout: candidate } = part {
+                if index != 0 || layout.replace(candidate.clone()).is_some() {
+                    return Err("library value has duplicate or misplaced layout evidence".into());
+                }
+                candidate.validate(0)?;
+            } else {
+                type_parts.push(part.clone());
+            }
+        }
         let mut next = 0;
-        let ty = ValueType::parse(&parts, &mut next, 0)?;
-        if next != parts.len() {
+        let ty = ValueType::parse(&type_parts, &mut next, 0)?;
+        if next != type_parts.len() {
             return Err("expected one complete library value".into());
         }
         if ty.is_unsized() {
@@ -1009,6 +1166,7 @@ impl TryFrom<Vec<ValuePart>> for Value {
             spelling,
             records,
             ty,
+            layout,
         })
     }
 }
@@ -1274,6 +1432,7 @@ impl ContractDifference {
             Self::Parameters => "parameters",
             Self::Result => "result",
             Self::Effects => "effects",
+            Self::Layout => "layout",
             Self::NominalDefinitions => "nominal definitions",
         }
     }
@@ -1328,6 +1487,15 @@ impl Interface {
             export.effects.validate(export.parameters.len())?;
             for (index, value) in export.parameters.iter().enumerate() {
                 value.validate_callbacks(target)?;
+                if let Some(layout) = value.layout() {
+                    layout.validate(0).map_err(|reason| {
+                        format!(
+                            "invalid physical layout in `{}` parameter {}: {reason}",
+                            export.name,
+                            index + 1
+                        )
+                    })?;
+                }
                 value.ty.validate_boundary().map_err(|reason| {
                     format!(
                         "unsupported library type in `{}` parameter {}: {reason}",
@@ -1337,6 +1505,14 @@ impl Interface {
                 })?;
             }
             export.result.validate_callbacks(target)?;
+            if let Some(layout) = export.result.layout() {
+                layout.validate(0).map_err(|reason| {
+                    format!(
+                        "invalid physical layout in `{}` result: {reason}",
+                        export.name
+                    )
+                })?;
+            }
             export.result.ty.validate_boundary().map_err(|reason| {
                 format!(
                     "unsupported library type in `{}` result: {reason}",
@@ -1486,18 +1662,27 @@ impl Library {
             );
             let required_definitions = required.records().collect::<BTreeMap<_, _>>();
             let provided_definitions = provided.records().collect::<BTreeMap<_, _>>();
+            let layout_compatible = required
+                .parameters
+                .iter()
+                .zip(&provided.parameters)
+                .all(|(old, replacement)| old.layout == replacement.layout)
+                && required.result.layout == provided.result.layout;
             let difference = if !parameters_compatible {
                 ContractDifference::Parameters
             } else if !result_compatible {
                 ContractDifference::Result
             } else if !provided.effects.refines(&required.effects) {
                 ContractDifference::Effects
+            } else if !layout_compatible {
+                ContractDifference::Layout
             } else {
                 ContractDifference::NominalDefinitions
             };
             if !parameters_compatible
                 || !result_compatible
                 || !provided.effects.refines(&required.effects)
+                || !layout_compatible
                 || provided_definitions != required_definitions
             {
                 return Err(CompatibilityError::ContractChanged {
@@ -1524,18 +1709,24 @@ impl Library {
     }
 
     fn contract(&self, export: &Export) -> String {
-        let (parameters, result, definitions) = self.contract_parts(export);
-        let parameters = parameters
+        let (parameter_values, result_value, definitions) = self.contract_parts(export);
+        let parameters = parameter_values
             .iter()
             .map(Value::spelling)
             .collect::<Vec<_>>()
             .join(",");
-        let result = result.spelling();
+        let result = result_value.spelling();
+        let layouts = parameter_values
+            .iter()
+            .chain(std::iter::once(&export.result))
+            .map(|value| value.layout_canonical().unwrap_or_else(|| "-".into()))
+            .collect::<Vec<_>>()
+            .join(",");
         let definitions = definitions
             .iter()
             .map(|(name, body)| format!("|{name}{{{body}}}"))
             .collect::<String>();
-        format!("({parameters})->{result}{definitions}")
+        format!("({parameters})->{result}|layout={layouts}{definitions}")
     }
 
     pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {
@@ -2060,6 +2251,130 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                 })
             ));
         }
+    }
+
+    #[test]
+    fn client_requirements_reject_physical_layout_changes() {
+        let scalar = || {
+            Value::try_from_parts_with_layout(
+                vec![ValuePart::Scalar { ty: Scalar::I32 }],
+                LayoutNode {
+                    size: 4,
+                    align: 4,
+                    fields: vec![],
+                },
+            )
+            .unwrap()
+        };
+        let tuple = |offset| {
+            Value::try_from_parts_with_layout(
+                vec![
+                    ValuePart::Tuple { fields: 2 },
+                    ValuePart::Scalar { ty: Scalar::I32 },
+                    ValuePart::Scalar { ty: Scalar::I32 },
+                ],
+                LayoutNode {
+                    size: offset + 4,
+                    align: 4,
+                    fields: vec![
+                        LayoutField {
+                            name: "0".into(),
+                            offset: 0,
+                            layout: LayoutNode {
+                                size: 4,
+                                align: 4,
+                                fields: vec![],
+                            },
+                        },
+                        LayoutField {
+                            name: "1".into(),
+                            offset,
+                            layout: LayoutNode {
+                                size: 4,
+                                align: 4,
+                                fields: vec![],
+                            },
+                        },
+                    ],
+                },
+            )
+            .unwrap()
+        };
+        let mut old = requirements_library();
+        old.interface.exports[0].parameters = vec![scalar()];
+        old.interface.exports[0].result = tuple(4);
+        let requirements = old.requirements(&["read"]).unwrap();
+
+        let mut changed_scalar = requirements_library();
+        changed_scalar.interface.exports[0].parameters = vec![
+            Value::try_from_parts_with_layout(
+                vec![ValuePart::Scalar { ty: Scalar::I32 }],
+                LayoutNode {
+                    size: 8,
+                    align: 8,
+                    fields: vec![],
+                },
+            )
+            .unwrap(),
+        ];
+        changed_scalar.interface.exports[0].result = tuple(4);
+        assert!(matches!(
+            changed_scalar.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Layout,
+                ..
+            })
+        ));
+
+        let mut changed_tuple = requirements_library();
+        changed_tuple.interface.exports[0].parameters = vec![scalar()];
+        changed_tuple.interface.exports[0].result = tuple(8);
+        assert!(matches!(
+            changed_tuple.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                difference: ContractDifference::Layout,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn malformed_layout_evidence_is_rejected_before_publication() {
+        let overlapping = LayoutNode {
+            size: 8,
+            align: 4,
+            fields: vec![
+                LayoutField {
+                    name: "0".into(),
+                    offset: 0,
+                    layout: LayoutNode {
+                        size: 4,
+                        align: 4,
+                        fields: vec![],
+                    },
+                },
+                LayoutField {
+                    name: "1".into(),
+                    offset: 2,
+                    layout: LayoutNode {
+                        size: 4,
+                        align: 2,
+                        fields: vec![],
+                    },
+                },
+            ],
+        };
+        assert!(
+            Value::try_from_parts_with_layout(
+                vec![
+                    ValuePart::Tuple { fields: 2 },
+                    ValuePart::Scalar { ty: Scalar::I32 },
+                    ValuePart::Scalar { ty: Scalar::I32 }
+                ],
+                overlapping,
+            )
+            .is_err()
+        );
     }
 
     #[test]

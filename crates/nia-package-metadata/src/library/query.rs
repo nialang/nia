@@ -158,7 +158,7 @@ fn append_record(bytes: &mut Vec<u8>, kind: u32, payload: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{ExportEffects, Interface, Linkage, Scalar, Value, ValuePart};
+    use crate::library::{ExportEffects, Interface, LayoutNode, Linkage, Scalar, Value, ValuePart};
     use nia_target::TargetConfig;
 
     #[test]
@@ -203,5 +203,41 @@ mod tests {
             assert_eq!(encoded, mask);
         }
         assert_eq!(masks, [0b01, 0b10, 0b11, 0b10, 0b01, 0b11]);
+    }
+
+    #[test]
+    fn callable_query_contract_carries_physical_layout_evidence() {
+        let value = Value::try_from_parts_with_layout(
+            vec![ValuePart::Scalar { ty: Scalar::I32 }],
+            LayoutNode {
+                size: 4,
+                align: 4,
+                fields: vec![],
+            },
+        )
+        .unwrap();
+        let export = Export {
+            name: "read".into(),
+            parameters: vec![value.clone()],
+            result: value,
+            effects: ExportEffects::default(),
+        };
+        let target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
+        let library = Library {
+            interface: Interface {
+                publisher: "example".into(),
+                name: "library".into(),
+                series: "stable".into(),
+                exports: vec![export.clone()],
+                templates: vec![],
+                traits: vec![],
+            },
+            target,
+            linkage: Linkage::Shared,
+            compiler: "test compiler".into(),
+        };
+        let payload = callable_prefix(&library, &export);
+        let text = String::from_utf8(payload).unwrap();
+        assert!(text.contains("|layout=4:4[],4:4[]"));
     }
 }

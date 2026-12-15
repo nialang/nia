@@ -13,7 +13,12 @@ and currently require the exact producing compiler executable. A client can
 record the closed export roots it actually consumed and a replacement can
 check those roots without considering unrelated new exports. The recorded
 contract currently compares identity, target, structural closed signatures and
-the producer's parameter-level escape summary.
+the producer's parameter-level escape summary and target physical layout
+evidence. Layout records include size, alignment, and recursively named field
+offsets. The compiler obtains these facts from `nia-layout`, including Nia's
+existing physical field reordering, and the query contract carries their
+canonical encoding. Requirements reject any size, alignment, field-offset, or
+padding placement change for a consumed value.
 Nested thin function pointers retain their Nia or C calling convention, and
 error unions retain both their error and success types. The closed type record
 also retains pointer mutability, volatile access, opaque pointees and their
@@ -64,9 +69,11 @@ indices are rejected before comparison. A replacement may remove a recorded
 may-effect, while adding one fails the root's contract check. The escape
 analysis is conservative for unknown calls and reports effects at whole
 parameter granularity. Its current records do not encode general pointer
-lifetime or ownership guarantees, aliasing, or physical layout refinements.
-Those remain explicit follow-up work and must not be inferred from signature
-spelling. Pointer-derived integer values remain tainted through scalar
+lifetime or ownership guarantees or aliasing. Layout evidence is exact for
+the recorded target representation, while general layout refinement rules
+remain explicit follow-up work and must not be inferred from signature
+spelling. Layout evidence is target-bound and does not create a cross-compiler
+guarantee. Pointer-derived integer values remain tainted through scalar
 operations and direct-call summaries. Callback direction currently covers
 only the documented opaque-pointer mutability refinement.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned

@@ -131,6 +131,42 @@ pub fun forward(context: &mut opaque) () {
 }
 
 #[test]
+fn library_exports_record_target_layout_and_field_offsets() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub struct Pair { first: i8, second: i32 }
+pub fun pair(value: Pair) Pair { value }
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "layout".into(),
+        series: "1".into(),
+        exports: vec!["pair".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query layout library interface")
+        .expect("publish layout library interface");
+    let layout = interface.exports[0].parameters[0]
+        .layout()
+        .expect("record layout evidence");
+    assert_eq!((layout.size, layout.align), (8, 4));
+    assert_eq!(
+        layout
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.offset))
+            .collect::<Vec<_>>(),
+        vec![("second", 0), ("first", 4)]
+    );
+}
+
+#[test]
 fn address_free_nominal_parameters_do_not_acquire_effects_from_escape_analysis() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

@@ -2,17 +2,104 @@
 //! Translate selected entry declarations while the type store is live.
 use super::{
     CompilerDatabase, ItemSignaturesQuery, TypeNormalizationQuery,
-    checks::{ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery},
+    checks::{ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery, LayoutsQuery},
 };
 use nia_package_metadata::library::{
-    CallbackAbi, Export, ExportEffects, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value,
-    ValuePart,
+    CallbackAbi, Export, ExportEffects, Interface, LayoutField, LayoutNode, MAX_VALUE_PARTS,
+    Scalar, Selection, Value, ValuePart,
 };
 mod template;
 use nia_ids::GlobalDefId;
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
 use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind};
+
+fn layout_node(
+    ty: nia_ids::InternedTyId,
+    normalized: &nia_type_normalize::TypeNormalization,
+    store: &nia_ty::TypeStore,
+    layouts: &nia_layout::Layouts,
+    signatures: &nia_item_signatures::ItemSignatures,
+    module: nia_ids::ModuleId,
+    symbol_text: &dyn Fn(nia_symbol::SymbolId) -> Option<String>,
+) -> Option<LayoutNode> {
+    let normalized_ty = normalized.normalized.get(&ty).copied().unwrap_or(ty);
+    let layout = layouts.types.get(&normalized_ty)?.clone();
+    let mut fields = Vec::new();
+    match store.get(normalized_ty)? {
+        TyKind::Tuple(elements) => {
+            for (index, element) in elements.iter().enumerate() {
+                let child = layout_node(
+                    *element,
+                    normalized,
+                    store,
+                    layouts,
+                    signatures,
+                    module,
+                    symbol_text,
+                )?;
+                let offset = elements
+                    .iter()
+                    .take(index)
+                    .try_fold(0u64, |offset, prior| {
+                        let layout = layout_node(
+                            *prior,
+                            normalized,
+                            store,
+                            layouts,
+                            signatures,
+                            module,
+                            symbol_text,
+                        )?;
+                        let align = layout.align;
+                        let aligned = offset.checked_add((align - offset % align) % align)?;
+                        aligned.checked_add(layout.size)
+                    })?;
+                fields.push(LayoutField {
+                    name: index.to_string(),
+                    offset,
+                    layout: child,
+                });
+            }
+        }
+        TyKind::Nominal {
+            def_id,
+            args,
+            const_args,
+        } if def_id.module_id == module && args.is_empty() && const_args.is_empty() => {
+            let detailed =
+                layouts.nominal_struct_layout_with_const_args(*def_id, args, const_args)?;
+            let signature = signatures.structs.get(&def_id.def_id)?;
+            for field in &detailed.fields {
+                let declaration = signature
+                    .fields
+                    .iter()
+                    .find(|candidate| candidate.def_id == field.def_id)?;
+                let name = symbol_text(declaration.name)?;
+                let child = layout_node(
+                    declaration.ty,
+                    normalized,
+                    store,
+                    layouts,
+                    signatures,
+                    module,
+                    symbol_text,
+                )?;
+                fields.push(LayoutField {
+                    name,
+                    offset: field.offset,
+                    layout: child,
+                });
+            }
+        }
+        _ => {}
+    }
+    Some(LayoutNode {
+        size: layout.size,
+        align: layout.align,
+        fields,
+    })
+}
 
 fn scalar(primitive: PrimitiveTy) -> Option<Scalar> {
     Some(match primitive {
@@ -46,6 +133,7 @@ impl CompilerDatabase {
         let defs = self.source_definitions(module)?;
         let signatures = self.db.get(ItemSignaturesQuery(module))?;
         let normalized = self.db.get(TypeNormalizationQuery(module))?;
+        let layouts = self.db.get(LayoutsQuery(module))?;
         let store = self.type_store();
         let kind = |ty| store.get(normalized.semantic.normalize(ty));
         let value = |ty| -> QueryResult<Option<Value>> {
@@ -174,7 +262,19 @@ impl CompilerDatabase {
                 };
                 parts.push(part);
             }
-            Ok(Value::try_from(parts).ok())
+            let value = Value::try_from(parts).ok();
+            Ok(value.map(|value| {
+                layout_node(
+                    ty,
+                    &normalized.semantic,
+                    &store,
+                    &layouts.semantic,
+                    &signatures.semantic,
+                    module,
+                    &|symbol| self.source_symbol_text(symbol).map(|text| text.to_string()),
+                )
+                .map_or(value.clone(), |layout| value.with_layout(layout))
+            }))
         };
         let mut exports = Vec::new();
         let mut export_definitions = Vec::new();

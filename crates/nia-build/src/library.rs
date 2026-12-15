@@ -254,6 +254,7 @@ fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError
                     nia_package_metadata::library::ContractDifference::Parameters => "parameters",
                     nia_package_metadata::library::ContractDifference::Result => "result",
                     nia_package_metadata::library::ContractDifference::Effects => "effects",
+                    nia_package_metadata::library::ContractDifference::Layout => "layout",
                     nia_package_metadata::library::ContractDifference::NominalDefinitions => {
                         "nominal definitions"
                     }
