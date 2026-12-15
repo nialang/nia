@@ -592,8 +592,21 @@ query resolves into a sibling dependency. It verifies that loading reports
 The same Windows suite cross-builds shared images and source-free clients for
 both Nia Darwin targets. Mach-O inspection checks architecture, the `@rpath`
 install name, the query-only export, the client's dylib dependency, and
-`@loader_path`. This verifies production and link inputs, not execution by
-`dyld` or Darwin loader ownership.
+`@loader_path`. A separate static-library fixture lists the actual Mach-O
+archive members, checks for one query-symbol owner, and links a source-free
+client for both architectures. These checks verify production and link inputs,
+not execution by `dyld` or Darwin loader ownership.
+
+The static archive integration fixture also inspects COFF and ELF archives
+with the target's archive/symbol tools. The publisher emits separate compiler
+builtins and query linkage units, so the fixture requires exactly those two
+object members, one definition of the query root, and preservation of a
+transitive unresolved `host_service` reference. The Darwin cross-build
+fixture checks the same member set and query owner for both architectures.
+The consumer then proves the missing service fails at link time and the
+client definition satisfies the same archive and runs. This verifies archive
+granularity and symbol ownership for these fixtures, not arbitrary multi-root
+archive extraction or per-instance ownership.
 
 The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the
