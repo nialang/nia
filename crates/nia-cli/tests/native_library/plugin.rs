@@ -204,7 +204,7 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn published_query_symbol(index: &Path) -> String {
+pub(super) fn published_query_symbol(index: &Path) -> String {
     let bytes = fs::read(index).unwrap();
     let (header, payload) = bytes.split_at_checked(40).unwrap();
     assert_eq!(&header[..8], nia_compat::formats::LIBRARY_INTERFACE.magic);
