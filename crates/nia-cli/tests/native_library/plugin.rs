@@ -227,11 +227,36 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn build_windows_pin_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
-    let source = root.join("query-pin-probe.c");
-    let object = root.join("query-pin-probe.obj");
-    let image = root.join("query_pin_probe.dll");
-    let import_library = root.join("query_pin_probe.lib");
+fn windows_valid_query_reply() -> &'static str {
+    r#"
+    if (request == NULL || response == NULL || written == NULL || request_len < 40) return 4;
+    if (read_little(request + 24, 4) != 2) return 3;
+    size_t word = sizeof(uintptr_t);
+    size_t prefix = (request_len + word - 1) / word * word;
+    size_t response_size = prefix + word;
+    if (capacity < response_size) { *written = response_size; return 1; }
+    for (size_t index = 0; index < request_len; ++index) response[index] = request[index];
+    for (size_t index = request_len; index < prefix; ++index) response[index] = 0;
+    write_little(response + 12, 4, 1);
+    write_little(response + 16, 8, response_size);
+    write_little(response + 28, 4, 1);
+    write_little(response + 32, 8, prefix);
+    uintptr_t entry = (uintptr_t)&answer;
+    for (size_t index = 0; index < word; ++index) response[prefix + index] = (unsigned char)(entry >> (index * 8));
+    *written = response_size;
+    return 0;"#
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn build_windows_lifecycle_probe_image(
+    root: &Path,
+    symbol: &str,
+    query_body: &str,
+) -> std::path::PathBuf {
+    let source = root.join("query-lifecycle-probe.c");
+    let object = root.join("query-lifecycle-probe.obj");
+    let image = root.join("query_lifecycle_probe.dll");
+    let import_library = root.join("query_lifecycle_probe.lib");
     fs::write(
         &source,
         format!(
@@ -239,6 +264,7 @@ fn build_windows_pin_probe_image(root: &Path, symbol: &str) -> std::path::PathBu
 #include <stdint.h>
 
 static int32_t answer(void) {{ return 73; }}
+static uint32_t query_calls = 0;
 
 static uint64_t read_little(const unsigned char *bytes, size_t width) {{
     uint64_t value = 0;
@@ -253,22 +279,7 @@ static void write_little(unsigned char *bytes, size_t width, uint64_t value) {{
 __declspec(dllexport) unsigned int {symbol}(
     const unsigned char *request, size_t request_len, unsigned char *response,
     size_t capacity, size_t *written) {{
-    if (request == NULL || response == NULL || written == NULL || request_len < 40) return 4;
-    if (read_little(request + 24, 4) != 2) return 3;
-    size_t word = sizeof(uintptr_t);
-    size_t prefix = (request_len + word - 1) / word * word;
-    size_t response_size = prefix + word;
-    if (capacity < response_size) {{ *written = response_size; return 1; }}
-    for (size_t index = 0; index < request_len; ++index) response[index] = request[index];
-    for (size_t index = request_len; index < prefix; ++index) response[index] = 0;
-    write_little(response + 12, 4, 1);
-    write_little(response + 16, 8, response_size);
-    write_little(response + 28, 4, 1);
-    write_little(response + 32, 8, prefix);
-    uintptr_t entry = (uintptr_t)&answer;
-    for (size_t index = 0; index < word; ++index) response[prefix + index] = (unsigned char)(entry >> (index * 8));
-    *written = response_size;
-    return 0;
+{query_body}
 }}
 "#
         ),
@@ -278,7 +289,7 @@ __declspec(dllexport) unsigned int {symbol}(
         .args(["/nologo", "/c", "/GS-", "/Zl"])
         .arg(format!("/Fo{}", object.display()))
         .arg(&source)
-        .output_timeout_in_session("compile Windows plugin pin probe");
+        .output_timeout_in_session("compile Windows plugin lifecycle probe");
     assert!(
         compiled.status.success(),
         "{}",
@@ -295,13 +306,27 @@ __declspec(dllexport) unsigned int {symbol}(
         .arg(format!("/out:{}", image.display()))
         .arg(format!("/implib:{}", import_library.display()))
         .arg(&object)
-        .output_timeout_in_session("link Windows plugin pin probe");
+        .output_timeout_in_session("link Windows plugin lifecycle probe");
     assert!(
         linked.status.success(),
         "{}",
         String::from_utf8_lossy(&linked.stderr)
     );
     image
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn build_windows_pin_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
+    build_windows_lifecycle_probe_image(root, symbol, windows_valid_query_reply())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn build_windows_release_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
+    let query_body = format!(
+        "    if (query_calls++ == 0) return 4;\n{}",
+        windows_valid_query_reply()
+    );
+    build_windows_lifecycle_probe_image(root, symbol, &query_body)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -903,6 +928,61 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .write_all(&[1])
         .unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn plugin_releases_a_failed_windows_image_before_retrying() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-windows-failed-image-release");
+    let index = publish_single_answer_interface(&root, "windows_release_probe");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let image = build_windows_release_probe_image(&root, &symbol);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(11)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(12)!; }
+    match frames::load(path.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(13)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(14)!; }
+    process::ExitCode(0)!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build Windows failed-release lifecycle client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&executable)
+        .arg(&image)
+        .output_timeout_in_session("verify failed Windows image is released before retry");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
 #[test]

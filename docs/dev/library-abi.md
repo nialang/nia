@@ -597,15 +597,16 @@ install name, the query-only export, the client's dylib dependency, and
 
 The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the
-binding becomes retryable, including across repeated failed loads. A successful
-binding must keep the image mapped while its validated function slot is in
-use. Its successful-query fixture calls the slot again after the client has
-waited while remaining alive. The Windows x64 suite builds a real PE image
-with a valid query response and similarly calls the installed slot repeatedly
-after the client has waited. These tests cover Linux failure release and
-Linux/Windows process-lifetime pinning. No explicit shutdown or unload
-operation is currently provided, and the tests do not claim initialization
-ordering or safe teardown of in-flight calls.
+binding becomes retryable, including across repeated failed loads. The Windows
+x64 suite uses a DLL whose first query fails and whose next query would return
+a valid table. Repeating the load must fail again, which proves the first
+failed attempt released the image and the retry starts from a fresh mapping.
+A successful binding must keep the image mapped while its validated function
+slot is in use. Linux and Windows fixtures call the slot again after the client
+has waited while remaining alive. These tests cover Linux and Windows failure
+release and process-lifetime pinning. No explicit shutdown or unload operation
+is currently provided, and the tests do not claim initialization ordering or
+safe teardown of in-flight calls.
 
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same
