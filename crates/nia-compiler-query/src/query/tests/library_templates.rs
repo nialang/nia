@@ -81,6 +81,28 @@ pub fun invoke_fallible(callback: &fun(i32) u8!i32) u8!i32 {
 }
 
 #[test]
+fn library_exports_reject_tracked_caller_entries_before_publication() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        "@[trackCaller]\npub fun tracked() i32 { 1 }",
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "tracked".into(),
+        series: "1".into(),
+        exports: vec!["tracked".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let error = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query tracked-caller library interface")
+        .expect_err("tracked caller must remain outside the closed export ABI");
+    assert!(error.contains("requires a closed, untracked Nia definition"));
+}
+
+#[test]
 fn library_exports_record_pointer_effects_without_callback_parameters() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

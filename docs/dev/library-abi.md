@@ -42,6 +42,13 @@ Ordinary integer identity returns and comparisons do not acquire pointer
 effects. This tracks address-derived values and does not define the lifetime or
 validity of an arbitrary integer later interpreted as an address.
 
+Closed native exports currently reject `@[trackCaller]` definitions. Their
+implicit source-location parameter is part of the internal Nia call record, but
+the native query and generated binding do not yet carry a tracked-caller
+contract. Publication fails before an index or native artifact is produced.
+This is an explicit boundary, rather than an assumption that the hidden
+parameter can be omitted.
+
 ## Client requirements (implemented experimental scope)
 
 `nia-package-metadata::library::Library::requirements` records a sorted list
