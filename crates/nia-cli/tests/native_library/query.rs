@@ -424,6 +424,32 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
         std::collections::BTreeSet::from(["answer", "apply"])
     );
     let symbol = published.symbol();
+    let duplicate_client = root.join("duplicate-client.nia");
+    fs::write(
+        &duplicate_client,
+        r#"using extern_closure;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(extern_closure::answer())!
+}
+"#,
+    )
+    .unwrap();
+    let first_mapping = format!("extern_closure={}", index.display());
+    let second_mapping = format!("alternate={}", index.display());
+    let duplicate = support::nia_command()
+        .arg("check")
+        .arg(&duplicate_client)
+        .args(["-M", &first_mapping, "-M", &second_mapping])
+        .output_timeout_in_session("reject duplicate static library identities");
+    let duplicate_diagnostic = String::from_utf8_lossy(&duplicate.stderr);
+    assert!(
+        !duplicate.status.success()
+            && duplicate_diagnostic.contains("duplicate native library")
+            && duplicate_diagnostic.contains(&published.identity()),
+        "duplicate archive identity must be rejected before link planning: {duplicate_diagnostic}"
+    );
     #[cfg(windows)]
     let archive = package.join(format!("lib{symbol}.lib"));
     #[cfg(not(windows))]
