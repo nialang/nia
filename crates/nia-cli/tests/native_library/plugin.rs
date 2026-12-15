@@ -239,6 +239,60 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn plugin_loads_dependencies_from_the_selected_image_directory() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-image-directory-dependency");
+    publish(&root, "provider", "i32", 2);
+    let index = root.join("provider/interface.nialib");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let image_dir = root.join("image");
+    fs::create_dir(&image_dir).unwrap();
+    let image = build_forwarded_query_image(&image_dir, &symbol);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        LoadError::MissingQuery! => process::ExitCode(0)!,
+        LoadError::OpenFailed! => process::ExitCode(11)!,
+        _ => process::ExitCode(12)!,
+    }
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build image-directory dependency client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let run = Command::new(&executable)
+        .current_dir(&elsewhere)
+        .arg(&image)
+        .output_timeout_in_session("load dependency beside selected image");
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+}
+
 #[cfg(all(unix, target_os = "linux"))]
 fn build_linux_dependency_query_image(root: &Path, symbol: &str) -> std::path::PathBuf {
     let dependency_source = root.join("query-dependency.c");
