@@ -622,7 +622,10 @@ fn static_library_supports_interface_only_checks_and_source_free_relinking() {
     let archive = fs::read_dir(&package)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "a"))
+        .find(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "a" || ext == "lib")
+        })
         .expect("published static library archive");
     let contents = fs::read(&archive).unwrap();
     fs::remove_file(&archive).unwrap();

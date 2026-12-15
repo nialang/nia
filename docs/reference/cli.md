@@ -218,12 +218,15 @@ the native files alongside the index.
 * With `linkage = "static"`, publication writes a native archive. The linker
   copies the required code into the executable. Each library keeps its
   internal Nia definitions private to its own linkage unit. Updating the
-  library requires relinking. If the archive calls another native Nia
-  library, include that library's index in the final link using `-M`.
+  library requires relinking. ELF and Mach-O targets use `.a` archives. COFF
+  targets use a static `.lib` archive with the `lib` prefix. If the archive
+  calls another native Nia library, include that library's index in the final
+  link using `-M`.
 * With `linkage = "shared"`, publication writes a shared image and, on
-  Windows, an import library. Install the image beside the executable in a
-  trusted directory. The native loader loads it at startup. A missing image
-  or query symbol can prevent startup.
+  Windows, a separate import library. Its `.lib` file has no `lib` prefix,
+  while the static archive does. The index records which role applies. Install
+  the image beside the executable in a trusted directory. The native loader
+  loads it at startup. A missing image or query symbol can prevent startup.
 
 The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An

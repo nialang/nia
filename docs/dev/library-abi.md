@@ -497,6 +497,12 @@ handles and trusted deployment paths. Bare environments need a static or host
 adapter. Libraries supply no process startup and declare required system,
 runtime, trap and stack services.
 
+Artifact roles come from the checked index. ELF and Mach-O static archives
+use `.a`. A COFF static archive uses `lib<query-symbol>.lib`, while the
+Windows shared image uses `<query-symbol>.dll` with the distinct
+`<query-symbol>.lib` import library. The file extension alone does not select
+the role.
+
 The native library bootstrap uses the following C signature.
 
 ```c

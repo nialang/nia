@@ -2339,9 +2339,13 @@ impl Library {
         let name = self.symbol();
         match self.linkage {
             Linkage::Interface => ArtifactPaths::Interface,
-            Linkage::Static => ArtifactPaths::Static {
-                archive: root.join(format!("lib{name}.a")),
-            },
+            Linkage::Static => {
+                let archive = match self.target.os() {
+                    Os::Windows => root.join(format!("lib{name}.lib")),
+                    Os::Linux | Os::Macos => root.join(format!("lib{name}.a")),
+                };
+                ArtifactPaths::Static { archive }
+            }
             Linkage::Shared => match self.target.os() {
                 Os::Windows => ArtifactPaths::Shared {
                     image: root.join(format!("{name}.dll")),
@@ -2775,6 +2779,38 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
             linkage: Linkage::Shared,
             compiler: digest(&std::env::current_exe().unwrap()).unwrap(),
         }
+    }
+
+    #[test]
+    fn static_archives_and_shared_import_libraries_use_distinct_target_paths() {
+        let mut library = requirements_library();
+        let root = Path::new("dist");
+        let symbol = library.symbol();
+        library.linkage = Linkage::Static;
+        for (target_name, expected) in [
+            ("x86_64-unknown-linux", format!("lib{symbol}.a")),
+            ("x86_64-pc-windows-msvc", format!("lib{symbol}.lib")),
+            ("x86_64-apple-macos", format!("lib{symbol}.a")),
+        ] {
+            library.target = TargetConfig::parse(target_name).unwrap();
+            let ArtifactPaths::Static { archive } = library.artifact_paths(root) else {
+                panic!("static linkage must select an archive path");
+            };
+            assert_eq!(archive, root.join(expected));
+        }
+
+        library.linkage = Linkage::Shared;
+        library.target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
+        let ArtifactPaths::Shared {
+            image,
+            imports: Some(imports),
+        } = library.artifact_paths(root)
+        else {
+            panic!("Windows shared linkage must select an image and import library");
+        };
+        assert_eq!(image, root.join(format!("{symbol}.dll")));
+        assert_eq!(imports, root.join(format!("{symbol}.lib")));
+        assert_ne!(root.join(format!("lib{symbol}.lib")), imports);
     }
 
     #[test]
