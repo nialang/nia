@@ -4,6 +4,8 @@ use std::{fs, path::Path, process::Command};
 
 #[path = "native_library/callbacks.rs"]
 mod callbacks;
+#[path = "native_library/enums.rs"]
+mod enums;
 #[path = "native_library/plugin.rs"]
 mod plugin;
 #[path = "native_library/query.rs"]

@@ -20,6 +20,15 @@ variant tags, and per-variant payload fields. The compiler obtains these facts f
 existing physical field reordering, and the query contract carries their
 canonical encoding. Requirements reject any size, alignment, field-offset, or
 padding placement change for a consumed value.
+Closed native exports currently admit public, local, non-generic enums with a
+closed variant set and evaluated discriminants. Unit, tuple, and named payloads
+retain their complete declarations. Explicit and implicit tags are serialized
+as signed magnitudes and checked against the enum backing type and artifact
+pointer width. The source-free binding emits the enum declaration, while
+metadata validation cross-checks variant names, tags, payload fields, and
+physical layout records before use. Enums nested through pointers, arrays,
+optionals, error unions, or callback signatures remain outside the closed
+export boundary because their nested physical-layout paths are not yet encoded.
 Nested thin function pointers retain their Nia or C calling convention, and
 error unions retain both their error and success types. The closed type record
 also retains pointer mutability, volatile access, opaque pointees and their
@@ -73,9 +82,8 @@ parameter granularity. Its current records do not encode general pointer
 lifetime or ownership guarantees or aliasing. Layout evidence is exact for
 the recorded target representation, while general layout refinement rules
 remain explicit follow-up work and must not be inferred from signature
-spelling. The current compiler publication boundary still rejects enum values
-until its source-facing closed-export rules are wired to this record. Layout
-evidence is target-bound and does not create a cross-compiler
+spelling. Enum publication is limited to the closed local forms described
+above. Layout evidence is target-bound and does not create a cross-compiler
 guarantee. Pointer-derived integer values remain tainted through scalar
 operations and direct-call summaries. Callback direction currently covers
 only the documented opaque-pointer mutability refinement.

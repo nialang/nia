@@ -1046,7 +1046,9 @@ dependencies = [
  "nia-test-support",
  "nia-timing",
  "nia-toolchain",
+ "serde",
  "serde_json",
+ "toml",
  "toml_edit",
  "unicode-width",
 ]

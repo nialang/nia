@@ -167,6 +167,116 @@ pub fun pair(value: Pair) Pair { value }
 }
 
 #[test]
+fn closed_payload_enum_exports_preserve_tags_layout_and_source_free_types() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub enum Event: i16 {
+    Empty = -4,
+    Pair(u8, i32),
+    Named { flag: bool, count: u32 } = 12,
+    Last,
+}
+
+pub fun keep_event(value: Event) Event { value }
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "events".into(),
+        series: "1".into(),
+        exports: vec!["keep_event".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query closed enum library interface")
+        .expect("publish closed enum export");
+    let value = &interface.exports[0].parameters[0];
+    assert_eq!(value.spelling(), "Event");
+    let layout = value.layout().expect("enum physical layout");
+    assert_eq!((layout.size, layout.align), (12, 4));
+    assert_eq!(
+        layout.tag.as_ref().map(|tag| (tag.size, tag.align)),
+        Some((2, 2))
+    );
+    assert_eq!(layout.payload_offset, Some(4));
+    assert_eq!(
+        layout
+            .variants
+            .iter()
+            .map(|variant| (
+                variant.name.as_str(),
+                variant.tag.negative,
+                variant.tag.low,
+                variant.payload.size,
+                variant.payload.align,
+                variant
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.as_str(), field.offset))
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Empty", true, 4, 0, 1, vec![]),
+            ("Pair", true, 3, 8, 4, vec![("0", 0), ("1", 4)]),
+            ("Named", false, 12, 8, 4, vec![("flag", 0), ("count", 4)]),
+            ("Last", false, 13, 0, 1, vec![]),
+        ]
+    );
+
+    let declarations = interface
+        .records()
+        .expect("collect closed nominal declarations")
+        .values()
+        .map(|declaration| format!("pub {declaration}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(declarations.contains("pub enum Event: i16"));
+    assert!(declarations.contains("Pair(u8, i32) = -3"));
+    assert!(declarations.contains("Named { flag: bool, count: u32 } = 12"));
+
+    let client = fixture::LoadedProgramFixture::new(
+        "client.nia",
+        &format!("{declarations}\npub fun keep(value: Event) Event {{ value }}"),
+    );
+    let checked = client.database().check_program();
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.is_error()),
+        "source-free enum declaration should compile: {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn closed_enum_exports_reject_open_enums() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        "pub enum Open: u8 { Ready, _ }\npub fun ready(value: Open) Open { value }",
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "open_enum".into(),
+        series: "1".into(),
+        exports: vec!["ready".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let error = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query open enum library interface")
+        .expect_err("open enums cannot have a closed variant contract");
+    assert!(error.contains("unsupported library type"));
+}
+
+#[test]
 fn address_free_nominal_parameters_do_not_acquire_effects_from_escape_analysis() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",

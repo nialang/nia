@@ -328,12 +328,93 @@ pub enum ValuePart {
         name: String,
         fields: Vec<String>,
     },
+    Enum {
+        name: String,
+        backing: Scalar,
+        variants: Vec<EnumVariant>,
+    },
     Optional,
     ErrorUnion,
     Callback {
         parameters: u32,
         abi: CallbackAbi,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EnumVariant {
+    /// Source-level variant name.
+    pub name: String,
+    /// Evaluated discriminant in sign-magnitude form.
+    pub tag: EnumTag,
+    /// Payload shape and declaration-order field names.
+    pub payload: EnumPayload,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct EnumTag {
+    /// Whether the discriminant is negative. Negative zero is invalid.
+    pub negative: bool,
+    /// Upper 64 magnitude bits.
+    pub high: u64,
+    /// Lower 64 magnitude bits.
+    pub low: u64,
+}
+
+impl EnumTag {
+    fn magnitude(self) -> u128 {
+        (u128::from(self.high) << 64) | u128::from(self.low)
+    }
+
+    fn spelling(self) -> String {
+        let magnitude = self.magnitude();
+        if self.negative {
+            format!("-{magnitude}")
+        } else {
+            magnitude.to_string()
+        }
+    }
+
+    fn validate_for(self, backing: Scalar, target: TargetConfig) -> Result<(), String> {
+        let Some(bits) = backing.integer_bits(target) else {
+            return Err("enum backing type must be an integer".into());
+        };
+        if (self.negative && self.magnitude() == 0)
+            || (self.negative && !backing.is_signed_integer())
+        {
+            return Err("enum tag is not representable by its backing type".into());
+        }
+        let fits = if backing.is_signed_integer() {
+            let limit = 1u128 << (bits - 1);
+            if self.negative {
+                self.magnitude() <= limit
+            } else {
+                self.magnitude() < limit
+            }
+        } else if bits == u128::BITS {
+            true
+        } else {
+            self.magnitude() < (1u128 << bits)
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err("enum tag is not representable by its backing type".into())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EnumPayload {
+    /// The variant has no payload.
+    Unit,
+    /// The variant has positional fields.
+    Tuple { fields: u32 },
+    /// The variant has named fields in declaration order.
+    Named { fields: Vec<String> },
 }
 
 /// A target-specific physical representation contract for one value.
@@ -368,7 +449,7 @@ pub struct LayoutField {
 #[serde(deny_unknown_fields)]
 pub struct LayoutVariant {
     pub name: String,
-    pub tag: u64,
+    pub tag: EnumTag,
     pub payload: LayoutNode,
     #[serde(default)]
     pub fields: Vec<LayoutField>,
@@ -379,31 +460,55 @@ impl LayoutNode {
         if depth >= 32 || self.align == 0 || self.fields.len() > 64 {
             return Err("invalid library physical layout".into());
         }
-        if self.variants.len() > 256
-            || (self.variants.is_empty() != self.tag.is_none())
-            || self.payload_offset.is_some() != self.tag.is_some()
-        {
+        if self.variants.len() > 256 || (self.variants.is_empty() != self.tag.is_none()) {
             return Err("invalid library enum physical layout".into());
         }
         if let Some(tag) = &self.tag {
             tag.validate(depth + 1)?;
-            let payload_offset = self
-                .payload_offset
-                .ok_or("enum layout is missing payload offset")?;
-            if payload_offset > self.size {
-                return Err("enum payload offset exceeds layout size".into());
-            }
             let mut tags = BTreeSet::new();
             let mut names = BTreeSet::new();
+            let has_payload = self
+                .variants
+                .iter()
+                .any(|variant| !variant.fields.is_empty());
+            if has_payload != self.payload_offset.is_some() {
+                return Err("invalid library enum payload offset".into());
+            }
+            let payload_offset = self.payload_offset.unwrap_or(0);
+            if !tag.fields.is_empty()
+                || tag.tag.is_some()
+                || payload_offset > self.size
+                || (has_payload && payload_offset < tag.size)
+                || tag.size > self.size
+                || self.align < tag.align
+            {
+                return Err("enum layout exceeds its storage".into());
+            }
+            let mut payload_end = payload_offset;
+            let mut payload_align = 1;
             for variant in &self.variants {
                 if (!identifier(&variant.name) && variant.name != "_")
                     || !names.insert(&variant.name)
                     || !tags.insert(variant.tag)
+                    || (variant.tag.negative && variant.tag.magnitude() == 0)
                 {
                     return Err("invalid library enum variant layout".into());
                 }
                 variant.payload.validate(depth + 1)?;
                 validate_layout_fields(&variant.fields, variant.payload.size, depth + 1)?;
+                payload_align = payload_align.max(variant.payload.align);
+                payload_end = payload_end.max(
+                    payload_offset
+                        .checked_add(variant.payload.size)
+                        .ok_or("library enum layout overflows")?,
+                );
+            }
+            if has_payload
+                && (!payload_offset.is_multiple_of(payload_align)
+                    || payload_end > self.size
+                    || self.align < payload_align)
+            {
+                return Err("enum payload exceeds its storage".into());
             }
         }
         validate_layout_fields(&self.fields, self.size, depth)?;
@@ -421,9 +526,12 @@ impl LayoutNode {
         if let Some(tag) = &self.tag {
             write!(output, "tag=").unwrap();
             tag.canonical(output);
-            write!(output, "@{}{{", self.payload_offset.unwrap()).unwrap();
+            match self.payload_offset {
+                Some(offset) => write!(output, "@{offset}{{").unwrap(),
+                None => output.push_str("@-{"),
+            }
             for variant in &self.variants {
-                write!(output, "{}#{}:", variant.name, variant.tag).unwrap();
+                write!(output, "{}#{}:", variant.name, variant.tag.spelling()).unwrap();
                 variant.payload.canonical(output);
                 output.push('{');
                 for field in &variant.fields {
@@ -505,6 +613,11 @@ enum ValueType {
     Record {
         name: String,
         fields: Vec<(String, Self)>,
+    },
+    Enum {
+        name: String,
+        backing: Scalar,
+        variants: Vec<(EnumVariant, Vec<(String, Self)>)>,
     },
     Optional(Box<Self>),
     ErrorUnion {
@@ -604,6 +717,59 @@ impl ValueType {
                     fields,
                 })
             }
+            ValuePart::Enum {
+                name,
+                backing,
+                variants,
+            } if identifier(name)
+                && name != "niaProvider"
+                && !reserved_binding_name(name)
+                && !variants.is_empty()
+                && variants.len() <= 256 =>
+            {
+                if !backing.is_integer() {
+                    return Err("enum backing type must be an integer".into());
+                }
+                let mut names = BTreeSet::new();
+                let mut tags = BTreeSet::new();
+                let mut parsed = Vec::with_capacity(variants.len());
+                for variant in variants {
+                    if !identifier(&variant.name)
+                        || variant.name == "_"
+                        || !names.insert(&variant.name)
+                        || !tags.insert(variant.tag)
+                    {
+                        return Err("invalid or duplicate enum variant".into());
+                    }
+                    let field_names = match &variant.payload {
+                        EnumPayload::Unit => Vec::new(),
+                        EnumPayload::Tuple { fields } if (1..=64).contains(fields) => {
+                            (0..*fields).map(|index| index.to_string()).collect()
+                        }
+                        EnumPayload::Named { fields } if (1..=64).contains(&fields.len()) => {
+                            let mut seen = BTreeSet::new();
+                            if fields
+                                .iter()
+                                .any(|field| !identifier(field) || !seen.insert(field))
+                            {
+                                return Err("invalid or duplicate enum payload field".into());
+                            }
+                            fields.clone()
+                        }
+                        _ => return Err("invalid enum payload shape".into()),
+                    };
+                    let fields = field_names
+                        .into_iter()
+                        .map(|field| Ok((field, child(next)?)))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    parsed.push((variant.clone(), fields));
+                }
+                Ok(Self::Enum {
+                    name: name.clone(),
+                    backing: *backing,
+                    variants: parsed,
+                })
+            }
             ValuePart::Optional => Ok(Self::Optional(Box::new(child(next)?))),
             ValuePart::ErrorUnion => Ok(Self::ErrorUnion {
                 error: Box::new(child(next)?),
@@ -649,6 +815,7 @@ impl ValueType {
                 format!("[{}; {length}]", elem.spelling())
             }
             Self::Record { name, .. } => name.clone(),
+            Self::Enum { name, .. } => name.clone(),
             Self::Optional(elem) => format!("?{}", elem.nested_spelling()),
             Self::ErrorUnion { error, value } => {
                 let error = match error.as_ref() {
@@ -698,10 +865,175 @@ impl ValueType {
             Self::Tuple(fields) => fields.iter().any(Self::is_unsized),
             Self::Array { elem, .. } | Self::Optional(elem) => elem.is_unsized(),
             Self::Record { fields, .. } => fields.iter().any(|(_, field)| field.is_unsized()),
+            Self::Enum { variants, .. } => variants
+                .iter()
+                .any(|(_, fields)| fields.iter().any(|(_, field)| field.is_unsized())),
             Self::ErrorUnion { error, value } => error.is_unsized() || value.is_unsized(),
             Self::Callback {
                 parameters, result, ..
             } => result.is_unsized() || parameters.iter().any(Self::is_unsized),
+        }
+    }
+
+    fn validate_layout(&self, layout: &LayoutNode) -> Result<(), String> {
+        let validate_fields = |expected: &[(String, Self)], actual: &[LayoutField]| {
+            if expected.len() != actual.len() {
+                return Err("library type and physical layout fields disagree".into());
+            }
+            for (name, ty) in expected {
+                let field = actual
+                    .iter()
+                    .find(|field| field.name == *name)
+                    .ok_or("library type is missing a physical field")?;
+                ty.validate_layout(&field.layout)?;
+            }
+            Ok(())
+        };
+        match self {
+            Self::Tuple(fields) => {
+                if layout.tag.is_some() || layout.fields.len() != fields.len() {
+                    return Err("tuple type and physical layout disagree".into());
+                }
+                let named = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ty)| (index.to_string(), ty.clone()))
+                    .collect::<Vec<_>>();
+                validate_fields(&named, &layout.fields)
+            }
+            Self::Record { fields, .. } => {
+                if layout.tag.is_some() {
+                    return Err("record type and physical layout disagree".into());
+                }
+                validate_fields(fields, &layout.fields)
+            }
+            Self::Enum {
+                variants, backing, ..
+            } => {
+                layout
+                    .tag
+                    .as_deref()
+                    .ok_or("enum type is missing its physical tag layout")?;
+                if !layout.fields.is_empty() || variants.len() != layout.variants.len() {
+                    return Err("enum type and physical layout disagree".into());
+                }
+                if !backing.is_integer() {
+                    return Err("enum backing type must be an integer".into());
+                }
+                for ((expected, fields), actual) in variants.iter().zip(&layout.variants) {
+                    if expected.name != actual.name || expected.tag != actual.tag {
+                        return Err("enum type and physical variant layout disagree".into());
+                    }
+                    let expected_fields = match &expected.payload {
+                        EnumPayload::Unit => Vec::new(),
+                        EnumPayload::Tuple { .. } | EnumPayload::Named { .. } => fields.clone(),
+                    };
+                    if !actual.payload.fields.is_empty()
+                        || actual.payload.tag.is_some()
+                        || actual.fields.len() != expected_fields.len()
+                    {
+                        return Err("enum payload and physical layout disagree".into());
+                    }
+                    validate_fields(&expected_fields, &actual.fields)?;
+                }
+                Ok(())
+            }
+            Self::Pointer { elem, .. }
+            | Self::VolatilePointer { elem, .. }
+            | Self::Array { elem, .. }
+            | Self::Optional(elem)
+                if elem.contains_enum() =>
+            {
+                Err("physical layout does not describe nested enum storage".into())
+            }
+            Self::ErrorUnion { error, value } if error.contains_enum() || value.contains_enum() => {
+                Err("physical layout does not describe nested enum storage".into())
+            }
+            Self::Callback {
+                parameters, result, ..
+            } if parameters.iter().any(Self::contains_enum) || result.contains_enum() => {
+                Err("physical layout does not describe nested enum storage".into())
+            }
+            _ => {
+                if !layout.fields.is_empty() || layout.tag.is_some() {
+                    return Err("scalar type and physical layout disagree".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_layout_for_target(
+        &self,
+        layout: &LayoutNode,
+        target: TargetConfig,
+    ) -> Result<(), String> {
+        self.validate_layout(layout)?;
+        match self {
+            Self::Tuple(fields) => {
+                for (index, ty) in fields.iter().enumerate() {
+                    let name = index.to_string();
+                    let field = layout
+                        .fields
+                        .iter()
+                        .find(|field| field.name == name)
+                        .ok_or("tuple type is missing a physical field")?;
+                    ty.validate_layout_for_target(&field.layout, target)?;
+                }
+            }
+            Self::Record { fields, .. } => {
+                for (name, ty) in fields {
+                    let field = layout
+                        .fields
+                        .iter()
+                        .find(|field| field.name == *name)
+                        .ok_or("record type is missing a physical field")?;
+                    ty.validate_layout_for_target(&field.layout, target)?;
+                }
+            }
+            Self::Enum {
+                backing, variants, ..
+            } => {
+                let tag = layout
+                    .tag
+                    .as_deref()
+                    .ok_or("enum type is missing its physical tag layout")?;
+                let bits = backing
+                    .integer_bits(target)
+                    .ok_or("enum backing type must be an integer")?;
+                if tag.size != u64::from(bits / 8) {
+                    return Err("enum tag layout disagrees with its backing type".into());
+                }
+                for ((_, fields), physical) in variants.iter().zip(&layout.variants) {
+                    for (name, ty) in fields {
+                        let field = physical
+                            .fields
+                            .iter()
+                            .find(|field| field.name == *name)
+                            .ok_or("enum payload is missing a physical field")?;
+                        ty.validate_layout_for_target(&field.layout, target)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn contains_enum(&self) -> bool {
+        match self {
+            Self::Enum { .. } => true,
+            Self::Tuple(fields) => fields.iter().any(Self::contains_enum),
+            Self::Array { elem, .. }
+            | Self::Optional(elem)
+            | Self::Pointer { elem, .. }
+            | Self::VolatilePointer { elem, .. } => elem.contains_enum(),
+            Self::Record { fields, .. } => fields.iter().any(|(_, field)| field.contains_enum()),
+            Self::ErrorUnion { error, value } => error.contains_enum() || value.contains_enum(),
+            Self::Callback {
+                parameters, result, ..
+            } => parameters.iter().any(Self::contains_enum) || result.contains_enum(),
+            Self::Scalar(_) | Self::Opaque | Self::Vector { .. } => false,
         }
     }
 
@@ -715,6 +1047,11 @@ impl ValueType {
             Self::Record { fields, .. } => fields
                 .iter()
                 .any(|(_, field)| field.may_carry_address_provenance()),
+            Self::Enum { variants, .. } => variants.iter().any(|(_, fields)| {
+                fields
+                    .iter()
+                    .any(|(_, field)| field.may_carry_address_provenance())
+            }),
             Self::ErrorUnion { error, value } => {
                 error.may_carry_address_provenance() || value.may_carry_address_provenance()
             }
@@ -823,6 +1160,40 @@ impl ValueType {
                         },
                     )
             }
+            (
+                Self::Enum {
+                    name: old_name,
+                    backing: old_backing,
+                    variants: old_variants,
+                },
+                Self::Enum {
+                    name: replacement_name,
+                    backing: replacement_backing,
+                    variants: replacement_variants,
+                },
+            ) => {
+                old_name == replacement_name
+                    && old_backing == replacement_backing
+                    && old_variants.len() == replacement_variants.len()
+                    && old_variants.iter().zip(replacement_variants).all(
+                        |((old_variant, old_fields), (new_variant, new_fields))| {
+                            old_variant == new_variant
+                                && old_fields.len() == new_fields.len()
+                                && old_fields.iter().zip(new_fields).all(
+                                    |((old_name, old), (new_name, new))| {
+                                        old_name == new_name
+                                            && Self::compatible(
+                                                old,
+                                                new,
+                                                flow,
+                                                inside_callback,
+                                                seen,
+                                            )
+                                    },
+                                )
+                        },
+                    )
+            }
             (Self::Optional(old), Self::Optional(replacement)) => {
                 Self::compatible(old, replacement, flow, inside_callback, seen)
             }
@@ -884,6 +1255,7 @@ impl ValueType {
             | Self::Vector { .. }
             | Self::Array { .. }
             | Self::Record { .. }
+            | Self::Enum { .. }
             | Self::Optional(_)
             | Self::ErrorUnion { .. }
             | Self::Callback {
@@ -946,9 +1318,64 @@ impl ValueType {
                 }
                 Ok(())
             }
+            Self::Enum { variants, .. } => {
+                for (_, fields) in variants {
+                    for (_, field) in fields {
+                        field.validate_callbacks(target)?;
+                    }
+                }
+                Ok(())
+            }
             Self::ErrorUnion { error, value } => {
                 error.validate_callbacks(target)?;
                 value.validate_callbacks(target)
+            }
+            Self::Scalar(_) | Self::Opaque | Self::Vector { .. } => Ok(()),
+        }
+    }
+
+    fn validate_enum_tags(&self, target: TargetConfig) -> Result<(), String> {
+        match self {
+            Self::Enum {
+                backing, variants, ..
+            } => {
+                let mut tags = BTreeSet::new();
+                for (variant, fields) in variants {
+                    variant.tag.validate_for(*backing, target)?;
+                    if !tags.insert(variant.tag) {
+                        return Err("duplicate enum variant tag".into());
+                    }
+                    for (_, field) in fields {
+                        field.validate_enum_tags(target)?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Tuple(fields)
+            | Self::Callback {
+                parameters: fields, ..
+            } => {
+                for field in fields {
+                    field.validate_enum_tags(target)?;
+                }
+                if let Self::Callback { result, .. } = self {
+                    result.validate_enum_tags(target)?;
+                }
+                Ok(())
+            }
+            Self::Array { elem, .. }
+            | Self::Optional(elem)
+            | Self::Pointer { elem, .. }
+            | Self::VolatilePointer { elem, .. } => elem.validate_enum_tags(target),
+            Self::Record { fields, .. } => {
+                for (_, field) in fields {
+                    field.validate_enum_tags(target)?;
+                }
+                Ok(())
+            }
+            Self::ErrorUnion { error, value } => {
+                error.validate_enum_tags(target)?;
+                value.validate_enum_tags(target)
             }
             Self::Scalar(_) | Self::Opaque | Self::Vector { .. } => Ok(()),
         }
@@ -1000,6 +1427,14 @@ impl ValueType {
                 }
                 Ok(())
             }
+            Self::Enum { variants, .. } => {
+                for (_, fields) in variants {
+                    for (_, field) in fields {
+                        field.validate_boundary()?;
+                    }
+                }
+                Ok(())
+            }
             Self::ErrorUnion { error, value } => {
                 error.validate_boundary()?;
                 value.validate_boundary()
@@ -1028,10 +1463,63 @@ impl ValueType {
                     .map(|(field, ty)| format!("{field}: {}", ty.spelling()))
                     .collect::<Vec<_>>()
                     .join(", ");
-                if records.get(name).is_some_and(|previous| previous != &body) {
+                let declaration = format!("struct {name} {{ {body} }}");
+                if records
+                    .get(name)
+                    .is_some_and(|previous| previous != &declaration)
+                {
                     return Err(format!("conflicting definitions of {name}"));
                 }
-                records.insert(name.clone(), body);
+                records.insert(name.clone(), declaration);
+            }
+            Self::Enum {
+                name,
+                backing,
+                variants,
+            } => {
+                let mut declarations = Vec::with_capacity(variants.len());
+                for (variant, fields) in variants {
+                    for (_, ty) in fields {
+                        ty.collect_records(records)?;
+                    }
+                    let payload = match &variant.payload {
+                        EnumPayload::Unit => String::new(),
+                        EnumPayload::Tuple { .. } => format!(
+                            "({})",
+                            fields
+                                .iter()
+                                .map(|(_, ty)| ty.spelling())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        EnumPayload::Named { .. } => format!(
+                            " {{ {} }}",
+                            fields
+                                .iter()
+                                .map(|(field, ty)| format!("{field}: {}", ty.spelling()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    };
+                    declarations.push(format!(
+                        "{}{} = {}",
+                        variant.name,
+                        payload,
+                        variant.tag.spelling()
+                    ));
+                }
+                let declaration = format!(
+                    "enum {name}: {} {{ {} }}",
+                    backing.spelling(),
+                    declarations.join(", ")
+                );
+                if records
+                    .get(name)
+                    .is_some_and(|previous| previous != &declaration)
+                {
+                    return Err(format!("conflicting definitions of {name}"));
+                }
+                records.insert(name.clone(), declaration);
             }
             Self::ErrorUnion { error, value } => {
                 error.collect_records(records)?;
@@ -1107,6 +1595,25 @@ impl Scalar {
         )
     }
 
+    fn is_signed_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128 | Self::Isize
+        )
+    }
+
+    fn integer_bits(self, target: TargetConfig) -> Option<u32> {
+        Some(match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            Self::I128 | Self::U128 => 128,
+            Self::Isize | Self::Usize => target.pointer_width(),
+            _ => return None,
+        })
+    }
+
     fn spelling(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -1138,6 +1645,10 @@ impl Value {
         self.ty.validate_callbacks(target)
     }
 
+    fn validate_enum_tags(&self, target: TargetConfig) -> Result<(), String> {
+        self.ty.validate_enum_tags(target)
+    }
+
     /// Whether escape analysis must track this boundary value for address provenance.
     pub fn may_carry_address_provenance(&self) -> bool {
         self.ty.may_carry_address_provenance()
@@ -1160,24 +1671,15 @@ impl Value {
         parts: Vec<ValuePart>,
         layout: LayoutNode,
     ) -> Result<Self, String> {
-        let mut value = Self::try_from(parts)?;
-        layout.validate(0)?;
-        if value.layout.is_some() {
-            return Err("library value already contains layout evidence".into());
-        }
-        value.parts.insert(
-            0,
-            ValuePart::Layout {
-                layout: layout.clone(),
-            },
-        );
-        value.layout = Some(layout);
-        Ok(value)
+        Self::try_from(parts)?.with_layout(layout)
     }
 
-    pub fn with_layout(mut self, layout: LayoutNode) -> Self {
-        debug_assert!(layout.validate(0).is_ok());
-        debug_assert!(self.layout.is_none());
+    pub fn with_layout(mut self, layout: LayoutNode) -> Result<Self, String> {
+        layout.validate(0)?;
+        if self.layout.is_some() {
+            return Err("library value already contains layout evidence".into());
+        }
+        self.ty.validate_layout(&layout)?;
         self.parts.insert(
             0,
             ValuePart::Layout {
@@ -1185,7 +1687,7 @@ impl Value {
             },
         );
         self.layout = Some(layout);
-        self
+        Ok(self)
     }
 }
 
@@ -1224,6 +1726,9 @@ impl TryFrom<Vec<ValuePart>> for Value {
             return Err("opaque library value must be behind a pointer".into());
         }
         let spelling = ty.spelling();
+        if let Some(layout) = &layout {
+            ty.validate_layout(layout)?;
+        }
         let mut records = BTreeMap::new();
         ty.collect_records(&mut records)?;
         Ok(Self {
@@ -1433,6 +1938,33 @@ impl Export {
             .flat_map(|value| &value.records)
             .map(|(name, fields)| (name.as_str(), fields.as_str()))
     }
+
+    /// Returns the canonical ABI contract for this export, including its
+    /// transitive nominal definitions and target-specific physical layouts.
+    pub fn canonical_contract(&self) -> String {
+        let parameters = self
+            .parameters
+            .iter()
+            .map(Value::spelling)
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = self.result.spelling();
+        let layouts = self
+            .parameters
+            .iter()
+            .chain(std::iter::once(&self.result))
+            .map(|value| value.layout_canonical().unwrap_or_else(|| "-".into()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let definitions = self
+            .records()
+            .map(|(name, body)| (name.to_owned(), body.to_owned()))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(name, body)| format!("|{name}{{{body}}}"))
+            .collect::<String>();
+        format!("({parameters})->{result}|layout={layouts}{definitions}")
+    }
 }
 
 impl ExportEffects {
@@ -1552,6 +2084,13 @@ impl Interface {
             export.effects.validate(export.parameters.len())?;
             for (index, value) in export.parameters.iter().enumerate() {
                 value.validate_callbacks(target)?;
+                value.validate_enum_tags(target).map_err(|reason| {
+                    format!(
+                        "invalid enum contract in `{}` parameter {}: {reason}",
+                        export.name,
+                        index + 1
+                    )
+                })?;
                 if let Some(layout) = value.layout() {
                     layout.validate(0).map_err(|reason| {
                         format!(
@@ -1560,6 +2099,22 @@ impl Interface {
                             index + 1
                         )
                     })?;
+                    value
+                        .ty
+                        .validate_layout_for_target(layout, target)
+                        .map_err(|reason| {
+                            format!(
+                                "inconsistent physical layout in `{}` parameter {}: {reason}",
+                                export.name,
+                                index + 1
+                            )
+                        })?;
+                } else if value.ty.contains_enum() {
+                    return Err(format!(
+                        "enum type in `{}` parameter {} requires physical layout evidence",
+                        export.name,
+                        index + 1
+                    ));
                 }
                 value.ty.validate_boundary().map_err(|reason| {
                     format!(
@@ -1570,6 +2125,12 @@ impl Interface {
                 })?;
             }
             export.result.validate_callbacks(target)?;
+            export.result.validate_enum_tags(target).map_err(|reason| {
+                format!(
+                    "invalid enum contract in `{}` result: {reason}",
+                    export.name
+                )
+            })?;
             if let Some(layout) = export.result.layout() {
                 layout.validate(0).map_err(|reason| {
                     format!(
@@ -1577,6 +2138,21 @@ impl Interface {
                         export.name
                     )
                 })?;
+                export
+                    .result
+                    .ty
+                    .validate_layout_for_target(layout, target)
+                    .map_err(|reason| {
+                        format!(
+                            "inconsistent physical layout in `{}` result: {reason}",
+                            export.name
+                        )
+                    })?;
+            } else if export.result.ty.contains_enum() {
+                return Err(format!(
+                    "enum type in `{}` result requires physical layout evidence",
+                    export.name
+                ));
             }
             export.result.ty.validate_boundary().map_err(|reason| {
                 format!(
@@ -1757,41 +2333,6 @@ impl Library {
             }
         }
         Ok(())
-    }
-
-    fn contract_parts(&self, export: &Export) -> (Vec<Value>, Value, BTreeMap<String, String>) {
-        // Bind only the nominal closure of this entry. Adding an unrelated
-        // record must leave existing clients compatible.
-        let definitions = export
-            .records()
-            .map(|(name, body)| (name.to_owned(), body.to_owned()))
-            .collect();
-        (
-            export.parameters.clone(),
-            export.result.clone(),
-            definitions,
-        )
-    }
-
-    fn contract(&self, export: &Export) -> String {
-        let (parameter_values, result_value, definitions) = self.contract_parts(export);
-        let parameters = parameter_values
-            .iter()
-            .map(Value::spelling)
-            .collect::<Vec<_>>()
-            .join(",");
-        let result = result_value.spelling();
-        let layouts = parameter_values
-            .iter()
-            .chain(std::iter::once(&export.result))
-            .map(|value| value.layout_canonical().unwrap_or_else(|| "-".into()))
-            .collect::<Vec<_>>()
-            .join(",");
-        let definitions = definitions
-            .iter()
-            .map(|(name, body)| format!("|{name}{{{body}}}"))
-            .collect::<String>();
-        format!("({parameters})->{result}|layout={layouts}{definitions}")
     }
 
     pub fn artifact_paths(&self, root: &Path) -> ArtifactPaths {
@@ -2059,7 +2600,10 @@ mod tests {
                 compiler: "same".into(),
             };
             let exports = &library.interface.exports;
-            (library.contract(&exports[0]), library.contract(&exports[1]))
+            (
+                exports[0].canonical_contract(),
+                exports[1].canonical_contract(),
+            )
         };
         let (old_make, old_count) = contracts("x");
         let (new_make, new_count) = contracts("y");
@@ -2419,6 +2963,79 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     }
 
     #[test]
+    fn client_requirements_reject_changed_enum_tags_and_layouts() {
+        let enum_value = |tag: u64, size: u64, align: u64| {
+            let tag = EnumTag {
+                negative: false,
+                high: 0,
+                low: tag,
+            };
+            Value::try_from_parts_with_layout(
+                vec![ValuePart::Enum {
+                    name: "State".into(),
+                    backing: Scalar::U8,
+                    variants: vec![EnumVariant {
+                        name: "Ready".into(),
+                        tag,
+                        payload: EnumPayload::Unit,
+                    }],
+                }],
+                LayoutNode {
+                    size,
+                    align,
+                    fields: Vec::new(),
+                    tag: Some(Box::new(LayoutNode {
+                        size: 1,
+                        align: 1,
+                        fields: Vec::new(),
+                        tag: None,
+                        payload_offset: None,
+                        variants: Vec::new(),
+                    })),
+                    payload_offset: None,
+                    variants: vec![LayoutVariant {
+                        name: "Ready".into(),
+                        tag,
+                        payload: LayoutNode {
+                            size: 0,
+                            align: 1,
+                            fields: Vec::new(),
+                            tag: None,
+                            payload_offset: None,
+                            variants: Vec::new(),
+                        },
+                        fields: Vec::new(),
+                    }],
+                },
+            )
+            .unwrap()
+        };
+        let mut old = requirements_library();
+        old.interface.exports[0].parameters = vec![enum_value(3, 1, 1)];
+        let requirements = old.requirements(&["read"]).unwrap();
+
+        let mut changed_tag = requirements_library();
+        changed_tag.interface.exports[0].parameters = vec![enum_value(4, 1, 1)];
+        assert_eq!(
+            changed_tag.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                name: "read".into(),
+                difference: ContractDifference::Parameters,
+            })
+        );
+
+        let mut changed_layout = requirements_library();
+        changed_layout.interface.exports[0].parameters = vec![enum_value(3, 2, 2)];
+        assert_eq!(
+            changed_layout.check_requirements(&requirements),
+            Err(CompatibilityError::ContractChanged {
+                name: "read".into(),
+                difference: ContractDifference::Layout,
+            })
+        );
+    }
+
+    #[test]
     fn malformed_layout_evidence_is_rejected_before_publication() {
         let overlapping = LayoutNode {
             size: 8,
@@ -2469,7 +3086,33 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     #[test]
     fn enum_layout_evidence_requires_unique_tags_and_canonicalizes_payload() {
         let value = Value::try_from_parts_with_layout(
-            vec![ValuePart::Scalar { ty: Scalar::U8 }],
+            vec![
+                ValuePart::Enum {
+                    name: "Event".into(),
+                    backing: Scalar::U8,
+                    variants: vec![
+                        EnumVariant {
+                            name: "Empty".into(),
+                            tag: EnumTag {
+                                negative: false,
+                                high: 0,
+                                low: 0,
+                            },
+                            payload: EnumPayload::Unit,
+                        },
+                        EnumVariant {
+                            name: "Value".into(),
+                            tag: EnumTag {
+                                negative: false,
+                                high: 0,
+                                low: 1,
+                            },
+                            payload: EnumPayload::Tuple { fields: 1 },
+                        },
+                    ],
+                },
+                ValuePart::Scalar { ty: Scalar::I32 },
+            ],
             LayoutNode {
                 size: 8,
                 align: 4,
@@ -2486,7 +3129,11 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                 variants: vec![
                     LayoutVariant {
                         name: "Empty".into(),
-                        tag: 0,
+                        tag: EnumTag {
+                            negative: false,
+                            high: 0,
+                            low: 0,
+                        },
                         payload: LayoutNode {
                             size: 0,
                             align: 1,
@@ -2499,7 +3146,11 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                     },
                     LayoutVariant {
                         name: "Value".into(),
-                        tag: 1,
+                        tag: EnumTag {
+                            negative: false,
+                            high: 0,
+                            low: 1,
+                        },
                         payload: LayoutNode {
                             size: 4,
                             align: 4,
@@ -2508,7 +3159,18 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                             payload_offset: None,
                             variants: vec![],
                         },
-                        fields: vec![],
+                        fields: vec![LayoutField {
+                            name: "0".into(),
+                            offset: 0,
+                            layout: LayoutNode {
+                                size: 4,
+                                align: 4,
+                                fields: vec![],
+                                tag: None,
+                                payload_offset: None,
+                                variants: vec![],
+                            },
+                        }],
                     },
                 ],
             },
@@ -2518,13 +3180,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
 
         let mut duplicate = value.layout.clone().unwrap();
         duplicate.variants[1].tag = duplicate.variants[0].tag;
-        assert!(
-            Value::try_from_parts_with_layout(
-                vec![ValuePart::Scalar { ty: Scalar::U8 }],
-                duplicate,
-            )
-            .is_err()
-        );
+        assert!(Value::try_from_parts_with_layout(value.parts[1..].to_vec(), duplicate,).is_err());
     }
 
     #[test]
@@ -2703,6 +3359,127 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             changed.check_requirements(&requirements),
             Err(CompatibilityError::Identity)
         );
+    }
+
+    #[test]
+    fn enum_contract_checks_backing_range_and_semantic_layout_consistency() {
+        let variant = |tag| EnumVariant {
+            name: "Value".into(),
+            tag,
+            payload: EnumPayload::Unit,
+        };
+        let out_of_range = Value::try_from(vec![ValuePart::Enum {
+            name: "Small".into(),
+            backing: Scalar::I8,
+            variants: vec![variant(EnumTag {
+                negative: false,
+                high: 0,
+                low: 128,
+            })],
+        }])
+        .unwrap();
+        let interface = Interface {
+            publisher: "acme".into(),
+            name: "enums".into(),
+            series: "stable".into(),
+            exports: vec![Export {
+                name: "read".into(),
+                parameters: vec![out_of_range],
+                result: Value::try_from(vec![ValuePart::Tuple { fields: 0 }]).unwrap(),
+                effects: ExportEffects::default(),
+            }],
+            templates: Vec::new(),
+            traits: Vec::new(),
+        };
+        let error = interface
+            .validate(TargetConfig::host().unwrap())
+            .unwrap_err();
+        assert!(
+            error.contains("not representable"),
+            "unexpected error: {error}"
+        );
+
+        let tag = EnumTag {
+            negative: false,
+            high: 0,
+            low: 0,
+        };
+        let mismatched = LayoutNode {
+            size: 1,
+            align: 1,
+            fields: Vec::new(),
+            tag: Some(Box::new(LayoutNode {
+                size: 1,
+                align: 1,
+                fields: Vec::new(),
+                tag: None,
+                payload_offset: None,
+                variants: Vec::new(),
+            })),
+            payload_offset: None,
+            variants: vec![LayoutVariant {
+                name: "Value".into(),
+                tag: EnumTag { low: 1, ..tag },
+                payload: LayoutNode {
+                    size: 0,
+                    align: 1,
+                    fields: Vec::new(),
+                    tag: None,
+                    payload_offset: None,
+                    variants: Vec::new(),
+                },
+                fields: Vec::new(),
+            }],
+        };
+        assert!(
+            Value::try_from_parts_with_layout(
+                vec![ValuePart::Enum {
+                    name: "Unit".into(),
+                    backing: Scalar::U8,
+                    variants: vec![variant(tag)],
+                }],
+                mismatched,
+            )
+            .unwrap_err()
+            .contains("variant layout disagree")
+        );
+
+        let fieldless = Value::try_from_parts_with_layout(
+            vec![ValuePart::Enum {
+                name: "Unit".into(),
+                backing: Scalar::U8,
+                variants: vec![variant(tag)],
+            }],
+            LayoutNode {
+                size: 1,
+                align: 1,
+                fields: Vec::new(),
+                tag: Some(Box::new(LayoutNode {
+                    size: 1,
+                    align: 1,
+                    fields: Vec::new(),
+                    tag: None,
+                    payload_offset: None,
+                    variants: Vec::new(),
+                })),
+                payload_offset: None,
+                variants: vec![LayoutVariant {
+                    name: "Value".into(),
+                    tag,
+                    payload: LayoutNode {
+                        size: 0,
+                        align: 1,
+                        fields: Vec::new(),
+                        tag: None,
+                        payload_offset: None,
+                        variants: Vec::new(),
+                    },
+                    fields: Vec::new(),
+                }],
+            },
+        )
+        .unwrap();
+        assert!(fieldless.layout_canonical().unwrap().contains("@-{"));
     }
 
     #[test]

@@ -65,7 +65,7 @@ const nia_query_max_request_size: usize = {};
         "\nfun nia_query_find_entry(payload: usize, size: usize) (u32, usize, usize) {\n",
     );
     for (index, export) in library.interface.exports.iter().enumerate() {
-        let prefix = query::callable_prefix(library, export);
+        let prefix = query::callable_prefix(export);
         let effects = query::effect_masks(export)?;
         let payload_size = prefix.len() + query::EFFECT_MASK_BYTES;
         let effect_arguments = effects
@@ -154,8 +154,8 @@ pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, St
     }
     code.push_str(COMMON);
     code.push_str(CLIENT);
-    for (name, body) in library.interface.records()? {
-        writeln!(code, "pub struct {name} {{ {body} }}").unwrap();
+    for declaration in library.interface.records()?.values() {
+        writeln!(code, "pub {declaration}").unwrap();
     }
     if binding == Binding::Plugin {
         plugin(&mut code, library)?;

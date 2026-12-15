@@ -34,7 +34,7 @@ impl Query {
         request[24..28].copy_from_slice(&(exports.len() as u32 + 1).to_le_bytes());
         append_record(&mut request, DOMAIN, &domain(library));
         for export in exports {
-            append_record(&mut request, CALLABLE, &callable(library, export)?);
+            append_record(&mut request, CALLABLE, &callable(export)?);
         }
         if request.len() > MAX_REQUEST_SIZE {
             return Err("native library query exceeds its size limit".into());
@@ -87,8 +87,8 @@ pub fn domain(library: &Library) -> Vec<u8> {
     bytes
 }
 
-pub fn callable(library: &Library, export: &Export) -> Result<Vec<u8>, String> {
-    let mut bytes = callable_prefix(library, export);
+pub fn callable(export: &Export) -> Result<Vec<u8>, String> {
+    let mut bytes = callable_prefix(export);
     for effect_mask in effect_masks(export)? {
         bytes.extend_from_slice(&effect_mask.to_le_bytes());
     }
@@ -97,10 +97,10 @@ pub fn callable(library: &Library, export: &Export) -> Result<Vec<u8>, String> {
 
 /// Encodes the exact exported name, signature and nominal definitions.
 /// Parameter effect masks follow this prefix in the callable query payload.
-pub fn callable_prefix(library: &Library, export: &Export) -> Vec<u8> {
+pub fn callable_prefix(export: &Export) -> Vec<u8> {
     let mut bytes = Vec::new();
     append_text(&mut bytes, &export.name);
-    append_text(&mut bytes, &library.contract(export));
+    append_text(&mut bytes, &export.canonical_contract());
     bytes
 }
 
@@ -158,8 +158,7 @@ fn append_record(bytes: &mut Vec<u8>, kind: u32, payload: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{ExportEffects, Interface, LayoutNode, Linkage, Scalar, Value, ValuePart};
-    use nia_target::TargetConfig;
+    use crate::library::{ExportEffects, LayoutNode, Scalar, Value, ValuePart};
 
     #[test]
     fn callable_query_carries_canonical_parameter_effect_masks() {
@@ -177,24 +176,9 @@ mod tests {
                 retained_captured_address_parameters: vec![0, 1],
             },
         };
-        let target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
-        let library = Library {
-            interface: Interface {
-                publisher: "example".into(),
-                name: "library".into(),
-                series: "stable".into(),
-                exports: vec![export.clone()],
-                templates: vec![],
-                traits: vec![],
-            },
-            target,
-            linkage: Linkage::Shared,
-            compiler: "test compiler".into(),
-        };
-
-        let prefix = callable_prefix(&library, &export);
+        let prefix = callable_prefix(&export);
         let masks = effect_masks(&export).unwrap();
-        let payload = callable(&library, &export).unwrap();
+        let payload = callable(&export).unwrap();
         assert_eq!(payload.len(), prefix.len() + EFFECT_MASK_BYTES);
         assert_eq!(&payload[..prefix.len()], prefix);
         for (index, mask) in masks.into_iter().enumerate() {
@@ -225,21 +209,7 @@ mod tests {
             result: value,
             effects: ExportEffects::default(),
         };
-        let target = TargetConfig::parse("x86_64-pc-windows-msvc").unwrap();
-        let library = Library {
-            interface: Interface {
-                publisher: "example".into(),
-                name: "library".into(),
-                series: "stable".into(),
-                exports: vec![export.clone()],
-                templates: vec![],
-                traits: vec![],
-            },
-            target,
-            linkage: Linkage::Shared,
-            compiler: "test compiler".into(),
-        };
-        let payload = callable_prefix(&library, &export);
+        let payload = callable_prefix(&export);
         let text = String::from_utf8(payload).unwrap();
         assert!(text.contains("|layout=4:4[],4:4[]"));
     }

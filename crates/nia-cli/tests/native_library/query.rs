@@ -81,11 +81,27 @@ fn record(kind: u32, parts: &[&str]) -> Vec<u8> {
     if kind == 2 {
         payload.extend([0; nia_package_metadata::library::query::EFFECT_MASK_BYTES]);
     }
+    record_payload(kind, &payload)
+}
+
+fn record_payload(kind: u32, payload: &[u8]) -> Vec<u8> {
     let mut bytes = kind.to_le_bytes().to_vec();
     bytes.extend([0; 4]);
     bytes.extend((payload.len() as u64).to_le_bytes());
     bytes.extend(payload);
     bytes
+}
+
+fn text_parts(bytes: &[u8]) -> Vec<String> {
+    let mut offset = 0;
+    let mut parts = Vec::new();
+    while offset < bytes.len() {
+        let length = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+        parts.push(String::from_utf8(bytes[offset..offset + length].to_vec()).unwrap());
+        offset += length;
+    }
+    parts
 }
 
 fn request(records: &[&[u8]]) -> Vec<u8> {
@@ -121,18 +137,28 @@ fn loaded_image_returns_a_complete_validated_table() {
     let image = NativeImage::open(&image);
     let query = image.query(&symbol);
     let index = fs::read(dist.join("interface.nialib")).unwrap();
-    let index: toml_edit::DocumentMut = str::from_utf8(&index[40..]).unwrap().parse().unwrap();
+    #[derive(serde::Deserialize)]
+    struct Index {
+        target: String,
+        compiler: String,
+        interface: nia_package_metadata::library::Interface,
+    }
+    let index: Index = toml::from_str(str::from_utf8(&index[40..]).unwrap()).unwrap();
     let identity = format!("example.frames.stable.{}", nia_compat::PROTOCOL_EPOCH);
-    let domain = record(
-        1,
-        &[
-            &identity,
-            index["target"].as_str().unwrap(),
-            index["compiler"].as_str().unwrap(),
-        ],
-    );
-    let answer = record(2, &["answer", "()->i32"]);
-    let swap = record(2, &["swap", "((i32, i32))->(i32, i32)"]);
+    let domain = record(1, &[&identity, &index.target, &index.compiler]);
+    let interface = index.interface;
+    let callable = |name: &str| {
+        let export = interface
+            .exports
+            .iter()
+            .find(|export| export.name == name)
+            .unwrap();
+        nia_package_metadata::library::query::callable(export).unwrap()
+    };
+    let answer_payload = callable("answer");
+    let swap_payload = callable("swap");
+    let answer = record_payload(2, &answer_payload);
+    let swap = record_payload(2, &swap_payload);
     let valid = request(&[&domain, &answer, &swap]);
     let word = size_of::<usize>();
     let slots = valid.len().next_multiple_of(word);
@@ -168,20 +194,29 @@ fn loaded_image_returns_a_complete_validated_table() {
         assert!(response.iter().all(|&word| word == usize::MAX));
 
         let duplicate = request(&[&domain, &answer, &answer]);
-        let bad_entry = record(2, &["swap", "((u32, u32))->(u32, u32)"]);
+        let mut changed_parts = text_parts(&nia_package_metadata::library::query::callable_prefix(
+            interface
+                .exports
+                .iter()
+                .find(|export| export.name == "swap")
+                .unwrap(),
+        ));
+        let changed_contract = changed_parts[1].replace("i32", "u32");
+        changed_parts[1] = changed_contract;
+        let bad_entry = record(2, &[&changed_parts[0], &changed_parts[1]]);
         let incompatible = request(&[&domain, &answer, &bad_entry]);
-        let mut invalid_effect_record = record(2, &["answer", "()->i32"]);
+        let mut invalid_effect_record = answer.clone();
         let first_effect_mask =
             invalid_effect_record.len() - nia_package_metadata::library::query::EFFECT_MASK_BYTES;
         invalid_effect_record[first_effect_mask] = 1;
         let invalid_effect = request(&[&domain, &invalid_effect_record, &swap]);
-        let mut missing_effects = record(2, &["answer", "()->i32"]);
+        let mut missing_effects = answer.clone();
         let prefix_size =
             missing_effects.len() - 16 - nia_package_metadata::library::query::EFFECT_MASK_BYTES;
         missing_effects[8..16].copy_from_slice(&(prefix_size as u64).to_le_bytes());
         missing_effects.truncate(16 + prefix_size);
         let missing_effects = request(&[&domain, &missing_effects, &swap]);
-        let mut trailing_effect_byte = record(2, &["answer", "()->i32"]);
+        let mut trailing_effect_byte = answer.clone();
         let trailing_size = trailing_effect_byte.len() - 16 + 1;
         trailing_effect_byte[8..16].copy_from_slice(&(trailing_size as u64).to_le_bytes());
         trailing_effect_byte.push(0);
