@@ -73,6 +73,8 @@ pub struct ClientRequirements {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompatibilityError {
     Identity,
+    InvalidRequirements(String),
+    InvalidProviderContract(String),
     MissingExport(String),
     ContractChanged {
         name: String,
@@ -84,6 +86,7 @@ pub enum CompatibilityError {
 pub enum ContractDifference {
     Parameters,
     Result,
+    Effects,
     NominalDefinitions,
 }
 
@@ -269,6 +272,24 @@ pub struct Export {
     pub name: String,
     pub parameters: Vec<Value>,
     pub result: Value,
+    pub effects: ExportEffects,
+}
+
+/// Interprocedural escape effects of a closed export.
+///
+/// Each list contains sorted, unique, zero-based indices into the source
+/// parameter list. Returns distinguish the success and error channels. The
+/// retained lists include values stored by the provider or passed to calls
+/// whose bodies are not available to the analysis.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExportEffects {
+    pub returned_value_parameters: Vec<u32>,
+    pub returned_error_parameters: Vec<u32>,
+    pub retained_parameters: Vec<u32>,
+    pub returned_value_captured_address_parameters: Vec<u32>,
+    pub returned_error_captured_address_parameters: Vec<u32>,
+    pub retained_captured_address_parameters: Vec<u32>,
 }
 
 /// Prefix order keeps decoding independent of the host call stack. Arity
@@ -518,6 +539,23 @@ impl ValueType {
             Self::Callback {
                 parameters, result, ..
             } => result.is_unsized() || parameters.iter().any(Self::is_unsized),
+        }
+    }
+
+    fn may_carry_address_provenance(&self) -> bool {
+        match self {
+            Self::Callback { .. } | Self::Pointer { .. } | Self::VolatilePointer { .. } => true,
+            Self::Scalar(scalar) => scalar.is_integer(),
+            Self::Vector { elem, .. } => elem.is_integer(),
+            Self::Array { elem, .. } | Self::Optional(elem) => elem.may_carry_address_provenance(),
+            Self::Tuple(fields) => fields.iter().any(Self::may_carry_address_provenance),
+            Self::Record { fields, .. } => fields
+                .iter()
+                .any(|(_, field)| field.may_carry_address_provenance()),
+            Self::ErrorUnion { error, value } => {
+                error.may_carry_address_provenance() || value.may_carry_address_provenance()
+            }
+            Self::Opaque => false,
         }
     }
 
@@ -886,6 +924,24 @@ pub enum Scalar {
 }
 
 impl Scalar {
+    fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8
+                | Self::U8
+                | Self::I16
+                | Self::U16
+                | Self::I32
+                | Self::U32
+                | Self::I64
+                | Self::U64
+                | Self::I128
+                | Self::U128
+                | Self::Isize
+                | Self::Usize
+        )
+    }
+
     fn spelling(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -915,6 +971,11 @@ impl Value {
 
     fn validate_callbacks(&self, target: TargetConfig) -> Result<(), String> {
         self.ty.validate_callbacks(target)
+    }
+
+    /// Whether escape analysis must track this boundary value for address provenance.
+    pub fn may_carry_address_provenance(&self) -> bool {
+        self.ty.may_carry_address_provenance()
     }
 }
 
@@ -1064,6 +1125,12 @@ impl Import {
             .check_requirements(requirements)
             .map_err(|error| match error {
                 CompatibilityError::Identity => "library identity or target changed".into(),
+                CompatibilityError::InvalidRequirements(reason) => {
+                    format!("invalid client library requirements: {reason}")
+                }
+                CompatibilityError::InvalidProviderContract(reason) => {
+                    format!("invalid replacement library contract: {reason}")
+                }
                 CompatibilityError::MissingExport(name) => {
                     format!("required library export is missing: {name}")
                 }
@@ -1145,11 +1212,68 @@ impl Export {
     }
 }
 
+impl ExportEffects {
+    fn validate(&self, parameter_count: usize) -> Result<(), String> {
+        let lists = [
+            &self.returned_value_parameters,
+            &self.returned_error_parameters,
+            &self.retained_parameters,
+            &self.returned_value_captured_address_parameters,
+            &self.returned_error_captured_address_parameters,
+            &self.retained_captured_address_parameters,
+        ];
+        for indices in lists {
+            if indices.len() > parameter_count
+                || indices.windows(2).any(|pair| pair[0] >= pair[1])
+                || indices.iter().any(|&index| {
+                    usize::try_from(index).map_or(true, |index| index >= parameter_count)
+                })
+            {
+                return Err("invalid or out-of-range export parameter effect".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn refines(&self, required: &Self) -> bool {
+        [
+            (
+                &self.returned_value_parameters,
+                &required.returned_value_parameters,
+            ),
+            (
+                &self.returned_error_parameters,
+                &required.returned_error_parameters,
+            ),
+            (&self.retained_parameters, &required.retained_parameters),
+            (
+                &self.returned_value_captured_address_parameters,
+                &required.returned_value_captured_address_parameters,
+            ),
+            (
+                &self.returned_error_captured_address_parameters,
+                &required.returned_error_captured_address_parameters,
+            ),
+            (
+                &self.retained_captured_address_parameters,
+                &required.retained_captured_address_parameters,
+            ),
+        ]
+        .into_iter()
+        .all(|(provided, required)| {
+            provided
+                .iter()
+                .all(|index| required.binary_search(index).is_ok())
+        })
+    }
+}
+
 impl ContractDifference {
     fn label(self) -> &'static str {
         match self {
             Self::Parameters => "parameters",
             Self::Result => "result",
+            Self::Effects => "effects",
             Self::NominalDefinitions => "nominal definitions",
         }
     }
@@ -1201,6 +1325,7 @@ impl Interface {
             if export.parameters.len() > 64 {
                 return Err(format!("unsupported arity in {}", export.name));
             }
+            export.effects.validate(export.parameters.len())?;
             for (index, value) in export.parameters.iter().enumerate() {
                 value.validate_callbacks(target)?;
                 value.ty.validate_boundary().map_err(|reason| {
@@ -1309,13 +1434,19 @@ impl Library {
     /// Check a replacement against the roots recorded by an old client.
     ///
     /// This is intentionally scoped to the currently published closed-export
-    /// contract. It applies the encoded callback direction rule, while effects,
-    /// retention and other refinements still require explicit requirement
-    /// records before they can participate in compatibility decisions.
+    /// contract. It applies the encoded callback direction rule and accepts
+    /// only replacements whose analyzed parameter escape effects are subsets
+    /// of the old client's recorded effects.
     pub fn check_requirements(
         &self,
         requirements: &ClientRequirements,
     ) -> Result<(), CompatibilityError> {
+        self.interface
+            .validate(self.target)
+            .map_err(CompatibilityError::InvalidProviderContract)?;
+        requirements
+            .validate()
+            .map_err(CompatibilityError::InvalidRequirements)?;
         if requirements.publisher != self.interface.publisher
             || requirements.name != self.interface.name
             || requirements.series != self.interface.series
@@ -1359,11 +1490,14 @@ impl Library {
                 ContractDifference::Parameters
             } else if !result_compatible {
                 ContractDifference::Result
+            } else if !provided.effects.refines(&required.effects) {
+                ContractDifference::Effects
             } else {
                 ContractDifference::NominalDefinitions
             };
             if !parameters_compatible
                 || !result_compatible
+                || !provided.effects.refines(&required.effects)
                 || provided_definitions != required_definitions
             {
                 return Err(CompatibilityError::ContractChanged {
@@ -1654,11 +1788,13 @@ mod tests {
                             name: "make".into(),
                             parameters: vec![],
                             result: point,
+                            effects: ExportEffects::default(),
                         },
                         Export {
                             name: "count".into(),
                             parameters: vec![],
                             result: Value::try_from(vec![int]).unwrap(),
+                            effects: ExportEffects::default(),
                         },
                     ],
                 },
@@ -1699,11 +1835,13 @@ mod tests {
                     name: "make".into(),
                     parameters: vec![],
                     result: x.clone(),
+                    effects: ExportEffects::default(),
                 },
                 Export {
                     name: "movePoint".into(),
                     parameters: vec![x.clone()],
                     result: x,
+                    effects: ExportEffects::default(),
                 },
             ],
         };
@@ -1792,7 +1930,8 @@ series="stable"
 [[exports]]
 name="swap"
 parameters=[[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]]
-result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]"#;
+result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]
+effects={returned_value_parameters=[], returned_error_parameters=[], retained_parameters=[], returned_value_captured_address_parameters=[], returned_error_captured_address_parameters=[], retained_captured_address_parameters=[]}"#;
         let mut spec: Interface = toml::from_str(text).unwrap();
         spec.validate(TargetConfig::host().unwrap()).unwrap();
         spec.exports.push(spec.exports[0].clone());
@@ -1820,11 +1959,13 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
                         name: "read".into(),
                         parameters: vec![i32_value()],
                         result: i32_value(),
+                        effects: ExportEffects::default(),
                     },
                     Export {
                         name: "unrelated".into(),
                         parameters: vec![],
                         result: i32_value(),
+                        effects: ExportEffects::default(),
                     },
                 ],
                 templates: vec![],
@@ -1882,6 +2023,87 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
                 difference: ContractDifference::Parameters,
             })
         );
+    }
+
+    #[test]
+    fn client_requirements_accept_only_effect_refinements() {
+        let mut old = requirements_library();
+        old.interface.exports[0].effects = ExportEffects {
+            returned_value_parameters: vec![0],
+            returned_error_parameters: vec![0],
+            retained_parameters: vec![0],
+            returned_value_captured_address_parameters: vec![0],
+            returned_error_captured_address_parameters: vec![0],
+            retained_captured_address_parameters: vec![0],
+        };
+        let requirements = old.requirements(&["read"]).unwrap();
+        let replacement = requirements_library();
+        assert_eq!(replacement.check_requirements(&requirements), Ok(()));
+
+        let add_effects: [fn(&mut ExportEffects); 6] = [
+            |effects| effects.returned_value_parameters = vec![0],
+            |effects| effects.returned_error_parameters = vec![0],
+            |effects| effects.retained_parameters = vec![0],
+            |effects| effects.returned_value_captured_address_parameters = vec![0],
+            |effects| effects.returned_error_captured_address_parameters = vec![0],
+            |effects| effects.retained_captured_address_parameters = vec![0],
+        ];
+        let no_effects_requirements = requirements_library().requirements(&["read"]).unwrap();
+        for add_effect in add_effects {
+            let mut replacement = requirements_library();
+            add_effect(&mut replacement.interface.exports[0].effects);
+            assert!(matches!(
+                replacement.check_requirements(&no_effects_requirements),
+                Err(CompatibilityError::ContractChanged {
+                    difference: ContractDifference::Effects,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn requirements_comparison_rejects_malformed_effect_sets() {
+        let library = requirements_library();
+        let mut requirements = library.requirements(&["read"]).unwrap();
+        requirements.exports[0].effects.retained_parameters = vec![0, 0];
+        assert!(matches!(
+            library.check_requirements(&requirements),
+            Err(CompatibilityError::InvalidRequirements(_))
+        ));
+
+        let requirements = library.requirements(&["read"]).unwrap();
+        let mut invalid_provider = requirements_library();
+        invalid_provider.interface.exports[0]
+            .effects
+            .retained_parameters = vec![0, 0];
+        assert!(matches!(
+            invalid_provider.check_requirements(&requirements),
+            Err(CompatibilityError::InvalidProviderContract(_))
+        ));
+    }
+
+    #[test]
+    fn export_effect_records_are_required_and_well_formed() {
+        let export_without_effects = r#"name = "read"
+parameters = [[{ kind = "scalar", ty = "i32" }]]
+result = [{ kind = "scalar", ty = "i32" }]"#;
+        assert!(toml::from_str::<Export>(export_without_effects).is_err());
+        assert!(toml::from_str::<ExportEffects>("").is_err());
+
+        for indices in [vec![1], vec![0, 0], vec![1, 0]] {
+            let effects = ExportEffects {
+                retained_parameters: indices,
+                ..ExportEffects::default()
+            };
+            assert!(effects.validate(1).is_err());
+        }
+        ExportEffects {
+            retained_parameters: vec![0],
+            ..ExportEffects::default()
+        }
+        .validate(1)
+        .unwrap();
     }
 
     #[test]
@@ -2020,7 +2242,11 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
 
     #[test]
     fn client_requirements_round_trip_and_reject_corruption() {
-        let library = requirements_library();
+        let mut library = requirements_library();
+        library.interface.exports[0]
+            .effects
+            .returned_value_parameters = vec![0];
+        library.interface.exports[0].effects.retained_parameters = vec![0];
         let requirements = library.requirements(&["read"]).unwrap();
         let encoded = requirements.encode().unwrap();
         assert_eq!(
@@ -2034,6 +2260,26 @@ result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty=
         let mut trailing = encoded;
         trailing.push(0);
         assert!(ClientRequirements::decode(&trailing, library.target).is_err());
+    }
+
+    #[test]
+    fn client_requirements_decode_rejects_malformed_effect_records() {
+        let library = requirements_library();
+        let requirements = library.requirements(&["read"]).unwrap();
+        let mut document: toml::Value =
+            toml::from_str(&toml::to_string(&requirements).unwrap()).unwrap();
+        let effects = document["exports"][0]["effects"].as_table_mut().unwrap();
+        effects.insert(
+            "retained_parameters".into(),
+            toml::Value::Array(vec![toml::Value::Integer(0), toml::Value::Integer(0)]),
+        );
+        let payload = toml::to_string(&document).unwrap();
+        let mut encoded = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.to_vec();
+        encoded.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
+        encoded.extend_from_slice(payload.as_bytes());
+
+        let error = ClientRequirements::decode(&encoded, library.target).unwrap_err();
+        assert!(error.contains("invalid or out-of-range export parameter effect"));
     }
 
     #[test]

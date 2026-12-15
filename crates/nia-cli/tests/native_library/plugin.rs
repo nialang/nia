@@ -18,6 +18,62 @@ fn image(dir: &Path) -> PathBuf {
         .expect("shared library")
 }
 
+fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: bool) {
+    let source = root.join(format!("{directory}.nia"));
+    let selection = root.join(format!("{directory}.toml"));
+    let body = if retain_context {
+        "static mut remembered: usize = 0;\n\
+         pub fun forward(callback: &extern fun(i32, &mut opaque) i32, context: &mut opaque) i32 {\n\
+             _ = callback;\n\
+             remembered = context as usize;\n\
+             39i32\n\
+         }"
+    } else {
+        "pub fun forward(callback: &extern fun(i32, &mut opaque) i32, context: &mut opaque) i32 {\n\
+             _ = callback;\n\
+             _ = context;\n\
+             39i32\n\
+         }"
+    };
+    fs::write(&source, body).unwrap();
+    fs::write(
+        &selection,
+        "publisher='example'\nname='callback_plugin'\nseries='stable'\nlinkage='shared'\nexports=['forward']\ntemplates=[]\n",
+    )
+    .unwrap();
+    let output = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&source)
+        .args(["--publish-library"])
+        .arg(&selection)
+        .arg("--out-dir")
+        .arg(root.join(directory))
+        .arg("--release")
+        .output_timeout_in_session("publish plugin escape-effect fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_file(source).unwrap();
+    fs::remove_file(selection).unwrap();
+}
+
+fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &Path) {
+    let map = format!("frames={}", index.display());
+    let output = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(source)
+        .args(["--plugin", &map, "-o"])
+        .arg(executable)
+        .output_timeout_in_session("build escape-effect plugin client");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn plugin_binds_only_a_complete_compatible_image_at_runtime() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
@@ -125,6 +181,111 @@ pub fun main(init: process::Init) process::ExitCode!() {
             .output_timeout_in_session("load selected plugin");
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
     }
+}
+
+#[test]
+fn plugin_runtime_rejects_added_escape_effects_before_publishing_slots() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-runtime-escape-effects");
+    publish_escape_effect_library(&root, "old", false);
+    publish_escape_effect_library(&root, "retaining", true);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+extern fun ignore(value: i32, context: &mut opaque) i32 {
+    _ = context;
+    value
+}
+pub fun main(init: process::Init) process::ExitCode!() {
+    let added = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(added.bytes()) {
+        LoadError::Incompatible! => {},
+        ! _ => return process::ExitCode(1)!,
+        _ => return process::ExitCode(2)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(3)!; }
+
+    let old = match init.args().get(2) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(old.bytes()) {
+        ! _ => {},
+        _ => return process::ExitCode(4)!,
+    }
+    if not frames::isCompatible() { return process::ExitCode(5)!; }
+
+    let mut context: i32 = 0;
+    let result = frames::forward(ignore, &mut context as &mut opaque);
+    process::ExitCode(if result == 39 { 0 } else { 6 })!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    build_escape_effect_plugin_client(&source, &root.join("old/interface.nialib"), &executable);
+
+    let output = Command::new(&executable)
+        .arg(image(&root.join("retaining")))
+        .arg(image(&root.join("old")))
+        .output_timeout_in_session("reject a runtime plugin adding pointer retention");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn plugin_runtime_accepts_narrowed_escape_effects() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-runtime-narrowed-escape-effects");
+    publish_escape_effect_library(&root, "old-retaining", true);
+    publish_escape_effect_library(&root, "refined", false);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+extern fun ignore(value: i32, context: &mut opaque) i32 {
+    _ = context;
+    value
+}
+pub fun main(init: process::Init) process::ExitCode!() {
+    let replacement = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(replacement.bytes()) {
+        ! _ => {},
+        LoadError::Incompatible! => return process::ExitCode(1)!,
+        _ => return process::ExitCode(2)!,
+    }
+    if not frames::isCompatible() { return process::ExitCode(3)!; }
+
+    let mut context: i32 = 0;
+    let result = frames::forward(ignore, &mut context as &mut opaque);
+    process::ExitCode(if result == 39 { 0 } else { 4 })!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    build_escape_effect_plugin_client(
+        &source,
+        &root.join("old-retaining/interface.nialib"),
+        &executable,
+    );
+
+    let output = Command::new(&executable)
+        .arg(image(&root.join("refined")))
+        .output_timeout_in_session("accept a runtime plugin removing pointer retention");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[test]

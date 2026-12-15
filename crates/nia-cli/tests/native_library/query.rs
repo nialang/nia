@@ -78,6 +78,9 @@ fn record(kind: u32, parts: &[&str]) -> Vec<u8> {
         payload.extend((text.len() as u32).to_le_bytes());
         payload.extend(text.as_bytes());
     }
+    if kind == 2 {
+        payload.extend([0; nia_package_metadata::library::query::EFFECT_MASK_BYTES]);
+    }
     let mut bytes = kind.to_le_bytes().to_vec();
     bytes.extend([0; 4]);
     bytes.extend((payload.len() as u64).to_le_bytes());
@@ -167,6 +170,22 @@ fn loaded_image_returns_a_complete_validated_table() {
         let duplicate = request(&[&domain, &answer, &answer]);
         let bad_entry = record(2, &["swap", "((u32, u32))->(u32, u32)"]);
         let incompatible = request(&[&domain, &answer, &bad_entry]);
+        let mut invalid_effect_record = record(2, &["answer", "()->i32"]);
+        let first_effect_mask =
+            invalid_effect_record.len() - nia_package_metadata::library::query::EFFECT_MASK_BYTES;
+        invalid_effect_record[first_effect_mask] = 1;
+        let invalid_effect = request(&[&domain, &invalid_effect_record, &swap]);
+        let mut missing_effects = record(2, &["answer", "()->i32"]);
+        let prefix_size =
+            missing_effects.len() - 16 - nia_package_metadata::library::query::EFFECT_MASK_BYTES;
+        missing_effects[8..16].copy_from_slice(&(prefix_size as u64).to_le_bytes());
+        missing_effects.truncate(16 + prefix_size);
+        let missing_effects = request(&[&domain, &missing_effects, &swap]);
+        let mut trailing_effect_byte = record(2, &["answer", "()->i32"]);
+        let trailing_size = trailing_effect_byte.len() - 16 + 1;
+        trailing_effect_byte[8..16].copy_from_slice(&(trailing_size as u64).to_le_bytes());
+        trailing_effect_byte.push(0);
+        let trailing_effect_byte = request(&[&domain, &trailing_effect_byte, &swap]);
         let mut bad_domain = valid.clone();
         bad_domain[60] ^= 1;
         let mut truncated = valid.clone();
@@ -176,6 +195,9 @@ fn loaded_image_returns_a_complete_validated_table() {
         for (invalid, status) in [
             (duplicate, 4),
             (incompatible, 3),
+            (invalid_effect, 4),
+            (missing_effects, 4),
+            (trailing_effect_byte, 4),
             (bad_domain, 2),
             (truncated, 4),
         ] {

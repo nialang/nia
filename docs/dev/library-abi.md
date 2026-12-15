@@ -12,20 +12,35 @@ explicit plugin query binding. Library indexes are target- and epoch-bound
 and currently require the exact producing compiler executable. A client can
 record the closed export roots it actually consumed and a replacement can
 check those roots without considering unrelated new exports. The recorded
-contract currently compares identity, target and structural closed signatures.
+contract currently compares identity, target, structural closed signatures and
+the producer's parameter-level escape summary.
 Nested thin function pointers retain their Nia or C calling convention, and
 error unions retain both their error and success types. The closed type record
 also retains pointer mutability, volatile access, opaque pointees and their
 nested value types. C callback signatures are admitted only when their
 parameter and result types satisfy the current target's supported C scalar,
-pointer or unit rules. These records do not yet encode effects, callback
-retention obligations, physical layout refinements or a cross-compiler
-requirement format. Compatibility checking does preserve call direction while
-walking nested callbacks. The callback's parameter and result positions are
-reversed relative to the provider call, and the current refinement rule only
-allows the corresponding opaque pointer mutability weakening. Volatile
-pointers and all other shape changes remain exact. This work therefore does
-not establish a stable, cross-compiler Nia ABI.
+pointer or unit rules. Effect records distinguish values returned on success,
+values returned on error, values that may be retained, and parameter addresses
+captured by returned or retained closure state. The producer derives these
+records from checked bodies and interprocedural summaries. Replacement checks
+accept only subsets of the recorded effects. These bounded, path-insensitive
+summaries do not define general pointer lifetimes, ownership, physical layout
+refinements or a cross-compiler requirement format. Compatibility checking
+preserves call direction while walking nested callbacks. Callback parameter
+and result positions are reversed relative to the provider call, and the
+current refinement rule only allows the corresponding opaque pointer
+mutability weakening. Volatile pointers and all other shape changes remain
+exact. This work therefore does not establish a stable, cross-compiler Nia
+ABI.
+
+Effect provenance follows explicit pointer/integer casts in either direction
+and integer operations such as addition. Pointer-derived address bits therefore
+remain visible when returned or stored through an interprocedural integer
+helper. An unknown call conservatively records integer arguments as retained,
+since its implementation may preserve those bits for later address use.
+Ordinary integer identity returns and comparisons do not acquire pointer
+effects. This tracks address-derived values and does not define the lifetime or
+validity of an arbitrary integer later interpreted as an address.
 
 ## Client requirements (implemented experimental scope)
 
@@ -35,10 +50,18 @@ compatibility series, protocol epoch and target. The record is suitable for
 persisting beside a client build. `check_requirements` checks only those
 roots. It accepts an added unrelated export, and rejects an identity change,
 missing root or changed closed signature before native slots are selected.
-The requirements record is not a complete ABI promise yet. Effects, retention,
-ownership and physical layout refinements remain explicit follow-up work and
-must not be inferred from the signature spelling. Callback direction currently
-covers only the documented opaque-pointer mutability refinement.
+Each export record contains sorted, unique source-parameter indices for values
+returned on success, returned on error, retained by the provider, and captured
+by returned or retained closure state. Malformed, duplicate or out-of-range
+indices are rejected before comparison. A replacement may remove a recorded
+may-effect, while adding one fails the root's contract check. The escape
+analysis is conservative for unknown calls and reports effects at whole
+parameter granularity. Its current records do not encode general pointer
+lifetime or ownership guarantees, aliasing, or physical layout refinements.
+Those remain explicit follow-up work and must not be inferred from signature
+spelling. Pointer-derived integer values remain tainted through scalar
+operations and direct-call summaries. Callback direction currently covers
+only the documented opaque-pointer mutability refinement.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
 ordering, closed value shapes and target before a consumer can use it.
@@ -460,11 +483,16 @@ callable record kind 2, both with flags zero. The domain payload contains the
 library identity, target, and compiler build digest. Each callable payload
 contains the export name and its complete closed signature, including the
 nominal definitions reachable from that entry. Each string starts with a
-little-endian u32 byte length. Request callables appear in export-name order.
-The provider validates every requested record before writing the reply. The
-reply repeats the records and appends the native addresses in the same order.
-The generated binding checks the header, records, padding and every address
-before using any slot. Static and shared libraries use the same format.
+little-endian u32 byte length. Six little-endian u64 masks follow in success
+return, error return, retention, success closure-capture, error closure-capture
+and retained closure-capture order. The masks use source parameter indices.
+Request callables appear in export-name order. The provider rejects bits beyond
+the declared arity and requires every provider effect mask to be a subset of
+the corresponding client mask. It validates every requested record before
+writing the reply. The reply preserves the request records and appends the
+native addresses in the same order. The generated binding checks the header,
+records, padding and every address before using any slot. Static and shared
+libraries use the same format, including runtime plugin bindings.
 
 With `--plugin`, the compiler generates the same typed wrappers from the
 shared index but takes the query address from the selected image. The

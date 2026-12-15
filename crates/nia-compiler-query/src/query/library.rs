@@ -5,9 +5,11 @@ use super::{
     checks::{ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery},
 };
 use nia_package_metadata::library::{
-    CallbackAbi, Export, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value, ValuePart,
+    CallbackAbi, Export, ExportEffects, Interface, MAX_VALUE_PARTS, Scalar, Selection, Value,
+    ValuePart,
 };
 mod template;
+use nia_ids::GlobalDefId;
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
 use nia_ty::{ArrayLenTy, FunctionPointerAbi, PrimitiveTy, TyKind};
@@ -175,13 +177,17 @@ impl CompilerDatabase {
             Ok(Value::try_from(parts).ok())
         };
         let mut exports = Vec::new();
+        let mut export_definitions = Vec::new();
         for name in &selection.exports {
             let symbol = SymbolId::from_stable_hash(stable_hash(name));
-            let Some((def, signature)) = defs.module_scope.values.get(&symbol).and_then(|id| {
-                defs.defs
-                    .get(id)
-                    .zip(signatures.semantic.functions.get(&id))
-            }) else {
+            let Some(id) = defs.module_scope.values.get(&symbol) else {
+                return Ok(Err(format!("missing library function `{name}`")));
+            };
+            let Some((def, signature)) = defs
+                .defs
+                .get(id)
+                .zip(signatures.semantic.functions.get(&id))
+            else {
                 return Ok(Err(format!("missing library function `{name}`")));
             };
             if def.visibility != nia_ids::Visibility::Public {
@@ -214,7 +220,97 @@ impl CompilerDatabase {
                 name: name.clone(),
                 parameters,
                 result,
+                effects: ExportEffects::default(),
             });
+            export_definitions.push(GlobalDefId {
+                module_id: module,
+                def_id: id,
+            });
+        }
+        if exports.iter().any(|export| {
+            export
+                .parameters
+                .iter()
+                .any(Value::may_carry_address_provenance)
+        }) {
+            let preparation = self.codegen_preparation()?;
+            let mut functions = Vec::new();
+            for module in &preparation.modules {
+                functions.extend(module.body_ir.function_bodies.iter().map(|(def_id, body)| {
+                    nia_escape_check::ClosureCheckFunction {
+                        def_id: *def_id,
+                        body,
+                    }
+                }));
+            }
+            let roots = export_definitions
+                .iter()
+                .zip(&exports)
+                .filter(|(_, export)| {
+                    export
+                        .parameters
+                        .iter()
+                        .any(Value::may_carry_address_provenance)
+                })
+                .map(|(id, _)| {
+                    functions
+                        .iter()
+                        .find(|function| function.def_id == *id)
+                        .copied()
+                        .ok_or_else(|| format!("library export {id:?} has no checked body"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(nia_ice::Ice::new)?;
+            let effects = nia_escape_check::check_closure_safety_with_support(
+                &roots,
+                &functions,
+                &preparation.type_store,
+            )?;
+            if let Some(diagnostic) = effects.diagnostics.first() {
+                return Ok(Err(format!(
+                    "library callback/lifetime effect analysis failed: {}",
+                    diagnostic.diagnostic.summary
+                )));
+            }
+            for (export, definition) in exports.iter_mut().zip(export_definitions) {
+                if !export
+                    .parameters
+                    .iter()
+                    .any(Value::may_carry_address_provenance)
+                {
+                    continue;
+                }
+                let summary = effects.summaries.get(&definition).ok_or_else(|| {
+                    nia_ice::Ice::new(format!(
+                        "library export {} has no escape effect summary",
+                        export.name
+                    ))
+                })?;
+                let parameters = &export.parameters;
+                let export_parameter_effects = |indices: &std::collections::BTreeSet<usize>| {
+                    indices
+                        .iter()
+                        .filter(|&&index| {
+                            parameters
+                                .get(index)
+                                .is_some_and(Value::may_carry_address_provenance)
+                        })
+                        .map(|&index| index as u32)
+                        .collect::<Vec<_>>()
+                };
+                export.effects.returned_value_parameters =
+                    export_parameter_effects(&summary.returned_value_parameters);
+                export.effects.returned_error_parameters =
+                    export_parameter_effects(&summary.returned_error_parameters);
+                export.effects.retained_parameters =
+                    export_parameter_effects(&summary.escaping_parameters);
+                export.effects.returned_value_captured_address_parameters =
+                    export_parameter_effects(&summary.returned_value_captured_address_parameters);
+                export.effects.returned_error_captured_address_parameters =
+                    export_parameter_effects(&summary.returned_error_captured_address_parameters);
+                export.effects.retained_captured_address_parameters =
+                    export_parameter_effects(&summary.escaping_captured_address_parameters);
+            }
         }
         let supply = match template::collect(self, module, &selection.templates)? {
             Ok(templates) => templates,

@@ -36,12 +36,16 @@ use discovery::{collect_body_closures, collect_stack_address_sources};
 /// Parameter-level escape facts published for a source function.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClosureEscapeSummary {
-    /// Zero-based parameters whose values may be returned on either channel.
-    pub returned_parameters: BTreeSet<usize>,
+    /// Zero-based parameters whose values may be returned as the result.
+    pub returned_value_parameters: BTreeSet<usize>,
+    /// Zero-based parameters whose values may be returned as an error.
+    pub returned_error_parameters: BTreeSet<usize>,
     /// Zero-based parameters that may be retained by a store or call.
     pub escaping_parameters: BTreeSet<usize>,
     /// Parameters whose addresses may become part of returned closure state.
-    pub returned_captured_address_parameters: BTreeSet<usize>,
+    pub returned_value_captured_address_parameters: BTreeSet<usize>,
+    /// Parameters whose addresses may become part of returned error state.
+    pub returned_error_captured_address_parameters: BTreeSet<usize>,
     /// Parameters whose addresses may enter closure state retained elsewhere.
     pub escaping_captured_address_parameters: BTreeSet<usize>,
 }
@@ -274,6 +278,17 @@ enum AggregateProjection {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Provenance {
     Input(InputSource),
+    /// Address bits represented as an integer. ABI summaries preserve this
+    /// taint across scalar operations, while lexical stack-escape checking
+    /// treats it as an integer until it is converted back to a pointer.
+    AddressAsInteger {
+        origin: Box<Provenance>,
+    },
+    /// An integer converted to a pointer. An integer parameter may carry an
+    /// address even when it did not originate as a pointer in this body.
+    PointerFromInteger {
+        origin: Box<Provenance>,
+    },
     StackAddress {
         scope_depth: usize,
         storage: StackStorage,
@@ -538,7 +553,11 @@ impl ClosureAnalysis<'_> {
                 .summaries
                 .get(&CallableKey::Function(owner))
                 .ok_or_else(|| Ice::new("closure diagnostic root was not analyzed"))?;
-            summaries.insert(owner, summary.public_summary());
+            let callable = self
+                .callables
+                .get(&CallableKey::Function(owner))
+                .ok_or_else(|| Ice::new("closure diagnostic root has no body"))?;
+            summaries.insert(owner, summary.public_summary(callable, self.type_store));
         }
         let mut diagnostics = Vec::new();
         let mut reported = HashSet::new();
@@ -574,31 +593,92 @@ impl ClosureAnalysis<'_> {
 }
 
 impl CallableSummary {
-    fn public_summary(&self) -> ClosureEscapeSummary {
+    fn public_summary(
+        &self,
+        callable: &CallableBody<'_>,
+        type_store: &TypeStore,
+    ) -> ClosureEscapeSummary {
         ClosureEscapeSummary {
-            returned_parameters: self
-                .returned_inputs
-                .iter()
-                .chain(&self.returned_error_inputs)
-                .filter_map(input_source)
-                .filter_map(parameter_source)
-                .collect(),
-            escaping_parameters: self
-                .escaping_inputs
-                .iter()
-                .filter_map(input_source)
-                .filter_map(parameter_source)
-                .collect(),
-            returned_captured_address_parameters: parameter_sources(
-                self.returned_captured_addresses
-                    .iter()
-                    .chain(&self.returned_error_captured_addresses),
+            returned_value_parameters: public_parameter_sources(
+                &self.returned_inputs,
+                callable,
+                type_store,
+                false,
+                false,
             ),
-            escaping_captured_address_parameters: parameter_sources(
+            returned_error_parameters: public_parameter_sources(
+                &self.returned_error_inputs,
+                callable,
+                type_store,
+                false,
+                false,
+            ),
+            escaping_parameters: public_parameter_sources(
+                &self.escaping_inputs,
+                callable,
+                type_store,
+                false,
+                true,
+            ),
+            returned_value_captured_address_parameters: public_parameter_sources(
+                &self.returned_captured_addresses,
+                callable,
+                type_store,
+                true,
+                false,
+            ),
+            returned_error_captured_address_parameters: public_parameter_sources(
+                &self.returned_error_captured_addresses,
+                callable,
+                type_store,
+                true,
+                false,
+            ),
+            escaping_captured_address_parameters: public_parameter_sources(
                 &self.escaping_captured_addresses,
+                callable,
+                type_store,
+                true,
+                false,
             ),
         }
     }
+}
+
+fn public_parameter_sources(
+    origins: &Provenances,
+    callable: &CallableBody<'_>,
+    type_store: &TypeStore,
+    captured_address: bool,
+    retained: bool,
+) -> BTreeSet<usize> {
+    origins
+        .iter()
+        .filter_map(|origin| {
+            let source = if captured_address {
+                captured_input_source(origin)
+            } else {
+                input_source(origin)
+            }?;
+            let index = parameter_source(source)?;
+            let parameter = callable.params.get(index).and_then(|local_id| {
+                callable
+                    .body
+                    .locals
+                    .iter()
+                    .find(|local| local.id == *local_id)
+            })?;
+            let address_like = contains_address_taint(origin)
+                || type_may_carry_escape_provenance(type_store, parameter.ty, &mut HashSet::new());
+            let retained_integer = retained
+                && type_may_carry_integer_value(type_store, parameter.ty, &mut HashSet::new());
+            if captured_address || address_like || retained_integer {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn update_dependency_edges(
@@ -1139,7 +1219,11 @@ impl<'a> Analyzer<'a> {
                 if is_pointer_type(self.type_store, inner.ty)
                     && is_integer_type(self.type_store, expr.ty)
                 {
-                    ValueProvenance::default()
+                    ValueProvenance::from_value(address_as_integer(value))
+                } else if is_integer_type(self.type_store, inner.ty)
+                    && is_pointer_type(self.type_store, expr.ty)
+                {
+                    ValueProvenance::from_value(pointer_from_integer(value))
                 } else {
                     ValueProvenance::from_value(value)
                 }
@@ -1684,11 +1768,25 @@ impl<'a> Analyzer<'a> {
         let result = args.iter().cloned().fold(Provenances::new(), union);
         self.record_escape(&result, span, EscapeKind::Call);
         match self.type_store.get(return_ty) {
-            Some(TyKind::ErrorUnion { .. }) => ValueProvenance {
-                value: result.clone(),
-                error: result,
+            Some(TyKind::ErrorUnion { error, value }) => ValueProvenance {
+                value: self.unknown_result_origins(result.clone(), *value),
+                error: self.unknown_result_origins(result, *error),
             },
-            _ => ValueProvenance::from_value(result),
+            _ => ValueProvenance::from_value(self.unknown_result_origins(result, return_ty)),
+        }
+    }
+
+    fn unknown_result_origins(
+        &self,
+        origins: Provenances,
+        ty: nia_ids::InternedTyId,
+    ) -> Provenances {
+        if is_pointer_type(self.type_store, ty) {
+            pointer_from_integer(origins)
+        } else if is_integer_type(self.type_store, ty) {
+            address_as_integer(origins)
+        } else {
+            origins
         }
     }
 
@@ -1876,69 +1974,146 @@ impl<'a> Analyzer<'a> {
         origins: Provenances,
         ty: nia_ids::InternedTyId,
     ) -> Provenances {
-        if origins.is_empty() || self.type_may_carry_borrowed_state(ty, &mut HashSet::new()) {
+        if origins.is_empty() || self.type_may_carry_escape_provenance(ty, &mut HashSet::new()) {
             origins
+        } else if self.type_may_carry_integer_value(ty, &mut HashSet::new()) {
+            origins
+                .into_iter()
+                .filter(|origin| {
+                    contains_address_taint(origin)
+                        || input_source(origin).is_some()
+                        || captured_input_source(origin).is_some()
+                })
+                .collect()
         } else {
             Provenances::new()
         }
     }
 
-    fn type_may_carry_borrowed_state(
+    fn type_may_carry_escape_provenance(
         &self,
         ty: nia_ids::InternedTyId,
         seen: &mut HashSet<nia_ids::InternedTyId>,
     ) -> bool {
-        if !seen.insert(ty) {
-            return true;
-        }
-        // `seen` is the active structural path, not a global visited set.
-        // Reusing a scalar in sibling tuple/error fields is not recursion and
-        // must not make an otherwise value-only aggregate retain provenance.
-        let may_carry = match self.type_store.get(ty) {
-            Some(
-                TyKind::Pointer { .. }
-                | TyKind::VolatilePointer { .. }
-                | TyKind::Slice { .. }
-                | TyKind::Callable { .. }
-                | TyKind::ClosureState { .. }
-                | TyKind::Nominal { .. }
-                | TyKind::TraitObject { .. }
-                | TyKind::Projection { .. }
-                | TyKind::GenericParam(_)
-                | TyKind::SelfParam,
-            ) => true,
-            Some(TyKind::Tuple(elems)) => elems
-                .iter()
-                .any(|elem| self.type_may_carry_borrowed_state(*elem, seen)),
-            Some(TyKind::Array { elem, .. }) | Some(TyKind::Optional { elem }) => {
-                self.type_may_carry_borrowed_state(*elem, seen)
-            }
-            Some(TyKind::ErrorUnion { error, value }) => {
-                self.type_may_carry_borrowed_state(*error, seen)
-                    || self.type_may_carry_borrowed_state(*value, seen)
-            }
-            Some(TyKind::Range { bound, .. }) => {
-                bound.is_some_and(|bound| self.type_may_carry_borrowed_state(bound, seen))
-            }
-            Some(
-                TyKind::Error
-                | TyKind::ConstOnly
-                | TyKind::Opaque
-                | TyKind::Primitive(_)
-                | TyKind::Vector { .. }
-                | TyKind::FunctionPointer { .. }
-                | TyKind::FunctionItem { .. }
-                | TyKind::CallablePointee { .. }
-                | TyKind::SlicePointee { .. }
-                | TyKind::BuiltinType(_)
-                | TyKind::BuiltinTrait { .. }
-                | TyKind::TraitObjectPointee { .. },
-            )
-            | None => false,
-        };
-        seen.remove(&ty);
-        may_carry
+        type_may_carry_escape_provenance(self.type_store, ty, seen)
     }
+
+    fn type_may_carry_integer_value(
+        &self,
+        ty: nia_ids::InternedTyId,
+        seen: &mut HashSet<nia_ids::InternedTyId>,
+    ) -> bool {
+        type_may_carry_integer_value(self.type_store, ty, seen)
+    }
+}
+
+fn type_may_carry_escape_provenance(
+    type_store: &TypeStore,
+    ty: nia_ids::InternedTyId,
+    seen: &mut HashSet<nia_ids::InternedTyId>,
+) -> bool {
+    if !seen.insert(ty) {
+        return true;
+    }
+    // `seen` is the active structural path, not a global visited set.
+    // Reusing a scalar in sibling tuple/error fields is not recursion and
+    // must not make an otherwise value-only aggregate retain provenance.
+    let may_carry = match type_store.get(ty) {
+        Some(
+            TyKind::Pointer { .. }
+            | TyKind::VolatilePointer { .. }
+            | TyKind::Slice { .. }
+            | TyKind::Callable { .. }
+            | TyKind::ClosureState { .. }
+            | TyKind::Nominal { .. }
+            | TyKind::TraitObject { .. }
+            | TyKind::Projection { .. }
+            | TyKind::GenericParam(_)
+            | TyKind::SelfParam
+            | TyKind::FunctionPointer { .. },
+        ) => true,
+        Some(TyKind::Tuple(elems)) => elems
+            .iter()
+            .any(|elem| type_may_carry_escape_provenance(type_store, *elem, seen)),
+        Some(TyKind::Array { elem, .. }) | Some(TyKind::Optional { elem }) => {
+            type_may_carry_escape_provenance(type_store, *elem, seen)
+        }
+        Some(TyKind::ErrorUnion { error, value }) => {
+            type_may_carry_escape_provenance(type_store, *error, seen)
+                || type_may_carry_escape_provenance(type_store, *value, seen)
+        }
+        Some(TyKind::Range { bound, .. }) => {
+            bound.is_some_and(|bound| type_may_carry_escape_provenance(type_store, bound, seen))
+        }
+        Some(
+            TyKind::Error
+            | TyKind::ConstOnly
+            | TyKind::Opaque
+            | TyKind::Primitive(_)
+            | TyKind::Vector { .. }
+            | TyKind::FunctionItem { .. }
+            | TyKind::CallablePointee { .. }
+            | TyKind::SlicePointee { .. }
+            | TyKind::BuiltinType(_)
+            | TyKind::BuiltinTrait { .. }
+            | TyKind::TraitObjectPointee { .. },
+        )
+        | None => false,
+    };
+    seen.remove(&ty);
+    may_carry
+}
+
+fn type_may_carry_integer_value(
+    type_store: &TypeStore,
+    ty: nia_ids::InternedTyId,
+    seen: &mut HashSet<nia_ids::InternedTyId>,
+) -> bool {
+    if !seen.insert(ty) {
+        return true;
+    }
+    let may_carry = match type_store.get(ty) {
+        Some(TyKind::Primitive(primitive)) => primitive.is_integer(),
+        Some(TyKind::Vector { elem, .. }) => elem.is_integer(),
+        Some(TyKind::Tuple(elems)) => elems
+            .iter()
+            .any(|elem| type_may_carry_integer_value(type_store, *elem, seen)),
+        Some(TyKind::Array { elem, .. }) | Some(TyKind::Optional { elem }) => {
+            type_may_carry_integer_value(type_store, *elem, seen)
+        }
+        Some(TyKind::ErrorUnion { error, value }) => {
+            type_may_carry_integer_value(type_store, *error, seen)
+                || type_may_carry_integer_value(type_store, *value, seen)
+        }
+        Some(TyKind::Range { bound, .. }) => {
+            bound.is_some_and(|bound| type_may_carry_integer_value(type_store, bound, seen))
+        }
+        Some(
+            TyKind::Error
+            | TyKind::ConstOnly
+            | TyKind::Opaque
+            | TyKind::Pointer { .. }
+            | TyKind::VolatilePointer { .. }
+            | TyKind::Slice { .. }
+            | TyKind::Callable { .. }
+            | TyKind::ClosureState { .. }
+            | TyKind::Nominal { .. }
+            | TyKind::FunctionPointer { .. }
+            | TyKind::FunctionItem { .. }
+            | TyKind::CallablePointee { .. }
+            | TyKind::SlicePointee { .. }
+            | TyKind::TraitObject { .. }
+            | TyKind::Projection { .. }
+            | TyKind::GenericParam(_)
+            | TyKind::SelfParam
+            | TyKind::BuiltinType(_)
+            | TyKind::BuiltinTrait { .. }
+            | TyKind::TraitObjectPointee { .. },
+        )
+        | None => false,
+    };
+    seen.remove(&ty);
+    may_carry
 }
 
 fn input_provenances(origins: &Provenances, captured: bool) -> Provenances {
@@ -1952,6 +2127,18 @@ fn input_provenance(origin: &Provenance, captured: bool) -> Provenances {
     match origin {
         Provenance::Input(_) if !captured => Provenances::from([origin.clone()]),
         Provenance::CapturedInputAddress(_) if captured => Provenances::from([origin.clone()]),
+        Provenance::AddressAsInteger { origin: inner } => input_provenance(inner, captured)
+            .into_iter()
+            .map(|origin| Provenance::AddressAsInteger {
+                origin: Box::new(origin),
+            })
+            .collect(),
+        Provenance::PointerFromInteger { origin: inner } => input_provenance(inner, captured)
+            .into_iter()
+            .map(|origin| Provenance::PointerFromInteger {
+                origin: Box::new(origin),
+            })
+            .collect(),
         Provenance::Aggregate { projection, origin } => {
             embed_projection(*projection, input_provenance(origin, captured))
         }
@@ -1970,14 +2157,6 @@ fn input_provenance(origin: &Provenance, captured: bool) -> Provenances {
     }
 }
 
-fn parameter_sources<'a>(origins: impl IntoIterator<Item = &'a Provenance>) -> BTreeSet<usize> {
-    origins
-        .into_iter()
-        .filter_map(|origin| input_source(origin).or_else(|| captured_input_source(origin)))
-        .filter_map(parameter_source)
-        .collect()
-}
-
 fn parameter_source(source: InputSource) -> Option<usize> {
     match source.root {
         InputRoot::Parameter(index) => Some(index),
@@ -1991,6 +2170,12 @@ fn capture_address_origins(origins: Provenances) -> Provenances {
 
 fn capture_address_origin(origin: Provenance) -> Provenance {
     match origin {
+        Provenance::AddressAsInteger { origin } => Provenance::AddressAsInteger {
+            origin: Box::new(capture_address_origin(*origin)),
+        },
+        Provenance::PointerFromInteger { origin } => Provenance::PointerFromInteger {
+            origin: Box::new(capture_address_origin(*origin)),
+        },
         Provenance::Input(source) => Provenance::CapturedInputAddress(source),
         Provenance::StackAddress { scope_depth, .. } => {
             Provenance::CapturedStackAddress { scope_depth }
@@ -2032,6 +2217,9 @@ fn embed_projection(projection: AggregateProjection, origins: Provenances) -> Pr
 fn aggregate_depth(origin: &Provenance) -> usize {
     match origin {
         Provenance::Aggregate { origin, .. } => 1 + aggregate_depth(origin),
+        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
+            aggregate_depth(origin)
+        }
         _ => 0,
     }
 }
@@ -2121,7 +2309,9 @@ fn direct_stack_addresses(origin: &Provenance, found: &mut BTreeSet<(StackStorag
         Provenance::StackAddress { storage, site, .. } => {
             found.insert((*storage, *site));
         }
-        Provenance::Aggregate { origin, .. } | Provenance::OpaqueAggregate { origin } => {
+        Provenance::PointerFromInteger { origin }
+        | Provenance::Aggregate { origin, .. }
+        | Provenance::OpaqueAggregate { origin } => {
             direct_stack_addresses(origin, found);
         }
         _ => {}
@@ -2133,6 +2323,7 @@ fn direct_stack_addresses(origin: &Provenance, found: &mut BTreeSet<(StackStorag
 fn is_unstructured_stack_origin(origin: &Provenance) -> bool {
     match origin {
         Provenance::StackAddress { .. } => true,
+        Provenance::PointerFromInteger { origin } => is_unstructured_stack_origin(origin),
         Provenance::OpaqueAggregate { origin } => {
             let mut found = BTreeSet::new();
             direct_stack_addresses(origin, &mut found);
@@ -2161,6 +2352,38 @@ fn is_integer_type(type_store: &TypeStore, ty: nia_ids::InternedTyId) -> bool {
         type_store.get(ty),
         Some(TyKind::Primitive(primitive)) if primitive.is_integer()
     )
+}
+
+fn address_as_integer(origins: Provenances) -> Provenances {
+    origins
+        .into_iter()
+        .map(|origin| Provenance::AddressAsInteger {
+            origin: Box::new(origin),
+        })
+        .collect()
+}
+
+fn pointer_from_integer(origins: Provenances) -> Provenances {
+    origins
+        .into_iter()
+        .map(|origin| match origin {
+            Provenance::AddressAsInteger { origin } => *origin,
+            origin @ Provenance::PointerFromInteger { .. } => origin,
+            origin => Provenance::PointerFromInteger {
+                origin: Box::new(origin),
+            },
+        })
+        .collect()
+}
+
+fn contains_address_taint(origin: &Provenance) -> bool {
+    match origin {
+        Provenance::AddressAsInteger { .. } | Provenance::PointerFromInteger { .. } => true,
+        Provenance::ClosureCapture { origin, .. }
+        | Provenance::Aggregate { origin, .. }
+        | Provenance::OpaqueAggregate { origin } => contains_address_taint(origin),
+        _ => false,
+    }
 }
 
 fn input_origins(
@@ -2232,6 +2455,25 @@ fn substitute_summary(
                     origins
                 }
             }
+            Provenance::AddressAsInteger { origin } => substitute_summary(
+                &Provenances::from([origin.as_ref().clone()]),
+                key,
+                captures,
+                args,
+                capture_address,
+            )
+            .into_iter()
+            .map(|origin| Provenance::AddressAsInteger {
+                origin: Box::new(origin),
+            })
+            .collect(),
+            Provenance::PointerFromInteger { origin } => pointer_from_integer(substitute_summary(
+                &Provenances::from([origin.as_ref().clone()]),
+                key,
+                captures,
+                args,
+                capture_address,
+            )),
             Provenance::Aggregate { projection, origin } => embed_projection(
                 *projection,
                 substitute_summary(
@@ -2262,6 +2504,9 @@ fn substitute_summary(
 fn input_source(origin: &Provenance) -> Option<InputSource> {
     match origin {
         Provenance::Input(source) => Some(source.clone()),
+        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
+            input_source(origin)
+        }
         Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => input_source(origin),
@@ -2275,6 +2520,9 @@ fn input_source(origin: &Provenance) -> Option<InputSource> {
 fn captured_input_source(origin: &Provenance) -> Option<InputSource> {
     match origin {
         Provenance::CapturedInputAddress(source) => Some(source.clone()),
+        Provenance::AddressAsInteger { origin } | Provenance::PointerFromInteger { origin } => {
+            captured_input_source(origin)
+        }
         Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => captured_input_source(origin),
@@ -2290,7 +2538,8 @@ fn contains_stack_backed_callable(origin: &Provenance) -> bool {
         Provenance::CallableClosure {
             stack_backed: true, ..
         } => true,
-        Provenance::ClosureCapture { origin, .. }
+        Provenance::PointerFromInteger { origin }
+        | Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => contains_stack_backed_callable(origin),
         _ => false,
@@ -2300,7 +2549,8 @@ fn contains_stack_backed_callable(origin: &Provenance) -> bool {
 fn contains_captured_stack_address(origin: &Provenance) -> bool {
     match origin {
         Provenance::CapturedStackAddress { .. } => true,
-        Provenance::ClosureCapture { origin, .. }
+        Provenance::PointerFromInteger { origin }
+        | Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => contains_captured_stack_address(origin),
         _ => false,
@@ -2320,7 +2570,8 @@ fn provenance_expires_at(
             .get(closure_id)
             .is_some_and(|closure_depth| *closure_depth >= depth),
         Provenance::CapturedStackAddress { scope_depth } => *scope_depth >= depth,
-        Provenance::ClosureCapture { origin, .. }
+        Provenance::PointerFromInteger { origin }
+        | Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => {
             provenance_expires_at(origin, closure_scopes, depth)
@@ -2332,7 +2583,8 @@ fn provenance_expires_at(
 fn callable_closure_ids(origin: &Provenance) -> BTreeSet<ClosureId> {
     match origin {
         Provenance::CallableClosure { closure_id, .. } => BTreeSet::from([*closure_id]),
-        Provenance::ClosureCapture { origin, .. }
+        Provenance::PointerFromInteger { origin }
+        | Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => callable_closure_ids(origin),
         _ => BTreeSet::new(),
@@ -2342,7 +2594,9 @@ fn callable_closure_ids(origin: &Provenance) -> BTreeSet<ClosureId> {
 fn contains_input(origin: &Provenance) -> bool {
     match origin {
         Provenance::Input(_) => true,
-        Provenance::ClosureCapture { origin, .. }
+        Provenance::AddressAsInteger { origin }
+        | Provenance::PointerFromInteger { origin }
+        | Provenance::ClosureCapture { origin, .. }
         | Provenance::Aggregate { origin, .. }
         | Provenance::OpaqueAggregate { origin } => contains_input(origin),
         _ => false,
@@ -2452,6 +2706,42 @@ mod tests {
         }
     }
 
+    fn typed_expr(ty: InternedTyId, kind: TypedExprKind) -> TypedExpr {
+        TypedExpr {
+            span: Span::default(),
+            ty,
+            kind,
+        }
+    }
+
+    fn typed_local(
+        id: LocalId,
+        ty: InternedTyId,
+        kind: nia_body_ir::TypedLocalKind,
+    ) -> nia_body_ir::TypedLocal {
+        nia_body_ir::TypedLocal {
+            id,
+            name: nia_body_ir::LocalName::Anonymous,
+            kind,
+            ty,
+            span: Span::default(),
+        }
+    }
+
+    fn typed_body(
+        locals: Vec<nia_body_ir::TypedLocal>,
+        tail: TypedExpr,
+        ty: InternedTyId,
+    ) -> TypedBody {
+        TypedBody {
+            span: Span::default(),
+            locals,
+            stmts: Vec::new(),
+            tail: Some(Box::new(tail)),
+            ty,
+        }
+    }
+
     #[test]
     fn closure_presence_probe_skips_plain_function_bodies() {
         let module = ModuleIdAllocator::new()
@@ -2477,6 +2767,553 @@ mod tests {
             body: &body,
         };
         assert!(!contains_closure_constructs(&[function]));
+    }
+
+    #[test]
+    fn function_pointer_inputs_are_preserved_in_escape_summaries() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let callback_ty = append.test_intern(TyKind::FunctionPointer {
+            params: Vec::new(),
+            return_type: unit_ty,
+            is_variadic: false,
+            abi: nia_ty::FunctionPointerAbi::Nia,
+        });
+        let local_id = LocalId(0);
+        let body = typed_body(
+            vec![typed_local(
+                local_id,
+                callback_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(callback_ty, TypedExprKind::Local(local_id)),
+            callback_ty,
+        );
+        let function = ClosureCheckFunction {
+            def_id: GlobalDefId {
+                module_id,
+                def_id: DefId(0),
+            },
+            body: &body,
+        };
+
+        let check = check_closure_safety(&[function], &types).unwrap();
+        assert_eq!(
+            check.summaries[&function.def_id].returned_value_parameters,
+            BTreeSet::from([0])
+        );
+    }
+
+    #[test]
+    fn returned_pointer_effects_keep_success_and_error_channels_separate() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let pointer_ty = append.test_intern(TyKind::Pointer {
+            is_readonly: false,
+            elem: unit_ty,
+        });
+        let integer_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::I32));
+        let error_result_ty = append.test_intern(TyKind::ErrorUnion {
+            error: pointer_ty,
+            value: integer_ty,
+        });
+        let success_result_ty = append.test_intern(TyKind::ErrorUnion {
+            error: integer_ty,
+            value: pointer_ty,
+        });
+        let error_parameter = LocalId(0);
+        let success_parameter = LocalId(1);
+        let error_id = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let success_id = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let error_body = typed_body(
+            vec![typed_local(
+                error_parameter,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                error_result_ty,
+                TypedExprKind::ErrorErr {
+                    expr: Box::new(typed_expr(
+                        pointer_ty,
+                        TypedExprKind::Local(error_parameter),
+                    )),
+                },
+            ),
+            error_result_ty,
+        );
+        let success_body = typed_body(
+            vec![typed_local(
+                success_parameter,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                success_result_ty,
+                TypedExprKind::ErrorOk {
+                    expr: Box::new(typed_expr(
+                        pointer_ty,
+                        TypedExprKind::Local(success_parameter),
+                    )),
+                },
+            ),
+            success_result_ty,
+        );
+        let functions = [
+            ClosureCheckFunction {
+                def_id: error_id,
+                body: &error_body,
+            },
+            ClosureCheckFunction {
+                def_id: success_id,
+                body: &success_body,
+            },
+        ];
+
+        let check = check_closure_safety(&functions, &types).unwrap();
+        assert_eq!(
+            check.summaries[&error_id].returned_error_parameters,
+            BTreeSet::from([0])
+        );
+        assert!(
+            check.summaries[&error_id]
+                .returned_value_parameters
+                .is_empty()
+        );
+        assert_eq!(
+            check.summaries[&success_id].returned_value_parameters,
+            BTreeSet::from([0])
+        );
+        assert!(
+            check.summaries[&success_id]
+                .returned_error_parameters
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn returned_closure_captures_preserve_success_and_error_effect_channels() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let integer_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::I32));
+        let pointer_ty = append.test_intern(TyKind::Pointer {
+            is_readonly: false,
+            elem: unit_ty,
+        });
+        let callable_ty = append.test_intern(TyKind::Callable {
+            is_readonly: true,
+            params: Vec::new(),
+            return_type: integer_ty,
+        });
+        let success_id = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let error_id = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let retained_id = GlobalDefId {
+            module_id,
+            def_id: DefId(2),
+        };
+        let pointer_local = LocalId(0);
+        let closure_body = || {
+            typed_body(
+                Vec::new(),
+                typed_expr(integer_ty, TypedExprKind::Integer("1".into())),
+                integer_ty,
+            )
+        };
+        let closure = |owner, ordinal, capture_local| {
+            typed_expr(
+                callable_ty,
+                TypedExprKind::Closure {
+                    closure_id: ClosureId { owner, ordinal },
+                    captures: vec![nia_body_ir::TypedClosureCapture {
+                        local_id: capture_local,
+                        value: typed_expr(pointer_ty, TypedExprKind::Local(pointer_local)),
+                    }],
+                    params: Vec::new(),
+                    body: closure_body(),
+                },
+            )
+        };
+        let success_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            closure(success_id, 0, LocalId(1)),
+            callable_ty,
+        );
+        let error_result_ty = append.test_intern(TyKind::ErrorUnion {
+            error: callable_ty,
+            value: integer_ty,
+        });
+        let error_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                error_result_ty,
+                TypedExprKind::ErrorErr {
+                    expr: Box::new(closure(error_id, 1, LocalId(2))),
+                },
+            ),
+            error_result_ty,
+        );
+        let retained_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                unit_ty,
+                TypedExprKind::Discard(Box::new(typed_expr(
+                    callable_ty,
+                    TypedExprKind::Assign {
+                        place: TypedPlace {
+                            span: Span::default(),
+                            ty: callable_ty,
+                            base: PlaceBase::Global(GlobalDefId {
+                                module_id,
+                                def_id: DefId(3),
+                            }),
+                            elems: Vec::new(),
+                        },
+                        op: nia_ast::AssignOp::Assign,
+                        rhs: Box::new(closure(retained_id, 2, LocalId(3))),
+                    },
+                ))),
+            ),
+            unit_ty,
+        );
+        let functions = [
+            ClosureCheckFunction {
+                def_id: success_id,
+                body: &success_body,
+            },
+            ClosureCheckFunction {
+                def_id: error_id,
+                body: &error_body,
+            },
+            ClosureCheckFunction {
+                def_id: retained_id,
+                body: &retained_body,
+            },
+        ];
+
+        let check = check_closure_safety(&functions, &types).unwrap();
+        assert_eq!(
+            check.summaries[&success_id].returned_value_captured_address_parameters,
+            BTreeSet::from([0])
+        );
+        assert_eq!(
+            check.summaries[&error_id].returned_error_captured_address_parameters,
+            BTreeSet::from([0])
+        );
+        assert_eq!(
+            check.summaries[&retained_id].escaping_captured_address_parameters,
+            BTreeSet::from([0])
+        );
+    }
+
+    #[test]
+    fn pointer_integer_provenance_survives_integer_helpers_without_exposing_plain_scalars() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let pointer_ty = append.test_intern(TyKind::Pointer {
+            is_readonly: false,
+            elem: unit_ty,
+        });
+        let usize_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::Usize));
+        let bool_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::Bool));
+        let pointer_local = LocalId(0);
+        let helper_local = LocalId(1);
+        let helper_id = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let wrapper_id = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let pointer_expr = typed_expr(pointer_ty, TypedExprKind::Local(pointer_local));
+        let pointer_as_integer = typed_expr(
+            usize_ty,
+            TypedExprKind::Cast {
+                expr: Box::new(pointer_expr),
+                ty: usize_ty,
+            },
+        );
+        let adjusted_pointer_integer = typed_expr(
+            usize_ty,
+            TypedExprKind::Binary {
+                lhs: Box::new(pointer_as_integer.clone()),
+                op: nia_ast::BinaryOp::Add,
+                rhs: Box::new(typed_expr(usize_ty, TypedExprKind::Integer("1".into()))),
+            },
+        );
+        let helper_body = typed_body(
+            vec![typed_local(
+                helper_local,
+                usize_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(usize_ty, TypedExprKind::Local(helper_local)),
+            usize_ty,
+        );
+        let helper = ClosureCheckFunction {
+            def_id: helper_id,
+            body: &helper_body,
+        };
+        let wrapper_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                usize_ty,
+                TypedExprKind::Call {
+                    callee: TypedCallee::Function(helper_id),
+                    args: vec![adjusted_pointer_integer],
+                },
+            ),
+            usize_ty,
+        );
+        let wrapper = ClosureCheckFunction {
+            def_id: wrapper_id,
+            body: &wrapper_body,
+        };
+        let bool_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                bool_ty,
+                TypedExprKind::Binary {
+                    lhs: Box::new(pointer_as_integer),
+                    op: nia_ast::BinaryOp::Eq,
+                    rhs: Box::new(typed_expr(usize_ty, TypedExprKind::Integer("0".into()))),
+                },
+            ),
+            bool_ty,
+        );
+        let bool_wrapper = ClosureCheckFunction {
+            def_id: GlobalDefId {
+                module_id,
+                def_id: DefId(2),
+            },
+            body: &bool_body,
+        };
+
+        let check = check_closure_safety(&[wrapper, helper, bool_wrapper], &types).unwrap();
+        assert_eq!(
+            check.summaries[&wrapper_id].returned_value_parameters,
+            BTreeSet::from([0]),
+            "pointer provenance must pass through an integer identity helper"
+        );
+        assert!(
+            check.summaries[&helper_id]
+                .returned_value_parameters
+                .is_empty(),
+            "returning an ordinary integer parameter does not create an escape effect"
+        );
+        assert!(
+            check.summaries[&bool_wrapper.def_id]
+                .returned_value_parameters
+                .is_empty(),
+            "reducing address bits to a comparison result must not retain address provenance"
+        );
+    }
+
+    #[test]
+    fn helper_integer_to_pointer_cast_restores_the_callers_pointer_origin() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let unit_ty = append.test_intern(TyKind::Tuple(Vec::new()));
+        let pointer_ty = append.test_intern(TyKind::Pointer {
+            is_readonly: false,
+            elem: unit_ty,
+        });
+        let usize_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::Usize));
+        let helper_id = GlobalDefId {
+            module_id,
+            def_id: DefId(1),
+        };
+        let wrapper_id = GlobalDefId {
+            module_id,
+            def_id: DefId(0),
+        };
+        let integer_local = LocalId(0);
+        let helper_body = typed_body(
+            vec![typed_local(
+                integer_local,
+                usize_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                pointer_ty,
+                TypedExprKind::Cast {
+                    expr: Box::new(typed_expr(usize_ty, TypedExprKind::Local(integer_local))),
+                    ty: pointer_ty,
+                },
+            ),
+            pointer_ty,
+        );
+        let helper = ClosureCheckFunction {
+            def_id: helper_id,
+            body: &helper_body,
+        };
+
+        let pointer_local = LocalId(1);
+        let address_as_integer = typed_expr(
+            usize_ty,
+            TypedExprKind::Cast {
+                expr: Box::new(typed_expr(pointer_ty, TypedExprKind::Local(pointer_local))),
+                ty: usize_ty,
+            },
+        );
+        let wrapper_body = typed_body(
+            vec![typed_local(
+                pointer_local,
+                pointer_ty,
+                nia_body_ir::TypedLocalKind::Param,
+            )],
+            typed_expr(
+                pointer_ty,
+                TypedExprKind::Call {
+                    callee: TypedCallee::Function(helper_id),
+                    args: vec![address_as_integer],
+                },
+            ),
+            pointer_ty,
+        );
+        let wrapper = ClosureCheckFunction {
+            def_id: wrapper_id,
+            body: &wrapper_body,
+        };
+
+        let check = check_closure_safety(&[wrapper, helper], &types).unwrap();
+        assert_eq!(
+            check.summaries[&wrapper_id].returned_value_parameters,
+            BTreeSet::from([0]),
+            "the helper's pointer result must recover the caller's pointer source"
+        );
+    }
+
+    #[test]
+    fn integer_address_bits_only_escape_after_becoming_a_pointer_again() {
+        let module_id = ModuleIdAllocator::new()
+            .expect("create module ID allocator")
+            .allocate()
+            .expect("allocate module ID");
+        let types = TypeStore::new().expect("create type store");
+        let append = types.append_for_module(module_id);
+        let i32_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::I32));
+        let pointer_ty = append.test_intern(TyKind::Pointer {
+            is_readonly: false,
+            elem: i32_ty,
+        });
+        let usize_ty = append.test_intern(TyKind::Primitive(nia_ty::PrimitiveTy::Usize));
+        let local_id = LocalId(0);
+        let address = typed_expr(
+            pointer_ty,
+            TypedExprKind::Unary {
+                op: nia_ast::UnaryOp::Ref,
+                expr: Box::new(typed_expr(i32_ty, TypedExprKind::Local(local_id))),
+            },
+        );
+        let address_integer = typed_expr(
+            usize_ty,
+            TypedExprKind::Cast {
+                expr: Box::new(address),
+                ty: usize_ty,
+            },
+        );
+        let integer_body = typed_body(
+            vec![typed_local(
+                local_id,
+                i32_ty,
+                nia_body_ir::TypedLocalKind::MutableBinding,
+            )],
+            typed_expr(
+                usize_ty,
+                TypedExprKind::Binary {
+                    lhs: Box::new(address_integer.clone()),
+                    op: nia_ast::BinaryOp::Add,
+                    rhs: Box::new(typed_expr(usize_ty, TypedExprKind::Integer("1".into()))),
+                },
+            ),
+            usize_ty,
+        );
+
+        assert!(
+            stack_address_escapes(&integer_body, &types)
+                .unwrap()
+                .is_empty(),
+            "an integer that happens to contain address bits is not a borrowed pointer"
+        );
+
+        let pointer_again = typed_expr(
+            pointer_ty,
+            TypedExprKind::Cast {
+                expr: Box::new(address_integer),
+                ty: pointer_ty,
+            },
+        );
+        let pointer_body = typed_body(
+            vec![typed_local(
+                local_id,
+                i32_ty,
+                nia_body_ir::TypedLocalKind::MutableBinding,
+            )],
+            pointer_again,
+            pointer_ty,
+        );
+
+        let escapes = stack_address_escapes(&pointer_body, &types).unwrap();
+        assert_eq!(escapes.len(), 1);
+        assert_eq!(escapes[0].sink, StackEscapeSink::Return);
+        assert_eq!(escapes[0].storage, StackStorage::Local(local_id));
     }
 
     #[test]

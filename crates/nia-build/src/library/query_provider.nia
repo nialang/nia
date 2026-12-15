@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+const nia_query_entry_missing: u32 = 0;
+const nia_query_entry_found: u32 = 1;
+const nia_query_entry_malformed: u32 = 2;
+const nia_query_effects_match: u32 = 0;
+const nia_query_effects_incompatible: u32 = 1;
+const nia_query_effects_malformed: u32 = 2;
+
 fun nia_query_read_little(address: usize, width: usize) u64 {
     let mut value: u64 = 0;
     let mut index: usize = 0;
@@ -8,6 +15,40 @@ fun nia_query_read_little(address: usize, width: usize) u64 {
         index += 1;
     }
     value
+}
+
+fun nia_query_effects_compare(payload: usize, parameterCount: usize,
+    provided0: u64, provided1: u64, provided2: u64,
+    provided3: u64, provided4: u64, provided5: u64) u32 {
+    let mut parameterMask: u64 = 0;
+    let mut index: usize = 0;
+    while index < parameterCount {
+        parameterMask |= 1u64 << index;
+        index += 1;
+    }
+    let requested0 = nia_query_read_little(payload, 8);
+    let requested1 = nia_query_read_little(payload + 8, 8);
+    let requested2 = nia_query_read_little(payload + 16, 8);
+    let requested3 = nia_query_read_little(payload + 24, 8);
+    let requested4 = nia_query_read_little(payload + 32, 8);
+    let requested5 = nia_query_read_little(payload + 40, 8);
+    if (requested0 & parameterMask) != requested0 or
+        (requested1 & parameterMask) != requested1 or
+        (requested2 & parameterMask) != requested2 or
+        (requested3 & parameterMask) != requested3 or
+        (requested4 & parameterMask) != requested4 or
+        (requested5 & parameterMask) != requested5 {
+        return nia_query_effects_malformed;
+    }
+    if (provided0 & requested0) != provided0 or
+        (provided1 & requested1) != provided1 or
+        (provided2 & requested2) != provided2 or
+        (provided3 & requested3) != provided3 or
+        (provided4 & requested4) != provided4 or
+        (provided5 & requested5) != provided5 {
+        return nia_query_effects_incompatible;
+    }
+    nia_query_effects_match
 }
 
 fun nia_query_write_little(address: usize, width: usize, value: u64) () {
@@ -65,10 +106,11 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
         } else {
             if kind != nia_query_callable_kind as u64 { return 4; }
             let selected = nia_query_find_entry(payload, payloadSize);
-            if selected.0 == 0 { return 3; }
-            if selected.0 <= previous { return 4; }
-            previous = selected.0;
-            slots[record - 1] = selected.1;
+            if selected.0 == nia_query_entry_malformed { return 4; }
+            if selected.0 == nia_query_entry_missing { return 3; }
+            if selected.1 <= previous { return 4; }
+            previous = selected.1;
+            slots[record - 1] = selected.2;
         }
         cursor += payloadSize;
         record += 1;

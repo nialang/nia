@@ -61,24 +61,44 @@ const nia_query_max_request_size: usize = {};
     .unwrap();
     code.push_str(COMMON);
     code.push_str(&PROVIDER.replace("nia_query_symbol", &library.symbol()));
-    code.push_str("\nfun nia_query_find_entry(payload: usize, size: usize) (usize, usize) {\n");
+    code.push_str(
+        "\nfun nia_query_find_entry(payload: usize, size: usize) (u32, usize, usize) {\n",
+    );
     for (index, export) in library.interface.exports.iter().enumerate() {
-        let payload = query::callable(library, export);
+        let prefix = query::callable_prefix(library, export);
+        let effects = query::effect_masks(export)?;
+        let payload_size = prefix.len() + query::EFFECT_MASK_BYTES;
+        let effect_arguments = effects
+            .iter()
+            .map(|mask| format!("0x{mask:016x}u64"))
+            .collect::<Vec<_>>()
+            .join(", ");
         writeln!(
             code,
-            r#"    if size == {} and nia_query_matches(payload, &{}[0], size) {{
-        let entry: {} = &niaProvider::{};
-        return ({}, entry as usize);
+            r#"    if size >= {} and nia_query_matches(payload, &{}[0], {}) {{
+        if size != {} {{ return (nia_query_entry_malformed, 0, 0); }}
+        let effects = payload + {};
+        let effectResult = nia_query_effects_compare(effects, {}, {});
+        if effectResult == nia_query_effects_malformed {{ return (nia_query_entry_malformed, 0, 0); }}
+        if effectResult == nia_query_effects_match {{
+            let entry: {} = &niaProvider::{};
+            return (nia_query_entry_found, {}, entry as usize);
+        }}
     }}"#,
-            payload.len(),
-            literal(&payload),
+            prefix.len(),
+            literal(&prefix),
+            prefix.len(),
+            payload_size,
+            prefix.len(),
+            export.parameters.len(),
+            effect_arguments,
             pointer(export),
             export.name,
             index + 1,
         )
         .unwrap();
     }
-    code.push_str("    (0, 0)\n}\n");
+    code.push_str("    (nia_query_entry_missing, 0, 0)\n}\n");
     Ok(code)
 }
 

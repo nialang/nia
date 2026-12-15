@@ -240,6 +240,12 @@ fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError
     use nia_package_metadata::library::CompatibilityError;
     match error {
         CompatibilityError::Identity => "library identity changed".into(),
+        CompatibilityError::InvalidRequirements(reason) => {
+            format!("invalid client library requirements: {reason}")
+        }
+        CompatibilityError::InvalidProviderContract(reason) => {
+            format!("invalid replacement library contract: {reason}")
+        }
         CompatibilityError::MissingExport(name) => format!("missing required export `{name}`"),
         CompatibilityError::ContractChanged { name, difference } => {
             format!(
@@ -247,6 +253,7 @@ fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError
                 match difference {
                     nia_package_metadata::library::ContractDifference::Parameters => "parameters",
                     nia_package_metadata::library::ContractDifference::Result => "result",
+                    nia_package_metadata::library::ContractDifference::Effects => "effects",
                     nia_package_metadata::library::ContractDifference::NominalDefinitions => {
                         "nominal definitions"
                     }

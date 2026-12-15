@@ -10,6 +10,10 @@ pub fun invoke_nia(callback: &fun(i32) i32) i32 {
     callback(1i32)
 }
 
+pub fun return_nia(callback: &fun(i32) i32) &fun(i32) i32 {
+    callback
+}
+
 pub fun invoke_c(
     callback: &extern fun(i32, &mut opaque) i32,
     context: &mut opaque,
@@ -28,6 +32,7 @@ pub fun invoke_fallible(callback: &fun(i32) u8!i32) u8!i32 {
         series: "1".into(),
         exports: vec![
             "invoke_nia".into(),
+            "return_nia".into(),
             "invoke_c".into(),
             "invoke_fallible".into(),
         ],
@@ -51,15 +56,160 @@ pub fun invoke_fallible(callback: &fun(i32) u8!i32) u8!i32 {
         export("invoke_nia").parameters[0].spelling(),
         "&fun(i32) i32"
     );
+    assert!(
+        export("invoke_nia")
+            .effects
+            .returned_value_parameters
+            .is_empty()
+    );
+    assert!(export("invoke_nia").effects.retained_parameters.is_empty());
+    assert_eq!(
+        export("return_nia").effects.returned_value_parameters,
+        vec![0]
+    );
+    assert!(export("return_nia").effects.retained_parameters.is_empty());
     assert_eq!(
         export("invoke_c").parameters[0].spelling(),
         "&extern fun(i32, &mut opaque) i32"
     );
+    assert_eq!(export("invoke_c").effects.retained_parameters, vec![1]);
     assert_eq!(
         export("invoke_fallible").parameters[0].spelling(),
         "&fun(i32) u8!i32"
     );
     assert_eq!(export("invoke_fallible").result.spelling(), "u8!i32");
+}
+
+#[test]
+fn library_exports_record_pointer_effects_without_callback_parameters() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+extern fun retain(context: &mut opaque) ();
+pub fun forward(context: &mut opaque) () {
+    retain(context)
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "pointer_effects".into(),
+        series: "1".into(),
+        exports: vec!["forward".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query pointer-effect library interface")
+        .expect("publish pointer-effect library interface");
+
+    assert_eq!(interface.exports[0].effects.retained_parameters, vec![0]);
+}
+
+#[test]
+fn address_free_nominal_parameters_do_not_acquire_effects_from_escape_analysis() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub struct Point { value: bool }
+pub fun select_point(context: &mut opaque, point: Point) Point {
+    point
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "plain_nominal_effects".into(),
+        series: "1".into(),
+        exports: vec!["select_point".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query plain-nominal library interface")
+        .expect("publish plain-nominal library interface");
+
+    let effects = &interface.exports[0].effects;
+    assert!(effects.returned_value_parameters.is_empty());
+    assert!(effects.returned_error_parameters.is_empty());
+    assert!(effects.retained_parameters.is_empty());
+    assert!(
+        effects
+            .returned_value_captured_address_parameters
+            .is_empty()
+    );
+    assert!(
+        effects
+            .returned_error_captured_address_parameters
+            .is_empty()
+    );
+    assert!(effects.retained_captured_address_parameters.is_empty());
+}
+
+#[test]
+fn library_exports_record_integer_parameters_converted_to_pointers() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun from_address(address: usize) &mut opaque {
+    address as &mut opaque
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "integer_pointer_effects".into(),
+        series: "1".into(),
+        exports: vec!["from_address".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query integer-to-pointer library interface")
+        .expect("publish integer-to-pointer library interface");
+
+    assert_eq!(
+        interface.exports[0].effects.returned_value_parameters,
+        vec![0]
+    );
+}
+
+#[test]
+fn library_exports_record_integer_parameters_crossing_unknown_calls() {
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+extern fun retain_and_reify_address(value: usize) &mut opaque;
+pub fun forward_address_bits(value: usize) &mut opaque {
+    retain_and_reify_address(value)
+}
+"#,
+    );
+    let selection = nia_package_metadata::library::Selection {
+        publisher: "acme".into(),
+        name: "integer_retention_effects".into(),
+        series: "1".into(),
+        exports: vec!["forward_address_bits".into()],
+        templates: Vec::new(),
+        linkage: nia_package_metadata::library::Linkage::Shared,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .expect("query integer-retention library interface")
+        .expect("publish integer-retention library interface");
+
+    assert_eq!(
+        interface.exports[0].effects.returned_value_parameters,
+        vec![0]
+    );
+    assert_eq!(interface.exports[0].effects.retained_parameters, vec![0]);
 }
 
 #[test]
