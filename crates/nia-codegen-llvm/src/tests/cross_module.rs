@@ -29,7 +29,6 @@ fun main() i32 {
 
     let codegen = codegen_program(main.to_string_lossy().into_owned());
     assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
-
     let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let ir = &output.modules[0].ir;
@@ -143,6 +142,60 @@ pub fun add(a: i32, b: i32) i32 {
     let add = mangled_symbol(&main_ir.ir, '@', "add");
     assert!(main_ir.ir.contains(&format!("constant ptr {base}")));
     assert!(main_ir.ir.contains(&format!("call i32 {add}")));
+}
+
+#[test]
+fn generic_static_function_address_keeps_the_callers_module_context() {
+    let root = temp_dir("generic_local_static_function_address_module_context");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+module math;
+using root::math;
+
+static callback: &fun(i32) i32 = &math::identity[i32];
+
+fun main() i32 {
+    callback(42)
+}
+"#,
+    )
+    .expect("write main source");
+    std::fs::write(
+        root.join("math.nia"),
+        r#"
+pub fun identity[T](value: T) T {
+    value
+}
+"#,
+    )
+    .expect("write generic target source");
+
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
+    assert!(
+        output.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        output.diagnostics
+    );
+    let main_ir = source_module_ir(&output, "main.nia");
+    let initializer = main_ir
+        .lines()
+        .find(|line| line.contains("constant ptr @"))
+        .expect("static initializer stores a function address");
+    let target = initializer
+        .rsplit('@')
+        .next()
+        .expect("function address symbol")
+        .trim();
+    assert!(
+        main_ir
+            .lines()
+            .any(|line| line.contains(target) && line.starts_with("declare")),
+        "function address target has a matching declaration\n{main_ir}"
+    );
 }
 
 #[test]

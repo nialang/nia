@@ -1977,7 +1977,7 @@ impl BackendValidator<'_> {
             );
         }
         if init && let Some(value) = &global.init {
-            self.validate_static_init(global.ty, value, global.span);
+            self.validate_static_init(global.ty, value, global.span, global.def_id.module_id);
         }
         self.current_item = None;
     }
@@ -2208,7 +2208,7 @@ impl BackendValidator<'_> {
         }
         self.validate_runtime_type(global.ty, global.span);
         if init && let Some(value) = &global.init {
-            self.validate_static_init(global.ty, value, global.span);
+            self.validate_static_init(global.ty, value, global.span, global.arg_module_id);
         }
         self.current_item = None;
     }

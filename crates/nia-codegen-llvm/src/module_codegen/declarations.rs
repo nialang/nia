@@ -1403,7 +1403,12 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 return Err(self.error(global.span, "missing global declaration"));
             };
             let init = match &global.init {
-                Some(init) => self.static_init_value_in(global.ty, init, global.span)?,
+                Some(init) => self.static_init_value_in(
+                    global.ty,
+                    init,
+                    global.span,
+                    global.def_id.module_id,
+                )?,
                 None => ty.const_zero().map_err(Self::diagnostic_from_llvm_error)?,
             };
             let init_ty = init.get_type().map_err(Self::diagnostic_from_llvm_error)?;
@@ -1436,7 +1441,9 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
                 return Err(self.error(global.span, "missing global instance declaration"));
             };
             let init = match &global.init {
-                Some(init) => self.static_init_value_in(global.ty, init, global.span)?,
+                Some(init) => {
+                    self.static_init_value_in(global.ty, init, global.span, global.arg_module_id)?
+                }
                 None => ty.const_zero().map_err(Self::diagnostic_from_llvm_error)?,
             };
             let init_ty = init.get_type().map_err(Self::diagnostic_from_llvm_error)?;

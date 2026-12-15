@@ -645,6 +645,17 @@ module-local interned types and a conflicting-layout negative case. This
 validates layout ownership at the lowering boundary. It does not establish a
 cross-package enum object or address-identity guarantee.
 
+Static initializer function references use the owning global's
+`arg_module_id` for generic instance identity, including through nested
+aggregates and address temporaries. An ordinary static uses its defining
+module as that context. Backend validation and LLVM emission consume the same
+context, so function-instance lookup cannot silently switch to the function
+definition's module. Backend IR covers a generic global instance whose
+argument module differs from its definition module, and a source-level
+cross-module static covers ordinary global emission. This establishes lookup
+consistency for these cases, not a process-wide address-identity promise for
+private generic instances.
+
 The Linux plugin suite also uses native constructor/destructor markers around
 the selected image. A rejected query must run the image destructor before the
 binding becomes retryable, including across repeated failed loads. The Windows

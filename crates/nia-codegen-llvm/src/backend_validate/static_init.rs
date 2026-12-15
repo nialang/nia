@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_diagnostic::Diagnostic;
-use nia_ids::InternedTyId;
+use nia_ids::{InternedTyId, ModuleId};
 use nia_span::Span;
 use nia_static_ir::{StaticAddressElem, StaticDataAddress, StaticFieldInit, StaticInit};
 use nia_ty::{IntConst, PrimitiveTy, TyKind};
@@ -9,7 +9,13 @@ use super::{BackendValidator, FunctionInstanceRef};
 use crate::literals::parse_float_literal;
 
 impl BackendValidator<'_> {
-    pub(super) fn validate_static_init(&mut self, ty: InternedTyId, init: &StaticInit, span: Span) {
+    pub(super) fn validate_static_init(
+        &mut self,
+        ty: InternedTyId,
+        init: &StaticInit,
+        span: Span,
+        arg_module_id: ModuleId,
+    ) {
         match init {
             StaticInit::Zero => {}
             StaticInit::Int(value) => self.validate_static_integer(ty, *value, span),
@@ -119,7 +125,7 @@ impl BackendValidator<'_> {
                 };
                 self.validate_static_array_len(ty, elems.len(), span, "array");
                 for elem in elems {
-                    self.validate_static_init(elem_ty, elem, span);
+                    self.validate_static_init(elem_ty, elem, span, arg_module_id);
                 }
             }
             StaticInit::Tuple(elems) => {
@@ -143,7 +149,7 @@ impl BackendValidator<'_> {
                     ));
                 }
                 for (elem_ty, elem) in expected.into_iter().zip(elems) {
-                    self.validate_static_init(elem_ty, elem, span);
+                    self.validate_static_init(elem_ty, elem, span, arg_module_id);
                 }
             }
             StaticInit::Vector(lanes) => {
@@ -183,9 +189,11 @@ impl BackendValidator<'_> {
                     return;
                 };
                 self.validate_static_array_count(ty, *count, span, "repeat");
-                self.validate_static_init(elem_ty, value, span);
+                self.validate_static_init(elem_ty, value, span, arg_module_id);
             }
-            StaticInit::Struct(fields) => self.validate_static_struct_init(ty, fields, span),
+            StaticInit::Struct(fields) => {
+                self.validate_static_struct_init(ty, fields, span, arg_module_id)
+            }
             StaticInit::AddrOfData(data) => {
                 let Some(TyKind::Pointer { is_readonly, elem }) = self.ty_kind(ty).cloned() else {
                     self.invalid_static_address(
@@ -195,7 +203,8 @@ impl BackendValidator<'_> {
                     );
                     return;
                 };
-                let Some(pointee) = self.validate_static_data_address(data, is_readonly, span)
+                let Some(pointee) =
+                    self.validate_static_data_address(data, is_readonly, span, arg_module_id)
                 else {
                     return;
                 };
@@ -212,7 +221,8 @@ impl BackendValidator<'_> {
                     self.invalid_static_address(ty, span, "slice target is not a slice");
                     return;
                 };
-                let Some(pointee) = self.validate_static_data_address(data, is_readonly, span)
+                let Some(pointee) =
+                    self.validate_static_data_address(data, is_readonly, span, arg_module_id)
                 else {
                     return;
                 };
@@ -252,7 +262,7 @@ impl BackendValidator<'_> {
                     self.validate_function_instance_ref(
                         FunctionInstanceRef {
                             def_id: *function,
-                            arg_module_id: function.module_id,
+                            arg_module_id,
                             self_arg: None,
                             args,
                             const_args,
@@ -362,6 +372,7 @@ impl BackendValidator<'_> {
         data: &StaticDataAddress,
         is_readonly: bool,
         span: Span,
+        arg_module_id: ModuleId,
     ) -> Option<InternedTyId> {
         match data {
             StaticDataAddress::Global { global, path } => {
@@ -393,7 +404,7 @@ impl BackendValidator<'_> {
                         "temporary address exposes read-only data as mutable",
                     );
                 }
-                self.validate_static_init(*ty, value, span);
+                self.validate_static_init(*ty, value, span, arg_module_id);
                 Some(*ty)
             }
         }
@@ -544,6 +555,7 @@ impl BackendValidator<'_> {
         ty: InternedTyId,
         fields: &[StaticFieldInit],
         span: Span,
+        arg_module_id: ModuleId,
     ) {
         let Some((def_id, args, const_args)) = self.field_base_type(ty) else {
             self.diagnostics.push(Diagnostic::internal_error_at(
@@ -592,7 +604,7 @@ impl BackendValidator<'_> {
             } else {
                 seen_fields.push(field_id);
             }
-            self.validate_static_init(*field_ty, &init.value, span);
+            self.validate_static_init(*field_ty, &init.value, span, arg_module_id);
         }
         if !is_union {
             for (field_id, _) in &target_fields {

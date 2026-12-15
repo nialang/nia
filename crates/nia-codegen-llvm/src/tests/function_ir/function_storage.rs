@@ -296,6 +296,155 @@ fn validates_static_function_address_signatures_before_llvm() {
 }
 
 #[test]
+fn generic_static_function_addresses_keep_the_argument_module_owner() {
+    let module_ids = nia_ids::ModuleIdAllocator::new().expect("create module ID allocator");
+    let definition_module = module_ids.allocate().expect("allocate definition module");
+    let argument_module = module_ids.allocate().expect("allocate argument module");
+    let type_store = nia_ty::TypeStore::new().expect("create type store");
+    let interner = type_store.append_for_module(argument_module);
+    let i32_ty = interner.test_primitive(PrimitiveTy::I32);
+    let fn_ptr_ty = interner.test_intern(TyKind::FunctionPointer {
+        params: vec![i32_ty],
+        return_type: i32_ty,
+        is_variadic: false,
+        abi: nia_ty::FunctionPointerAbi::Nia,
+    });
+    let target_def = GlobalDefId {
+        module_id: definition_module,
+        def_id: DefId(1),
+    };
+    let callback_def = GlobalDefId {
+        module_id: definition_module,
+        def_id: DefId(2),
+    };
+    let span = Span::default();
+    let layouts = || BackendLayouts {
+        target: nia_layout::TargetDataLayout::LP64,
+        types: vec![
+            (i32_ty, TypeLayout { size: 4, align: 4 }),
+            (fn_ptr_ty, TypeLayout { size: 8, align: 8 }),
+        ],
+        structs: Vec::new(),
+        unions: Vec::new(),
+        enums: Vec::new(),
+        enum_instances: Vec::new(),
+        struct_instances: Vec::new(),
+        union_instances: Vec::new(),
+    };
+    let definition = BackendModule {
+        id: definition_module,
+        source_identity: nia_source::SourceIdentity::new("provider.nia"),
+        symbol_package_identity: "test/provider@0".into(),
+        name: "provider".into(),
+        trap_locations: None,
+        const_eval: nia_backend_ir::BackendConstFacts::default(),
+        layouts: layouts(),
+        structs: Vec::new(),
+        unions: Vec::new(),
+        struct_instances: Vec::new(),
+        union_instances: Vec::new(),
+        enums: Vec::new(),
+        globals: Vec::new(),
+        global_instances: vec![nia_backend_ir::BackendGlobalInstance {
+            def_id: callback_def,
+            name: sym("callback"),
+            arg_module_id: argument_module,
+            args: vec![i32_ty],
+            const_args: Vec::new(),
+            symbol: "callback_for_client".into(),
+            ty: fn_ptr_ty,
+            is_let: true,
+            init: Some(StaticInit::AddrOfFunction {
+                function: target_def,
+                args: vec![i32_ty],
+                const_args: Vec::new(),
+            }),
+            span,
+        }],
+        functions: Vec::new(),
+        function_instances: vec![BackendFunctionInstance {
+            def_id: target_def,
+            name: sym("target"),
+            arg_module_id: argument_module,
+            self_arg: None,
+            args: vec![i32_ty],
+            const_args: Vec::new(),
+            symbol: "target_for_client_i32".into(),
+            params: vec![BackendParam {
+                local_id: None,
+                name: None,
+                receiver: None,
+                passing_ty: i32_ty,
+                local_ty: i32_ty,
+                span,
+            }],
+            return_type: i32_ty,
+            linkage: BackendLinkage::Nia,
+            is_variadic: false,
+            attributes: Vec::new(),
+            local_names: Default::default(),
+            function_body: None,
+            span,
+        }],
+        closure_entries: Vec::new(),
+        trait_object_vtables: Vec::new(),
+        generic_instantiations: Vec::new(),
+    };
+    let argument_owner = BackendModule {
+        id: argument_module,
+        source_identity: nia_source::SourceIdentity::new("client.nia"),
+        symbol_package_identity: "test/client@0".into(),
+        name: "client".into(),
+        trap_locations: None,
+        const_eval: nia_backend_ir::BackendConstFacts::default(),
+        layouts: layouts(),
+        structs: Vec::new(),
+        unions: Vec::new(),
+        struct_instances: Vec::new(),
+        union_instances: Vec::new(),
+        enums: Vec::new(),
+        globals: vec![BackendGlobal {
+            def_id: GlobalDefId {
+                module_id: argument_module,
+                def_id: DefId(3),
+            },
+            name: sym("callback_global"),
+            linkage: BackendLinkage::Nia,
+            ty: fn_ptr_ty,
+            is_let: true,
+            init: Some(StaticInit::AddrOfFunction {
+                function: target_def,
+                args: vec![i32_ty],
+                const_args: Vec::new(),
+            }),
+            span,
+        }],
+        global_instances: Vec::new(),
+        functions: Vec::new(),
+        function_instances: Vec::new(),
+        closure_entries: Vec::new(),
+        trait_object_vtables: Vec::new(),
+        generic_instantiations: Vec::new(),
+    };
+    drop(interner);
+
+    let output = emit_owned_llvm_ir(
+        BackendProgram::new(vec![definition, argument_owner]).expect("build backend program"),
+        type_store,
+    );
+
+    assert!(
+        output.diagnostics.is_empty(),
+        "static function address must resolve with its generic argument owner: {:?}",
+        output.diagnostics
+    );
+    assert!(
+        source_module_ir(&output, "client.nia").contains("constant ptr @target_for_client_i32")
+    );
+    assert!(source_module_ir(&output, "provider.nia").contains("@callback_for_client"));
+}
+
+#[test]
 fn validates_static_function_address_instance_with_structurally_equal_args() {
     let module_ids = nia_ids::ModuleIdAllocator::new().expect("create module ID allocator");
     let module_id = module_ids.allocate().expect("allocate module ID");
