@@ -5,8 +5,9 @@ use std::{fs, path::Path, process::Command};
 
 #[cfg(all(unix, target_os = "linux"))]
 use std::{
-    io::Write,
+    io::{Read, Write},
     process::Stdio,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -409,9 +410,14 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[cfg(all(unix, target_os = "linux"))]
-fn build_linux_unload_probe_image(root: &Path, symbol: &str, marker: &Path) -> std::path::PathBuf {
-    let source = root.join("query-unload-probe.c");
-    let image = root.join("libquery_unload_probe.so");
+fn build_linux_lifecycle_probe_image(
+    root: &Path,
+    symbol: &str,
+    marker: &Path,
+    query_body: &str,
+) -> std::path::PathBuf {
+    let source = root.join("query-lifecycle-probe.c");
+    let image = root.join("libquery_lifecycle_probe.so");
     let marker = marker
         .display()
         .to_string()
@@ -421,9 +427,13 @@ fn build_linux_unload_probe_image(root: &Path, symbol: &str, marker: &Path) -> s
         &source,
         format!(
             r#"#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 static const char *marker = "{marker}";
+
+static int32_t answer(void) {{ return 73; }}
 
 static void append_marker(const char *value) {{
     FILE *file = fopen(marker, "a");
@@ -437,13 +447,8 @@ __attribute__((destructor)) static void unloaded(void) {{ append_marker("unloade
 
 __attribute__((visibility("default")))
 unsigned int {symbol}(const unsigned char *request, size_t request_len,
-                     unsigned char *response, size_t capacity, size_t *written) {{
-    (void)request;
-    (void)request_len;
-    (void)response;
-    (void)capacity;
-    (void)written;
-    return 4;
+                      unsigned char *response, size_t capacity, size_t *written) {{
+{query_body}
 }}
 "#
         ),
@@ -471,7 +476,12 @@ fn plugin_releases_a_failed_linux_image_before_publishing_or_retrying() {
     let index = root.join("provider/interface.nialib");
     let symbol = super::PublishedIndex::read(&index).symbol();
     let marker = root.join("lifecycle.log");
-    let image = build_linux_unload_probe_image(&root, &symbol, &marker);
+    let image = build_linux_lifecycle_probe_image(
+        &root,
+        &symbol,
+        &marker,
+        "    (void)request; (void)request_len; (void)response; (void)capacity; (void)written;\n    return 4;",
+    );
 
     let source = root.join("client.nia");
     fs::write(
@@ -550,6 +560,155 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .stdin
         .take()
         .expect("lifecycle client stdin")
+        .write_all(&[1])
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn plugin_keeps_a_successful_linux_image_pinned_until_process_exit() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-linux-successful-image-pin");
+    let provider = root.join("provider.nia");
+    let selection = root.join("exports.toml");
+    let package = root.join("provider");
+    fs::write(&provider, "pub fun answer() i32 { 42 }\n").unwrap();
+    fs::write(
+        &selection,
+        "publisher='example'\nname='pin_probe'\nseries='stable'\nlinkage='shared'\nexports=['answer']\n",
+    )
+    .unwrap();
+    let published = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&provider)
+        .args(["--publish-library"])
+        .arg(&selection)
+        .arg("--out-dir")
+        .arg(&package)
+        .arg("--release")
+        .output_timeout_in_session("publish Linux pin lifecycle interface");
+    assert!(
+        published.status.success(),
+        "{}",
+        String::from_utf8_lossy(&published.stderr)
+    );
+    let index = package.join("interface.nialib");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let marker = root.join("lifecycle.log");
+    let valid_reply = r#"
+    if (request_len < 40 || response == NULL || written == NULL) return 4;
+    uint32_t records = 0;
+    memcpy(&records, request + 24, sizeof(records));
+    if (records != 2) return 3;
+    size_t prefix = (request_len + sizeof(uintptr_t) - 1) & ~(sizeof(uintptr_t) - 1);
+    size_t response_size = prefix + sizeof(uintptr_t);
+    if (capacity < response_size) { *written = response_size; return 1; }
+    memcpy(response, request, request_len);
+    memset(response + request_len, 0, prefix - request_len);
+    const uint32_t kind = 1;
+    const uint32_t slots = 1;
+    const uint64_t total = response_size;
+    const uint64_t offset = prefix;
+    memcpy(response + 12, &kind, sizeof(kind));
+    memcpy(response + 16, &total, sizeof(total));
+    memcpy(response + 28, &slots, sizeof(slots));
+    memcpy(response + 32, &offset, sizeof(offset));
+    uintptr_t entry = (uintptr_t)&answer;
+    memcpy(response + prefix, &entry, sizeof(entry));
+    *written = response_size;
+    return 0;"#;
+    let image = build_linux_lifecycle_probe_image(&root, &symbol, &marker, valid_reply);
+
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::io;
+using std::io::Reader;
+using std::io::Writer;
+using std::plugin::LoadError;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(path.bytes()) {
+        ! _ => {},
+        _ => return process::ExitCode(11)!,
+    }
+    if frames::answer() != 73 { return process::ExitCode(12)!; }
+    let mut buffer: [u8; 8] = [0; 8];
+    let mut stdout = io::FileWriter::stdout(&mut buffer[..]);
+    stdout.writeByte(b'R').?;
+    stdout.flush().?;
+    let mut inputByte: [u8; 1] = [0];
+    let mut stdin = io::FileReader::stdin(&mut inputByte[..]);
+    _ = stdin.read(&mut inputByte[..]);
+    process::ExitCode(0)!
+}
+"#,
+    )
+    .unwrap();
+    let executable = root.join("client");
+    let mapping = format!("frames={}", index.display());
+    let built = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .args(["--plugin", &mapping, "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build Linux successful pin lifecycle client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let mut child = Command::new(&executable)
+        .arg(&image)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().expect("pin lifecycle client stdout");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut ready = [0; 1];
+        let result = stdout.read_exact(&mut ready).map(|()| ready[0]);
+        let _ = ready_tx.send(result);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ready_rx.try_recv() {
+            Ok(Ok(b'R')) => break,
+            Ok(Ok(byte)) => panic!("unexpected plugin readiness byte {byte}"),
+            Ok(Err(error)) => panic!("cannot read plugin readiness: {error}"),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("readiness observer stopped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("successfully loaded plugin client exited early with {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("plugin client did not report successful binding");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap_or_default(),
+        "loaded\n",
+        "successful binding must keep the image mapped while its slots are live"
+    );
+    child
+        .stdin
+        .take()
+        .expect("pin lifecycle client stdin")
         .write_all(&[1])
         .unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(0));

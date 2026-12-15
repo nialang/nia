@@ -595,6 +595,14 @@ install name, the query-only export, the client's dylib dependency, and
 `@loader_path`. This verifies production and link inputs, not execution by
 `dyld` or Darwin loader ownership.
 
+The Linux plugin suite also uses native constructor/destructor markers around
+the selected image. A rejected query must run the image destructor before the
+binding becomes retryable, including across repeated failed loads. A successful
+binding must keep the image mapped while its validated function slot is in
+use. These tests cover Linux failure release and process-lifetime pinning. No
+explicit shutdown or unload operation is currently provided, and the tests do
+not claim initialization ordering or safe teardown of in-flight calls.
+
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same
 physical and nominal record and ordered dependencies. A replacement may
