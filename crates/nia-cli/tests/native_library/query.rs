@@ -447,7 +447,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert!(
         !duplicate.status.success()
             && duplicate_diagnostic.contains("duplicate native library")
-            && duplicate_diagnostic.contains(&published.identity()),
+            && duplicate_diagnostic.contains(&published.identity())
+            && duplicate_diagnostic.contains("extern_closure")
+            && duplicate_diagnostic.contains("alternate"),
         "duplicate archive identity must be rejected before link planning: {duplicate_diagnostic}"
     );
     #[cfg(windows)]

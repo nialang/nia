@@ -41,46 +41,49 @@ impl Imports {
         target: TargetConfig,
     ) -> Result<Self, String> {
         let mut imports = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut resolve =
-            |module_name: &str, path: &mut SourcePath, binding| -> Result<(), String> {
-                let file = Path::new(path.as_str());
-                if file.extension().is_none_or(|ext| ext != "nialib") {
-                    return if binding == Binding::Plugin {
-                        Err("--plugin requires a .nialib index".into())
-                    } else {
-                        Ok(())
-                    };
-                }
-                let import =
-                    Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
-                if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
-                    return Err(format!(
-                        "--plugin requires a shared library: {}",
-                        file.display()
-                    ));
-                }
-                if !seen.insert(import.library.identity()) {
-                    return Err(format!(
-                        "duplicate native library {}",
-                        import.library.identity()
-                    ));
-                }
-                // Generated declarations have no relative source imports. Their
-                // identity follows the library series across installations. The
-                // frontend fingerprints their contents separately.
-                *path = SourcePath::with_identity(
-                    path.as_str(),
-                    format!("@nialib/{}/bindings.nia", import.library.identity()),
-                );
-                imports.push(Dependency {
-                    module_name: module_name.to_owned(),
-                    path: path.clone(),
-                    import,
-                    binding,
-                });
-                Ok(())
-            };
+        let mut seen = BTreeMap::new();
+        let mut resolve = |module_name: &str,
+                           path: &mut SourcePath,
+                           binding|
+         -> Result<(), String> {
+            let file = Path::new(path.as_str());
+            if file.extension().is_none_or(|ext| ext != "nialib") {
+                return if binding == Binding::Plugin {
+                    Err("--plugin requires a .nialib index".into())
+                } else {
+                    Ok(())
+                };
+            }
+            let import =
+                Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
+            if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
+                return Err(format!(
+                    "--plugin requires a shared library: {}",
+                    file.display()
+                ));
+            }
+            let identity = import.library.identity();
+            if let Some(previous_module) = seen.get(&identity) {
+                return Err(format!(
+                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{module_name}`"
+                ));
+            }
+            seen.insert(identity, module_name.to_owned());
+            // Generated declarations have no relative source imports. Their
+            // identity follows the library series across installations. The
+            // frontend fingerprints their contents separately.
+            *path = SourcePath::with_identity(
+                path.as_str(),
+                format!("@nialib/{}/bindings.nia", import.library.identity()),
+            );
+            imports.push(Dependency {
+                module_name: module_name.to_owned(),
+                path: path.clone(),
+                import,
+                binding,
+            });
+            Ok(())
+        };
         for (name, path) in map.root_bindings_mut() {
             resolve(name, path, Binding::Linked)?;
         }
