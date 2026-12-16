@@ -988,9 +988,10 @@ mod tests {
     };
 
     use super::*;
+    use nia_test_support::test_dir;
 
     struct TestTransaction {
-        root: PathBuf,
+        _root: nia_test_support::TestDir,
         cache_dir: PathBuf,
         build_dir: PathBuf,
         outputs: Vec<LogicalPath>,
@@ -1012,11 +1013,7 @@ mod tests {
         name: &str,
         output_specs: &[(&str, TransactionOutputKind)],
     ) -> TestTransaction {
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-{name}-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir(&format!("nia-output-recovery-{name}"));
         let cache_dir = root.join("build/cache");
         let build_dir = root.join("build/out");
         let outputs = output_specs
@@ -1051,7 +1048,7 @@ mod tests {
         )
         .expect("create journal");
         TestTransaction {
-            root,
+            _root: root,
             cache_dir,
             build_dir,
             outputs,
@@ -1082,7 +1079,6 @@ mod tests {
             b"accepted"
         );
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1137,7 +1133,6 @@ mod tests {
             b"old last"
         );
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1173,7 +1168,6 @@ mod tests {
         );
         assert!(!transaction.destinations[0].join("new.o").exists());
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1197,7 +1191,6 @@ mod tests {
 
         assert!(!transaction.destinations[0].exists());
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1260,7 +1253,6 @@ mod tests {
         assert!(!transaction.destinations[1].join("new.o").exists());
         assert!(!transaction.destinations[2].exists());
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1288,7 +1280,6 @@ mod tests {
         );
         assert!(transaction.staged.exists());
         assert!(transaction.journal.path().exists());
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1316,7 +1307,6 @@ mod tests {
         );
         assert!(!transaction.destinations[1].exists());
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1349,7 +1339,6 @@ mod tests {
             b"new"
         );
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1386,7 +1375,6 @@ mod tests {
         );
         assert!(!transaction.destinations[0].join("old.o").exists());
         assert_journal_removed(&transaction);
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1410,7 +1398,6 @@ mod tests {
         );
         assert!(transaction.staged.exists());
         assert!(transaction.journal.path().exists());
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1435,7 +1422,6 @@ mod tests {
             b"old"
         );
         assert!(transaction.staged.exists());
-        let _ = fs::remove_dir_all(transaction.root);
     }
 
     #[test]
@@ -1474,9 +1460,7 @@ mod tests {
             b"accepted"
         );
         assert_journal_removed(&transaction);
-        let root = transaction.root.clone();
         drop(transaction);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1524,19 +1508,13 @@ mod tests {
             b"accepted"
         );
         assert!(transaction.staged.exists());
-        let root = transaction.root.clone();
         drop(transaction);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn dead_temporary_journal_is_collected_without_touching_live_one() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-temp-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-output-recovery-fixture");
         let cache_dir = root.join("build/cache");
         let build_dir = root.join("build/out");
         let journals = journal_root(&build_dir);
@@ -1558,16 +1536,11 @@ mod tests {
 
         assert!(!dead.exists());
         assert!(live.exists());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn oversized_journal_namespace_blocks_recovery() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-oversized-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-output-recovery-fixture");
         let cache_dir = root.join("build/cache");
         let build_dir = root.join("build/out");
         let journals = journal_root(&build_dir);
@@ -1582,7 +1555,6 @@ mod tests {
         assert_eq!(error.operation, "scan");
         assert_eq!(error.error.kind(), io::ErrorKind::InvalidData);
         assert!(error.error.to_string().contains("entry limit"));
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1680,11 +1652,7 @@ mod tests {
     fn bounded_journal_read_rejects_symlink() {
         use std::os::unix::fs::symlink;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-symlink-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-output-recovery-fixture");
         fs::create_dir_all(&root).unwrap();
         let target = root.join("target");
         let alias = root.join("journal.bin");
@@ -1692,8 +1660,6 @@ mod tests {
         symlink(&target, &alias).unwrap();
 
         assert!(read_bounded(&alias).is_err());
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1701,11 +1667,7 @@ mod tests {
     fn journal_root_rejects_symlink_component() {
         use std::os::unix::fs::symlink;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-root-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-output-recovery-fixture");
         let build_dir = root.join("build/out");
         let outside = root.join("outside");
         fs::create_dir_all(&build_dir).unwrap();
@@ -1713,17 +1675,11 @@ mod tests {
         symlink(&outside, build_dir.join(OUTPUT_TRANSACTION_DIRECTORY)).unwrap();
 
         assert!(ensure_journal_root(&build_dir).is_err());
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn journal_scan_rejects_non_directory_entry_without_touching_it() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-output-recovery-entry-file-{}-{}",
-            std::process::id(),
-            JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-output-recovery-fixture");
         let cache_dir = root.join("build/cache");
         let build_dir = root.join("build/out");
         let journals = journal_root(&build_dir);
@@ -1735,7 +1691,5 @@ mod tests {
             .expect_err("non-directory journal entry must fail closed");
         assert_eq!(error.operation, "inspect journal entry for");
         assert!(entry.exists());
-
-        let _ = fs::remove_dir_all(root);
     }
 }
