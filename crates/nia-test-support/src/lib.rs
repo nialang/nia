@@ -1331,6 +1331,94 @@ mod tests {
         assert!(!stale.exists(), "older inactive cache roots are retired");
     }
 
+    #[test]
+    fn artifact_cache_pruning_respects_cross_process_leases() {
+        const CHILD_CACHE_ROOT: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_ROOT";
+        const CHILD_READY: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_READY";
+        const CHILD_RELEASE: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_RELEASE";
+
+        if let Some(cache_root) = std::env::var_os(CHILD_CACHE_ROOT) {
+            let cache_root = PathBuf::from(cache_root);
+            let lease_path = cache_root.join("80-80/lease.lock");
+            let lease = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lease_path)
+                .expect("open child cache lease");
+            lease.lock_shared().expect("hold child cache lease");
+            fs::write(
+                std::env::var_os(CHILD_READY).expect("child ready marker path"),
+                b"ready",
+            )
+            .expect("publish child lease readiness");
+            let release =
+                PathBuf::from(std::env::var_os(CHILD_RELEASE).expect("child release marker path"));
+            let started = Instant::now();
+            while !release.exists() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "parent did not release child cache lease"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            return;
+        }
+
+        let root = test_dir("artifact-cache-cross-process-pruning");
+        let base = root.join("caches");
+        fs::create_dir_all(&base).expect("create cache root");
+        let current = base.join("100-100");
+        let recent = base.join("90-90");
+        let active = base.join("80-80");
+        let stale = base.join("70-70");
+        for path in [&current, &recent, &active, &stale] {
+            fs::create_dir_all(path).expect("create cache generation");
+        }
+        let ready = root.join("child.ready");
+        let release = root.join("child.release");
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tests::artifact_cache_pruning_respects_cross_process_leases",
+            ])
+            .env(CHILD_CACHE_ROOT, &base)
+            .env(CHILD_READY, &ready)
+            .env(CHILD_RELEASE, &release)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start cache lease process");
+
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "child did not acquire cache lease"
+            );
+            assert!(
+                child
+                    .try_wait()
+                    .expect("check cache lease process")
+                    .is_none()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        prune_artifact_cache_roots(&base, &current);
+        assert!(recent.exists(), "one previous cache root is retained");
+        assert!(active.exists(), "cross-process lease prevents pruning");
+        assert!(!stale.exists(), "older inactive cache roots are retired");
+
+        fs::write(&release, b"release").expect("release cache lease process");
+        let status = child.wait().expect("wait for cache lease process");
+        assert!(status.success(), "cache lease child failed: {status}");
+
+        prune_artifact_cache_roots(&base, &current);
+        assert!(!active.exists(), "released cache lease permits pruning");
+    }
+
     fn large_memory_limit() -> usize {
         usize::try_from(8u64 * 1024 * 1024 * 1024).unwrap_or(3usize * 1024 * 1024 * 1024)
     }
