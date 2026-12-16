@@ -1060,6 +1060,7 @@ pub(super) fn integer_fingerprint(domain: FingerprintDomain, value: u64) -> Quer
 mod tests {
     use super::*;
     use crate::{LogicalPath, LogicalPathRoot, ModuleKey, PackageKey};
+    use nia_test_support::test_dir;
 
     fn fingerprint(value: u64) -> QueryFingerprint {
         QueryFingerprint::from_parts([value, value])
@@ -1227,12 +1228,8 @@ mod tests {
 
     #[test]
     fn compiler_check_corruption_republishes_and_stale_retirement_preserves_it() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-compiler-check-cache-replacement-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let cache = CompilerCheckCache::new(root.clone());
+        let root = test_dir("nia-compiler-check-cache-1");
+        let cache = CompilerCheckCache::new(root.to_path_buf());
         let identity = identity();
         cache.publish(&identity).expect("publish check entry");
         assert_eq!(
@@ -1259,19 +1256,13 @@ mod tests {
                 .expect("load replacement check entry"),
             CompilerCheckCacheLookup::Hit
         );
-
-        fs::remove_dir_all(root).expect("remove compiler check cache fixture");
     }
 
     #[test]
     fn compiler_check_lookup_retires_oversized_entries_without_reading_them() {
         let identity = identity();
-        let root = std::env::temp_dir().join(format!(
-            "nia-compiler-check-cache-oversized-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let cache = CompilerCheckCache::new(root.clone());
+        let root = test_dir("nia-compiler-check-cache-2");
+        let cache = CompilerCheckCache::new(root.to_path_buf());
         let path = cache.path(identity.fingerprints);
         fs::create_dir_all(path.parent().expect("cache parent")).expect("create cache parent");
         let file = fs::File::create(&path).expect("create oversized entry");
@@ -1283,7 +1274,5 @@ mod tests {
             CompilerCheckCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         );
         assert!(!path.exists(), "oversized entry must be retired");
-
-        fs::remove_dir_all(root).expect("remove compiler check cache fixture");
     }
 }

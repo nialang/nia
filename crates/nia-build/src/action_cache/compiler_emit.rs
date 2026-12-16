@@ -955,6 +955,7 @@ fn reference_checksum(reference: &[u8]) -> QueryFingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
 
     fn fingerprint(value: u64) -> QueryFingerprint {
         QueryFingerprint::from_parts([value, value])
@@ -1247,12 +1248,8 @@ mod tests {
 
     #[test]
     fn compiler_emit_binding_requires_explicit_retirement_before_replacement() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-compiler-emit-cache-binding-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let cache = CompilerEmitCache::new(root.clone());
+        let root = test_dir("nia-compiler-emit-cache-1");
+        let cache = CompilerEmitCache::new(root.to_path_buf());
         let identity = identity();
         let first = reference(1);
         let replacement = reference(2);
@@ -1277,18 +1274,12 @@ mod tests {
             cache.lookup(&identity).expect("lookup replacement"),
             CompilerEmitCacheLookup::Hit(replacement)
         );
-
-        fs::remove_dir_all(root).expect("remove compiler emit cache fixture");
     }
 
     #[test]
     fn compiler_emit_corruption_republishes_and_stale_retirement_preserves_it() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-compiler-emit-cache-replacement-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let cache = CompilerEmitCache::new(root.clone());
+        let root = test_dir("nia-compiler-emit-cache-2");
+        let cache = CompilerEmitCache::new(root.to_path_buf());
         let identity = identity();
         let reference = reference(1);
         cache
@@ -1320,19 +1311,13 @@ mod tests {
                 .expect("load replacement emit entry"),
             CompilerEmitCacheLookup::Hit(reference)
         );
-
-        fs::remove_dir_all(root).expect("remove compiler emit cache fixture");
     }
 
     #[test]
     fn compiler_emit_lookup_retires_oversized_entries_without_reading_them() {
         let identity = identity();
-        let root = std::env::temp_dir().join(format!(
-            "nia-compiler-emit-cache-oversized-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let cache = CompilerEmitCache::new(root.clone());
+        let root = test_dir("nia-compiler-emit-cache-3");
+        let cache = CompilerEmitCache::new(root.to_path_buf());
         let path = cache.path(identity.fingerprints);
         fs::create_dir_all(path.parent().expect("cache parent")).expect("create cache parent");
         let file = fs::File::create(&path).expect("create oversized entry");
@@ -1344,7 +1329,5 @@ mod tests {
             CompilerEmitCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         );
         assert!(!path.exists(), "oversized entry must be retired");
-
-        fs::remove_dir_all(root).expect("remove compiler emit cache fixture");
     }
 }

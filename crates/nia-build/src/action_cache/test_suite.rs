@@ -186,19 +186,16 @@ impl TestSuiteCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
 
-    fn root() -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-test-suite-cache-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn root() -> nia_test_support::TestDir {
+        test_dir("nia-test-suite-cache")
     }
 
     #[test]
     fn successful_suite_record_is_reused_and_corruption_is_a_miss() {
         let root = root();
-        let cache = TestSuiteCache::new(root.clone());
+        let cache = TestSuiteCache::new(root.to_path_buf());
         let identity = TestSuiteCacheIdentity::from_bytes(b"suite identity");
         assert_eq!(
             cache.lookup(identity).unwrap(),
@@ -211,13 +208,12 @@ mod tests {
             cache.lookup(identity).unwrap(),
             TestSuiteCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn locked_lookup_preserves_a_replacement_written_after_scan() {
         let root = root();
-        let cache = TestSuiteCache::new(root.clone());
+        let cache = TestSuiteCache::new(root.to_path_buf());
         let identity = TestSuiteCacheIdentity::from_bytes(b"replacement");
         cache.publish(identity).unwrap();
         let path = cache.path(identity);
@@ -228,13 +224,12 @@ mod tests {
             .unwrap();
         fs::write(&path, b"corrupt").unwrap();
 
-        let lookup_root = root.clone();
+        let lookup_root = root.to_path_buf();
         let worker = std::thread::spawn(move || TestSuiteCache::new(lookup_root).lookup(identity));
         fs::write(&path, valid).unwrap();
         drop(held);
 
         assert_eq!(worker.join().unwrap().unwrap(), TestSuiteCacheLookup::Hit);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -248,7 +243,7 @@ mod tests {
     #[test]
     fn suite_cache_observer_balances_contention_on_acquisition_and_cancellation() {
         let root = root();
-        let cache = TestSuiteCache::new(root.clone());
+        let cache = TestSuiteCache::new(root.to_path_buf());
         let identity = TestSuiteCacheIdentity::from_bytes(b"observed contention");
         let mut held = cache.acquire_interruptible(identity, || false).unwrap();
         let mut events = Vec::new();
@@ -283,13 +278,12 @@ mod tests {
         assert!(result.is_none());
         assert_eq!(events, [LockWaitEvent::Contended, LockWaitEvent::Cancelled]);
         drop(acquired);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn suite_cache_observer_balances_failure_after_contention() {
         let root = root();
-        let cache = TestSuiteCache::new(root.clone());
+        let cache = TestSuiteCache::new(root.to_path_buf());
         let identity = TestSuiteCacheIdentity::from_bytes(b"observed failure");
         let mut held = cache.acquire_interruptible(identity, || false).unwrap();
         let parent = root.join("coordination/test-suite-cache");
@@ -308,6 +302,5 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(events, [LockWaitEvent::Contended, LockWaitEvent::Failed]);
-        fs::remove_dir_all(root).unwrap();
     }
 }
