@@ -125,9 +125,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   removes the whole tree on drop, including during unwinding. Shared helpers
   never return an unowned `PathBuf` under the system temporary directory. The
   LLVM codegen and source boundary tests, build package and runner-cache
-  fixtures, build package, runner-cache and generated-file action-cache
-  fixtures, and driver archive, executable, object-cache and cache-filesystem
-  fixtures use this guard. `NIA_TEST_TEMP_ROOT` can point harness scratch,
+  fixtures, build package, runner-cache, generated-file action-cache and
+  runner-observation fixtures, and driver archive, executable, object-cache
+  and cache-filesystem fixtures use this guard. `NIA_TEST_TEMP_ROOT` can point harness scratch,
   these owned test fixtures and shared cache storage at an absolute path on
   another volume.
 

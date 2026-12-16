@@ -249,7 +249,7 @@ fn changed_evidence(path: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use nia_test_support::test_dir;
 
     fn encode(records: &[(u8, &str, &[u8])]) -> Vec<u8> {
         let mut bytes = Vec::from(MAGIC.as_slice());
@@ -265,12 +265,8 @@ mod tests {
         bytes
     }
 
-    fn temp_root() -> std::path::PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("nia-runner-observations-{nonce}"))
+    fn temp_root() -> nia_test_support::TestDir {
+        test_dir("nia-build-runner-observations")
     }
 
     fn directory_value(facts: &[crate::configure_observation::DirectoryFact]) -> Vec<u8> {
@@ -316,7 +312,6 @@ mod tests {
         );
         fs::write(root.join("inputs/value"), b"longer").unwrap();
         assert!(decode_and_validate_runner_observations(&root, &evidence).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -359,7 +354,6 @@ mod tests {
                     .is_err()
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -380,7 +374,6 @@ mod tests {
             manifest.validate(&root),
             crate::ObservationValidation::Match
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -409,7 +402,6 @@ mod tests {
         let bytes = encode(&[(0, "settings.nia", b"enabled"), (1, "optional.nia", &[0])]);
         let manifest = decode_and_validate_runner_observations(&root, &bytes).unwrap();
         assert_eq!(manifest.observations().len(), 2);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -419,7 +411,6 @@ mod tests {
         fs::write(root.join("settings.nia"), b"new").unwrap();
         let bytes = encode(&[(0, "settings.nia", b"old")]);
         assert!(decode_and_validate_runner_observations(&root, &bytes).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -433,6 +424,5 @@ mod tests {
             decode_and_validate_runner_observations(&root, &vec![0; MAX_EVIDENCE_BYTES + 1])
                 .is_err()
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }
