@@ -1320,15 +1320,7 @@ mod tests {
     fn git_http_credential_fill_uses_the_configured_helper() {
         use std::process::Command;
 
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "nia-git-credential-helper-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("git-credential-helper");
         let config = root.join("gitconfig");
         let store = root.join("credentials");
         let store_path = store.display().to_string().replace('\\', "/");
@@ -1359,14 +1351,13 @@ mod tests {
         let remaining = std::fs::read_to_string(&store).unwrap();
         assert!(!remaining.contains("nia:secret"), "{remaining}");
         assert!(remaining.contains("other:ignored"), "{remaining}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// One HTTPS smart-protocol repository served from a local Git checkout.
     /// Requests whose `Authorization` header differs from `accepted` get
     /// `401`; with `accepted` unset every request is served anonymously.
     struct HttpsGitFixture {
-        root: std::path::PathBuf,
+        root: nia_test_support::TestDir,
         port: u16,
         certificate: Vec<u8>,
         revision: String,
@@ -1379,14 +1370,7 @@ mod tests {
             use std::net::TcpListener;
             use std::process::Command;
 
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "nia-git-https-{label}-{}-{nonce}",
-                std::process::id()
-            ));
+            let root = nia_test_support::test_dir(&format!("git-https-{label}"));
             let repository = root.join("repository");
             std::fs::create_dir_all(&repository).unwrap();
             let git = |args: &[&str]| {
@@ -1590,9 +1574,7 @@ mod tests {
         }
 
         fn finish(mut self) -> Vec<Option<String>> {
-            let seen = self.server.take().unwrap().join().unwrap();
-            std::fs::remove_dir_all(&self.root).unwrap();
-            seen
+            self.server.take().unwrap().join().unwrap()
         }
     }
 

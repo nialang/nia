@@ -547,9 +547,7 @@ mod unix_identity_permission_tests {
 
     #[test]
     fn identity_must_be_private_and_not_a_link() {
-        let root =
-            std::env::temp_dir().join(format!("nia-ssh-identity-mode-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("ssh-identity-mode");
         let key = root.join("id_ed25519");
         std::fs::write(&key, "key").unwrap();
 
@@ -565,7 +563,6 @@ mod unix_identity_permission_tests {
         let link = root.join("linked");
         std::os::unix::fs::symlink(&key, &link).unwrap();
         assert!(verify_ssh_identity_permissions(&link).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -586,9 +583,7 @@ mod windows_identity_permission_tests {
 
     #[test]
     fn identity_readable_by_everyone_is_rejected_until_restricted() {
-        let root =
-            std::env::temp_dir().join(format!("nia-ssh-identity-acl-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("ssh-identity-acl");
         let key = root.join("id_ed25519");
         std::fs::write(&key, "key").unwrap();
 
@@ -612,7 +607,6 @@ mod windows_identity_permission_tests {
         // Removing that grant makes it acceptable again.
         icacls(&key, &["/remove:g", "*S-1-1-0"]);
         verify_ssh_identity_permissions(&key).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

@@ -6,11 +6,12 @@ authors.workspace = true
 license.workspace = true
 
 [features]
-test-support = []
+test-support = ["dep:nia-test-support"]
 fuzzing = []
 
 [dependencies]
 nia-compat.workspace = true
+nia-test-support = { workspace = true, optional = true }
 flate2.workspace = true
 sha1.workspace = true
 aes.workspace = true

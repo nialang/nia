@@ -135,11 +135,7 @@ pub(super) fn with_checkout_fixture_accepting(
         .into_bytes()
     }
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("nia-ssh-checkout-{nonce}"));
+    let root = nia_test_support::test_dir("ssh-checkout");
     let repository = root.join("repository");
     std::fs::create_dir_all(&repository).unwrap();
     assert!(
@@ -545,6 +541,5 @@ pub(super) fn with_checkout_fixture_accepting(
             .kex_algorithms
             .contains(&"curve25519-sha256".to_string())
     );
-    std::fs::remove_dir_all(root).unwrap();
     log
 }
