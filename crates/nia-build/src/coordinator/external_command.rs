@@ -1128,6 +1128,7 @@ mod tests {
         process_output::tests::{capture_worker, success_status},
         report::tests::assert_operational_report,
     };
+    use nia_test_support::test_dir;
 
     #[test]
     fn completion_failures_preserve_captured_output_in_all_report_contexts() {
@@ -1254,16 +1255,7 @@ mod tests {
 
     #[test]
     fn undeclared_output_detection_distinguishes_created_and_declared_files() {
-        use std::time::SystemTime;
-
-        let root = std::env::temp_dir().join(format!(
-            "nia-build-output-scan-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .expect("test clock must follow the Unix epoch")
-                .as_nanos()
-        ));
+        let root = test_dir("nia-build-output-scan");
         fs::create_dir_all(&root).expect("create output scan root");
         let declared = root.join("declared.txt");
         let declared_directory = root.join("declared-directory");
@@ -1292,7 +1284,6 @@ mod tests {
         )
         .expect("scan output state");
         assert_eq!(undeclared, (vec![created, deleted, unexpected], 3));
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1300,11 +1291,7 @@ mod tests {
     fn input_isolation_preserves_executable_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-build-input-isolation-{}-{}",
-            std::process::id(),
-            INPUT_ISOLATION_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-build-input-isolation-permissions");
         fs::create_dir_all(&root).expect("create isolation test root");
         let source = root.join("tool");
         fs::write(&source, b"#!/bin/sh\nexit 0\n").expect("write executable input");
@@ -1323,16 +1310,11 @@ mod tests {
             0
         );
         drop(isolation);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn input_isolation_is_independent_of_overlapping_input_order() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-build-input-isolation-overlap-{}-{}",
-            std::process::id(),
-            INPUT_ISOLATION_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-build-input-isolation-overlap");
         fs::create_dir_all(root.join("inputs")).expect("create overlap input directory");
         let directory = root.join("inputs");
         let nested = directory.join("nested.txt");
@@ -1350,16 +1332,11 @@ mod tests {
         assert_eq!(fs::read(&copied).unwrap(), b"declared");
         drop(isolation);
         assert!(!copied.exists(), "temporary input view must be cleaned up");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn input_isolation_maps_only_typed_input_arguments() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-build-input-isolation-arguments-{}-{}",
-            std::process::id(),
-            INPUT_ISOLATION_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = test_dir("nia-build-input-isolation-arguments");
         fs::create_dir_all(&root).expect("create argument isolation root");
         let source = root.join("input.txt");
         fs::write(&source, b"declared").expect("write argument input");
@@ -1376,7 +1353,6 @@ mod tests {
         assert_ne!(mapped[1], arguments[1]);
         assert_eq!(fs::read(&mapped[1]).unwrap(), b"declared");
         drop(isolation);
-        let _ = fs::remove_dir_all(root);
     }
 }
 
