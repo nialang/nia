@@ -1079,11 +1079,7 @@ mod tests {
 
     #[test]
     fn package_archive_extracts_atomically_and_refuses_existing_destinations() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-archive-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-archive");
         let destination = root.join("cache/package");
         let bytes = archive(&[(0, "nia.toml", b"[package]\nname = \"demo\"\n")]);
         let digest = *blake3::hash(&bytes).as_bytes();
@@ -1098,17 +1094,12 @@ mod tests {
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn package_archive_rejects_symlinked_destination_ancestors() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-archive-parent-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-archive-parent-link");
         let outside = root.join("outside");
         let linked = root.join("linked");
         fs::create_dir_all(&outside).unwrap();
@@ -1120,17 +1111,12 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_file(linked).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
     #[test]
     fn package_archive_rejects_junctioned_destination_ancestors() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-archive-parent-junction-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-archive-parent-junction");
         let outside = root.join("outside");
         let linked = root.join("linked");
         fs::create_dir_all(&outside).unwrap();
@@ -1152,17 +1138,12 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_dir(linked).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn archive_extraction_writes_through_open_staging_directory_after_replacement() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-stage-race-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-stage-race");
         let staging = root.join("staging");
         let moved = root.join("moved-staging");
         let outside = root.join("outside");
@@ -1188,17 +1169,12 @@ mod tests {
         );
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
         fs::remove_file(&staging).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn archive_extraction_rejects_symlinked_staging_children() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-archive-child-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-archive-child-link");
         let staging = root.join("staging");
         let outside = root.join("outside");
         fs::create_dir_all(&staging).unwrap();
@@ -1216,17 +1192,12 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(!outside.join("root.nia").exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn archive_extraction_rejects_replaced_staging_directory() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-archive-staging-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-archive-staging-link");
         let staging = root.join("staging");
         let outside = root.join("outside");
         fs::create_dir_all(&staging).unwrap();
@@ -1240,16 +1211,11 @@ mod tests {
         assert!(open_cache_directory(&parent, "staging", false).is_err());
         assert!(!outside.join("root.nia").exists());
         fs::remove_file(&staging).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn registry_cache_validates_and_rechecks_content_addressed_entries() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-cache-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-cache");
         let cache = RegistryCache::new(&root);
         let index_bytes = format!(
             "schema_version = 1\n{}",
@@ -1275,17 +1241,12 @@ mod tests {
         )
         .unwrap();
         assert!(cache.read_archive(&digest).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn registry_cache_rejects_symlinked_indexes() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-cache-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-cache-link");
         let cache = RegistryCache::new(&root);
         let outside = root.join("outside.toml");
         let index_path = root.join("indexes").join("nia").join("index.toml");
@@ -1296,17 +1257,12 @@ mod tests {
         let error = cache.read_index("nia").unwrap_err();
 
         assert_ne!(error.kind(), io::ErrorKind::NotFound);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn registry_cache_rejects_symlinked_intermediate_directories() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-cache-directory-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-cache-directory-link");
         let outside = root.join("outside");
         fs::create_dir_all(&outside).unwrap();
         let cache = RegistryCache::new(&root);
@@ -1325,17 +1281,12 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_file(root.join("indexes/nia")).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn registry_cache_rejects_symlinked_cache_root_ancestors() {
-        let parent = std::env::temp_dir().join(format!(
-            "nia-registry-cache-root-link-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let parent = nia_test_support::test_dir("nia-registry-cache-root-link");
         let outside = parent.join("outside");
         let linked = parent.join("linked");
         fs::create_dir_all(&outside).unwrap();
@@ -1351,17 +1302,12 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_file(&linked).unwrap();
-        fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn registry_cache_write_stays_anchored_after_directory_replacement() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-cache-directory-race-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-cache-directory-race");
         let registry_path = root.join("indexes/nia");
         let moved_registry_path = root.join("indexes/nia-opened");
         let outside = root.join("outside");
@@ -1387,17 +1333,12 @@ mod tests {
         );
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
         fs::remove_file(&registry_path).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
     #[test]
     fn registry_cache_rejects_junctioned_intermediate_directories() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-cache-junction-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-cache-junction");
         let outside = root.join("outside");
         let indexes = root.join("indexes");
         fs::create_dir_all(&outside).unwrap();
@@ -1423,17 +1364,12 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_dir(indexes).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
     #[test]
     fn registry_cache_rejects_junctioned_cache_root_ancestors() {
-        let parent = std::env::temp_dir().join(format!(
-            "nia-registry-cache-root-junction-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let parent = nia_test_support::test_dir("nia-registry-cache-root-junction");
         let outside = parent.join("outside");
         let linked = parent.join("linked");
         fs::create_dir_all(&outside).unwrap();
@@ -1459,7 +1395,6 @@ mod tests {
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
         fs::remove_dir(&linked).unwrap();
-        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
@@ -1521,11 +1456,7 @@ mod tests {
 
     #[test]
     fn registry_client_uses_only_validated_cache_in_offline_mode() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-client-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-client");
         let cache = RegistryCache::new(&root);
         let endpoint = RegistryEndpoint::new("nia", "https://packages.example.test").unwrap();
         let client = RegistryClient::new(endpoint, cache.clone());
@@ -1550,16 +1481,11 @@ mod tests {
         );
         cache.write_archive(&digest, &bytes).unwrap();
         assert_eq!(client.archive(&package, true).unwrap(), bytes);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn registry_transport_enforces_index_limit_before_cache_publication() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-index-limit-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-index-limit");
         let cache = RegistryCache::new(&root);
         let endpoint = RegistryEndpoint::new("nia", "https://packages.example.test").unwrap();
         let client = RegistryClient::with_fetcher(endpoint, cache.clone(), |_| {
@@ -1572,20 +1498,14 @@ mod tests {
             cache.read_index("nia").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
-        if root.exists() {
-            fs::remove_dir_all(root).unwrap();
-        }
+        if root.exists() {}
     }
 
     #[test]
     fn registry_client_fetches_validated_resources_and_reuses_cache() {
         use std::sync::Mutex;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-registry-client-online-{}-{}",
-            std::process::id(),
-            STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = nia_test_support::test_dir("nia-registry-client-online");
         let cache = RegistryCache::new(&root);
         let endpoint = RegistryEndpoint::new("nia", "https://packages.example.test").unwrap();
         let archive_bytes = archive(&[(0, "nia.toml", b"[package]\nname = \"demo\"\n")]);
@@ -1620,6 +1540,5 @@ mod tests {
         assert_eq!(client.index(true).unwrap().packages.len(), 1);
         assert_eq!(client.archive(package, true).unwrap(), archive_bytes);
         assert_eq!(calls.lock().unwrap().len(), 2);
-        fs::remove_dir_all(root).unwrap();
     }
 }
