@@ -15,13 +15,37 @@ fn step(name: &str) -> StepKey {
     StepKey::new(PackageKey::root(), name).unwrap()
 }
 
+struct TestInvocation {
+    invocation: BuildInvocation,
+    _scratch: nia_test_support::TestDir,
+}
+
+impl TestInvocation {
+    fn clone(&self) -> BuildInvocation {
+        self.invocation.clone()
+    }
+}
+
+impl std::ops::Deref for TestInvocation {
+    type Target = BuildInvocation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.invocation
+    }
+}
+
+impl std::ops::DerefMut for TestInvocation {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.invocation
+    }
+}
+
 fn target() -> TargetConfig {
     TargetConfig::parse("x86_64-unknown-linux").unwrap()
 }
 
-fn test_invocation() -> BuildInvocation {
+fn test_invocation() -> TestInvocation {
     static TOOLCHAIN: OnceLock<Arc<nia_toolchain::ToolchainLayout>> = OnceLock::new();
-    static TEST_RUN_ID: OnceLock<u128> = OnceLock::new();
     let toolchain = Arc::clone(TOOLCHAIN.get_or_init(|| {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let workspace = manifest_dir
@@ -38,19 +62,10 @@ fn test_invocation() -> BuildInvocation {
             .expect("test toolchain"),
         )
     }));
-    let test_run_id = TEST_RUN_ID.get_or_init(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("test clock must follow the Unix epoch")
-            .as_nanos()
-    });
-    let sequence = GENERATED_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let package_root = std::env::temp_dir().join(format!(
-        "nia-build-coordinator-test-{}-{test_run_id}-{sequence}",
-        std::process::id(),
-    ));
+    let scratch = nia_test_support::test_dir("coordinator-invocation");
+    let package_root = scratch.to_path_buf();
     let build_dir = package_root.join("build/out");
-    BuildInvocation {
+    let invocation = BuildInvocation {
         toolchain,
         build_script: package_root.join("build.nia"),
         manifest_package: None,
@@ -82,6 +97,10 @@ fn test_invocation() -> BuildInvocation {
         link_time_optimization: nia_driver::LinkTimeOptimization::Off,
         cpu: None,
         profile_cpu: None,
+    };
+    TestInvocation {
+        invocation,
+        _scratch: scratch,
     }
 }
 
@@ -398,7 +417,7 @@ fn compiler_module_maps_only_include_dependencies_selected_for_the_action() {
         let mut invocation = test_invocation();
         invocation.package_root = root.to_path_buf();
         invocation.package_graph_report = graph.report();
-        let executor = DriverActionExecutor::new(plan.clone(), invocation);
+        let executor = DriverActionExecutor::new(plan.clone(), invocation.clone());
         executor
             .check_request(
                 &plan.actions()[0],
