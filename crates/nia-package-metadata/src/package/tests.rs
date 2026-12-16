@@ -1,6 +1,7 @@
 use super::fs_util::*;
 use super::lock::*;
 use super::*;
+use nia_test_support::test_dir;
 use std::fs::{self, OpenOptions};
 
 #[test]
@@ -113,8 +114,7 @@ fn package_version_requirements_follow_semver_prerelease_rules() {
 
 #[test]
 fn lockfile_round_trips_and_rejects_unknown_schema() {
-    let root = lock_test_root("roundtrip");
-    fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-roundtrip");
     let path = root.join("nia.lock");
     let lock = PackageLock {
         version: LOCKFILE_VERSION,
@@ -178,7 +178,6 @@ source_fingerprint = "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         PackageLock::read(&path).is_err(),
         "path lock roots must be relative"
     );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[cfg(unix)]
@@ -186,7 +185,7 @@ source_fingerprint = "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fn lockfile_rejects_symlinked_reads_and_writes() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("symlink");
+    let root = test_dir("package-lock-symlink");
     let target = root.join("outside.lock");
     let link = root.join("nia.lock");
     fs::write(&target, "version = 2\npackage = []\n").unwrap();
@@ -200,13 +199,12 @@ fn lockfile_rejects_symlinked_reads_and_writes() {
     );
 
     fs::remove_file(link).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn lockfile_rejects_junctioned_reads_and_writes() {
-    let root = lock_test_root("junction");
+    let root = test_dir("package-lock-junction");
     let outside = root.join("outside");
     let link = root.join("nia.lock");
     fs::create_dir_all(&outside).unwrap();
@@ -238,7 +236,6 @@ fn lockfile_rejects_junctioned_reads_and_writes() {
 
     fs::remove_dir(parent_link).unwrap();
     fs::remove_dir(link).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -246,7 +243,7 @@ fn lockfile_rejects_junctioned_reads_and_writes() {
 fn lockfile_rejects_symlinked_parent_writes() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("parent-symlink");
+    let root = test_dir("package-lock-parent-symlink");
     let outside = root.join("outside");
     let link = root.join("linked-parent");
     fs::create_dir_all(&outside).unwrap();
@@ -261,12 +258,11 @@ fn lockfile_rejects_symlinked_parent_writes() {
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
     fs::remove_file(link).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn build_layout_places_all_state_under_the_state_roots_build_directory() {
-    let root = lock_test_root("build-layout");
+    let root = test_dir("package-lock-build-layout");
     fs::create_dir_all(root.join("members/app")).unwrap();
     fs::write(
         root.join("nia.toml"),
@@ -303,7 +299,6 @@ fn build_layout_places_all_state_under_the_state_roots_build_directory() {
             .kind(),
         io::ErrorKind::NotFound
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -311,7 +306,7 @@ fn package_state_lock_serializes_concurrent_first_and_existing_opens() {
     use std::sync::Barrier;
 
     for _ in 0..32 {
-        let root = lock_test_root("concurrent-state-lock");
+        let root = test_dir("package-lock-concurrent-state-lock");
         let layout = state_layout(&root);
         let counter = root.join("counter");
         let barrier = Barrier::new(8);
@@ -335,7 +330,6 @@ fn package_state_lock_serializes_concurrent_first_and_existing_opens() {
             }
         });
         assert_eq!(fs::read_to_string(counter).unwrap(), "16");
-        fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -344,7 +338,7 @@ fn package_state_lock_serializes_concurrent_first_and_existing_opens() {
 fn package_state_lock_rejects_linked_directories_and_files() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("state-lock-links");
+    let root = test_dir("package-lock-state-lock-links");
     let outside = root.join("outside");
     let linked_directory = root.join("linked-state");
     fs::create_dir_all(&outside).unwrap();
@@ -370,13 +364,12 @@ fn package_state_lock_rejects_linked_directories_and_files() {
 
     fs::remove_file(linked_file).unwrap();
     fs::remove_file(linked_directory).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_state_lock_rejects_junctioned_directories() {
-    let root = lock_test_root("state-lock-junction");
+    let root = test_dir("package-lock-state-lock-junction");
     let outside = root.join("outside");
     let linked_directory = root.join("linked-state");
     fs::create_dir_all(&outside).unwrap();
@@ -392,12 +385,11 @@ fn package_state_lock_rejects_junctioned_directories() {
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
 
     fs::remove_dir(linked_directory).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn registry_lock_records_pin_release_archive_and_source_fingerprint() {
-    let root = lock_test_root("registry-lock");
+    let root = test_dir("package-lock-registry-lock");
     let path = root.join("nia.lock");
     let entry = LockedPackage {
         name: "json".into(),
@@ -422,7 +414,6 @@ fn registry_lock_records_pin_release_archive_and_source_fingerprint() {
     };
     *version = "1.4".into();
     assert!(invalid.write_atomic(&path).is_err());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -480,7 +471,7 @@ fn lockfile_rejects_registry_aliases_with_different_content_bindings() {
 
 #[test]
 fn lockfile_allows_distinct_selectors_and_rejects_duplicate_identity() {
-    let root = lock_test_root("selectors");
+    let root = test_dir("package-lock-selectors");
     let path = root.join("nia.lock");
     let entry = |selector: &str| LockedPackage {
         name: "regex".into(),
@@ -512,14 +503,13 @@ fn lockfile_allows_distinct_selectors_and_rejects_duplicate_identity() {
         PackageLock::read(&path).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn fetching_selector_preserves_other_lock_entries_for_same_source() {
     use std::process::Command;
 
-    let root = lock_test_root("fetch-selectors");
+    let root = test_dir("package-lock-fetch-selectors");
     let repository = root.join("upstream");
     let consumer = root.join("consumer");
     fs::create_dir_all(repository.join("src")).unwrap();
@@ -595,8 +585,6 @@ fn fetching_selector_preserves_other_lock_entries_for_same_source() {
                 LockedSource::Git { selector, .. } if selector == "branch:main"
             )
     }));
-
-    fs::remove_dir_all(root).unwrap();
 }
 
 fn definition(name: &str, kind: u8, owner: Option<DefinitionId>) -> DefinitionId {
@@ -725,14 +713,7 @@ fn stable_type_graph_rejects_forward_references_and_trailing_bytes() {
 
 #[test]
 fn package_source_identity_is_stable_and_excludes_generated_trees() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-source-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("package-source");
     std::fs::create_dir_all(root.join("src/nested")).unwrap();
     std::fs::create_dir_all(root.join("target")).unwrap();
     std::fs::create_dir_all(root.join("build/cache")).unwrap();
@@ -751,20 +732,11 @@ fn package_source_identity_is_stable_and_excludes_generated_trees() {
     std::fs::write(root.join("src/main.nia"), "changed").unwrap();
     let changed = package_source_identity(&root, package.clone()).unwrap();
     assert_ne!(first.source_fingerprint, changed.source_fingerprint);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_source_identity_streams_large_files() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-source-large-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-source-large");
     let contents = vec![b'x'; 128 * 1024 + 17];
     let path = root.join("large.nia");
     std::fs::write(&path, &contents).unwrap();
@@ -777,15 +749,15 @@ fn package_source_identity_streams_large_files() {
         identity.files[0].fingerprint,
         *blake3::hash(&contents).as_bytes()
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn package_source_identity_does_not_follow_symlinks() {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!("nia-package-symlink-{}", std::process::id()));
-    let outside = std::env::temp_dir().join(format!("nia-package-outside-{}", std::process::id()));
+    let fixture = test_dir("package-symlink");
+    let root = fixture.join("package");
+    let outside = fixture.join("outside.nia");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(&outside, b"outside").unwrap();
     symlink(&outside, root.join("linked.nia")).unwrap();
@@ -797,9 +769,6 @@ fn package_source_identity_does_not_follow_symlinks() {
     );
     let identity = package_source_identity(&root, package()).unwrap();
     assert!(identity.files.iter().all(|file| file.path != "linked.nia"));
-    std::fs::remove_file(root.join("linked.nia")).unwrap();
-    std::fs::remove_file(outside).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -807,14 +776,7 @@ fn package_source_identity_does_not_follow_symlinks() {
 fn package_source_identity_ignores_linked_source_roots() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-linked-source-roots-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("package-linked-source-roots");
     std::fs::create_dir_all(root.join("actual")).unwrap();
     std::fs::create_dir_all(root.join("nested/actual")).unwrap();
     std::fs::write(root.join("actual/main.nia"), "actual").unwrap();
@@ -833,20 +795,12 @@ fn package_source_identity_ignores_linked_source_roots() {
     .unwrap();
 
     assert!(identity.files.is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_source_identity_ignores_junctioned_source_roots() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-junctioned-source-roots-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("package-junctioned-source-roots");
     std::fs::create_dir_all(root.join("actual")).unwrap();
     std::fs::create_dir_all(root.join("nested/actual")).unwrap();
     std::fs::write(root.join("actual/main.nia"), "actual").unwrap();
@@ -880,7 +834,6 @@ fn package_source_identity_ignores_junctioned_source_roots() {
     assert!(identity.files.is_empty());
     std::fs::remove_dir(root.join("linked")).unwrap();
     std::fs::remove_dir(root.join("nested").join("linked")).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -888,7 +841,7 @@ fn package_source_identity_ignores_junctioned_source_roots() {
 fn package_source_identity_rejects_linked_package_roots() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-source-root");
+    let root = test_dir("package-lock-linked-source-root");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -897,13 +850,12 @@ fn package_source_identity_rejects_linked_package_roots() {
 
     assert!(package_source_identity(&linked, package()).is_err());
     fs::remove_file(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_source_identity_rejects_junctioned_package_roots() {
-    let root = lock_test_root("junctioned-source-root");
+    let root = test_dir("package-lock-junctioned-source-root");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -918,7 +870,6 @@ fn package_source_identity_rejects_junctioned_package_roots() {
 
     assert!(package_source_identity(&linked, package()).is_err());
     fs::remove_dir(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -926,24 +877,13 @@ fn package_source_identity_rejects_junctioned_package_roots() {
 fn package_source_identity_rejects_non_utf8_paths() {
     use std::os::unix::ffi::OsStrExt;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-non-utf8-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-non-utf8");
     let invalid_name = std::ffi::OsStr::from_bytes(b"invalid-\xff.nia");
     match std::fs::write(root.join(invalid_name), b"source") {
         Ok(()) => {}
         // Darwin filesystems can reject a non-UTF-8 filename at creation,
         // before it can become an input to package source discovery.
-        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => {
-            std::fs::remove_dir_all(root).unwrap();
-            return;
-        }
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => return,
         Err(error) => panic!("cannot create non-UTF-8 source fixture: {error}"),
     }
 
@@ -953,13 +893,11 @@ fn package_source_identity_rejects_non_utf8_paths() {
         error.to_string(),
         "package source paths must be valid UTF-8"
     );
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn selected_source_roots_and_excludes_are_canonical_inputs() {
-    let root = std::env::temp_dir().join(format!("nia-package-selection-{}", std::process::id()));
+    let root = test_dir("package-selection");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("examples")).unwrap();
     std::fs::write(root.join("src/root.nia"), "lib").unwrap();
@@ -981,15 +919,11 @@ fn selected_source_roots_and_excludes_are_canonical_inputs() {
     std::fs::write(root.join("examples/demo.nia"), "changed").unwrap();
     let changed = package_source_identity_with_selection(&root, package, &equivalent).unwrap();
     assert_ne!(first.source_fingerprint, changed.source_fingerprint);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn source_selection_normalizes_redundant_components() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-selection-normalize-{}",
-        std::process::id()
-    ));
+    let root = test_dir("package-selection-normalize");
     std::fs::create_dir_all(root.join("src/generated")).unwrap();
     std::fs::write(root.join("src/root.nia"), "lib").unwrap();
     std::fs::write(root.join("src/generated/out.nia"), "generated").unwrap();
@@ -1014,15 +948,11 @@ fn source_selection_normalizes_redundant_components() {
         };
         assert!(package_source_identity_with_selection(&root, package(), &selection).is_err());
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn source_identity_covers_nested_output_named_modules() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-nested-output-names-{}",
-        std::process::id()
-    ));
+    let root = test_dir("package-nested-output-names");
     for directory in [
         "src/lib/build",
         "src/target",
@@ -1058,15 +988,11 @@ fn source_identity_covers_nested_output_named_modules() {
     std::fs::write(root.join("src/lib/build/util.nia"), "two").unwrap();
     let changed = package_source_identity(&root, package()).unwrap();
     assert_ne!(first.source_fingerprint, changed.source_fingerprint);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn explicitly_selected_reserved_source_root_is_included() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-reserved-source-root-{}",
-        std::process::id()
-    ));
+    let root = test_dir("package-reserved-source-root");
     std::fs::create_dir_all(root.join("build/nested/target")).unwrap();
     std::fs::create_dir_all(root.join("src/build")).unwrap();
     std::fs::write(root.join("build/main.nia"), "main").unwrap();
@@ -1098,20 +1024,11 @@ fn explicitly_selected_reserved_source_root_is_included() {
             "src/build/ignored.nia"
         ]
     );
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn source_identity_keeps_root_and_exclude_lists_distinct() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-selection-boundary-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("package-selection-boundary");
     std::fs::create_dir_all(root.join("a")).unwrap();
     std::fs::create_dir_all(root.join("b")).unwrap();
     let first = PackageSourceSelection {
@@ -1125,13 +1042,11 @@ fn source_identity_keeps_root_and_exclude_lists_distinct() {
     let first = package_source_identity_with_selection(&root, package(), &first).unwrap();
     let second = package_source_identity_with_selection(&root, package(), &second).unwrap();
     assert_ne!(first.source_fingerprint, second.source_fingerprint);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_manifest_reads_identity_selection_and_exact_protocol_epoch() {
-    let root = std::env::temp_dir().join(format!("nia-manifest-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest");
     std::fs::write(
             root.join("nia.toml"),
             format!(
@@ -1158,25 +1073,15 @@ fn local_manifest_reads_identity_selection_and_exact_protocol_epoch() {
                 .is_err()
         );
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_manifest_requires_an_explicit_package_version() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-version-required-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-version-required");
     std::fs::write(root.join("nia.toml"), "[package]\nname = \"demo\"\n").unwrap();
     let error = PackageManifest::read(&root).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("package.version"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -1184,15 +1089,7 @@ fn local_manifest_requires_an_explicit_package_version() {
 fn package_manifest_rejects_symlinked_manifest_files() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-symlink-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-symlink");
     let target = root.join("outside.toml");
     std::fs::write(&target, "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n").unwrap();
     symlink(&target, root.join("nia.toml")).unwrap();
@@ -1200,20 +1097,12 @@ fn package_manifest_rejects_symlinked_manifest_files() {
     assert!(PackageManifest::read(&root).is_err());
 
     std::fs::remove_file(root.join("nia.toml")).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_manifest_rejects_junctioned_manifest_files() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-junction-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("manifest-junction");
     let target = root.join("outside");
     let link = root.join("nia.toml");
     std::fs::create_dir_all(&target).unwrap();
@@ -1233,20 +1122,11 @@ fn package_manifest_rejects_junctioned_manifest_files() {
     assert!(PackageManifest::read(&root).is_err());
 
     std::fs::remove_dir(link).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_manifest_enforces_byte_limit_before_utf8_decoding() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-bounds-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-bounds");
     let path = root.join("nia.toml");
     let mut contents = vec![b'#'; MAX_MANIFEST_BYTES];
     std::fs::write(&path, &contents).unwrap();
@@ -1263,13 +1143,11 @@ fn local_manifest_enforces_byte_limit_before_utf8_decoding() {
         PackageManifest::read(&root).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn dependency_parser_keeps_colons_in_relative_paths_and_rejects_absolute_paths() {
-    let root = std::env::temp_dir().join(format!("nia-dependency-path-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("dependency-path");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[dependencies]\nhelper = { path = \"../third:party\" }\n",
@@ -1287,19 +1165,11 @@ fn dependency_parser_keeps_colons_in_relative_paths_and_rejects_absolute_paths()
         )
         .unwrap();
     assert!(PackageManifest::read(&root).is_err());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_members_inherit_package_fields_and_dependencies_explicitly() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-inheritance-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("workspace-inheritance");
     let member = root.join("packages/app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(
@@ -1332,19 +1202,11 @@ fn workspace_members_inherit_package_fields_and_dependencies_explicitly() {
             .root,
         root.canonicalize().unwrap()
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_members_cannot_configure_registries() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-member-registries-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("workspace-member-registries");
     let member = root.join("app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(root.join("nia.toml"), "[workspace]\nmembers = [\"app\"]\n").unwrap();
@@ -1373,16 +1235,11 @@ fn workspace_members_cannot_configure_registries() {
     )
     .unwrap();
     PackageManifest::read(&member).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-fn profile_test_root(label: &str) -> nia_test_support::TestDir {
-    nia_test_support::test_dir(&format!("package-profile-{label}"))
 }
 
 #[test]
 fn profiles_declare_named_cpu_levels() {
-    let root = profile_test_root("levels");
+    let root = test_dir("package-profile-levels");
     let write = |profiles: &str| {
         std::fs::write(
             root.join("nia.toml"),
@@ -1425,12 +1282,11 @@ fn profiles_declare_named_cpu_levels() {
         "[profile.release]\nopt-level = 3\n",
         "unknown field `opt-level`",
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_members_build_under_the_root_profiles() {
-    let root = profile_test_root("workspace");
+    let root = test_dir("package-profile-workspace");
     let member = root.join("app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(
@@ -1463,7 +1319,6 @@ fn workspace_members_build_under_the_root_profiles() {
             ),
             "{error}"
         );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -1471,7 +1326,7 @@ fn workspace_members_build_under_the_root_profiles() {
 fn workspace_members_reject_linked_directories() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-workspace-member");
+    let root = test_dir("package-lock-linked-workspace-member");
     let member_parent = root.join("packages");
     let outside = root.join("outside");
     let linked_member = member_parent.join("app");
@@ -1492,7 +1347,6 @@ fn workspace_members_reject_linked_directories() {
     assert!(WorkspaceManifest::read(&root).is_err());
     assert!(!root.join("nia.lock").exists());
     fs::remove_file(linked_member).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -1500,7 +1354,7 @@ fn workspace_members_reject_linked_directories() {
 fn package_entry_points_reject_linked_start_directories() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-package-entry");
+    let root = test_dir("package-lock-linked-package-entry");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -1518,13 +1372,12 @@ fn package_entry_points_reject_linked_start_directories() {
     assert!(!actual.join("build/packages.lock").exists());
 
     fs::remove_file(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_entry_points_reject_junctioned_start_directories() {
-    let root = lock_test_root("junctioned-package-entry");
+    let root = test_dir("package-lock-junctioned-package-entry");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -1548,13 +1401,12 @@ fn package_entry_points_reject_junctioned_start_directories() {
     assert!(!actual.join("build/packages.lock").exists());
 
     fs::remove_dir(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn workspace_members_reject_junctioned_directories() {
-    let root = lock_test_root("junctioned-workspace-member");
+    let root = test_dir("package-lock-junctioned-workspace-member");
     let member_parent = root.join("packages");
     let outside = root.join("outside");
     let linked_member = member_parent.join("app");
@@ -1581,20 +1433,11 @@ fn workspace_members_reject_junctioned_directories() {
     assert!(WorkspaceManifest::read(&root).is_err());
     assert!(!root.join("nia.lock").exists());
     fs::remove_dir(linked_member).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_can_also_be_a_package_and_inherit_its_own_fields() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-root-package-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("workspace-root-package");
     std::fs::write(
             root.join("nia.toml"),
             "[workspace]\nmembers = [\".\"]\ndefault-members = [\".\"]\n[workspace.package]\nnamespace = \"example\"\nversion = \"1.2.3\"\n[package]\nname = \"root-app\"\nnamespace.workspace = true\nversion.workspace = true\n",
@@ -1609,19 +1452,11 @@ fn workspace_can_also_be_a_package_and_inherit_its_own_fields() {
     );
     assert_eq!(package.package.namespace, "example");
     assert_eq!(package.package.version.as_str(), "1.2.3");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_members_share_lock_and_package_cache_roots() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-state-root-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("workspace-state-root");
     let member = root.join("crates/app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(
@@ -1652,14 +1487,12 @@ fn workspace_members_share_lock_and_package_cache_roots() {
     )
     .unwrap();
     assert!(PackageManifest::read(&cached).is_ok());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn package_cache_rejects_linked_roots_and_entries() {
-    let root = lock_test_root("package-cache-links");
-    fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-package-cache-links");
     fs::write(
         root.join("nia.toml"),
         "[package]\nname = \"app\"\nversion = \"1.0.0\"\n",
@@ -1681,14 +1514,12 @@ fn package_cache_rejects_linked_roots_and_entries() {
     assert!(fetcher.cached_package(&cache, "cached").is_err());
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
     fs::remove_file(fetcher.cache_root.join("cached")).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_cache_rejects_junctioned_roots_and_entries() {
-    let root = lock_test_root("package-cache-junctions");
-    fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-package-cache-junctions");
     fs::write(
         root.join("nia.toml"),
         "[package]\nname = \"app\"\nversion = \"1.0.0\"\n",
@@ -1724,12 +1555,11 @@ fn package_cache_rejects_junctioned_roots_and_entries() {
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
     drop(cache);
     fs::remove_dir(entry).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_member_graph_resolves_all_declared_roots_together() {
-    let root = lock_test_root("workspace-member-graph");
+    let root = test_dir("package-lock-workspace-member-graph");
     for name in ["left", "right"] {
         let member = root.join(name);
         fs::create_dir_all(&member).unwrap();
@@ -1766,12 +1596,11 @@ fn workspace_member_graph_resolves_all_declared_roots_together() {
     let error =
         PackageGraph::resolve_members_with_policy(&[outsider], LockPolicy::default()).unwrap_err();
     assert!(error.to_string().contains("not a member of this workspace"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_globs_exclusions_and_independent_nested_workspaces() {
-    let root = lock_test_root("workspace-globs");
+    let root = test_dir("package-lock-workspace-globs");
     for name in ["app", "core", "excluded"] {
         fs::create_dir_all(root.join("packages").join(name)).unwrap();
         fs::write(
@@ -1832,12 +1661,11 @@ fn workspace_globs_exclusions_and_independent_nested_workspaces() {
             .to_string()
             .contains("nested workspace")
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_rejects_unlisted_packages_invalid_patterns_and_ambiguous_names() {
-    let root = lock_test_root("workspace-invalid");
+    let root = test_dir("package-lock-workspace-invalid");
     for name in ["app", "other"] {
         fs::create_dir_all(root.join(name)).unwrap();
         fs::write(
@@ -1874,12 +1702,11 @@ fn workspace_rejects_unlisted_packages_invalid_patterns_and_ambiguous_names() {
             .to_string()
             .contains("more than one package")
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn root_package_source_identity_excludes_workspace_member_trees() {
-    let root = lock_test_root("workspace-source-identity");
+    let root = test_dir("package-lock-workspace-source-identity");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("crates/lib/src")).unwrap();
     std::fs::write(
@@ -1904,12 +1731,11 @@ fn root_package_source_identity_excludes_workspace_member_trees() {
             .iter()
             .any(|file| file.path.starts_with("crates/lib/"))
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_inheritance_requires_an_explicit_existing_value() {
-    let root = lock_test_root("workspace-invalid-inheritance");
+    let root = test_dir("package-lock-workspace-invalid-inheritance");
     let member = root.join("app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(
@@ -1939,12 +1765,11 @@ fn workspace_inheritance_requires_an_explicit_existing_value() {
             .to_string()
             .contains("`package.version.workspace` must be true")
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn workspace_dependency_references_reject_source_overrides() {
-    let root = lock_test_root("workspace-dependency-source-overrides");
+    let root = test_dir("package-lock-workspace-dependency-source-overrides");
     let member = root.join("app");
     fs::create_dir_all(&member).unwrap();
     fs::write(
@@ -1980,13 +1805,11 @@ fn workspace_dependency_references_reject_source_overrides() {
             );
         }
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn manifest_accepts_git_sources_with_one_optional_revision_selector() {
-    let root = std::env::temp_dir().join(format!("nia-git-manifest-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("git-manifest");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[build-dependencies]\njson = { git = \"https://example.test/json.git\", tag = \"v1\" }\n[dependencies]\nregex = { git = \"ssh://git@example.test/regex.git\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n",
@@ -2025,16 +1848,11 @@ fn manifest_accepts_git_sources_with_one_optional_revision_selector() {
         )
         .unwrap();
     assert!(PackageManifest::read(&root).is_err());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn manifest_rejects_malformed_git_revision_and_refs() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-git-manifest-invalid-selectors-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("git-manifest-invalid-selectors");
     for declaration in [
         "dep = { git = \"https://example.test/dep.git\", rev = \"abc\" }",
         "dep = { git = \"https://example.test/dep.git\", branch = \"../main\" }",
@@ -2050,20 +1868,11 @@ fn manifest_rejects_malformed_git_revision_and_refs() {
         .unwrap();
         assert!(PackageManifest::read(&root).is_err(), "{declaration}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn registry_manifest_requires_one_named_registry_and_semver_requirement() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-registry-manifest-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("registry-manifest");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[dependencies]\njson = { registry = \"nia\", package = \"acme/json\", version = \"^1.4\" }\n",
@@ -2102,19 +1911,11 @@ fn registry_manifest_requires_one_named_registry_and_semver_requirement() {
         .unwrap();
         assert!(PackageManifest::read(&root).is_err(), "{declaration}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_resolves_registry_dependency_from_offline_cache() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-registry-graph-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("registry-graph");
     let consumer = root.join("consumer");
     fs::create_dir_all(&consumer).unwrap();
     fs::write(
@@ -2245,7 +2046,6 @@ fn package_graph_resolves_registry_dependency_from_offline_cache() {
             .package
             .is_empty()
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2259,14 +2059,7 @@ fn package_graph_restarts_with_cached_registry_constraints() {
 }
 
 fn check_registry_graph_with_late_constraints(warm_cache: bool) {
-    let root = std::env::temp_dir().join(format!(
-        "nia-registry-backtracking-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("registry-backtracking");
     let consumer = root.join("consumer");
     fs::create_dir_all(&consumer).unwrap();
     fs::write(
@@ -2411,7 +2204,6 @@ fn check_registry_graph_with_late_constraints(warm_cache: bool) {
     assert!(message.contains(" -> a -> shared"), "{message}");
     assert!(message.contains(" -> z -> shared"), "{message}");
     assert_eq!(fs::read(&lock_path).unwrap(), original_lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2644,7 +2436,7 @@ fn locked_rev(root: &Path, name: &str) -> String {
 
 #[test]
 fn update_lock_refetches_moved_selectors() {
-    let root = lock_test_root("update");
+    let root = test_dir("package-lock-update");
     let upstream = root.join("upstream");
     let first = local_git_package(&upstream, "first");
     let second = local_git_package(&upstream, "second");
@@ -2688,7 +2480,6 @@ fn update_lock_refetches_moved_selectors() {
 
     let error = update_lock(&consumer, &["missing".into()]).unwrap_err();
     assert!(error.to_string().contains("`missing`"), "{error}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2716,8 +2507,7 @@ fn lock_updates_report_registry_version_changes() {
 fn registry_update_fetches_a_new_release_and_rewrites_the_lock() {
     use std::sync::{Arc, Mutex, mpsc};
 
-    let root = lock_test_root("registry-update");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-registry-update");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\njson = { registry = \"nia\", package = \"acme/json\", version = \"^1.0\" }\n[registries]\nnia = \"https://packages.example.test\"\n",
@@ -2870,15 +2660,13 @@ fn registry_update_fetches_a_new_release_and_rewrites_the_lock() {
                 .to_string_lossy()
                 .starts_with(".fetch-"))
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn registry_update_keeps_explicit_refresh_across_aliases() {
     use std::sync::{Arc, Mutex};
 
-    let root = lock_test_root("registry-update-aliases");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-registry-update-aliases");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nalpha = { registry = \"nia\", package = \"acme/json\", version = \"^1.0\" }\nbeta = { registry = \"nia\", package = \"acme/json\", version = \"^1.0\" }\n[registries]\nnia = \"https://packages.example.test\"\n",
@@ -2976,13 +2764,11 @@ fn registry_update_keeps_explicit_refresh_across_aliases() {
     update_lock_with_registry_fetcher(&root, &[], fetch).unwrap();
     let lock = PackageLock::read(&root.join("nia.lock")).unwrap();
     assert_eq!(lock.package[0].name, "beta");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn failed_registry_update_restores_the_original_lockfile() {
-    let root = lock_test_root("registry-update-rollback");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-registry-update-rollback");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\njson = { registry = \"nia\", package = \"acme/json\", version = \"^1.0\" }\n[registries]\nnia = \"http://invalid.example.test\"\n",
@@ -3017,13 +2803,11 @@ fn failed_registry_update_restores_the_original_lockfile() {
 
     assert!(error.to_string().contains("HTTPS"), "{error}");
     assert_eq!(std::fs::read(&lock_path).unwrap(), original.as_bytes());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn failed_update_without_a_lockfile_preserves_absence() {
-    let root = lock_test_root("registry-update-no-lock");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("package-lock-registry-update-no-lock");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\njson = { registry = \"nia\", package = \"acme/json\", version = \"^1.0\" }\n[registries]\nnia = \"http://invalid.example.test\"\n",
@@ -3033,7 +2817,6 @@ fn failed_update_without_a_lockfile_preserves_absence() {
     let error = update_lock(&root, &[]).unwrap_err();
     assert!(error.to_string().contains("HTTPS"), "{error}");
     assert!(!lock_path.exists());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3042,8 +2825,7 @@ fn update_rolls_back_failures_after_lockfile_publication() {
         None,
         Some(b"# original\r\nversion=2\r\npackages=[]\r\n".as_slice()),
     ] {
-        let root = lock_test_root("update-published-lock-rollback");
-        fs::create_dir_all(&root).unwrap();
+        let root = test_dir("package-lock-update-published-lock-rollback");
         let lock_path = root.join("nia.lock");
         if let Some(bytes) = original {
             fs::write(&lock_path, bytes).unwrap();
@@ -3060,7 +2842,6 @@ fn update_rolls_back_failures_after_lockfile_publication() {
             Some(bytes) => assert_eq!(fs::read(&lock_path).unwrap(), bytes),
             None => assert!(!lock_path.exists()),
         }
-        fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -3068,7 +2849,7 @@ fn update_rolls_back_failures_after_lockfile_publication() {
 fn workspace_update_intersects_registry_constraints_across_members() {
     use std::sync::Arc;
 
-    let root = lock_test_root("workspace-registry-conflict");
+    let root = test_dir("package-lock-workspace-registry-conflict");
     let left = root.join("left");
     let right = root.join("right");
     fs::create_dir_all(&left).unwrap();
@@ -3153,12 +2934,11 @@ fn workspace_update_intersects_registry_constraints_across_members() {
         panic!("expected one registry source entry")
     };
     assert_eq!(version, "1.5.0");
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn locked_policy_rejects_lockfile_changes() {
-    let root = lock_test_root("locked");
+    let root = test_dir("package-lock-locked");
     let upstream = root.join("upstream");
     let first = local_git_package(&upstream, "first");
     let second = local_git_package(&upstream, "second");
@@ -3200,12 +2980,11 @@ fn locked_policy_rejects_lockfile_changes() {
     let error = PackageGraph::resolve_with_policy(&consumer, locked).unwrap_err();
     assert!(error.to_string().contains("--locked"), "{error}");
     assert_eq!(std::fs::read(consumer.join("nia.lock")).unwrap(), lock);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn offline_policy_uses_only_the_package_cache() {
-    let root = lock_test_root("offline");
+    let root = test_dir("package-lock-offline");
     let first = local_git_package(&root.join("upstream"), "first");
     let consumer = root.join("consumer");
     std::fs::create_dir_all(&consumer).unwrap();
@@ -3229,11 +3008,6 @@ fn offline_policy_uses_only_the_package_cache() {
     std::fs::remove_dir_all(consumer.join("build/packages")).unwrap();
     let error = PackageGraph::resolve_with_policy(&consumer, offline).unwrap_err();
     assert!(error.to_string().contains("--offline"), "{error}");
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-fn lock_test_root(label: &str) -> nia_test_support::TestDir {
-    nia_test_support::test_dir(&format!("package-lock-{label}"))
 }
 
 fn locked_names(root: &Path) -> Vec<String> {
@@ -3247,7 +3021,7 @@ fn locked_names(root: &Path) -> Vec<String> {
 
 #[test]
 fn package_graph_prunes_lock_entries_for_removed_dependencies() {
-    let root = lock_test_root("prune");
+    let root = test_dir("package-lock-prune");
     let upstream = root.join("upstream");
     let first = local_git_package(&upstream, "first");
     let second = local_git_package(&upstream, "second");
@@ -3273,12 +3047,11 @@ fn package_graph_prunes_lock_entries_for_removed_dependencies() {
     manifest("");
     PackageGraph::resolve(&consumer).unwrap();
     assert!(locked_names(&consumer).is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_locks_root_development_dependencies() {
-    let root = lock_test_root("dev");
+    let root = test_dir("package-lock-dev");
     let fixtures = local_git_package(&root.join("upstream"), "fixtures");
     let consumer = root.join("consumer");
     std::fs::create_dir_all(&consumer).unwrap();
@@ -3291,12 +3064,11 @@ fn package_graph_locks_root_development_dependencies() {
         .unwrap();
     PackageGraph::resolve(&consumer).unwrap();
     assert_eq!(locked_names(&consumer), ["fixtures"]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_keeps_other_workspace_member_entries() {
-    let root = lock_test_root("workspace");
+    let root = test_dir("package-lock-workspace");
     let upstream = root.join("upstream");
     let left_dep = local_git_package(&upstream, "leftdep");
     let right_dep = local_git_package(&upstream, "rightdep");
@@ -3325,21 +3097,13 @@ fn package_graph_keeps_other_workspace_member_entries() {
 
     PackageGraph::resolve(&workspace.join("left")).unwrap();
     assert_eq!(locked_names(&workspace), ["leftdep", "rightdep"]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_fetches_and_locks_a_local_git_dependency() {
     use std::process::Command;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "nia-package-git-graph-{}-{nonce}",
-        std::process::id()
-    ));
+    let root = test_dir("package-git-graph");
     let repository = root.join("upstream");
     let consumer = root.join("consumer");
     std::fs::create_dir_all(repository.join("src")).unwrap();
@@ -3409,13 +3173,11 @@ fn package_graph_fetches_and_locks_a_local_git_dependency() {
     assert_eq!(selector, "branch:main");
     assert_eq!(revision.len(), 40);
     assert!(source_fingerprint.starts_with("blake3:"));
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_package_graph_resolves_without_loading_sources() {
-    let root = std::env::temp_dir().join(format!("nia-graph-{}", std::process::id()));
+    let root = test_dir("graph");
     let dep = root.join("dep");
     std::fs::create_dir_all(&dep).unwrap();
     std::fs::write(
@@ -3440,12 +3202,11 @@ fn local_package_graph_resolves_without_loading_sources() {
     std::fs::write(dep.join("src.nia"), "changed").unwrap();
     let changed = PackageGraph::resolve(&root).unwrap();
     assert_ne!(first_fingerprint, changed.fingerprint());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_package_graph_reports_dependency_cycles() {
-    let root = std::env::temp_dir().join(format!("nia-cycle-{}", std::process::id()));
+    let root = test_dir("cycle");
     let dep = root.join("dep");
     std::fs::create_dir_all(&dep).unwrap();
     std::fs::write(
@@ -3460,12 +3221,11 @@ fn local_package_graph_reports_dependency_cycles() {
         .unwrap();
     let error = PackageGraph::resolve(&root).unwrap_err();
     assert!(error.to_string().contains("dependency cycle"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn verify_installed_manifest_edits_checks_cycles_without_writing_state() {
-    let root = std::env::temp_dir().join(format!("nia-preview-deps-{}", std::process::id()));
+    let root = test_dir("preview-deps");
     let dep = root.join("dep");
     std::fs::create_dir_all(&dep).unwrap();
     let root_manifest = "[package]\nname = \"root\"\nversion = \"1.0.0\"\n";
@@ -3476,7 +3236,7 @@ fn verify_installed_manifest_edits_checks_cycles_without_writing_state() {
     std::fs::write(&dep_file, dep_manifest).unwrap();
 
     let mut edits = BTreeMap::from([(
-        root.clone(),
+        root.to_path_buf(),
         format!("{root_manifest}[dependencies]\ndep = {{ path = \"dep\" }}\n"),
     )]);
     PackageGraph::verify_installed_manifest_edits(&root, &edits).unwrap();
@@ -3491,12 +3251,11 @@ fn verify_installed_manifest_edits_checks_cycles_without_writing_state() {
     assert_eq!(std::fs::read_to_string(dep_file).unwrap(), dep_manifest);
     assert!(!root.join("nia.lock").exists());
     assert!(!root.join("build").exists());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_package_graph_names_dependency_without_manifest() {
-    let root = std::env::temp_dir().join(format!("nia-no-manifest-{}", std::process::id()));
+    let root = test_dir("no-manifest");
     std::fs::create_dir_all(root.join("vendor/mathlib")).unwrap();
     std::fs::write(
             root.join("nia.toml"),
@@ -3508,13 +3267,11 @@ fn local_package_graph_names_dependency_without_manifest() {
     let message = error.to_string();
     assert!(message.contains("dependency `mathlib`"), "{message}");
     assert!(message.contains("does not contain nia.toml"), "{message}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_package_graph_names_missing_dependency_path() {
-    let root = std::env::temp_dir().join(format!("nia-missing-dep-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("missing-dep");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[dependencies]\nmathlib = { path = \"vendor/mathlib\" }\n",
@@ -3525,12 +3282,11 @@ fn local_package_graph_names_missing_dependency_path() {
     let message = error.to_string();
     assert!(message.contains("dependency `mathlib`"), "{message}");
     assert!(message.contains("mathlib`:"), "{message}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn path_dependencies_are_locked_by_owner_path_and_source_fingerprint() {
-    let root = lock_test_root("path-lock");
+    let root = test_dir("package-lock-path-lock");
     let consumer = root.join("consumer");
     let dependency = root.join("vendor/json");
     fs::create_dir_all(consumer.join("src")).unwrap();
@@ -3586,7 +3342,6 @@ fn path_dependencies_are_locked_by_owner_path_and_source_fingerprint() {
     assert_eq!(fs::read(&lock_path).unwrap(), first_lock);
     PackageGraph::resolve(&consumer).unwrap();
     assert_ne!(fs::read(&lock_path).unwrap(), first_lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -3594,7 +3349,7 @@ fn path_dependencies_are_locked_by_owner_path_and_source_fingerprint() {
 fn path_dependencies_reject_linked_package_roots() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-path-dependency");
+    let root = test_dir("package-lock-linked-path-dependency");
     let consumer = root.join("consumer");
     let outside = root.join("outside");
     let link = consumer.join("vendor").join("json");
@@ -3615,7 +3370,6 @@ fn path_dependencies_reject_linked_package_roots() {
     assert!(PackageGraph::resolve(&consumer).is_err());
     assert!(!consumer.join("nia.lock").exists());
     fs::remove_file(link).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -3623,7 +3377,7 @@ fn path_dependencies_reject_linked_package_roots() {
 fn package_graph_rejects_linked_root_directories() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-graph-root");
+    let root = test_dir("package-lock-linked-graph-root");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -3637,13 +3391,12 @@ fn package_graph_rejects_linked_root_directories() {
     assert!(PackageGraph::resolve(&linked).is_err());
     assert!(!actual.join("nia.lock").exists());
     fs::remove_file(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn path_dependencies_reject_junctioned_package_roots() {
-    let root = lock_test_root("junctioned-path-dependency");
+    let root = test_dir("package-lock-junctioned-path-dependency");
     let consumer = root.join("consumer");
     let outside = root.join("outside");
     let link = consumer.join("vendor").join("json");
@@ -3670,13 +3423,12 @@ fn path_dependencies_reject_junctioned_package_roots() {
     assert!(PackageGraph::resolve(&consumer).is_err());
     assert!(!consumer.join("nia.lock").exists());
     fs::remove_dir(link).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_graph_rejects_junctioned_root_directories() {
-    let root = lock_test_root("junctioned-graph-root");
+    let root = test_dir("package-lock-junctioned-graph-root");
     let actual = root.join("actual");
     let linked = root.join("linked");
     fs::create_dir_all(&actual).unwrap();
@@ -3696,12 +3448,11 @@ fn package_graph_rejects_junctioned_root_directories() {
     assert!(PackageGraph::resolve(&linked).is_err());
     assert!(!actual.join("nia.lock").exists());
     fs::remove_dir(linked).unwrap();
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_package_graph_names_nested_dependency_chain() {
-    let root = std::env::temp_dir().join(format!("nia-nested-dep-{}", std::process::id()));
+    let root = test_dir("nested-dep");
     let json = root.join("vendor/json");
     let regex = json.join("vendor/regex");
     std::fs::create_dir_all(&regex).unwrap();
@@ -3726,12 +3477,11 @@ fn local_package_graph_names_nested_dependency_chain() {
         error.to_string().contains("dependency `json/regex`"),
         "{error}"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn dependency_scopes_require_explicit_development_selection() {
-    let root = std::env::temp_dir().join(format!("nia-scopes-{}", std::process::id()));
+    let root = test_dir("scopes");
     let build = root.join("build-dependency");
     let runtime = root.join("runtime");
     let development = root.join("development");
@@ -3753,12 +3503,11 @@ fn dependency_scopes_require_explicit_development_selection() {
     let graph = PackageGraph::resolve(&root).unwrap();
     assert_eq!(graph.nodes.len(), 4);
     assert!(graph.nodes.iter().any(|node| node.root == "development"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn only_root_packages_resolve_their_development_dependencies() {
-    let root = std::env::temp_dir().join(format!("nia-report-{}", std::process::id()));
+    let root = test_dir("report");
     let dependency = root.join("dependency");
     let tooling = root.join("tooling");
     std::fs::create_dir_all(&dependency).unwrap();
@@ -3790,19 +3539,11 @@ fn only_root_packages_resolve_their_development_dependencies() {
     assert_eq!(edge.dependency.scope, DependencyScope::Development);
     assert_eq!(edge.resolved_root, None);
     assert_eq!(edge.source_root, Some(tooling.canonicalize().unwrap()));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn shared_checkout_keeps_each_dependency_class_decision() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-shared-checkout-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("shared-checkout");
     let shared = root.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(
@@ -3846,20 +3587,11 @@ fn shared_checkout_keeps_each_dependency_class_decision() {
             .and_then(|edge| edge.resolved_root.as_deref()),
         Some("development")
     );
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_fingerprint_includes_library_manifest_semantics() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-graph-library-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = test_dir("graph-library");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
             root.join("nia.toml"),
@@ -3878,20 +3610,11 @@ fn package_graph_fingerprint_includes_library_manifest_semantics() {
     let second = PackageGraph::resolve(&root).unwrap().fingerprint();
 
     assert_ne!(first, second);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_manifest_rejects_library_paths_outside_the_package() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-library-path-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-library-path");
     std::fs::write(
         root.join("nia.toml"),
         "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[library]\npath = \"../outside.nia\"\n",
@@ -3901,21 +3624,11 @@ fn package_manifest_rejects_library_paths_outside_the_package() {
     let error = PackageManifest::read(&root).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("invalid package library path"));
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_manifest_requires_library_entry_in_selected_sources() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-library-selection-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-library-selection");
     for manifest in [
         "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[library]\npath = \"root.nia\"\n[source]\nroots = [\"src\"]\n",
         "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[library]\npath = \"src/root.nia\"\n[source]\nroots = [\"src\"]\nexclude = [\"src/root.nia\"]\n",
@@ -3925,20 +3638,11 @@ fn package_manifest_requires_library_entry_in_selected_sources() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("included by source roots"));
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_manifest_reads_executables_and_tests_in_declaration_order() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-artifacts-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-artifacts");
     std::fs::write(
         root.join("nia.toml"),
         "[package]\nname = \"root\"\nversion = \"1.0.0\"\n\
@@ -3972,7 +3676,6 @@ fn package_manifest_reads_executables_and_tests_in_declaration_order() {
             },
         ]
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4011,15 +3714,7 @@ fn manifest_artifact_names_must_be_publicly_selectable_steps() {
 
 #[test]
 fn package_manifest_rejects_invalid_artifacts() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-manifest-invalid-artifacts-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("manifest-invalid-artifacts");
     let package = "[package]\nname = \"root\"\nversion = \"1.0.0\"\n";
     for (artifacts, expected) in [
         (
@@ -4063,20 +3758,11 @@ fn package_manifest_rejects_invalid_artifacts() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{artifacts}");
         assert!(error.to_string().contains(expected), "{artifacts}: {error}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn package_graph_requires_root_artifact_files() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-graph-artifact-files-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = test_dir("graph-artifact-files");
     std::fs::write(
             root.join("nia.toml"),
             "[package]\nname = \"root\"\nversion = \"1.0.0\"\n[[executable]]\nname = \"app\"\npath = \"src/main.nia\"\n",
@@ -4086,7 +3772,6 @@ fn package_graph_requires_root_artifact_files() {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/main.nia"), "").unwrap();
     PackageGraph::resolve(&root).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]
@@ -4094,16 +3779,10 @@ fn package_graph_requires_root_artifact_files() {
 fn package_graph_rejects_library_symlinks_outside_the_package() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-graph-library-symlink-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let fixture = test_dir("graph-library-symlink");
+    let root = fixture.join("package");
     std::fs::create_dir_all(root.join("src")).unwrap();
-    let outside = root.with_extension("outside.nia");
+    let outside = fixture.join("outside.nia");
     std::fs::write(&outside, "pub const value: u8 = 1;").unwrap();
     symlink(&outside, root.join("src/root.nia")).unwrap();
     std::fs::write(
@@ -4114,9 +3793,6 @@ fn package_graph_rejects_library_symlinks_outside_the_package() {
 
     let error = PackageGraph::resolve(&root).unwrap_err();
     assert!(error.to_string().contains("must be a regular file"));
-
-    std::fs::remove_dir_all(root).unwrap();
-    std::fs::remove_file(outside).unwrap();
 }
 
 #[cfg(unix)]
@@ -4124,7 +3800,7 @@ fn package_graph_rejects_library_symlinks_outside_the_package() {
 fn package_graph_rejects_library_paths_through_linked_directories() {
     use std::os::unix::fs::symlink;
 
-    let root = lock_test_root("linked-library-directory");
+    let root = test_dir("package-lock-linked-library-directory");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("real")).unwrap();
     std::fs::write(root.join("real/root.nia"), "pub const value: u8 = 1;").unwrap();
@@ -4137,14 +3813,12 @@ fn package_graph_rejects_library_paths_through_linked_directories() {
 
     let error = PackageGraph::resolve(&root).unwrap_err();
     assert!(error.to_string().contains("must use real directories"));
-
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn package_graph_rejects_library_paths_through_junctioned_directories() {
-    let root = lock_test_root("junctioned-library-directory");
+    let root = test_dir("package-lock-junctioned-library-directory");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("real")).unwrap();
     std::fs::write(root.join("real/root.nia"), "pub const value: u8 = 1;").unwrap();
@@ -4174,7 +3848,6 @@ fn package_graph_rejects_library_paths_through_junctioned_directories() {
     assert!(error.to_string().contains("must use real directories"));
 
     std::fs::remove_dir(link).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

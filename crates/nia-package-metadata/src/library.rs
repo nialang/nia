@@ -3760,10 +3760,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         let library = requirements_library();
         let requirements = library.requirements(&["read"]).unwrap();
         let target = library.target;
-        let root =
-            std::env::temp_dir().join(format!("nia-library-requirements-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("library-requirements");
         let sidecar = root.join("client.nialibrq");
         requirements.write(&sidecar).unwrap();
         assert_eq!(
@@ -3792,7 +3789,6 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         library.seal(&root).unwrap();
         let import = Import::open_for_requirements_file(&index, target, &sidecar).unwrap();
         assert_eq!(import.library.identity(), identity);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3844,12 +3840,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             .is_err()
         );
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-library-dependency-record-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("library-dependency-record");
         let mut parent = requirements_library();
         parent.linkage = Linkage::Shared;
         let ArtifactPaths::Shared { image, imports } = parent.artifact_paths(&root) else {
@@ -3864,22 +3855,15 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             .unwrap();
         let imported = Library::open(&root.join("interface.nialib"), target).unwrap();
         assert_eq!(imported.dependencies(), &[edge]);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn client_requirements_sidecar_rejects_truncated_data() {
         let library = requirements_library();
         let requirements = library.requirements(&["read"]).unwrap();
-        let root = std::env::temp_dir().join(format!(
-            "nia-library-requirements-truncated-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = nia_test_support::test_dir("library-requirements-truncated");
         let sidecar = root.join("client.nialibrq");
         fs::write(&sidecar, &requirements.encode().unwrap()[..16]).unwrap();
         assert!(ClientRequirements::read(&sidecar, library.target).is_err());
-        let _ = fs::remove_dir_all(root);
     }
 }

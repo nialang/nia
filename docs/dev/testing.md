@@ -121,25 +121,17 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   independent runs of an existing image with `output_timeout_for_runtime`.
   Start both helpers outside any session so a waiting parent cannot hold
   the last permit. Keep dependent cache edits and their assertions sequential.
-- Scratch storage has an owner. Use `nia_test_support::test_dir`, whose guard
-  removes the whole tree on drop, including during unwinding. Shared helpers
-  never return an unowned `PathBuf` under the system temporary directory. The
-  LLVM codegen, COFF import-library and ThinLTO cache tests, source boundary
-  tests, build package and runner-cache
-  fixtures, package lock/state-lock/workspace/Git/profile fixtures, build package,
-  runner-cache,
-  generated-file action-cache and
-  runner-observation, configure-observation, configure-cache and coordinator
-  command, package and invocation fixtures,
-  and compiler-query, loader-query and package-registry filesystem/persistence
-  tests, plus driver
-  archive,
-  executable, object-cache, cache-filesystem and cross-process action-cache
-  and program-search fixtures
-  use this guard.
-  `NIA_TEST_TEMP_ROOT` can point harness scratch,
-  these owned test fixtures and shared cache storage at an absolute path on
-  another volume.
+- Use `nia_test_support::test_dir` for test scratch. Keep the guard alive
+  through the last file access, including work on other threads and in child
+  processes. It removes the tree on return and during unwinding. Creating a
+  derived path with `join` or `canonicalize` does not extend its lifetime.
+  For package tests that exercise paths outside a package, put the package
+  and the external fixture in sibling paths under one guard. Delete files
+  explicitly only when the test needs a state change.
+- Set `NIA_TEST_TEMP_ROOT` to an absolute path to place owned scratch, resource
+  locks and shared compiler caches on another volume. For example, in
+  PowerShell run `$env:NIA_TEST_TEMP_ROOT = 'D:\NiaTestTemp'` before Cargo.
+  On WSL, use a Linux filesystem for tests that replace open directories.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
