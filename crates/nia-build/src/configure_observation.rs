@@ -1359,6 +1359,7 @@ impl std::error::Error for ObservationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
 
     #[test]
     fn manifest_is_sorted_and_deduplicated() {
@@ -1412,14 +1413,7 @@ mod tests {
 
     #[test]
     fn command_probe_resolves_and_fingerprints_the_path_executable() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-probe-path-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("nia-probe-path");
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let name = if cfg!(windows) {
@@ -1462,24 +1456,13 @@ mod tests {
             },
         );
         assert_ne!(first_fingerprint, second_fingerprint);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn explicit_relative_probe_paths_cannot_escape_the_package_root() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-probe-boundary-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let outside = root
-            .parent()
-            .unwrap()
-            .join(format!("nia-probe-outside-{}", std::process::id()));
+        let root = test_dir("nia-probe-boundary");
+        let outside_root = test_dir("nia-probe-outside");
+        let outside = outside_root.join("tool");
         fs::copy(std::env::current_exe().unwrap(), &outside).unwrap();
         #[cfg(unix)]
         {
@@ -1488,30 +1471,22 @@ mod tests {
             permissions.set_mode(0o755);
             fs::set_permissions(&outside, permissions).unwrap();
         }
-        let program = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let program = format!(
+            "../{}/tool",
+            outside_root.file_name().unwrap().to_string_lossy()
+        );
         let error = resolve_probe_executable_in_path(&program, &root, OsStr::new(""), None)
             .expect_err("parent traversal must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::remove_file(outside).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn explicit_relative_probe_paths_cannot_follow_symlinks_outside_the_package_root() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = std::env::temp_dir().join(format!(
-            "nia-probe-symlink-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let outside = root.with_file_name(format!(
-            "{}-outside",
-            root.file_name().unwrap().to_string_lossy()
-        ));
+        let fixture = test_dir("nia-probe-symlink");
+        let root = fixture.join("root");
+        let outside = fixture.join("outside");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&outside).unwrap();
         let executable = outside.join("tool");
@@ -1523,9 +1498,6 @@ mod tests {
         let error = resolve_probe_executable_in_path("linked/tool", &root, OsStr::new(""), None)
             .expect_err("symlink escape must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::remove_file(root.join("linked")).unwrap();
-        fs::remove_dir_all(outside).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1583,14 +1555,7 @@ mod tests {
 
     #[test]
     fn filesystem_observations_are_stable() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-observation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("nia-observation");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/input"), b"nia").unwrap();
         let first = observe_file_contents(&root, "src/input").unwrap();
@@ -1599,37 +1564,21 @@ mod tests {
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
         observe_into(&mut manifest, first).unwrap();
         assert!(!manifest.draft_payload().unwrap().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn file_content_observations_reject_oversized_files() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-observation-oversized-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("nia-observation-oversized");
         std::fs::create_dir_all(&root).unwrap();
         let file = std::fs::File::create(root.join("input")).unwrap();
         file.set_len((MAX_FILE_CONTENT_BYTES + 1) as u64).unwrap();
         let error = observe_file_contents(&root, "input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn persisted_observations_validate_current_filesystem_facts() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-observation-validation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("nia-observation-validation");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/input"), b"before").unwrap();
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
@@ -1646,29 +1595,19 @@ mod tests {
             ObservationValidation::Changed { ref path, kind: ObservationKind::FileContents }
                 if path == std::path::Path::new("src/input")
         ));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn directory_metadata_has_a_distinct_observation_kind() {
-        let root =
-            std::env::temp_dir().join(format!("nia-observation-directory-{}", std::process::id()));
+        let root = test_dir("nia-observation-directory");
         std::fs::create_dir_all(root.join("src")).unwrap();
         let observation = observe_directory_metadata(&root, "src").unwrap();
         assert_eq!(observation.kind(), ObservationKind::DirectoryMetadata);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn presence_observations_record_absence_and_invalidate_when_created() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-observation-presence-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("nia-observation-presence");
         std::fs::create_dir_all(root.join("inputs")).unwrap();
         let absent = observe_file_presence(&root, "inputs/options").unwrap();
         assert_eq!(absent.kind(), ObservationKind::FilePresence);
@@ -1681,15 +1620,11 @@ mod tests {
             ObservationValidation::Changed { ref path, kind: ObservationKind::FilePresence }
                 if path == std::path::Path::new("inputs/options")
         ));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn directory_presence_distinguishes_file_from_directory() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-observation-directory-presence-{}",
-            std::process::id()
-        ));
+        let root = test_dir("nia-observation-directory-presence");
         std::fs::create_dir_all(&root).unwrap();
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
         manifest
@@ -1704,7 +1639,6 @@ mod tests {
                 ..
             }
         ));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1725,17 +1659,13 @@ mod tests {
     #[test]
     fn observations_reject_symlink_paths_outside_the_package_root() {
         use std::os::unix::fs::symlink;
-        let root =
-            std::env::temp_dir().join(format!("nia-observation-symlink-{}", std::process::id()));
-        let outside =
-            std::env::temp_dir().join(format!("nia-observation-outside-{}", std::process::id()));
+        let fixture = test_dir("nia-observation-symlink");
+        let root = fixture.join("root");
+        let outside = fixture.join("outside");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&outside, b"outside").unwrap();
         symlink(&outside, root.join("input")).unwrap();
         let error = observe_file_contents(&root, "input").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        std::fs::remove_file(root.join("input")).unwrap();
-        std::fs::remove_file(outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
