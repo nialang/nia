@@ -254,15 +254,19 @@ impl ConfigureIdentity {
 /// Private persistent configure cache owner.
 #[derive(Debug, Clone)]
 pub struct ConfigureCache {
-    root: PathBuf,
+    cache_dir: PathBuf,
     lock_observer: Option<LockWaitObserver>,
 }
 
 impl ConfigureCache {
     /// Creates a cache below the invocation's persistent cache directory.
     pub fn new(invocation: &BuildInvocation) -> Self {
+        Self::in_cache_dir(invocation.cache_dir.clone())
+    }
+
+    fn in_cache_dir(cache_dir: PathBuf) -> Self {
         Self {
-            root: invocation.cache_dir.join("configure"),
+            cache_dir,
             lock_observer: None,
         }
     }
@@ -273,9 +277,14 @@ impl ConfigureCache {
     }
 
     fn path(&self, identity: &ConfigureIdentity) -> PathBuf {
-        self.root
-            .join(formats::CONFIGURE_MANIFEST.protocol_epoch.to_string())
+        self.namespace()
             .join(format!("{}.manifest", identity.key()))
+    }
+
+    fn namespace(&self) -> PathBuf {
+        self.cache_dir
+            .join("configure")
+            .join(formats::CONFIGURE_MANIFEST.protocol_epoch.to_string())
     }
 
     /// Stores a validated observation manifest atomically.
@@ -313,11 +322,7 @@ impl ConfigureCache {
         bytes.extend_from_slice(&manifest);
         let path = self.path(identity);
         let parent = path.parent().expect("configure cache path has parent");
-        let cache_root = self
-            .root
-            .parent()
-            .ok_or_else(|| io::Error::other("configure cache has no invocation root"))?;
-        ensure_cache_directory(cache_root, parent)?;
+        ensure_cache_directory(&self.cache_dir, parent)?;
         let _lock = self.acquire_mutation_lock(&path)?;
         let temporary = parent.join(format!(
             ".{}.tmp-{}-{}",
@@ -345,12 +350,8 @@ impl ConfigureCache {
     /// Reads and validates a manifest; corruption is reported as a cache miss.
     pub fn lookup(&self, identity: &ConfigureIdentity) -> io::Result<Option<ConfigureRecord>> {
         let path = self.path(identity);
-        let cache_root = self
-            .root
-            .parent()
-            .ok_or_else(|| io::Error::other("configure cache has no invocation root"))?;
         match validate_cache_namespace(
-            cache_root,
+            &self.cache_dir,
             path.parent().expect("configure cache path has parent"),
         ) {
             Ok(()) => {}
@@ -371,12 +372,8 @@ impl ConfigureCache {
     fn acquire_mutation_lock(&self, path: &Path) -> io::Result<ScopedFileLock> {
         let mut builder = QueryFingerprintBuilder::new(CONFIGURE_CACHE_MUTATION_LOCK_DOMAIN);
         builder.write_bytes(path.as_os_str().as_encoded_bytes());
-        let cache_root = self
-            .root
-            .parent()
-            .ok_or_else(|| io::Error::other("configure cache has no invocation root"))?;
-        let lock_root = cache_root.join("coordination").join("configure-cache");
-        ensure_cache_directory(cache_root, &lock_root)?;
+        let lock_root = self.cache_dir.join("coordination").join("configure-cache");
+        ensure_cache_directory(&self.cache_dir, &lock_root)?;
         let [first, second] = builder.finish().parts();
         let lock = lock_root.join(format!("{first:016x}{second:016x}.lock"));
         ScopedFileLock::acquire_interruptible_observed(
@@ -493,14 +490,8 @@ impl ConfigureCache {
         invocation: &str,
         root: &std::path::Path,
     ) -> io::Result<(ConfigureCacheLookup, ConfigureCacheCandidate)> {
-        let namespace_root = self
-            .root
-            .join(formats::CONFIGURE_MANIFEST.protocol_epoch.to_string());
-        let cache_root = self
-            .root
-            .parent()
-            .ok_or_else(|| io::Error::other("configure cache has no invocation root"))?;
-        if let Err(error) = validate_cache_namespace(cache_root, &namespace_root) {
+        let namespace_root = self.namespace();
+        if let Err(error) = validate_cache_namespace(&self.cache_dir, &namespace_root) {
             if error.kind() == io::ErrorKind::NotFound {
                 return Ok((
                     ConfigureCacheLookup::Miss(ConfigureCacheMissReason::NotFound),
@@ -591,14 +582,8 @@ impl ConfigureCache {
         runner: &str,
         invocation: &str,
     ) -> io::Result<ConfigureCacheCandidate> {
-        let root = self
-            .root
-            .join(formats::CONFIGURE_MANIFEST.protocol_epoch.to_string());
-        let cache_root = self
-            .root
-            .parent()
-            .ok_or_else(|| io::Error::other("configure cache has no invocation root"))?;
-        if let Err(error) = validate_cache_namespace(cache_root, &root) {
+        let root = self.namespace();
+        if let Err(error) = validate_cache_namespace(&self.cache_dir, &root) {
             if error.kind() == io::ErrorKind::NotFound {
                 return Ok(ConfigureCacheCandidate::None);
             }
@@ -744,7 +729,6 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let root = test_dir("configure-cache-symlink");
-        fs::create_dir_all(&root).expect("create cache root");
         let target = root.join("target.manifest");
         let alias = root.join("alias.manifest");
         fs::write(&target, b"cache record").expect("write cache record");
@@ -758,11 +742,7 @@ mod tests {
     #[test]
     fn exact_lookup_treats_non_regular_record_as_miss() {
         let root = test_dir("configure-cache-non-regular");
-        fs::create_dir_all(&root).expect("create cache root");
-        let cache = ConfigureCache {
-            root: root.to_path_buf(),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
         let manifest = ConfigureManifest::new(ObservationPolicy::Poison);
         let identity = ConfigureIdentity::new("runner", "invocation", &manifest);
         cache
@@ -809,11 +789,7 @@ mod tests {
     #[test]
     fn cache_publishes_and_restores_a_validated_manifest() {
         let root = test_dir("configure-cache-round-trip");
-        std::fs::create_dir_all(&root).unwrap();
-        let cache = ConfigureCache {
-            root: root.to_path_buf(),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Poison);
         manifest
             .push(
@@ -827,6 +803,7 @@ mod tests {
             manifest: manifest.clone(),
         };
         cache.publish(&identity, &record).unwrap();
+        assert!(root.join("cache/coordination/configure-cache").is_dir());
         assert_eq!(cache.lookup(&identity).unwrap(), Some(record));
         let path = cache.path(&identity);
         let mut bytes = std::fs::read(&path).unwrap();
@@ -839,11 +816,7 @@ mod tests {
     #[test]
     fn cache_rejects_and_retires_identity_mismatched_records() {
         let root = test_dir("configure-cache-identity-mismatch");
-        std::fs::create_dir_all(&root).unwrap();
-        let cache = ConfigureCache {
-            root: root.to_path_buf(),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
 
         let mut first_manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
         first_manifest
@@ -885,11 +858,7 @@ mod tests {
     #[test]
     fn status_distinguishes_a_valid_record_from_a_miss() {
         let root = test_dir("configure-cache-status");
-        std::fs::create_dir_all(&root).unwrap();
-        let cache = ConfigureCache {
-            root: root.to_path_buf(),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
         let manifest = ConfigureManifest::new(ObservationPolicy::Poison);
         let identity = ConfigureIdentity::new("runner", "invocation", &manifest);
         assert_eq!(cache.status(&identity).unwrap(), ConfigureCacheStatus::Miss);
@@ -908,16 +877,11 @@ mod tests {
     #[test]
     fn validated_lookup_reports_observation_changes() {
         let checkout = test_dir("configure-cache-validated");
-        std::fs::create_dir_all(&checkout).unwrap();
         std::fs::write(checkout.join("input"), b"before").unwrap();
         let observation = crate::observe_file_contents(&checkout, "input").unwrap();
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
         manifest.push(observation).unwrap();
-        let cache_root = checkout.join("cache");
-        let cache = ConfigureCache {
-            root: cache_root,
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(checkout.join("cache"));
         let identity = ConfigureIdentity::new("runner", "invocation", &manifest);
         cache
             .publish(
@@ -942,11 +906,7 @@ mod tests {
     #[test]
     fn presence_observations_invalidate_create_and_remove_transitions() {
         let checkout = test_dir("configure-cache-presence");
-        std::fs::create_dir_all(&checkout).unwrap();
-        let cache = ConfigureCache {
-            root: checkout.join("cache"),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(checkout.join("cache"));
 
         let absent = crate::observe_file_presence(&checkout, "optional/input").unwrap();
         let mut absent_manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
@@ -1004,14 +964,10 @@ mod tests {
     #[test]
     fn reusable_lookup_skips_changed_history_and_finds_valid_candidate() {
         let checkout = test_dir("configure-cache-candidates");
-        std::fs::create_dir_all(&checkout).unwrap();
         std::fs::create_dir_all(checkout.join("inputs")).unwrap();
         std::fs::write(checkout.join("inputs/changed"), b"before").unwrap();
         std::fs::write(checkout.join("inputs/valid"), b"stable").unwrap();
-        let cache = ConfigureCache {
-            root: checkout.join("cache"),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(checkout.join("cache"));
 
         let changed_observation =
             crate::observe_file_contents(&checkout, "inputs/changed").unwrap();
@@ -1088,10 +1044,7 @@ mod tests {
     #[ignore = "spawned with isolated environment by the cache test"]
     fn environment_cache_worker() {
         let checkout = PathBuf::from(std::env::var_os("NIA_TEST_CONFIGURE_ENV_ROOT").unwrap());
-        let cache = ConfigureCache {
-            root: checkout.join("cache"),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(checkout.join("cache"));
         let name = "NIA_TEST_CONFIGURE_ENV";
         let current = crate::observe_environment(name).unwrap();
         if let Some(previous) = read_record(&checkout.join("previous.manifest")).unwrap() {
@@ -1126,11 +1079,7 @@ mod tests {
     #[test]
     fn reusable_lookup_rejects_poisoned_records() {
         let root = test_dir("configure-cache-poisoned");
-        std::fs::create_dir_all(&root).unwrap();
-        let cache = ConfigureCache {
-            root: root.join("cache"),
-            lock_observer: None,
-        };
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
         let manifest = ConfigureManifest::new(ObservationPolicy::Poison);
         let identity = ConfigureIdentity::new("runner", "invocation", &manifest);
         cache
@@ -1153,19 +1102,39 @@ mod tests {
     #[test]
     fn reusable_lookup_treats_an_oversized_cache_namespace_as_a_miss() {
         let root = test_dir("configure-cache-limit");
+        let cache = ConfigureCache::in_cache_dir(root.join("cache"));
+        let mut manifest = ConfigureManifest::new(ObservationPolicy::Disallow);
+        manifest
+            .push(crate::observe_file_presence(&root, "input").unwrap())
+            .unwrap();
+        let identity = ConfigureIdentity::new("runner", "invocation", &manifest);
+        let record = ConfigureRecord {
+            plan: b"plan".to_vec(),
+            manifest,
+        };
+        cache.publish(&identity, &record).unwrap();
         let namespace = root
-            .join("cache")
-            .join("configure")
+            .join("cache/configure")
             .join(formats::CONFIGURE_MANIFEST.protocol_epoch.to_string());
-        std::fs::create_dir_all(&namespace).unwrap();
-        for index in 0..=MAX_CONFIGURE_CACHE_ENTRIES {
+        assert_eq!(cache.path(&identity).parent(), Some(namespace.as_path()));
+        assert_eq!(
+            cache
+                .lookup_reusable("runner", "invocation", &root)
+                .unwrap(),
+            ConfigureCacheLookup::Hit(record)
+        );
+        assert_eq!(
+            cache.candidate_status("runner", "invocation").unwrap(),
+            ConfigureCacheCandidate::Present
+        );
+
+        for index in 0..MAX_CONFIGURE_CACHE_ENTRIES {
             std::fs::write(namespace.join(format!("{index:04x}.manifest")), []).unwrap();
         }
-
-        let cache = ConfigureCache {
-            root: root.join("cache"),
-            lock_observer: None,
-        };
+        assert_eq!(
+            record_paths(&namespace).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert_eq!(
             cache
                 .lookup_reusable("runner", "invocation", &root)
