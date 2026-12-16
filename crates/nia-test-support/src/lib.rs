@@ -113,8 +113,18 @@ impl Drop for TestDir {
 pub fn workspace_root() -> &'static Path {
     static WORKSPACE_ROOT: OnceLock<PathBuf> = OnceLock::new();
     WORKSPACE_ROOT
-        .get_or_init(discover_workspace_root)
+        .get_or_init(|| {
+            let root = checkout_path();
+            root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+        })
         .as_path()
+}
+
+// Keep the ordinary checkout path for scratch passed to external tools.
+// Windows canonicalization produces verbatim paths with different join rules.
+fn checkout_path() -> &'static Path {
+    static CHECKOUT: OnceLock<PathBuf> = OnceLock::new();
+    CHECKOUT.get_or_init(discover_workspace_root).as_path()
 }
 
 fn discover_workspace_root() -> PathBuf {
@@ -133,7 +143,7 @@ fn discover_workspace_root() -> PathBuf {
         .into_iter()
         .find(|candidate| candidate.join("lib/toolchain.meta").is_file())
     {
-        return root.canonicalize().unwrap_or(root);
+        return root;
     }
 
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1212,8 +1222,8 @@ fn workspace_temp_root(kind: &str) -> PathBuf {
 
 /// Root for test scratch directories and shared test caches.
 ///
-/// Set `NIA_TEST_TEMP_ROOT` to an absolute path to keep test artifacts off the
-/// system temporary volume. The default remains the platform temporary root.
+/// Windows keeps test data on the checkout volume. Unix needs native temporary
+/// storage even when the checkout sits on a Windows mount under WSL.
 fn test_temp_root() -> PathBuf {
     match std::env::var_os("NIA_TEST_TEMP_ROOT").filter(|value| !value.is_empty()) {
         Some(value) => {
@@ -1224,6 +1234,9 @@ fn test_temp_root() -> PathBuf {
             );
             path
         }
+        #[cfg(windows)]
+        None => checkout_path().join("target").join("test-scratch"),
+        #[cfg(not(windows))]
         None => std::env::temp_dir(),
     }
 }
@@ -1513,6 +1526,50 @@ mod tests {
             3 * memory_tokens(COMPILER_MEMORY_BYTES) + 4 * memory_tokens(RUNTIME_MEMORY_BYTES);
         assert_eq!(mixed, 16);
         assert!(mixed + memory_tokens(COMPILER_MEMORY_BYTES) > 16);
+    }
+
+    #[test]
+    fn test_storage_follows_the_checkout_or_explicit_override() {
+        const EXPECTED: &str = "NIA_TEST_EXPECTED_STORAGE";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            let expected = PathBuf::from(expected);
+            assert_eq!(test_temp_root(), expected);
+            let dir = test_dir("storage-location");
+            let path = dir.to_path_buf();
+            assert!(path.starts_with(&expected));
+            assert!(resource_slot_root().starts_with(&expected));
+            assert!(workspace_temp_root("nia_test_artifact_caches").starts_with(&expected));
+            drop(dir);
+            assert!(!path.exists());
+            return;
+        }
+
+        // Isolate both environment changes and checkout discovery from other tests.
+        let checkout = test_dir("storage-checkout");
+        fs::create_dir(checkout.join("lib")).unwrap();
+        fs::write(checkout.join("lib/toolchain.meta"), []).unwrap();
+        let default = if cfg!(windows) {
+            checkout.join("target/test-scratch")
+        } else {
+            std::env::temp_dir()
+        };
+        let custom = checkout.join("custom scratch");
+        for configured in [None, Some(custom.as_path())] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "tests::test_storage_follows_the_checkout_or_explicit_override",
+                ])
+                .current_dir(&checkout)
+                .env(EXPECTED, configured.unwrap_or(&default))
+                .env_remove("NIA_TEST_TEMP_ROOT");
+            if let Some(root) = configured {
+                child.env("NIA_TEST_TEMP_ROOT", root);
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
     }
 
     #[test]

@@ -128,10 +128,14 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   For package tests that exercise paths outside a package, put the package
   and the external fixture in sibling paths under one guard. Delete files
   explicitly only when the test needs a state change.
-- Set `NIA_TEST_TEMP_ROOT` to an absolute path to place owned scratch, resource
-  locks and shared compiler caches on another volume. For example, in
-  PowerShell run `$env:NIA_TEST_TEMP_ROOT = 'D:\NiaTestTemp'` before Cargo.
-  On WSL, use a Linux filesystem for tests that replace open directories.
+- On Windows, owned scratch, resource locks and shared compiler caches
+  default to `target/test-scratch/` in the active checkout. On Unix they use
+  the system temporary directory so WSL tests can replace open directories
+  even when the checkout is on a Windows volume.
+- Set `NIA_TEST_TEMP_ROOT` to an absolute path to override this location.
+  For example, run `$env:NIA_TEST_TEMP_ROOT = 'D:\NiaTestTemp'` in PowerShell
+  before Cargo. Use the same root for concurrent runs so they share resource
+  limits. Changing roots leaves previous caches in place.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
@@ -152,11 +156,9 @@ and must stay in place while any test process is running.
 binary. The active cache root and newest inactive root are retained. OS leases
 protect roots used by other test processes while stale inactive roots are
 removed, avoiding one full compiler cache per historical executable build.
-Storage defaults to the system temporary directory and follows
-`NIA_TEST_TEMP_ROOT` when set. The build runner and standard library are shared
-across test packages. Configure, action, and suite caches stay in the test
-package's (or test workspace's) own `build/cache/`, so tests of cache behavior
-see only their own records.
+Pruning covers only shared runner and standard-library artifacts. Configure,
+action and suite caches live in each test package or workspace under
+`build/cache/` and are removed with its scratch directory.
 
 Tests use the same public compiler, build, and LLVM contracts as production;
 the harness bounds resources but does not change production semantics.

@@ -1172,19 +1172,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temporary_root(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nia-project-{label}-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("create test root");
-        path
+    fn temporary_root(label: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("project-{label}"))
     }
 
     #[test]
@@ -1223,7 +1213,8 @@ mod tests {
                 true,
             ),
         ] {
-            let root = temporary_root("package").join("demo");
+            let parent = temporary_root("package");
+            let root = parent.join("demo");
             new_project(&root, Some("demo"), artifacts, false, &[]).unwrap();
             let manifest = PackageManifest::read_standalone(&root).unwrap();
             assert_eq!(manifest.library_path.is_some(), library);
@@ -1238,7 +1229,6 @@ mod tests {
                 fs::read_to_string(root.join(".gitignore")).unwrap(),
                 GITIGNORE_TEMPLATE
             );
-            let _ = fs::remove_dir_all(root.parent().unwrap());
         }
     }
 
@@ -1268,7 +1258,6 @@ mod tests {
             GITIGNORE_TEMPLATE
         );
         assert!(!root.join("packages/app/.gitignore").exists());
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1304,7 +1293,6 @@ mod tests {
         assert_eq!(package.package.name, "core");
         assert!(package.library_path.is_some());
         assert!(member.join("tests/unit.nia").is_file());
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1346,7 +1334,6 @@ mod tests {
         }));
         let manifest = fs::read_to_string(root.join("nia.toml")).unwrap();
         assert!(manifest.contains("\"packages/tools/core\""));
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1388,7 +1375,6 @@ mod tests {
         assert_eq!(workspace.members, ["packages/app", "packages/core"]);
         let manifest = fs::read_to_string(&manifest_path).unwrap();
         assert!(!manifest.contains("\"packages/core\""));
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1443,7 +1429,6 @@ mod tests {
         assert_eq!(members.len(), 3);
         assert!(members.iter().any(|member| member.name == "first"));
         assert!(members.iter().any(|member| member.name == "second"));
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1482,7 +1467,6 @@ mod tests {
         assert_eq!(package.package.namespace, "local");
         assert!(package.library_path.is_some());
         assert!(member.join("tests/unit.nia").is_file());
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1543,7 +1527,6 @@ mod tests {
                 .len(),
             1
         );
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1587,7 +1570,6 @@ mod tests {
             fs::read_to_string(&manifest_path).unwrap(),
             original_manifest
         );
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1631,7 +1613,6 @@ mod tests {
             )
             .is_err()
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1653,7 +1634,6 @@ mod tests {
         let package = PackageManifest::read_standalone(&root).unwrap();
         assert_eq!(package.package.name, "demo");
         assert!(root.join("lib/root.nia").is_file());
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1678,7 +1658,6 @@ mod tests {
         assert!(root.join("src/main.nia").is_file());
         assert!(root.join("lib/root.nia").is_file());
         assert!(root.join("tests/unit.nia").is_file());
-        let _ = fs::remove_dir_all(parent);
     }
 
     #[test]
@@ -1758,6 +1737,5 @@ mod tests {
             )
             .is_err()
         );
-        let _ = fs::remove_dir_all(parent);
     }
 }
