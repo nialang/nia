@@ -736,16 +736,14 @@ fn decode_record(bytes: &[u8]) -> Option<ConfigureRecord> {
 mod tests {
     use super::*;
     use crate::{ConfigureObservation, ObservationKind, ObservationPolicy};
+    use nia_test_support::test_dir;
 
     #[cfg(unix)]
     #[test]
     fn configure_record_reader_treats_symlink_as_miss() {
         use std::os::unix::fs::symlink;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-cache-symlink-{}",
-            std::process::id()
-        ));
+        let root = test_dir("configure-cache-symlink");
         fs::create_dir_all(&root).expect("create cache root");
         let target = root.join("target.manifest");
         let alias = root.join("alias.manifest");
@@ -755,20 +753,14 @@ mod tests {
         assert_eq!(read_record(&alias).expect("read cache symlink"), None);
         assert!(!alias.exists(), "cache symlink must be retired");
         assert!(target.exists(), "retirement must not remove the target");
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn exact_lookup_treats_non_regular_record_as_miss() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-cache-non-regular-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("configure-cache-non-regular");
         fs::create_dir_all(&root).expect("create cache root");
         let cache = ConfigureCache {
-            root: root.clone(),
+            root: root.to_path_buf(),
             lock_observer: None,
         };
         let manifest = ConfigureManifest::new(ObservationPolicy::Poison);
@@ -790,7 +782,6 @@ mod tests {
             cache.lookup(&identity).expect("lookup directory record"),
             None
         );
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -817,17 +808,10 @@ mod tests {
 
     #[test]
     fn cache_publishes_and_restores_a_validated_manifest() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("configure-cache-round-trip");
         std::fs::create_dir_all(&root).unwrap();
         let cache = ConfigureCache {
-            root: root.clone(),
+            root: root.to_path_buf(),
             lock_observer: None,
         };
         let mut manifest = ConfigureManifest::new(ObservationPolicy::Poison);
@@ -850,22 +834,14 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(cache.lookup(&identity).unwrap(), None);
         assert!(!path.exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cache_rejects_and_retires_identity_mismatched_records() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-identity-mismatch-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("configure-cache-identity-mismatch");
         std::fs::create_dir_all(&root).unwrap();
         let cache = ConfigureCache {
-            root: root.clone(),
+            root: root.to_path_buf(),
             lock_observer: None,
         };
 
@@ -904,22 +880,14 @@ mod tests {
 
         assert_eq!(cache.lookup(&first).unwrap(), None);
         assert!(!first_path.exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn status_distinguishes_a_valid_record_from_a_miss() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-status-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("configure-cache-status");
         std::fs::create_dir_all(&root).unwrap();
         let cache = ConfigureCache {
-            root: root.clone(),
+            root: root.to_path_buf(),
             lock_observer: None,
         };
         let manifest = ConfigureManifest::new(ObservationPolicy::Poison);
@@ -935,19 +903,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cache.status(&identity).unwrap(), ConfigureCacheStatus::Hit);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn validated_lookup_reports_observation_changes() {
-        let checkout = std::env::temp_dir().join(format!(
-            "nia-configure-validated-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let checkout = test_dir("configure-cache-validated");
         std::fs::create_dir_all(&checkout).unwrap();
         std::fs::write(checkout.join("input"), b"before").unwrap();
         let observation = crate::observe_file_contents(&checkout, "input").unwrap();
@@ -977,19 +937,11 @@ mod tests {
             cache.lookup_validated(&identity, &checkout).unwrap(),
             ConfigureCacheLookup::Miss(ConfigureCacheMissReason::ObservationChanged { .. })
         ));
-        std::fs::remove_dir_all(checkout).unwrap();
     }
 
     #[test]
     fn presence_observations_invalidate_create_and_remove_transitions() {
-        let checkout = std::env::temp_dir().join(format!(
-            "nia-configure-presence-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let checkout = test_dir("configure-cache-presence");
         std::fs::create_dir_all(&checkout).unwrap();
         let cache = ConfigureCache {
             root: checkout.join("cache"),
@@ -1047,19 +999,11 @@ mod tests {
                 .unwrap(),
             ConfigureCacheLookup::Miss(ConfigureCacheMissReason::ObservationChanged { .. })
         ));
-        std::fs::remove_dir_all(checkout).unwrap();
     }
 
     #[test]
     fn reusable_lookup_skips_changed_history_and_finds_valid_candidate() {
-        let checkout = std::env::temp_dir().join(format!(
-            "nia-configure-candidates-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let checkout = test_dir("configure-cache-candidates");
         std::fs::create_dir_all(&checkout).unwrap();
         std::fs::create_dir_all(checkout.join("inputs")).unwrap();
         std::fs::write(checkout.join("inputs/changed"), b"before").unwrap();
@@ -1106,7 +1050,6 @@ mod tests {
             lookup,
             ConfigureCacheLookup::Hit(ConfigureRecord { plan, .. }) if plan == b"valid"
         ));
-        std::fs::remove_dir_all(checkout).unwrap();
     }
 
     #[test]
@@ -1182,14 +1125,7 @@ mod tests {
 
     #[test]
     fn reusable_lookup_rejects_poisoned_records() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-poisoned-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("configure-cache-poisoned");
         std::fs::create_dir_all(&root).unwrap();
         let cache = ConfigureCache {
             root: root.join("cache"),
@@ -1212,19 +1148,11 @@ mod tests {
                 .unwrap(),
             ConfigureCacheLookup::Miss(ConfigureCacheMissReason::Poisoned)
         ));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn reusable_lookup_treats_an_oversized_cache_namespace_as_a_miss() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-configure-cache-limit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = test_dir("configure-cache-limit");
         let namespace = root
             .join("cache")
             .join("configure")
@@ -1248,7 +1176,6 @@ mod tests {
             cache.candidate_status("runner", "invocation").unwrap(),
             ConfigureCacheCandidate::None
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -126,7 +126,7 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   never return an unowned `PathBuf` under the system temporary directory. The
   LLVM codegen and source boundary tests, build package and runner-cache
   fixtures, build package, runner-cache, generated-file action-cache and
-  runner-observation, configure-observation and coordinator command fixtures,
+  runner-observation, configure-observation, configure-cache and coordinator command fixtures,
   and driver archive, executable, object-cache and cache-filesystem fixtures
   use this guard.
   `NIA_TEST_TEMP_ROOT` can point harness scratch,
