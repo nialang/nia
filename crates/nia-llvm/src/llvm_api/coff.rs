@@ -86,10 +86,8 @@ mod tests {
 
     #[test]
     fn module_definition_becomes_a_short_import_archive() {
-        let path = std::env::temp_dir().join(format!(
-            "nia-llvm-import-library-{}.lib",
-            std::process::id()
-        ));
+        let scratch = nia_test_support::test_dir("llvm-import-library");
+        let path = scratch.join("kernel32.lib");
         write_coff_import_library(
             b"LIBRARY kernel32.dll\nEXPORTS\n    ExitProcess\n",
             CoffMachine::Amd64,
@@ -97,8 +95,6 @@ mod tests {
         )
         .expect("write import library");
         let bytes = std::fs::read(&path).expect("read import library");
-        std::fs::remove_file(&path).expect("remove import library");
-
         assert!(bytes.starts_with(b"!<arch>\n"));
         assert!(contains(&bytes, b"kernel32.dll"));
         assert!(contains(&bytes, b"__imp_ExitProcess"));
@@ -106,10 +102,8 @@ mod tests {
 
     #[test]
     fn malformed_module_definitions_are_errors() {
-        let path = std::env::temp_dir().join(format!(
-            "nia-llvm-import-library-invalid-{}.lib",
-            std::process::id()
-        ));
+        let scratch = nia_test_support::test_dir("llvm-import-library-invalid");
+        let path = scratch.join("invalid.lib");
         let error =
             write_coff_import_library(b"EXPORTS\n    ExitProcess\n", CoffMachine::Amd64, &path)
                 .expect_err("a definition without LIBRARY names no DLL");

@@ -773,14 +773,8 @@ mod tests {
     #[test]
     fn thin_lto_backend_cache_hits_and_recovers_corruption() {
         let (target, bitcode) = summary_bitcode("thin-cache-unit");
-        let cache = std::env::temp_dir().join(format!(
-            "nia-thin-lto-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ));
+        let scratch = nia_test_support::test_dir("thin-lto-cache");
+        let cache = scratch.join("cache");
         let run = || {
             run_thin_lto(
                 &[ThinLtoInput {
@@ -819,20 +813,13 @@ mod tests {
         assert_eq!(recovered.cache.misses, 1);
         assert_eq!(recovered.cache.corrupt, 1);
         assert_eq!(recovered.objects[0].bytes, first.objects[0].bytes);
-        std::fs::remove_dir_all(cache).expect("remove ThinLTO cache directory");
     }
 
     #[test]
     fn thin_lto_backend_cache_rejects_file_path() {
         let (target, bitcode) = summary_bitcode("thin-cache-file");
-        let cache = std::env::temp_dir().join(format!(
-            "nia-thin-lto-cache-file-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ));
+        let scratch = nia_test_support::test_dir("thin-lto-cache-file");
+        let cache = scratch.join("cache");
         std::fs::write(&cache, b"not a directory").expect("write cache path file");
 
         let result = run_thin_lto(
@@ -853,7 +840,6 @@ mod tests {
             Err(LlvmError::Error(message))
                 if message.contains("backend cache directory must be a real directory")
         ));
-        std::fs::remove_file(cache).expect("remove cache path file");
     }
 
     #[cfg(unix)]
@@ -862,15 +848,9 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let (target, bitcode) = summary_bitcode("thin-cache-symlink");
-        let root = std::env::temp_dir().join(format!(
-            "nia-thin-lto-cache-symlink-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ));
-        let outside = root.with_extension("outside");
+        let scratch = nia_test_support::test_dir("thin-lto-cache-symlink");
+        let root = scratch.join("cache");
+        let outside = scratch.join("outside");
         std::fs::create_dir_all(&outside).expect("create outside cache directory");
         symlink(&outside, &root).expect("create cache directory symlink");
 
@@ -893,8 +873,6 @@ mod tests {
             LlvmError::Error(message)
                 if message.contains("backend cache directory must be a real directory")
         ));
-        let _ = std::fs::remove_file(&root);
-        let _ = std::fs::remove_dir_all(outside);
     }
 
     // A caller that proves room after a position and a callee in another

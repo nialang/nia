@@ -22,5 +22,8 @@ llvm-sys.workspace = true
 cc.workspace = true
 shlex.workspace = true
 
+[dev-dependencies]
+nia-test-support.workspace = true
+
 [lib]
 path = "src/lib.rs"

@@ -124,7 +124,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - Scratch storage has an owner. Use `nia_test_support::test_dir`, whose guard
   removes the whole tree on drop, including during unwinding. Shared helpers
   never return an unowned `PathBuf` under the system temporary directory. The
-  LLVM codegen and source boundary tests, build package and runner-cache
+  LLVM codegen, COFF import-library and ThinLTO cache tests, source boundary
+  tests, build package and runner-cache
   fixtures, build package, runner-cache, generated-file action-cache and
   runner-observation, configure-observation, configure-cache and coordinator
   command, package and invocation fixtures,

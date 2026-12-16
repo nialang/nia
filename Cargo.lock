@@ -1596,6 +1596,7 @@ dependencies = [
  "nia-diagnostic",
  "nia-ice",
  "nia-span",
+ "nia-test-support",
  "shlex",
 ]
 
