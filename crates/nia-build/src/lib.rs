@@ -5052,7 +5052,9 @@ mod tests {
             resolve_build_invocation(BuildRequest::new(test_toolchain_layout()).with_root(&root))
                 .expect_err("missing build script");
 
-        assert!(matches!(error, BuildError::MissingBuildScript { start } if start == root));
+        assert!(
+            matches!(error, BuildError::MissingBuildScript { start } if start.as_path() == &*root)
+        );
     }
 
     #[test]
@@ -5215,7 +5217,6 @@ version = \"1.0.0\"
         assert!(message.contains("right@1.0.0 -> json"), "{message}");
         assert!(!root.join("build/out/left").exists());
         assert!(!root.join("build/out/right").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5336,7 +5337,6 @@ version = \"1.0.0\"
             error.contains("package `root` has a library, but `root` is reserved by the compiler"),
             "{error}"
         );
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -5389,7 +5389,6 @@ version = \"1.0.0\"
             )
         );
         assert!(module_map.get("json").is_none());
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -5460,7 +5459,6 @@ version = \"1.0.0\"
                 .as_str()
                 .ends_with("shared-second/src/root.nia")
         );
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -5543,7 +5541,6 @@ version = \"1.0.0\"
                 .unwrap_err()
                 .contains("not present")
         );
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -5597,7 +5594,6 @@ version = \"1.0.0\"
             package_source_root(&invocation, &transitive),
             Some(root.join("foo/bar"))
         );
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
@@ -6073,17 +6069,10 @@ pub fun build(b: &mut build::Build) build::Error!() {
         );
         assert!(cache_text.contains("invalidated: inputs"));
         assert!(!cache_text.contains("Invalidated(") && !cache_text.contains("Inputs"));
-
-        std::fs::remove_dir_all(root).expect("remove test package root");
     }
 
-    fn temp_root(name: &str) -> PathBuf {
-        let root = env::temp_dir().join(format!("nia-build-{name}-{}", std::process::id()));
-        if root.exists() {
-            std::fs::remove_dir_all(&root).expect("remove old temp root");
-        }
-        std::fs::create_dir_all(&root).expect("create temp root");
-        root
+    fn temp_root(name: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("nia-build-{name}"))
     }
 }
 
