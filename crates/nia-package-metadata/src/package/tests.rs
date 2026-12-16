@@ -397,15 +397,7 @@ fn package_state_lock_rejects_junctioned_directories() {
 
 #[test]
 fn registry_lock_records_pin_release_archive_and_source_fingerprint() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-registry-lock-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).unwrap();
+    let root = lock_test_root("registry-lock");
     let path = root.join("nia.lock");
     let entry = LockedPackage {
         name: "json".into(),
@@ -488,15 +480,7 @@ fn lockfile_rejects_registry_aliases_with_different_content_bindings() {
 
 #[test]
 fn lockfile_allows_distinct_selectors_and_rejects_duplicate_identity() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-lock-selectors-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).unwrap();
+    let root = lock_test_root("selectors");
     let path = root.join("nia.lock");
     let entry = |selector: &str| LockedPackage {
         name: "regex".into(),
@@ -535,14 +519,7 @@ fn lockfile_allows_distinct_selectors_and_rejects_duplicate_identity() {
 fn fetching_selector_preserves_other_lock_entries_for_same_source() {
     use std::process::Command;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "nia-fetch-selectors-{}-{nonce}",
-        std::process::id()
-    ));
+    let root = lock_test_root("fetch-selectors");
     let repository = root.join("upstream");
     let consumer = root.join("consumer");
     fs::create_dir_all(repository.join("src")).unwrap();
