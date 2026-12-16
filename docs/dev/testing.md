@@ -124,9 +124,11 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - Scratch storage has an owner. Use `nia_test_support::test_dir`, whose guard
   removes the whole tree on drop, including during unwinding. Shared helpers
   never return an unowned `PathBuf` under the system temporary directory. The
-  LLVM codegen tests use this guard too. `NIA_TEST_TEMP_ROOT` can point all
-  harness scratch and shared cache storage at an absolute path on another
-  volume.
+  LLVM codegen and source boundary tests, build package and runner-cache
+  fixtures, and driver archive, executable, object-cache and cache-filesystem
+  fixtures use this guard. `NIA_TEST_TEMP_ROOT` can point harness scratch,
+  these owned test fixtures and shared cache storage at an absolute path on
+  another volume.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,

@@ -707,20 +707,14 @@ fn payload_checksum(bytes: &[u8], kind: WorkProductKind) -> CodegenUnitFingerpri
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use nia_source::SourceIdentity;
 
     use super::*;
+    use nia_test_support::test_dir;
 
-    static TEMP_ID: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia_object_cache_{name}_{}_{}",
-            std::process::id(),
-            TEMP_ID.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn temp_root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-cache-{name}"))
     }
 
     fn key() -> CodegenUnitKey {
@@ -742,7 +736,7 @@ mod tests {
     #[test]
     fn persistent_object_work_product_round_trips() {
         let root = temp_root("round_trip");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(10);
         assert_eq!(
             cache.load(&key(), fingerprints).expect("cold load"),
@@ -756,13 +750,12 @@ mod tests {
             cache.load(&key(), fingerprints).expect("load"),
             CodegenWorkProductLookup::Hit(b"object bytes".to_vec())
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn lto_module_work_products_are_mode_isolated_and_recover_corruption() {
         let root = temp_root("lto-modules");
-        let cache = PersistentLtoModuleWorkProductCache::new(root.clone());
+        let cache = PersistentLtoModuleWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(15);
 
         cache
@@ -804,13 +797,12 @@ mod tests {
                 .expect("load regenerated ThinLTO module"),
             CodegenWorkProductLookup::Hit(b"regenerated".to_vec())
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn large_work_product_round_trips_without_whole_record_encoding() {
         let root = temp_root("large");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(20);
         let payload = vec![0x5a; WORK_PRODUCT_STREAM_BYTES * 5 + 17];
 
@@ -821,13 +813,12 @@ mod tests {
             cache.load(&key(), fingerprints).expect("load large object"),
             CodegenWorkProductLookup::Hit(payload)
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn corrupt_work_product_is_deleted_and_can_be_republished() {
         let root = temp_root("corrupt");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(30);
         cache
             .publish(&key(), fingerprints, b"first")
@@ -849,13 +840,12 @@ mod tests {
             cache.load(&key(), fingerprints).expect("load"),
             CodegenWorkProductLookup::Hit(b"second".to_vec())
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn changed_components_report_invalidation_without_replacing_prior_entry() {
         let root = temp_root("invalidation");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let first = fingerprints(50);
         cache
             .publish(&key(), first, &vec![0x33; WORK_PRODUCT_STREAM_BYTES * 3])
@@ -879,13 +869,12 @@ mod tests {
             .expect("publish changed");
         assert!(cache.path(&key(), first.fingerprint).is_file());
         assert!(cache.path(&key(), changed.fingerprint).is_file());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn malformed_key_length_is_rejected_without_allocating_it() {
         let root = temp_root("key-length");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(60);
         let path = cache.path(&key(), fingerprints.fingerprint);
         fs::create_dir_all(path.parent().expect("cache parent")).expect("create cache parent");
@@ -909,13 +898,12 @@ mod tests {
             CodegenWorkProductLookup::Corrupt
         );
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn incompatible_release_identity_is_rejected() {
         let root = temp_root("release-identity");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(65);
         cache
             .publish(&key(), fingerprints, b"payload")
@@ -932,7 +920,6 @@ mod tests {
             CodegenWorkProductLookup::Corrupt
         );
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -949,13 +936,12 @@ mod tests {
         retire_corrupt(&path, &mut observed);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn publication_preserves_identical_winner_and_rejects_collision() {
         let root = temp_root("publication-winner");
-        let cache = PersistentObjectWorkProductCache::new(root.clone());
+        let cache = PersistentObjectWorkProductCache::new(root.to_path_buf());
         let fingerprints = fingerprints(70);
         cache
             .publish(&key(), fingerprints, b"winner")
@@ -972,6 +958,5 @@ mod tests {
             cache.load(&key(), fingerprints).expect("load winner"),
             CodegenWorkProductLookup::Hit(b"winner".to_vec())
         );
-        let _ = fs::remove_dir_all(root);
     }
 }

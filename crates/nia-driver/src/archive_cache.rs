@@ -669,13 +669,10 @@ fn payload_checksum(bytes: &[u8]) -> ArchiveFingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
 
-    fn temp_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia_archive_cache_{name}_{}_{}",
-            std::process::id(),
-            ARCHIVE_CACHE_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn temp_root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-cache-{name}"))
     }
 
     fn fingerprints(seed: u64) -> ArchiveFingerprintSet {
@@ -694,7 +691,7 @@ mod tests {
     #[test]
     fn persistent_archive_round_trips() {
         let root = temp_root("round_trip");
-        let cache = PersistentArchiveCache::new(root.clone());
+        let cache = PersistentArchiveCache::new(root.to_path_buf());
         let fingerprints = fingerprints(10);
         let archive = root.join("archive");
         let restored = root.join("nested/restored");
@@ -718,13 +715,12 @@ mod tests {
             fs::read(restored).expect("read restored"),
             b"static archive"
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn large_archive_round_trips_through_streaming_paths() {
         let root = temp_root("large");
-        let cache = PersistentArchiveCache::new(root.clone());
+        let cache = PersistentArchiveCache::new(root.to_path_buf());
         let fingerprints = fingerprints(12);
         let archive = root.join("archive");
         let restored = root.join("restored");
@@ -738,7 +734,6 @@ mod tests {
             ArchiveCacheLookup::Hit
         );
         assert_eq!(fs::read(restored).expect("read restored"), payload);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -760,7 +755,7 @@ mod tests {
     #[test]
     fn corrupt_archive_is_retired_and_can_be_republished() {
         let root = temp_root("corrupt");
-        let cache = PersistentArchiveCache::new(root.clone());
+        let cache = PersistentArchiveCache::new(root.to_path_buf());
         let fingerprints = fingerprints(20);
         let archive = root.join("archive");
         fs::create_dir_all(&root).expect("create cache root");
@@ -791,13 +786,12 @@ mod tests {
             ArchiveCacheLookup::Hit
         );
         assert_eq!(fs::read(root.join("restored")).unwrap(), b"second");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn every_changed_archive_component_reports_exact_invalidation() {
         let root = temp_root("invalidation");
-        let cache = PersistentArchiveCache::new(root.clone());
+        let cache = PersistentArchiveCache::new(root.to_path_buf());
         let first = fingerprints(30);
         let archive = root.join("archive");
         fs::create_dir_all(&root).expect("create cache root");
@@ -879,7 +873,6 @@ mod tests {
                 ArchiveCacheLookup::Invalidated(reasons)
             );
         }
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -896,13 +889,12 @@ mod tests {
         retire_corrupt(&path, &mut observed);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn publication_preserves_winner_and_rejects_collision() {
         let root = temp_root("publication-winner");
-        let cache = PersistentArchiveCache::new(root.clone());
+        let cache = PersistentArchiveCache::new(root.to_path_buf());
         let fingerprints = fingerprints(40);
         let archive = root.join("archive");
         fs::create_dir_all(&root).expect("create cache root");
@@ -925,6 +917,5 @@ mod tests {
             ArchiveCacheLookup::Hit
         );
         assert_eq!(fs::read(restored).expect("read winner"), b"winner");
-        let _ = fs::remove_dir_all(root);
     }
 }

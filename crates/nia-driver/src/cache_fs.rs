@@ -87,19 +87,12 @@ pub(crate) fn open_cache_lock(path: &Path) -> io::Result<File> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-driver-cache-fs-{name}-{}-{}",
-            std::process::id(),
-            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-driver-cache-fs-{name}"))
     }
 
     #[test]
@@ -114,9 +107,6 @@ mod tests {
             .expect_err("namespace symlink must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!outside.join("objects").exists());
-
-        let _ = fs::remove_dir_all(root);
-        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
@@ -133,7 +123,5 @@ mod tests {
         // supported releases, so the test intentionally checks rejection
         // rather than one particular platform mapping.
         let _error = open_cache_file(&link).expect_err("cache record symlink must be rejected");
-
-        let _ = fs::remove_dir_all(root);
     }
 }
