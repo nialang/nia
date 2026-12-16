@@ -1791,12 +1791,8 @@ fn read_u64(cursor: &mut Cursor<&[u8]>) -> Option<u64> {
 mod tests {
     use super::*;
 
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-frontend-cache-{name}-{}-{}",
-            std::process::id(),
-            FRONTEND_CACHE_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("frontend-cache-{name}"))
     }
 
     #[test]
@@ -1821,7 +1817,6 @@ mod tests {
         retire_corrupt(&path, &observed);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -1839,7 +1834,6 @@ mod tests {
         retire_oversized(&path);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -1854,13 +1848,12 @@ mod tests {
 
         assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
         assert!(!staged.exists());
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
     fn dependency_manifest_identity_rejects_each_stale_field() {
         let root = test_root("dependency-manifest-identity");
-        let cache = PersistentFrontendCache::new(root.clone());
+        let cache = PersistentFrontendCache::new(root.to_path_buf());
         let key = FrontendSourceCacheKey::from_parts([1, 2]);
         let stale_key = FrontendSourceCacheKey::from_parts([3, 4]);
         let namespace = FrontendCacheNamespace::from_parts([5, 6]);
@@ -1898,14 +1891,12 @@ mod tests {
             );
             assert!(!path.exists());
         }
-
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
     fn trait_provider_demand_plans_restore_both_owner_package_symbols() {
         let root = test_root("trait-provider-owner-symbols");
-        let cache = PersistentFrontendCache::new(root.clone());
+        let cache = PersistentFrontendCache::new(root.to_path_buf());
         let sources = SourceDatabase::new();
         let entry = SourcePath::new("src/main.nia");
         sources
@@ -1947,13 +1938,12 @@ mod tests {
             panic!("a plan with package ownership must remain reusable");
         };
         assert_eq!(restored.demands, demands);
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
     fn all_frontend_products_share_the_versioned_namespace_root() {
         let root = test_root("namespace-root");
-        let cache = PersistentFrontendCache::new(root.clone());
+        let cache = PersistentFrontendCache::new(root.to_path_buf());
         let provider_key = FrontendProviderSummaryCacheKey::from_parts([1, 2]);
         let plan_key = FrontendProviderDemandPlanCacheKey::from_parts([3, 4]);
         let provider_path = cache.provider_summary_path(provider_key);
@@ -1973,6 +1963,5 @@ mod tests {
             provider_path.parent().and_then(Path::parent),
             plan_path.parent().and_then(Path::parent)
         );
-        let _ = fs::remove_dir_all(root);
     }
 }

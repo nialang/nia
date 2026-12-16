@@ -128,8 +128,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   fixtures, build package, runner-cache, generated-file action-cache and
   runner-observation, configure-observation, configure-cache and coordinator
   command, package and invocation fixtures,
-  and driver archive, executable, object-cache, cache-filesystem and
-  cross-process action-cache and program-search fixtures
+  and loader-query filesystem/persistence tests, plus driver archive,
+  executable, object-cache, cache-filesystem and cross-process action-cache
+  and program-search fixtures
   use this guard.
   `NIA_TEST_TEMP_ROOT` can point harness scratch,
   these owned test fixtures and shared cache storage at an absolute path on

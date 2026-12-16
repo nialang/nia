@@ -17,10 +17,10 @@ fun unwrap[T](value: Box[T]) T { value.value }
     let first_loader = LoaderDatabase::new_for_test(
         test_request("main.nia")
             .with_sources(first_sources)
-            .with_frontend_cache_dir(Some(root.clone())),
+            .with_frontend_cache_dir(Some(root.to_path_buf())),
     );
     let first_compiler = CompilerDatabase::new(
-        CompileRequest::new(first_loader).with_frontend_cache_dir(Some(root.clone())),
+        CompileRequest::new(first_loader).with_frontend_cache_dir(Some(root.to_path_buf())),
     )
     .expect("create compiler database");
     let first = first_compiler.analyze_program().expect("cold analysis");
@@ -50,10 +50,10 @@ fun unwrap[T](value: Box[T]) T { value.value }
     let second_loader = LoaderDatabase::new_for_test(
         test_request("main.nia")
             .with_sources(second_sources)
-            .with_frontend_cache_dir(Some(root.clone())),
+            .with_frontend_cache_dir(Some(root.to_path_buf())),
     );
     let second_compiler = CompilerDatabase::new(
-        CompileRequest::new(second_loader).with_frontend_cache_dir(Some(root.clone())),
+        CompileRequest::new(second_loader).with_frontend_cache_dir(Some(root.to_path_buf())),
     )
     .expect("create compiler database");
     let second = second_compiler.analyze_program().expect("warm analysis");
@@ -95,12 +95,12 @@ fun unwrap[T](value: Box[T]) T { value.value }
     let verified_loader = LoaderDatabase::new_for_test(
         test_request("main.nia")
             .with_sources(verified_sources)
-            .with_frontend_cache_dir(Some(root.clone()))
+            .with_frontend_cache_dir(Some(root.to_path_buf()))
             .with_frontend_cache_verification(true),
     );
     let verified_compiler = CompilerDatabase::new(
         CompileRequest::new(verified_loader)
-            .with_frontend_cache_dir(Some(root))
+            .with_frontend_cache_dir(Some(root.to_path_buf()))
             .with_frontend_cache_verification(true),
     )
     .expect("create compiler database");
@@ -171,12 +171,12 @@ fun main() i32 { Box[i32] { value: 1 }.get() }
         let loader = LoaderDatabase::new_for_test(
             test_request("main.nia")
                 .with_sources(sources)
-                .with_frontend_cache_dir(Some(root.clone()))
+                .with_frontend_cache_dir(Some(root.to_path_buf()))
                 .with_frontend_cache_verification(verify),
         );
         let compiler = CompilerDatabase::new(
             CompileRequest::new(loader)
-                .with_frontend_cache_dir(Some(root.clone()))
+                .with_frontend_cache_dir(Some(root.to_path_buf()))
                 .with_frontend_cache_verification(verify),
         )
         .expect("create compiler database");

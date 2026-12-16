@@ -44,4 +44,5 @@ path = "src/lib.rs"
 [dev-dependencies]
 nia-alloc.workspace = true
 nia-compiler-query.workspace = true
+nia-test-support.workspace = true
 nia-opt.workspace = true

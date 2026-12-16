@@ -30,10 +30,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, OnceLock},
 };
 
 trait QueryDbTestExt<C> {
@@ -189,8 +186,6 @@ fn module_facade_facts_query(
 ) -> ModuleFacadeFactsQuery {
     fallible_module_facade_facts_query(db, path).expect("test source path must be registered")
 }
-
-static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn sym(text: &str) -> SymbolId {
     SymbolId::from_stable_hash(stable_hash(text))
@@ -385,19 +380,24 @@ fn assert_no_error_diagnostics(program: &nia_compiler_query::LoadedProgram) {
     );
 }
 
-fn temp_dir(name: &str) -> PathBuf {
-    let mut dir = std::env::temp_dir();
-    let id = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.push(format!(
-        "nia_loader_query_{name}_{}_{:?}_{id}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("remove stale temp dir");
-    }
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+fn temp_dir(name: &str) -> nia_test_support::TestDir {
+    nia_test_support::test_dir(&format!("loader-query-{name}"))
+}
+
+#[test]
+fn loader_query_fixture_owner_reclaims_its_tree() {
+    let root = temp_dir("owner-reclaims-tree");
+    let path = root.join("generated/oversized-fixture.bin");
+    fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture parent");
+    fs::write(&path, vec![0x5a; 1024 * 1024]).expect("write generated fixture");
+    let root_path = root.to_path_buf();
+
+    drop(root);
+
+    assert!(
+        !root_path.exists(),
+        "loader-query test scratch should be removed with its TestDir owner"
+    );
 }
 
 fn provider_summary_database(
