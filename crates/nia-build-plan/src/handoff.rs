@@ -384,16 +384,10 @@ impl Drop for TemporaryCleanup {
 mod tests {
     use super::super::test_support::draft;
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use nia_test_support::TestDir;
 
-    static NEXT_TEST: AtomicU64 = AtomicU64::new(1);
-
-    fn test_dir(name: &str) -> PathBuf {
-        let id = NEXT_TEST.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("nia-plan-{name}-{}-{id}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        path
+    fn test_dir(name: &str) -> TestDir {
+        nia_test_support::test_dir(&format!("build-plan-{name}"))
     }
 
     #[test]
@@ -421,7 +415,6 @@ mod tests {
         publish_build_plan(&path, &second, release).unwrap();
         assert_eq!(read_configured_plan(&path).unwrap(), (second, release));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -433,7 +426,6 @@ mod tests {
             read_build_plan(&path),
             Err(PlanHandoffError::Decode { .. })
         ));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -455,7 +447,6 @@ mod tests {
                 ..
             })
         ));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -472,6 +463,5 @@ mod tests {
             Err(PlanHandoffError::Publish { .. })
         ));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(dir).unwrap();
     }
 }
