@@ -1830,7 +1830,7 @@ fn workspace_member_graph_resolves_all_declared_roots_together() {
     );
     let outsider = WorkspaceMember {
         name: "outsider".into(),
-        root: root.clone(),
+        root: root.to_path_buf(),
     };
     let error =
         PackageGraph::resolve_members_with_policy(&[outsider], LockPolicy::default()).unwrap_err();
@@ -3315,12 +3315,8 @@ fn offline_policy_uses_only_the_package_cache() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn lock_test_root(label: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("nia-lock-{label}-{}-{nonce}", std::process::id()))
+fn lock_test_root(label: &str) -> nia_test_support::TestDir {
+    nia_test_support::test_dir(&format!("package-lock-{label}"))
 }
 
 fn locked_names(root: &Path) -> Vec<String> {
