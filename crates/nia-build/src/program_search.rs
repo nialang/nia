@@ -128,18 +128,13 @@ pub(crate) fn is_executable_file(metadata: &std::fs::Metadata) -> bool {
 mod tests {
     use super::*;
 
-    struct Scratch(PathBuf);
+    struct Scratch(nia_test_support::TestDir);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "nia-program-search-{name}-{}-{}",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(nia_test_support::test_dir(&format!(
+                "program-search-{name}"
+            )))
         }
 
         fn program(&self, relative: &str) -> PathBuf {
@@ -152,12 +147,6 @@ mod tests {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             path
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
