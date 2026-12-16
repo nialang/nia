@@ -113,8 +113,7 @@ fn package_version_requirements_follow_semver_prerelease_rules() {
 
 #[test]
 fn lockfile_round_trips_and_rejects_unknown_schema() {
-    let root = std::env::temp_dir().join(format!("nia-lock-roundtrip-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = lock_test_root("roundtrip");
     fs::create_dir_all(&root).unwrap();
     let path = root.join("nia.lock");
     let lock = PackageLock {
@@ -187,15 +186,7 @@ source_fingerprint = "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fn lockfile_rejects_symlinked_reads_and_writes() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-lock-symlink-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).unwrap();
+    let root = lock_test_root("symlink");
     let target = root.join("outside.lock");
     let link = root.join("nia.lock");
     fs::write(&target, "version = 2\npackage = []\n").unwrap();
@@ -215,14 +206,7 @@ fn lockfile_rejects_symlinked_reads_and_writes() {
 #[cfg(windows)]
 #[test]
 fn lockfile_rejects_junctioned_reads_and_writes() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-lock-junction-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("junction");
     let outside = root.join("outside");
     let link = root.join("nia.lock");
     fs::create_dir_all(&outside).unwrap();
@@ -262,14 +246,7 @@ fn lockfile_rejects_junctioned_reads_and_writes() {
 fn lockfile_rejects_symlinked_parent_writes() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-lock-parent-link-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("parent-symlink");
     let outside = root.join("outside");
     let link = root.join("linked-parent");
     fs::create_dir_all(&outside).unwrap();
@@ -367,14 +344,7 @@ fn package_state_lock_serializes_concurrent_first_and_existing_opens() {
 fn package_state_lock_rejects_linked_directories_and_files() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-state-lock-links-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("state-lock-links");
     let outside = root.join("outside");
     let linked_directory = root.join("linked-state");
     fs::create_dir_all(&outside).unwrap();
@@ -406,14 +376,7 @@ fn package_state_lock_rejects_linked_directories_and_files() {
 #[cfg(windows)]
 #[test]
 fn package_state_lock_rejects_junctioned_directories() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-state-lock-junction-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("state-lock-junction");
     let outside = root.join("outside");
     let linked_directory = root.join("linked-state");
     fs::create_dir_all(&outside).unwrap();
