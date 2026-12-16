@@ -699,16 +699,9 @@ pub fn toolchain_package_manifest(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeSet,
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{collections::BTreeSet, fs, path::PathBuf};
 
     use super::{COMPILER_VERSION, PROTOCOL_EPOCH, formats, toolchain_manifest};
-
-    static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn protocol_epoch_tracks_the_active_release_line() {
@@ -726,19 +719,13 @@ mod tests {
 
     #[test]
     fn replace_path_replaces_an_existing_destination() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-compat-replace-{}-{}",
-            std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).expect("create temporary root");
+        let root = nia_test_support::test_dir("compat-replace-path");
         let source = root.join("source");
         let destination = root.join("destination");
         fs::write(&source, b"new").expect("write source");
         fs::write(&destination, b"old").expect("write destination");
         super::replace_path(&source, &destination).expect("replace destination");
         assert_eq!(fs::read(&destination).expect("read destination"), b"new");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
