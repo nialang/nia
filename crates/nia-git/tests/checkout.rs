@@ -63,11 +63,7 @@ fn packet_payloads(mut bytes: &[u8]) -> Vec<&[u8]> {
 fn local_repository_checkout_reads_commit_tree_and_blobs() {
     use std::process::Command;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("nia-git-local-{}-{nonce}", std::process::id()));
+    let root = nia_test_support::test_dir("git-local-checkout");
     let repository = root.join("repository");
     let destination = root.join("checkout");
     std::fs::create_dir_all(repository.join("src/nested")).unwrap();
@@ -184,7 +180,6 @@ fn local_repository_checkout_reads_commit_tree_and_blobs() {
     );
     drop(destination_dir);
     drop(packed_directory);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -193,11 +188,7 @@ fn http_smart_protocol_fetches_a_real_pack_without_system_git() {
     use std::process::Command;
     use std::thread;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("nia-git-http-{}-{nonce}", std::process::id()));
+    let root = nia_test_support::test_dir("git-http-checkout");
     let repository = root.join("repository");
     let destination = root.join("checkout");
     std::fs::create_dir_all(repository.join("src/nested")).unwrap();
@@ -329,7 +320,6 @@ fn http_smart_protocol_fetches_a_real_pack_without_system_git() {
     assert!(!destination.join(".git").exists());
     server.join().unwrap();
     drop(destination_dir);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -338,11 +328,7 @@ fn git_tcp_smart_protocol_fetches_a_real_pack_without_system_git() {
     use std::process::Command;
     use std::thread;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("nia-git-tcp-{}-{nonce}", std::process::id()));
+    let root = nia_test_support::test_dir("git-tcp-checkout");
     let repository = root.join("repository");
     let destination = root.join("checkout");
     std::fs::create_dir_all(repository.join("src")).unwrap();
@@ -489,5 +475,4 @@ fn git_tcp_smart_protocol_fetches_a_real_pack_without_system_git() {
     std::fs::remove_dir(&destination).unwrap();
     server.join().unwrap();
     drop(destination_dir);
-    std::fs::remove_dir_all(root).unwrap();
 }
