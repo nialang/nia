@@ -324,14 +324,7 @@ fn compiler_requests_preserve_physical_paths_and_stable_build_identities() {
 fn compiler_module_maps_only_include_dependencies_selected_for_the_action() {
     use nia_package_metadata::{DependencyScope, PackageGraph};
 
-    let root = std::env::temp_dir().join(format!(
-        "nia-build-package-selection-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("test clock must follow the Unix epoch")
-            .as_nanos()
-    ));
+    let root = nia_test_support::test_dir("coordinator-package-selection");
     let dependency_scopes = [
         ("build-dependency", DependencyScope::Build),
         ("corelib", DependencyScope::Runtime),
@@ -403,7 +396,7 @@ fn compiler_module_maps_only_include_dependencies_selected_for_the_action() {
         })
         .expect("freeze package-selection plan");
         let mut invocation = test_invocation();
-        invocation.package_root = root.clone();
+        invocation.package_root = root.to_path_buf();
         invocation.package_graph_report = graph.report();
         let executor = DriverActionExecutor::new(plan.clone(), invocation);
         executor
@@ -461,7 +454,12 @@ fn compiler_module_maps_only_include_dependencies_selected_for_the_action() {
     }
     assert!(selected.module_map.get("build").is_none());
     assert!(selected.module_map.get("optional").is_none());
-    std::fs::remove_dir_all(root).expect("remove package-selection fixture");
+    let root_path = root.to_path_buf();
+    drop(root);
+    assert!(
+        !root_path.exists(),
+        "package-selection scratch should be removed with its TestDir owner"
+    );
 }
 
 #[test]

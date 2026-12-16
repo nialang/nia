@@ -1764,14 +1764,7 @@ mod package_manifest_import_tests {
 
     #[test]
     fn manifest_import_roots_are_selected_for_their_owner_and_scope() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "nia-manifest-imports-{}-{unique}",
-            std::process::id()
-        ));
+        let root = nia_test_support::test_dir("manifest-imports");
         let runtime = root.join("runtime");
         let build = root.join("build");
         let development = root.join("development");
@@ -1844,7 +1837,12 @@ mod package_manifest_import_tests {
                 .collect::<Vec<_>>(),
             ["optional"]
         );
-        std::fs::remove_dir_all(root).unwrap();
+        let root_path = root.to_path_buf();
+        drop(root);
+        assert!(
+            !root_path.exists(),
+            "manifest-import scratch should be removed with its TestDir owner"
+        );
     }
 
     #[test]
