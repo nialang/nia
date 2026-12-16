@@ -219,14 +219,20 @@ the native files alongside the index.
   copies the required code into the executable. Each library keeps its
   internal Nia definitions private to its own linkage unit. Updating the
   library requires relinking. ELF and Mach-O targets use `.a` archives. COFF
-  targets use a static `.lib` archive with the `lib` prefix. If the archive
-  calls another native Nia library, include that library's index in the final
-  link using `-M`.
+  targets use a static `.lib` archive with the `lib` prefix. When publishing a
+  library that calls another native Nia library, map that dependency with
+  `-M <alias>=<index>` during publication. The publisher bundles the verified
+  dependency package and its recorded requirements. A source-free consumer
+  maps the top-level library, and Nia resolves and links its recorded static
+  dependency closure. An identical package reached through a diamond is
+  linked once; different index records with one library identity are rejected.
 * With `linkage = "shared"`, publication writes a shared image and, on
   Windows, a separate import library. Its `.lib` file has no `lib` prefix,
   while the static archive does. The index records which role applies. Install
   the image beside the executable in a trusted directory. The native loader
   loads it at startup. A missing image or query symbol can prevent startup.
+  Transitive shared-image deployment paths are not covered by the static
+  archive closure guarantee above.
 
 The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An

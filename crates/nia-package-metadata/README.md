@@ -165,6 +165,27 @@ The manifest, index, archive, and lockfile rules have no compatibility mode.
 Before Nia 1.0, a change that makes the package model coherent is made
 directly, and obsolete formats stay rejected.
 
+## Native Library Indexes
+
+`src/library.rs` owns the experimental `.nialib` record, closed source
+interface, native artifact role and digests, and client export requirements.
+The index binds a target and protocol epoch and currently requires the exact
+producing compiler executable. A direct library dependency records its module
+alias, complete library identity, a package-relative child index path and,
+when native exports were used, the sorted `ClientRequirements` roots consumed
+by the publisher. The path is validated as a bounded relative path under the
+package's `dependencies/` tree. Requirements must agree with the recorded
+identity and target. The build layer resolves the child index, checks its
+requirements and verifies its native files before link planning.
+
+Index dependencies do not encode build-machine paths or registry coordinates.
+The publisher bundles the selected child package. Two transitive copies with
+one identity are accepted only when their index bytes agree, then share one
+native link owner. A different index claiming that identity is a resolution
+error. `.nialib` dependency closure and replacement checks remain experimental
+and do not establish cross-compiler compatibility or shared-image installation
+behavior.
+
 ## Source Identity
 
 A package source identity walks only the selected roots, skips excluded and

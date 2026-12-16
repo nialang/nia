@@ -1314,7 +1314,13 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
                 format,
             );
         }
-        return match nia_build::library::publish(&driver, request, &path, &options.out_dir) {
+        return match nia_build::library::publish(
+            &driver,
+            request,
+            &context.settings.imports,
+            &path,
+            &options.out_dir,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => library_error(message, format),
         };
@@ -1388,7 +1394,7 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
         return library_error(message, format);
     }
     let mut link_options = options.link_options;
-    if let Err(message) = context.settings.imports.link(&mut link_options) {
+    if let Err(message) = context.settings.imports.link(&mut link_options, &roots) {
         return library_error(message, format);
     }
     let requirements_output = output_path.clone();

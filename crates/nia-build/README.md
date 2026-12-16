@@ -179,6 +179,26 @@ executable is compiled in test mode, every other artifact in normal mode:
 Source identity and manifest bounds are owned by
 [`nia-package-metadata`](../nia-package-metadata/README.md#source-identity).
 
+## Native Library Assembly
+
+`src/library.rs` owns the source-free binding and native link plan. `Imports`
+opens explicit `.nialib` roots, recursively resolves the package-relative
+dependency edges recorded in their indexes, checks each child identity and
+consumed export requirement, and installs one compiler binding owner per
+identity. An identical native dependency reached through several branches
+contributes one link input. Static archives are ordered with dependent
+libraries before their dependencies, and dependency cycles fail before the
+compiler or linker consumes the graph.
+
+Library publication records every explicit `.nialib` module mapping in the
+package, copies the checked index and artifact files under a relative
+`dependencies/` path, and stores any native export roots reported by the
+publishing compilation. Re-publishing a source-free dependency copies its
+recorded package closure. Explicit plugin mappings are not silently converted
+to linked package dependencies. The current end-to-end closure guarantee is
+for static archives. Runtime deployment and loader search for transitive
+shared images remain unverified.
+
 ## Plan Contract
 
 `BuildPlan` contains stable package, module, artifact, action, and step keys. A

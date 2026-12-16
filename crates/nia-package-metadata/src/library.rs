@@ -14,6 +14,9 @@ use std::{
 
 const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
+const MAX_LIBRARY_DEPENDENCIES: usize = 256;
+/// Maximum encoded `.nialib` index size, including its fixed 40-byte header.
+pub const MAX_LIBRARY_INDEX_BYTES: usize = MAX_RECORD + 40;
 static REQUIREMENTS_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub mod query;
@@ -226,6 +229,13 @@ impl ClientRequirements {
             traits: vec![],
         }
         .validate(target)
+    }
+
+    fn identity(&self) -> String {
+        format!(
+            "{}.{}.{}.{}",
+            self.publisher, self.name, self.series, self.epoch
+        )
     }
 }
 
@@ -1741,6 +1751,48 @@ impl TryFrom<Vec<ValuePart>> for Value {
     }
 }
 
+/// A source-free package edge carried by a published library.
+///
+/// `index_path` is relative to the containing library package and identifies
+/// a bundled child index. Native calls are guarded by the exact roots this
+/// library compiled against. Interface-only dependencies have no native
+/// requirements.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NativeDependency {
+    pub alias: String,
+    pub identity: String,
+    pub index_path: String,
+    pub requirements: Option<ClientRequirements>,
+}
+
+impl NativeDependency {
+    fn validate(&self, target: TargetConfig) -> Result<(), String> {
+        let parts = self.identity.split('.').collect::<Vec<_>>();
+        if !identifier(&self.alias)
+            || parts.len() != 4
+            || !parts[..3].iter().all(|part| identifier(part))
+            || parts[3].parse::<u32>().ok() != Some(nia_compat::PROTOCOL_EPOCH)
+        {
+            return Err("invalid native library dependency identity or alias".into());
+        }
+        let path = self.index_path.as_str();
+        let directory = blake3::hash(self.identity.as_bytes()).to_hex();
+        if path != format!("dependencies/{directory}/interface.nialib") {
+            return Err("invalid native library dependency index path".into());
+        }
+        if let Some(requirements) = &self.requirements {
+            requirements.validate()?;
+            if requirements.identity() != self.identity || requirements.target != target.name() {
+                return Err(
+                    "native library dependency requirements identity or target mismatch".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1749,9 +1801,10 @@ struct Manifest {
     target: String,
     interface: Interface,
     artifacts: ArtifactDigests,
+    dependencies: Vec<NativeDependency>,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ArtifactDigests {
     Interface,
@@ -1818,7 +1871,7 @@ impl ArtifactPaths {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Library {
     pub interface: Interface,
     pub target: TargetConfig,
@@ -1827,10 +1880,12 @@ pub struct Library {
 }
 
 /// A checked interface can be consumed before native artifacts are installed.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Import {
     pub library: Library,
     artifacts: ArtifactDigests,
+    dependencies: Vec<NativeDependency>,
+    index_fingerprint: [u8; 32],
 }
 
 pub enum NativeLinkInput {
@@ -1840,6 +1895,16 @@ pub enum NativeLinkInput {
 }
 
 impl Import {
+    /// Dependencies bundled in this package, in canonical alias order.
+    pub fn dependencies(&self) -> &[NativeDependency] {
+        &self.dependencies
+    }
+
+    /// Digest of the exact index bytes used to construct this import.
+    pub fn index_fingerprint(&self) -> [u8; 32] {
+        self.index_fingerprint
+    }
+
     /// Open a replacement and validate it against an already-built client's
     /// recorded roots before any native artifact is selected.
     pub fn open_for_requirements(
@@ -2365,6 +2430,16 @@ impl Library {
 
     /// Write the index last in an unpublished staging directory.
     pub fn seal(self, root: &Path) -> Result<(), String> {
+        self.seal_with_dependencies(root, Vec::new())
+    }
+
+    /// Write a library index with its bundled source-free dependency edges.
+    pub fn seal_with_dependencies(
+        self,
+        root: &Path,
+        dependencies: Vec<NativeDependency>,
+    ) -> Result<(), String> {
+        validate_native_dependencies(&dependencies, self.target)?;
         let artifacts = self.artifact_paths(root).digests()?;
         let manifest = Manifest {
             epoch: nia_compat::PROTOCOL_EPOCH,
@@ -2372,6 +2447,7 @@ impl Library {
             target: self.target.name(),
             interface: self.interface,
             artifacts,
+            dependencies,
         };
         let text = toml::to_string(&manifest).map_err(|e| e.to_string())?;
         if text.len() > MAX_RECORD {
@@ -2386,7 +2462,10 @@ impl Library {
     pub fn open(path: &Path, target: TargetConfig) -> Result<Import, String> {
         let mut bytes = Vec::new();
         fs::File::open(path)
-            .and_then(|file| file.take(MAX_RECORD as u64 + 41).read_to_end(&mut bytes))
+            .and_then(|file| {
+                file.take(MAX_LIBRARY_INDEX_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
             .map_err(|e| e.to_string())?;
         let (header, payload) = bytes
             .split_at_checked(40)
@@ -2406,6 +2485,7 @@ impl Library {
             ));
         }
         m.artifacts.validate(target)?;
+        validate_native_dependencies(&m.dependencies, target)?;
         let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
@@ -2413,8 +2493,27 @@ impl Library {
         Ok(Import {
             library: lib,
             artifacts: m.artifacts,
+            dependencies: m.dependencies,
+            index_fingerprint: *blake3::hash(&bytes).as_bytes(),
         })
     }
+}
+
+fn validate_native_dependencies(
+    dependencies: &[NativeDependency],
+    target: TargetConfig,
+) -> Result<(), String> {
+    if dependencies.len() > MAX_LIBRARY_DEPENDENCIES
+        || dependencies
+            .windows(2)
+            .any(|pair| pair[0].alias >= pair[1].alias)
+    {
+        return Err("invalid or duplicate native library dependency aliases".into());
+    }
+    for dependency in dependencies {
+        dependency.validate(target)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3597,6 +3696,78 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         library.seal(&root).unwrap();
         let import = Import::open_for_requirements_file(&index, target, &sidecar).unwrap();
         assert_eq!(import.library.identity(), identity);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn native_dependency_records_round_trip_and_reject_unsafe_edges() {
+        let target = TargetConfig::host().unwrap();
+        let dependency = requirements_library();
+        let requirements = dependency.requirements(&["read"]).unwrap();
+        let edge = NativeDependency {
+            alias: "frames".into(),
+            identity: dependency.identity(),
+            index_path: format!(
+                "dependencies/{}/interface.nialib",
+                blake3::hash(dependency.identity().as_bytes()).to_hex()
+            ),
+            requirements: Some(requirements.clone()),
+        };
+        edge.validate(target).unwrap();
+
+        for path in [
+            "../interface.nialib",
+            "dependencies/../interface.nialib",
+            "dependencies\\frames\\interface.nialib",
+            "dependencies//frames/interface.nialib",
+            "dependencies/frames/not-an-index.nialib",
+        ] {
+            let invalid = NativeDependency {
+                index_path: path.into(),
+                ..edge.clone()
+            };
+            assert!(invalid.validate(target).is_err(), "accepted {path}");
+        }
+        assert!(
+            NativeDependency {
+                alias: "bad/alias".into(),
+                ..edge.clone()
+            }
+            .validate(target)
+            .is_err()
+        );
+        assert!(
+            NativeDependency {
+                requirements: Some(ClientRequirements {
+                    name: "different".into(),
+                    ..requirements
+                }),
+                ..edge.clone()
+            }
+            .validate(target)
+            .is_err()
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "nia-library-dependency-record-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut parent = requirements_library();
+        parent.linkage = Linkage::Shared;
+        let ArtifactPaths::Shared { image, imports } = parent.artifact_paths(&root) else {
+            unreachable!();
+        };
+        fs::write(image, b"image").unwrap();
+        if let Some(imports) = imports {
+            fs::write(imports, b"import library").unwrap();
+        }
+        parent
+            .seal_with_dependencies(&root, vec![edge.clone()])
+            .unwrap();
+        let imported = Library::open(&root.join("interface.nialib"), target).unwrap();
+        assert_eq!(imported.dependencies(), &[edge]);
         let _ = fs::remove_dir_all(root);
     }
 

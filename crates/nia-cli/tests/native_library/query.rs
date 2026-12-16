@@ -464,9 +464,7 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
 using std::process;
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    process::ExitCode(extern_closure::answer())!
-}
-"#,
+    process::ExitCode(extern_closure::answer())!`n}`n"#,
     )
     .unwrap();
     let first_mapping = format!("extern_closure={}", index.display());
@@ -638,4 +636,279 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let second_output = std::process::Command::new(second_executable)
         .output_timeout_in_session("run second source-free static consumer");
     assert_eq!(second_output.status.code(), Some(42), "{second_output:?}");
+}
+
+#[test]
+fn static_library_publication_carries_source_free_library_dependencies() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("static-library-source-free-dependency");
+    let dependency_dir = root.join("dependency");
+    let left_dir = root.join("left");
+    let right_dir = root.join("right");
+    let provider_dir = root.join("provider");
+    fs::create_dir_all(&dependency_dir).unwrap();
+    fs::create_dir_all(&left_dir).unwrap();
+    fs::create_dir_all(&right_dir).unwrap();
+    fs::create_dir_all(&provider_dir).unwrap();
+
+    let dependency_source = dependency_dir.join("provider.nia");
+    let dependency_selection = dependency_dir.join("exports.toml");
+    let dependency_package = dependency_dir.join("dist");
+    fs::write(&dependency_source, "pub fun value() i32 { 42 }\n").unwrap();
+    fs::write(
+        &dependency_selection,
+        "publisher='example'\nname='dependency'\nseries='stable'\nlinkage='static'\nexports=['value']\n",
+    )
+    .unwrap();
+    let dependency_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&dependency_source)
+        .arg("--publish-library")
+        .arg(&dependency_selection)
+        .arg("--out-dir")
+        .arg(&dependency_package)
+        .arg("--release")
+        .output_timeout_in_session("publish static dependency library");
+    assert!(
+        dependency_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dependency_publish.stderr)
+    );
+
+    let dependency_mapping = format!(
+        "dep={}",
+        dependency_package.join("interface.nialib").display()
+    );
+    for (directory, library_name, increment) in [(&left_dir, "left", 1), (&right_dir, "right", 2)] {
+        let source = directory.join("provider.nia");
+        let selection = directory.join("exports.toml");
+        let package = directory.join("dist");
+        fs::write(
+            &source,
+            format!("using dep;\npub fun answer() i32 {{ dep::value() + {increment} }}\n"),
+        )
+        .unwrap();
+        fs::write(
+            &selection,
+            format!(
+                "publisher='example'\nname='{library_name}'\nseries='stable'\nlinkage='static'\nexports=['answer']\n"
+            ),
+        )
+        .unwrap();
+        let publication = support::nia_command()
+            .args(["emit", "--obj"])
+            .arg(&source)
+            .arg("-M")
+            .arg(&dependency_mapping)
+            .arg("--publish-library")
+            .arg(&selection)
+            .arg("--out-dir")
+            .arg(&package)
+            .arg("--release")
+            .output_timeout_in_session("publish static leaf with a library dependency");
+        assert!(
+            publication.status.success(),
+            "{}",
+            String::from_utf8_lossy(&publication.stderr)
+        );
+    }
+
+    let provider_source = provider_dir.join("provider.nia");
+    let provider_selection = provider_dir.join("exports.toml");
+    let provider_package = provider_dir.join("dist");
+    fs::write(
+        &provider_source,
+        "using left;\nusing right;\npub fun answer() i32 { left::answer() + right::answer() }\n",
+    )
+    .unwrap();
+    fs::write(
+        &provider_selection,
+        "publisher='example'\nname='provider'\nseries='stable'\nlinkage='static'\nexports=['answer']\n",
+    )
+    .unwrap();
+    let left_mapping = format!("left={}", left_dir.join("dist/interface.nialib").display());
+    let right_mapping = format!(
+        "right={}",
+        right_dir.join("dist/interface.nialib").display()
+    );
+    let provider_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&provider_source)
+        .arg("-M")
+        .arg(&left_mapping)
+        .arg("-M")
+        .arg(&right_mapping)
+        .arg("--publish-library")
+        .arg(&provider_selection)
+        .arg("--out-dir")
+        .arg(&provider_package)
+        .arg("--release")
+        .output_timeout_in_session("publish static diamond root with two library dependencies");
+    assert!(
+        provider_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&provider_publish.stderr)
+    );
+    fs::remove_file(&dependency_source).unwrap();
+    fs::remove_file(&dependency_selection).unwrap();
+    for directory in [&left_dir, &right_dir] {
+        fs::remove_file(directory.join("provider.nia")).unwrap();
+        fs::remove_file(directory.join("exports.toml")).unwrap();
+    }
+    fs::remove_file(&provider_source).unwrap();
+    fs::remove_file(&provider_selection).unwrap();
+
+    let client = root.join("client.nia");
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &client,
+        r#"using provider;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(provider::answer())!
+}
+"#,
+    )
+    .unwrap();
+    let provider_mapping = format!(
+        "provider={}",
+        provider_package.join("interface.nialib").display()
+    );
+    let build = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&client)
+        .arg("-M")
+        .arg(&provider_mapping)
+        .arg("-o")
+        .arg(&executable)
+        .output_timeout_in_session("link source-free consumer through a static dependency");
+    assert!(
+        build.status.success(),
+        "a published provider must carry its native library dependency closure: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = std::process::Command::new(&executable)
+        .output_timeout_in_session("run source-free static dependency consumer");
+    assert_eq!(output.status.code(), Some(87), "{output:?}");
+
+    let child_identity = format!("example.dependency.stable.{}", nia_compat::PROTOCOL_EPOCH);
+    let child_bucket = blake3::hash(child_identity.as_bytes()).to_hex().to_string();
+    let left_identity = format!("example.left.stable.{}", nia_compat::PROTOCOL_EPOCH);
+    let right_identity = format!("example.right.stable.{}", nia_compat::PROTOCOL_EPOCH);
+    let left_dependency = provider_package
+        .join("dependencies")
+        .join(blake3::hash(left_identity.as_bytes()).to_hex().to_string())
+        .join("dependencies")
+        .join(&child_bucket);
+    let right_dependency = provider_package
+        .join("dependencies")
+        .join(blake3::hash(right_identity.as_bytes()).to_hex().to_string())
+        .join("dependencies")
+        .join(&child_bucket);
+
+    let missing_dependency = left_dependency.with_file_name("missing-dependency");
+    fs::rename(&left_dependency, &missing_dependency).unwrap();
+    let missing = support::nia_command()
+        .arg("check")
+        .arg(&client)
+        .arg("-M")
+        .arg(&provider_mapping)
+        .output_timeout_in_session("reject a missing bundled library dependency");
+    let diagnostic = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        !missing.status.success() && diagnostic.contains("cannot read bundled library dependency"),
+        "missing dependency references must fail while resolving the closure: {diagnostic}"
+    );
+    fs::rename(&missing_dependency, &left_dependency).unwrap();
+
+    let incompatible_dir = root.join("incompatible-dependency");
+    fs::create_dir_all(&incompatible_dir).unwrap();
+    let incompatible_source = incompatible_dir.join("provider.nia");
+    let incompatible_selection = incompatible_dir.join("exports.toml");
+    let incompatible_package = incompatible_dir.join("dist");
+    fs::write(&incompatible_source, "pub fun value() bool { true }\n").unwrap();
+    fs::write(
+        &incompatible_selection,
+        "publisher='example'\nname='dependency'\nseries='stable'\nlinkage='static'\nexports=['value']\n",
+    )
+    .unwrap();
+    let incompatible_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&incompatible_source)
+        .arg("--publish-library")
+        .arg(&incompatible_selection)
+        .arg("--out-dir")
+        .arg(&incompatible_package)
+        .arg("--release")
+        .output_timeout_in_session("publish an ABI-incompatible dependency replacement");
+    assert!(
+        incompatible_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&incompatible_publish.stderr)
+    );
+    let copy_package_files = |source: &Path, destination: &Path| {
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), destination.join(entry.file_name())).unwrap();
+            }
+        }
+    };
+    copy_package_files(&incompatible_package, &left_dependency);
+    let rejected = support::nia_command()
+        .arg("check")
+        .arg(&client)
+        .arg("-M")
+        .arg(&provider_mapping)
+        .output_timeout_in_session("reject a changed transitive static ABI requirement");
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success()
+            && diagnostic.contains("does not satisfy its recorded requirements")
+            && diagnostic.contains("result"),
+        "the dependency closure must validate the roots compiled by its provider: {diagnostic}"
+    );
+
+    copy_package_files(&dependency_package, &left_dependency);
+    let compatible_dir = root.join("compatible-dependency");
+    fs::create_dir_all(&compatible_dir).unwrap();
+    let compatible_source = compatible_dir.join("provider.nia");
+    let compatible_selection = compatible_dir.join("exports.toml");
+    let compatible_package = compatible_dir.join("dist");
+    fs::write(&compatible_source, "pub fun value() i32 { 99 }\n").unwrap();
+    fs::write(
+        &compatible_selection,
+        "publisher='example'\nname='dependency'\nseries='stable'\nlinkage='static'\nexports=['value']\n",
+    )
+    .unwrap();
+    let compatible_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&compatible_source)
+        .arg("--publish-library")
+        .arg(&compatible_selection)
+        .arg("--out-dir")
+        .arg(&compatible_package)
+        .arg("--release")
+        .output_timeout_in_session("publish a same-ABI library with a different implementation");
+    assert!(
+        compatible_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compatible_publish.stderr)
+    );
+    copy_package_files(&compatible_package, &right_dependency);
+    let conflicting = support::nia_command()
+        .arg("check")
+        .arg(&client)
+        .arg("-M")
+        .arg(&provider_mapping)
+        .output_timeout_in_session("reject conflicting same-identity transitive archives");
+    let diagnostic = String::from_utf8_lossy(&conflicting.stderr);
+    assert!(
+        !conflicting.status.success()
+            && diagnostic.contains("conflicting native library")
+            && diagnostic.contains("provider -> left -> dep")
+            && diagnostic.contains("provider -> right -> dep"),
+        "the diamond must reject two different owners for one library identity: {diagnostic}"
+    );
 }

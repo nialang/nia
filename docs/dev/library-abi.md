@@ -217,6 +217,42 @@ source. An explicit binary dependency with missing requirements fails at the
 first unsatisfied path, for example `app -> read[Sensor] -> Source.Item`,
 including expected and supplied records, target and origin.
 
+### Bundled native-library dependencies (implemented static scope)
+
+The `.nialib` manifest records each directly mapped library dependency by its
+source-module alias, complete library identity and package-relative child
+index path. When a publishing compilation calls a dependency's native export,
+the edge also stores the exact `ClientRequirements` roots used by that
+compilation. Publishing copies the selected index and verified native files
+into the package tree. Child indexes are resolved relative to their containing
+package, so relocation does not preserve build-machine absolute paths.
+
+Import resolution recursively opens these edges, checks the recorded identity
+and native requirements before link planning, and rejects missing child files,
+alias collisions, dependency cycles and two different index records claiming
+one identity. An identical dependency reached through several branches shares
+one compiler binding owner and one native link input. Link inputs are ordered
+with dependents before their dependencies for archive linkers. Each packaged
+branch currently retains its own copy of nested dependency files, while the
+consumer deduplicates their native owners by identity.
+
+The CLI E2E `static_library_publication_carries_source_free_library_dependencies`
+publishes `A -> {B, C} -> D`, removes all provider source from the consumer
+path, links and runs with only A mapped, and checks that incompatible
+requirements, missing child artifacts and different same-identity D
+distributions fail before use. Windows x64 and Linux x86-64 runs pass. This
+evidence covers static archives and the same-build experimental index format.
+It does not verify transitive shared-image installation, platform loader
+search paths, cross-compiler compatibility or registry package resolution.
+
+Bundling a library dependency does not yet make every template dependency
+callable. Template bodies can call functions serialized in the same interface,
+but the template operation set has no stable external-library call instruction
+for a dependency's closed native export. Publishing a template that directly
+calls such an export currently fails during template collection. A future
+format change must bind that operation to the dependency identity and recorded
+export requirement before this use is supported.
+
 ## Boundary admission
 
 Freeze every observable type reachable from a public root. Expand aliases.

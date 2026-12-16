@@ -5,12 +5,15 @@ use nia_linker::{
     ArchiveOptions, ExecutableForm, ExecutableLinker, Interpreter, LinkOptions,
     StaticArchiveLinkInput,
 };
-use nia_package_metadata::library::{ArtifactPaths, Import, Library, Linkage, NativeLinkInput};
+use nia_package_metadata::library::{
+    ArtifactPaths, Import, Library, Linkage, NativeDependency, NativeLinkInput,
+};
 use nia_target::{Os, TargetConfig};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -28,8 +31,11 @@ enum Binding {
 struct Dependency {
     module_name: String,
     path: SourcePath,
+    index_path: PathBuf,
     import: Import,
     binding: Binding,
+    declared: bool,
+    native_required: bool,
 }
 
 pub struct Imports(Vec<Dependency>);
@@ -41,65 +47,147 @@ impl Imports {
         target: TargetConfig,
     ) -> Result<Self, String> {
         let mut imports = Vec::new();
-        let mut seen = BTreeMap::new();
-        let mut resolve = |module_name: &str,
-                           path: &mut SourcePath,
-                           binding|
-         -> Result<(), String> {
-            let file = Path::new(path.as_str());
-            if file.extension().is_none_or(|ext| ext != "nialib") {
-                return if binding == Binding::Plugin {
-                    Err("--plugin requires a .nialib index".into())
-                } else {
-                    Ok(())
-                };
+        let mut aliases = BTreeMap::<String, String>::new();
+        let mut identities = BTreeMap::<String, ([u8; 32], String)>::new();
+        let mut identity_bindings = BTreeMap::<String, Binding>::new();
+        let mut direct_identities = BTreeMap::<String, String>::new();
+        let mut roots = Vec::new();
+
+        for (name, path) in map.root_bindings_mut() {
+            let index_path = PathBuf::from(path.as_str());
+            if index_path.extension().is_none_or(|ext| ext != "nialib") {
+                continue;
             }
-            let import =
-                Library::open(file, target).map_err(|e| format!("{}: {e}", file.display()))?;
-            if binding == Binding::Plugin && import.library.linkage() != Linkage::Shared {
+            let import = Library::open(&index_path, target)
+                .map_err(|error| format!("{}: {error}", index_path.display()))?;
+            let identity = import.library.identity();
+            if let Some(previous_module) = direct_identities.get(&identity) {
+                return Err(format!(
+                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{name}`"
+                ));
+            }
+            register_identity(
+                &identity,
+                &import,
+                name,
+                Binding::Linked,
+                &mut identities,
+                &mut identity_bindings,
+            )?;
+            direct_identities.insert(identity.clone(), name.to_owned());
+            aliases.insert(name.to_owned(), identity.clone());
+            let binding_path = SourcePath::with_identity(
+                index_path.to_string_lossy(),
+                format!("@nialib/{identity}/bindings.nia"),
+            );
+            *path = binding_path.clone();
+            imports.push(Dependency {
+                module_name: name.to_owned(),
+                path: binding_path,
+                index_path: index_path.clone(),
+                import: import.clone(),
+                binding: Binding::Linked,
+                declared: true,
+                native_required: true,
+            });
+            roots.push((name.to_owned(), index_path, import));
+        }
+
+        let expanded = direct_identities.keys().cloned().collect::<BTreeSet<_>>();
+        let mut resolver = DependencyResolver {
+            target,
+            map,
+            aliases: &mut aliases,
+            identities: &mut identities,
+            identity_bindings: &mut identity_bindings,
+            expanded,
+            imports: &mut imports,
+        };
+        for (root_alias, index_path, import) in roots {
+            for edge in import.dependencies() {
+                let child_index = bundled_dependency_index(
+                    index_path
+                        .parent()
+                        .ok_or("library index has no package root")?,
+                    &edge.index_path,
+                )?;
+                let child = Library::open(&child_index, target).map_err(|error| {
+                    format!(
+                        "dependency `{}` at {}: {error}",
+                        edge.alias,
+                        child_index.display()
+                    )
+                })?;
+                validate_dependency_edge(edge, &child.library)?;
+                resolver.resolve(
+                    edge.alias.clone(),
+                    child_index,
+                    child,
+                    format!("{root_alias} -> {}", edge.alias),
+                    edge.requirements.is_some(),
+                )?;
+            }
+        }
+
+        for (name, path) in plugins {
+            if map.get(&name).is_some() || aliases.contains_key(&name) {
+                return Err(format!("duplicate plugin module `{name}`"));
+            }
+            let index_path = PathBuf::from(path.as_str());
+            if index_path.extension().is_none_or(|ext| ext != "nialib") {
+                return Err("--plugin requires a .nialib index".into());
+            }
+            let import = Library::open(&index_path, target)
+                .map_err(|error| format!("{}: {error}", index_path.display()))?;
+            if import.library.linkage() != Linkage::Shared {
                 return Err(format!(
                     "--plugin requires a shared library: {}",
-                    file.display()
+                    index_path.display()
                 ));
             }
             let identity = import.library.identity();
-            if let Some(previous_module) = seen.get(&identity) {
+            if let Some(previous_module) = direct_identities.get(&identity) {
                 return Err(format!(
-                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{module_name}`"
+                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{name}`"
                 ));
             }
-            seen.insert(identity, module_name.to_owned());
-            // Generated declarations have no relative source imports. Their
-            // identity follows the library series across installations. The
-            // frontend fingerprints their contents separately.
-            *path = SourcePath::with_identity(
-                path.as_str(),
-                format!("@nialib/{}/bindings.nia", import.library.identity()),
+            register_identity(
+                &identity,
+                &import,
+                &name,
+                Binding::Plugin,
+                &mut identities,
+                &mut identity_bindings,
+            )?;
+            direct_identities.insert(identity.clone(), name.clone());
+            aliases.insert(name.clone(), identity.clone());
+            let binding_path = SourcePath::with_identity(
+                index_path.to_string_lossy(),
+                format!("@nialib/{identity}/bindings.nia"),
             );
+            map.try_insert(name.clone(), binding_path.clone())?;
             imports.push(Dependency {
-                module_name: module_name.to_owned(),
-                path: path.clone(),
+                module_name: name,
+                path: binding_path,
+                index_path,
                 import,
-                binding,
+                binding: Binding::Plugin,
+                declared: true,
+                native_required: true,
             });
-            Ok(())
-        };
-        for (name, path) in map.root_bindings_mut() {
-            resolve(name, path, Binding::Linked)?;
         }
-        for (name, mut path) in plugins {
-            if map.get(&name).is_some() {
-                return Err(format!("duplicate plugin module `{name}`"));
-            }
-            resolve(&name, &mut path, Binding::Plugin)?;
-            map.try_insert(name, path)?;
-        }
-        imports.sort_by_key(|dep| dep.import.library.identity());
-        Ok(Self(imports))
+
+        let imports = Self(imports);
+        imports.link_order()?;
+        Ok(imports)
     }
 
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
+        let mut installed = BTreeSet::new();
         for dep in &self.0 {
+            if !installed.insert(dep.import.library.identity()) {
+                continue;
+            }
             driver
                 .set_source_path(
                     dep.path.clone(),
@@ -110,13 +198,31 @@ impl Imports {
         Ok(())
     }
 
-    pub fn link(&self, options: &mut LinkOptions) -> Result<(), String> {
+    pub fn link(
+        &self,
+        options: &mut LinkOptions,
+        roots: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(), String> {
+        let mut linked = BTreeSet::new();
+        let mut required = self
+            .0
+            .iter()
+            .filter(|dependency| dependency.native_required)
+            .map(|dependency| dependency.import.library.identity())
+            .collect::<BTreeSet<_>>();
+        required.extend(
+            roots
+                .iter()
+                .filter(|(_, exports)| !exports.is_empty())
+                .map(|(identity, _)| identity.clone()),
+        );
         for Dependency {
             path,
             import,
             binding,
+            native_required,
             ..
-        } in &self.0
+        } in self.link_order()?
         {
             if *binding == Binding::Plugin {
                 if import.library.target.os() == Os::Linux {
@@ -128,6 +234,12 @@ impl Imports {
                         }
                     }
                 }
+                continue;
+            }
+            if !native_required && !required.contains(&import.library.identity()) {
+                continue;
+            }
+            if !linked.insert(import.library.identity()) {
                 continue;
             }
             let root = Path::new(path.as_str())
@@ -160,6 +272,63 @@ impl Imports {
             }
         }
         Ok(())
+    }
+
+    fn link_order(&self) -> Result<Vec<&Dependency>, String> {
+        let mut nodes = BTreeMap::<String, &Dependency>::new();
+        for dependency in &self.0 {
+            let identity = dependency.import.library.identity();
+            match nodes.get(&identity) {
+                Some(previous) if previous.native_required || !dependency.native_required => {}
+                _ => {
+                    nodes.insert(identity, dependency);
+                }
+            }
+        }
+        let mut children = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut parents = BTreeMap::<String, usize>::new();
+        for (identity, dependency) in &nodes {
+            parents.entry(identity.clone()).or_insert(0);
+            if dependency.binding == Binding::Plugin {
+                continue;
+            }
+            let edges = dependency
+                .import
+                .dependencies()
+                .iter()
+                .map(|edge| edge.identity.clone())
+                .filter(|child| nodes.contains_key(child))
+                .collect::<BTreeSet<_>>();
+            for child in &edges {
+                *parents.entry(child.clone()).or_default() += 1;
+            }
+            children.insert(identity.clone(), edges);
+        }
+        let mut ready = parents
+            .iter()
+            .filter_map(|(identity, count)| (*count == 0).then_some(identity.clone()))
+            .collect::<BTreeSet<_>>();
+        let mut ordered = Vec::with_capacity(nodes.len());
+        while let Some(identity) = ready.pop_first() {
+            if let Some(dependency) = nodes.get(&identity) {
+                ordered.push(*dependency);
+            }
+            if let Some(dependencies) = children.get(&identity) {
+                for child in dependencies {
+                    let count = parents
+                        .get_mut(child)
+                        .ok_or("missing native dependency graph node")?;
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.insert(child.clone());
+                    }
+                }
+            }
+        }
+        if ordered.len() != nodes.len() {
+            return Err("cyclic native library dependency closure".into());
+        }
+        Ok(ordered)
     }
 
     /// Check persisted client contracts against the exports this source
@@ -230,6 +399,403 @@ impl Imports {
         }
         Ok(())
     }
+
+    /// Copy declared source-free library inputs into a package and record the
+    /// exact native roots used by the publishing compilation.
+    fn bundle_declared_dependencies(
+        &self,
+        output: &Path,
+        roots: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Vec<NativeDependency>, String> {
+        let mut dependencies = Vec::new();
+        for dependency in self.0.iter().filter(|dependency| dependency.declared) {
+            if dependency.binding == Binding::Plugin {
+                return Err(format!(
+                    "cannot publish a library with explicit plugin dependency `{}`",
+                    dependency.module_name
+                ));
+            }
+            let identity = dependency.import.library.identity();
+            let required_exports = roots
+                .get(&identity)
+                .into_iter()
+                .flatten()
+                .filter(|name| {
+                    dependency
+                        .import
+                        .library
+                        .interface
+                        .exports
+                        .iter()
+                        .any(|export| export.name == **name)
+                })
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let requirements = if required_exports.is_empty() {
+                None
+            } else {
+                let exports = required_exports
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                Some(
+                    dependency
+                        .import
+                        .library
+                        .requirements(&exports)
+                        .map_err(|error| {
+                            format!(
+                                "cannot record requirements for `{}`: {error}",
+                                dependency.module_name
+                            )
+                        })?,
+                )
+            };
+            let directory = blake3::hash(identity.as_bytes()).to_hex().to_string();
+            let relative_index = format!("dependencies/{directory}/interface.nialib");
+            let relative_root = Path::new(&relative_index)
+                .parent()
+                .ok_or("dependency index path has no package directory")?;
+            let source_root = dependency
+                .index_path
+                .parent()
+                .ok_or("dependency index has no package root")?;
+            let destination_root = output.join(relative_root);
+            copy_library_package(
+                &dependency.import,
+                source_root,
+                &destination_root,
+                dependency.import.library.target,
+                0,
+            )?;
+            dependencies.push(NativeDependency {
+                alias: dependency.module_name.clone(),
+                identity,
+                index_path: relative_index,
+                requirements,
+            });
+        }
+        dependencies.sort_by(|left, right| left.alias.cmp(&right.alias));
+        Ok(dependencies)
+    }
+}
+
+fn register_identity(
+    identity: &str,
+    import: &Import,
+    route: &str,
+    binding: Binding,
+    identities: &mut BTreeMap<String, ([u8; 32], String)>,
+    identity_bindings: &mut BTreeMap<String, Binding>,
+) -> Result<(), String> {
+    let fingerprint = import.index_fingerprint();
+    if let Some((previous_fingerprint, previous_module)) = identities.get(identity) {
+        if previous_fingerprint != &fingerprint {
+            return Err(format!(
+                "conflicting native library {identity} is supplied through routes `{previous_module}` and `{route}`"
+            ));
+        }
+    } else {
+        identities.insert(identity.to_owned(), (fingerprint, route.to_owned()));
+    }
+    if let Some(previous_binding) = identity_bindings.get(identity) {
+        if *previous_binding != binding {
+            return Err(format!(
+                "native library {identity} is mapped as both a linked dependency and a plugin"
+            ));
+        }
+    } else {
+        identity_bindings.insert(identity.to_owned(), binding);
+    }
+    Ok(())
+}
+
+struct DependencyResolver<'a> {
+    target: TargetConfig,
+    map: &'a mut nia_driver::ModuleMap,
+    aliases: &'a mut BTreeMap<String, String>,
+    identities: &'a mut BTreeMap<String, ([u8; 32], String)>,
+    identity_bindings: &'a mut BTreeMap<String, Binding>,
+    expanded: BTreeSet<String>,
+    imports: &'a mut Vec<Dependency>,
+}
+
+impl DependencyResolver<'_> {
+    fn resolve(
+        &mut self,
+        module_name: String,
+        index_path: PathBuf,
+        import: Import,
+        route: String,
+        native_required: bool,
+    ) -> Result<(), String> {
+        let identity = import.library.identity();
+        register_identity(
+            &identity,
+            &import,
+            &route,
+            Binding::Linked,
+            self.identities,
+            self.identity_bindings,
+        )?;
+        match self.aliases.get(&module_name) {
+            Some(previous_identity) if previous_identity != &identity => {
+                return Err(format!(
+                    "library dependency alias `{module_name}` resolves to both {previous_identity} and {identity}"
+                ));
+            }
+            Some(_) => {
+                if let Some(existing) = self.imports.iter_mut().find(|dependency| {
+                    dependency.module_name == module_name
+                        && dependency.import.library.identity() == identity
+                }) {
+                    existing.native_required |= native_required;
+                }
+            }
+            None => {
+                if self.map.get(&module_name).is_some() {
+                    return Err(format!(
+                        "library dependency alias `{module_name}` conflicts with an existing source module"
+                    ));
+                }
+                let binding_path = SourcePath::with_identity(
+                    index_path.to_string_lossy(),
+                    format!("@nialib/{identity}/bindings.nia"),
+                );
+                self.map
+                    .try_insert(module_name.clone(), binding_path.clone())?;
+                self.aliases.insert(module_name.clone(), identity.clone());
+                self.imports.push(Dependency {
+                    module_name,
+                    path: binding_path,
+                    index_path: index_path.clone(),
+                    import: import.clone(),
+                    binding: Binding::Linked,
+                    declared: false,
+                    native_required,
+                });
+            }
+        }
+        if !self.expanded.insert(identity) {
+            return Ok(());
+        }
+        let package_root = index_path
+            .parent()
+            .ok_or("dependency library index has no package root")?;
+        for edge in import.dependencies() {
+            let child_index = bundled_dependency_index(package_root, &edge.index_path)?;
+            let child = Library::open(&child_index, self.target).map_err(|error| {
+                format!(
+                    "dependency `{}` at {}: {error}",
+                    edge.alias,
+                    child_index.display()
+                )
+            })?;
+            validate_dependency_edge(edge, &child.library)?;
+            self.resolve(
+                edge.alias.clone(),
+                child_index,
+                child,
+                format!("{route} -> {}", edge.alias),
+                edge.requirements.is_some(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_dependency_edge(edge: &NativeDependency, dependency: &Library) -> Result<(), String> {
+    let identity = dependency.identity();
+    if identity != edge.identity {
+        return Err(format!(
+            "dependency `{}` expected library {}, found {identity}",
+            edge.alias, edge.identity
+        ));
+    }
+    if let Some(requirements) = &edge.requirements {
+        dependency
+            .check_requirements(requirements)
+            .map_err(|error| {
+                format!(
+                    "dependency `{}` ({identity}) does not satisfy its recorded requirements: {}",
+                    edge.alias,
+                    compatibility_error(&error)
+                )
+            })?;
+    }
+    Ok(())
+}
+
+fn bundled_dependency_index(package_root: &Path, relative_index: &str) -> Result<PathBuf, String> {
+    let mut path = package_root.to_path_buf();
+    let components = relative_index.split('/').collect::<Vec<_>>();
+    for (position, component) in components.iter().enumerate() {
+        path.push(component);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            format!(
+                "cannot read bundled library dependency {}: {error}",
+                path.display()
+            )
+        })?;
+        #[cfg(windows)]
+        let is_reparse_point = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse_point = false;
+        if metadata.file_type().is_symlink() || is_reparse_point {
+            return Err(format!(
+                "bundled library dependency path contains a symbolic link: {}",
+                path.display()
+            ));
+        }
+        let final_component = position + 1 == components.len();
+        if final_component && !metadata.is_file() {
+            return Err(format!(
+                "bundled library dependency index is not a regular file: {}",
+                path.display()
+            ));
+        }
+        if !final_component && !metadata.is_dir() {
+            return Err(format!(
+                "bundled library dependency component is not a directory: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
+}
+
+fn copy_library_package(
+    import: &Import,
+    source_root: &Path,
+    destination_root: &Path,
+    target: TargetConfig,
+    depth: usize,
+) -> Result<(), String> {
+    if depth >= 32 {
+        return Err("native library dependency closure exceeds the nesting limit".into());
+    }
+    let _ = import.verified_link_input(source_root).map_err(|error| {
+        format!(
+            "cannot package dependency {}: {error}",
+            import.library.identity()
+        )
+    })?;
+    let source_index = source_root.join("interface.nialib");
+    let destination_index = destination_root.join("interface.nialib");
+    let source_index_bytes = read_library_index(&source_index)?;
+    if blake3::hash(&source_index_bytes).as_bytes() != &import.index_fingerprint() {
+        return Err(format!(
+            "library index changed while packaging dependency {}",
+            import.library.identity()
+        ));
+    }
+    if destination_index.exists() {
+        let existing = read_library_index(&destination_index)?;
+        if source_index_bytes == existing {
+            import
+                .verified_link_input(destination_root)
+                .map_err(|error| {
+                    format!(
+                        "cannot reuse bundled dependency {}: {error}",
+                        import.library.identity()
+                    )
+                })?;
+            return Ok(());
+        }
+        return Err(format!(
+            "conflicting bundled copies of native library {}",
+            import.library.identity()
+        ));
+    }
+    fs::create_dir_all(destination_root).map_err(|error| {
+        format!(
+            "cannot create bundled dependency directory {}: {error}",
+            destination_root.display()
+        )
+    })?;
+    fs::write(&destination_index, source_index_bytes).map_err(|error| {
+        format!(
+            "cannot write bundled library index {}: {error}",
+            destination_index.display()
+        )
+    })?;
+    match import.library.artifact_paths(source_root) {
+        ArtifactPaths::Interface => {}
+        ArtifactPaths::Static { archive } => {
+            copy_artifact(&archive, destination_root)?;
+        }
+        ArtifactPaths::Shared { image, imports } => {
+            copy_artifact(&image, destination_root)?;
+            if let Some(imports) = imports {
+                copy_artifact(&imports, destination_root)?;
+            }
+        }
+    }
+    for edge in import.dependencies() {
+        let child_index = bundled_dependency_index(source_root, &edge.index_path)?;
+        let child = Library::open(&child_index, target).map_err(|error| {
+            format!(
+                "dependency `{}` at {}: {error}",
+                edge.alias,
+                child_index.display()
+            )
+        })?;
+        validate_dependency_edge(edge, &child.library)?;
+        let relative_root = Path::new(&edge.index_path)
+            .parent()
+            .ok_or("dependency index path has no package root")?;
+        let child_destination = destination_root.join(relative_root);
+        copy_library_package(
+            &child,
+            child_index
+                .parent()
+                .ok_or("dependency index has no package root")?,
+            &child_destination,
+            target,
+            depth + 1,
+        )?;
+    }
+    import
+        .verified_link_input(destination_root)
+        .map_err(|error| {
+            format!(
+                "copied dependency {} failed artifact verification: {error}",
+                import.library.identity()
+            )
+        })?;
+    Ok(())
+}
+
+fn read_library_index(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("cannot read library index {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(nia_package_metadata::library::MAX_LIBRARY_INDEX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read library index {}: {error}", path.display()))?;
+    if bytes.len() > nia_package_metadata::library::MAX_LIBRARY_INDEX_BYTES {
+        return Err(format!(
+            "library index exceeds size limit: {}",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
+fn copy_artifact(source: &Path, destination_root: &Path) -> Result<(), String> {
+    let file_name = source
+        .file_name()
+        .ok_or("native library artifact has no file name")?;
+    fs::copy(source, destination_root.join(file_name)).map_err(|error| {
+        format!(
+            "cannot copy native library artifact {}: {error}",
+            source.display()
+        )
+    })?;
+    Ok(())
 }
 
 fn requirements_path(output: &Path, module_name: &str) -> PathBuf {
@@ -306,10 +872,15 @@ impl Drop for Stage {
 pub fn publish(
     driver: &Driver,
     request: CheckRequest,
+    imports: &Imports,
     declaration: &Path,
     destination: &Path,
 ) -> Result<(), String> {
     let target = driver.config().artifact_target;
+    let roots = driver
+        .imported_library_call_roots(&request)
+        .result
+        .map_err(|error| nia_driver::render_driver_error(&error, None, None))?;
     let library = Library::declaration(declaration, target, |selection| {
         driver.library_interface(&request, selection)
     })?;
@@ -327,7 +898,19 @@ pub fn publish(
     if library.linkage() != Linkage::Interface {
         publish_native(driver, request, &library, &stage.0, &output)?;
     }
-    library.seal(&output)?;
+    if imports
+        .0
+        .iter()
+        .filter(|dependency| dependency.declared)
+        .any(|dependency| dependency.import.library.identity() == library.identity())
+    {
+        return Err(format!(
+            "library `{}` cannot depend on its own identity",
+            library.identity()
+        ));
+    }
+    let dependencies = imports.bundle_declared_dependencies(&output, &roots)?;
+    library.seal_with_dependencies(&output, dependencies)?;
     fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
 }
 
