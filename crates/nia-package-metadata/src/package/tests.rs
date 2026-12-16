@@ -1879,14 +1879,7 @@ fn workspace_rejects_unlisted_packages_invalid_patterns_and_ambiguous_names() {
 
 #[test]
 fn root_package_source_identity_excludes_workspace_member_trees() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-source-identity-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("workspace-source-identity");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("crates/lib/src")).unwrap();
     std::fs::write(
@@ -1916,14 +1909,7 @@ fn root_package_source_identity_excludes_workspace_member_trees() {
 
 #[test]
 fn workspace_inheritance_requires_an_explicit_existing_value() {
-    let root = std::env::temp_dir().join(format!(
-        "nia-workspace-invalid-inheritance-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = lock_test_root("workspace-invalid-inheritance");
     let member = root.join("app");
     std::fs::create_dir_all(&member).unwrap();
     std::fs::write(
