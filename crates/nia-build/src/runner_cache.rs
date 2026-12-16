@@ -582,6 +582,7 @@ mod tests {
     use crate::{BuildRunnerSource, BuildStepSelection, OptimizationMode};
     use nia_driver::TimingMode;
     use nia_target_config::BuildProfile;
+    use nia_test_support::test_dir;
     use nia_timing::TimingFormat;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
@@ -660,9 +661,7 @@ mod tests {
 
     #[test]
     fn std_source_content_is_part_of_runner_cache_identity() {
-        let root =
-            std::env::temp_dir().join(format!("nia-runner-cache-key-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-key");
         let invocation = invocation(&root);
         let std_root = invocation.toolchain.resource_root().join("std/root.nia");
         fs::write(&std_root, b"pub fun first() () {}").unwrap();
@@ -678,11 +677,7 @@ mod tests {
 
     #[test]
     fn artifact_optimization_is_not_part_of_runner_cache_identity() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-artifact-optimization-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-artifact-optimization");
         let mut invocation = invocation(&root);
         let runner = BuildRunnerSource {
             path: "runner.nia".into(),
@@ -709,12 +704,7 @@ mod tests {
 
     #[test]
     fn runner_executable_cache_is_atomic_checked_and_executable() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-executable-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-executable");
         let invocation = invocation(&root);
         let key = "bundle-test";
         fs::create_dir_all(invocation.runner_executable.parent().unwrap()).unwrap();
@@ -751,12 +741,7 @@ mod tests {
 
     #[test]
     fn runner_cache_rejects_non_regular_entry_as_a_miss() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-non-regular-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-non-regular");
         let invocation = invocation(&root);
         let key = "non-regular";
         fs::create_dir_all(invocation.runner_executable.parent().unwrap()).unwrap();
@@ -773,17 +758,11 @@ mod tests {
             RunnerCacheStatus::Miss(RunnerCacheMissReason::InvalidRecord)
         ));
         assert!(cache.exists(), "directories are not removed as files");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn runner_cache_identity_frames_source_paths_and_contents() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-framing-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-framing");
         let invocation = invocation(&root);
         let std_root = invocation.toolchain.resource_root().join("std");
         let runner = BuildRunnerSource {
@@ -798,7 +777,6 @@ mod tests {
         let second = cache_key(&invocation, &runner).unwrap();
 
         assert_ne!(first, second);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -806,12 +784,7 @@ mod tests {
     fn runner_cache_retires_symlink_as_a_miss() {
         use std::os::unix::fs::symlink;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-symlink-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-symlink");
         let invocation = invocation(&root);
         let key = "symlink";
         fs::create_dir_all(invocation.runner_executable.parent().unwrap()).unwrap();
@@ -831,17 +804,11 @@ mod tests {
         ));
         assert!(!cache.exists(), "symlink cache record must be retired");
         assert!(outside.exists(), "retirement must not remove the target");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn runner_cache_rejects_oversized_inputs_before_reading_them() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-bounds-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-bounds");
         let invocation = invocation(&root);
         let runner = BuildRunnerSource {
             path: "runner.nia".into(),
@@ -871,12 +838,7 @@ mod tests {
 
     #[test]
     fn runner_cache_rejects_oversized_source_trees() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-tree-bounds-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-tree-bounds");
         let invocation = invocation(&root);
         let std_root = invocation.toolchain.resource_root().join("std");
         for index in 0..=MAX_RUNNER_INPUT_TREE_BYTES / MAX_RUNNER_INPUT_BYTES as u64 {
@@ -897,17 +859,11 @@ mod tests {
             error.to_string().contains("tree exceeds its size limit"),
             "{error}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn runner_cache_rejects_excessive_source_tree_entries() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-entry-bounds-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-entry-bounds");
         let invocation = invocation(&root);
         let runner = BuildRunnerSource {
             path: "runner.nia".into(),
@@ -925,7 +881,6 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("too many entries"), "{error}");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -934,11 +889,7 @@ mod tests {
             DependencyScope, DependencySource, PackageDependency, PackageDependencyReport,
             PackageGraphNode, PackageManifest,
         };
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-build-closure-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-build-closure");
         let mut invocation = invocation(&root);
         let runner = BuildRunnerSource {
             path: "runner.nia".into(),
@@ -989,17 +940,11 @@ mod tests {
             baseline,
             "a transitive build input changes it"
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn runner_cache_rejects_excessive_source_tree_depth() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-runner-cache-depth-bounds-{}-{}",
-            std::process::id(),
-            formats::RUNNER_CACHE.path_component
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let root = test_dir("runner-cache-depth-bounds");
         let invocation = invocation(&root);
         let runner = BuildRunnerSource {
             path: "runner.nia".into(),
@@ -1017,6 +962,5 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("depth limit"), "{error}");
-        let _ = fs::remove_dir_all(root);
     }
 }
