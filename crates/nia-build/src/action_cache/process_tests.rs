@@ -29,12 +29,8 @@ impl Drop for ChildGroup {
     }
 }
 
-fn test_root() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "nia-build-action-cache-cross-process-stress-{}-{}",
-        std::process::id(),
-        CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ))
+fn test_root() -> nia_test_support::TestDir {
+    nia_test_support::test_dir("action-cache-cross-process-stress")
 }
 
 fn action() -> ActionKey {
@@ -127,7 +123,7 @@ fn cross_process_generated_file_cache_worker() {
 
     let payload = stress_payload();
     let identity = identity(&payload);
-    let cache = GeneratedFileCache::new(root.clone());
+    let cache = GeneratedFileCache::new(root.to_path_buf());
     match role.as_str() {
         "publisher" => cache
             .publish(&identity, &payload)
@@ -198,7 +194,7 @@ fn cross_process_publishers_and_readers_share_one_complete_entry() {
 
     let payload = stress_payload();
     let identity = identity(&payload);
-    let cache = GeneratedFileCache::new(root.clone());
+    let cache = GeneratedFileCache::new(root.to_path_buf());
     assert_eq!(
         cache.lookup(&identity).expect("final cache lookup"),
         GeneratedFileCacheLookup::Hit(payload)
@@ -233,5 +229,10 @@ fn cross_process_publishers_and_readers_share_one_complete_entry() {
         "mutation locks remained after workers exited"
     );
 
-    let _ = fs::remove_dir_all(root);
+    let root_path = root.to_path_buf();
+    drop(root);
+    assert!(
+        !root_path.exists(),
+        "cross-process action-cache scratch should be removed with its TestDir owner"
+    );
 }
