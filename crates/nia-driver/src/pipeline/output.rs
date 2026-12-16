@@ -176,13 +176,17 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::{TestDir, test_dir};
+
+    fn output_test_dir(name: &str) -> TestDir {
+        test_dir(&format!("driver-output-{name}"))
+    }
 
     #[test]
     fn large_tool_output_is_streamed_and_atomically_installed() {
-        let root = TempDir::new("nia_driver_streamed_output");
-        fs::create_dir_all(root.path()).expect("create test root");
-        let source = root.path().join("source.a");
-        let output = root.path().join("nested/output.a");
+        let root = output_test_dir("streamed-output");
+        let source = root.join("source.a");
+        let output = root.join("nested/output.a");
         let payload = vec![0x6b; FILE_STREAM_BYTES * 5 + 29];
         fs::write(&source, &payload).expect("write source");
 
@@ -193,12 +197,11 @@ mod tests {
 
     #[test]
     fn missing_tool_output_preserves_existing_destination() {
-        let root = TempDir::new("nia_driver_missing_output");
-        fs::create_dir_all(root.path()).expect("create test root");
-        let output = root.path().join("output.a");
+        let root = output_test_dir("missing-output");
+        let output = root.join("output.a");
         fs::write(&output, b"existing").expect("write existing output");
 
-        let error = install_streamed_output(&root.path().join("missing.a"), &output)
+        let error = install_streamed_output(&root.join("missing.a"), &output)
             .expect_err("missing source must fail");
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
@@ -210,11 +213,10 @@ mod tests {
     fn output_directory_rejects_intermediate_symlink() {
         use std::os::unix::fs::symlink;
 
-        let root = TempDir::new("nia_driver_output_symlink");
-        fs::create_dir_all(root.path()).expect("create test root");
-        let outside = root.path().join("outside");
+        let root = output_test_dir("symlink-directory");
+        let outside = root.join("outside");
         fs::create_dir(&outside).expect("create outside directory");
-        let redirected = root.path().join("redirected");
+        let redirected = root.join("redirected");
         symlink(&outside, &redirected).expect("create directory symlink");
 
         let error = ensure_output_directory(&redirected.join("nested"))
@@ -228,11 +230,10 @@ mod tests {
     fn output_file_rejects_final_symlink() {
         use std::os::unix::fs::symlink;
 
-        let root = TempDir::new("nia_driver_output_file_symlink");
-        fs::create_dir_all(root.path()).expect("create test root");
-        let outside = root.path().join("outside");
+        let root = output_test_dir("symlink-file");
+        let outside = root.join("outside");
         fs::write(&outside, b"preserved").expect("write outside file");
-        let redirected = root.path().join("redirected");
+        let redirected = root.join("redirected");
         symlink(&outside, &redirected).expect("create file symlink");
 
         let error = write_output_file(&redirected, b"replacement")
