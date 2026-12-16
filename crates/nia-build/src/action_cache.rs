@@ -1299,13 +1299,10 @@ mod tests {
 
     use super::*;
     use crate::PackageKey;
+    use nia_test_support::test_dir;
 
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-build-action-cache-{name}-{}-{}",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-build-action-cache-{name}"))
     }
 
     fn action() -> ActionKey {
@@ -1360,8 +1357,6 @@ mod tests {
             open_cache_entry(&alias).is_err(),
             "cache symlink must be rejected"
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1380,8 +1375,6 @@ mod tests {
             .expect_err("cache namespace symlink must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!outside.join("generated-files").exists());
-
-        let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
     }
 
@@ -1396,7 +1389,7 @@ mod tests {
         fs::create_dir_all(&outside).expect("create outside root");
         symlink(&outside, root.join("actions")).expect("create namespace symlink");
 
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let result = cache.lookup(&identity(
             &output("generated/source.nia"),
             b"source",
@@ -1404,15 +1397,13 @@ mod tests {
         ));
         let error = result.expect_err("cache lookup symlink must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-
-        let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
     fn generated_file_entry_round_trips() {
         let root = test_root("round-trip");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
 
         assert_eq!(
@@ -1424,14 +1415,12 @@ mod tests {
             cache.lookup(&identity).expect("warm lookup"),
             GeneratedFileCacheLookup::Hit(b"source".to_vec())
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn generated_file_invalidation_is_component_exact() {
         let root = test_root("invalidation");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let logical_output = output("generated/source.nia");
         let baseline_toolchain = toolchain();
         let baseline = identity(&logical_output, b"source", baseline_toolchain);
@@ -1481,14 +1470,12 @@ mod tests {
                 GeneratedFileCacheLookup::Miss(ActionCacheMissReason::Invalidated(vec![expected]))
             );
         }
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn invalidation_scan_streams_nonmatching_generated_payloads() {
         let root = test_root("streamed-invalidation");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let logical_output = output("generated/large.bin");
         let payload = vec![0x5a; 4 * 1024 * 1024];
         let baseline = identity(&logical_output, &payload, toolchain());
@@ -1508,14 +1495,12 @@ mod tests {
                 ActionCacheInvalidation::Contents,
             ]))
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn invalidation_scan_rejects_untrusted_identity_lengths_before_allocating() {
         let root = test_root("invalid-invalidation-length");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let logical_output = output("generated/source.nia");
         let baseline = identity(&logical_output, b"source", toolchain());
         cache.publish(&baseline, b"source").expect("publish");
@@ -1532,14 +1517,12 @@ mod tests {
             GeneratedFileCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         );
         assert!(!path.exists(), "malformed candidate must be retired");
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn invalidation_scan_bounds_persisted_output_identity_bytes() {
         let root = test_root("invalid-output-identity-length");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let logical_output = output("generated/source.nia");
         let baseline = identity(&logical_output, b"source", toolchain());
         cache.publish(&baseline, b"source").expect("publish");
@@ -1563,14 +1546,12 @@ mod tests {
             !path.exists(),
             "oversized identity candidate must be retired"
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn corrupt_generated_file_entry_is_retired() {
         let root = test_root("corrupt");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
         cache.publish(&identity, b"source").expect("publish");
         let path = cache.path(identity.fingerprints);
@@ -1588,14 +1569,12 @@ mod tests {
             cache.lookup(&identity).expect("repaired lookup"),
             GeneratedFileCacheLookup::Hit(_)
         ));
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn oversized_exact_generated_file_entry_is_retired_without_full_read() {
         let root = test_root("oversized-exact-entry");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
         let path = cache.path(identity.fingerprints);
         fs::create_dir_all(path.parent().expect("entry directory"))
@@ -1609,14 +1588,12 @@ mod tests {
             GeneratedFileCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         );
         assert!(!path.exists(), "oversized exact entry must be retired");
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn generated_file_publication_requires_identity_payload() {
         let root = test_root("payload-identity");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
 
         let length_error = cache
@@ -1628,14 +1605,12 @@ mod tests {
             .expect_err("mismatched payload contents");
         assert_eq!(contents_error.kind(), io::ErrorKind::InvalidInput);
         assert!(!cache.path(identity.fingerprints).exists());
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn stale_corruption_retirement_does_not_remove_republished_entry() {
         let root = test_root("stale-retirement");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
         cache.publish(&identity, b"source").expect("publish");
         let path = cache.path(identity.fingerprints);
@@ -1657,7 +1632,6 @@ mod tests {
             cache.lookup(&identity).expect("lookup"),
             GeneratedFileCacheLookup::Hit(b"source".to_vec())
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1667,7 +1641,7 @@ mod tests {
         let barrier = Arc::new(Barrier::new(8));
         let handles = (0..8)
             .map(|_| {
-                let root = root.clone();
+                let root = root.to_path_buf();
                 let identity = identity.clone();
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
@@ -1682,7 +1656,7 @@ mod tests {
             handle.join().expect("publisher");
         }
 
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         assert_eq!(
             cache.lookup(&identity).expect("lookup"),
             GeneratedFileCacheLookup::Hit(b"source".to_vec())
@@ -1695,8 +1669,6 @@ mod tests {
             })
             .count();
         assert_eq!(entries, 1);
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1705,7 +1677,7 @@ mod tests {
         let payload = vec![0x5a; 4 * 1024 * 1024];
         let identity = identity(&output("generated/large.bin"), &payload, toolchain());
         let barrier = Arc::new(Barrier::new(2));
-        let writer_root = root.clone();
+        let writer_root = root.to_path_buf();
         let writer_identity = identity.clone();
         let writer_payload = payload.clone();
         let writer_barrier = Arc::clone(&barrier);
@@ -1717,7 +1689,7 @@ mod tests {
         });
 
         barrier.wait();
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         for _ in 0..1_000 {
             match cache.lookup(&identity).expect("concurrent lookup") {
                 GeneratedFileCacheLookup::Hit(found) => {
@@ -1733,14 +1705,12 @@ mod tests {
             cache.lookup(&identity).expect("accepted lookup"),
             GeneratedFileCacheLookup::Hit(payload)
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn invalidation_scan_recovers_an_entry_published_after_direct_miss() {
         let root = test_root("invalidation-scan-publish-race");
-        let cache = GeneratedFileCache::new(root.clone());
+        let cache = GeneratedFileCache::new(root.to_path_buf());
         let identity = identity(&output("generated/source.nia"), b"source", toolchain());
         cache.publish(&identity, b"source").expect("publish");
 
@@ -1750,7 +1720,5 @@ mod tests {
                 .expect("invalidation scan"),
             GeneratedFileCacheLookup::Hit(b"source".to_vec())
         );
-
-        let _ = fs::remove_dir_all(root);
     }
 }
