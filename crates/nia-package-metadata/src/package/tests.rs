@@ -1771,7 +1771,7 @@ fn workspace_member_graph_resolves_all_declared_roots_together() {
 
 #[test]
 fn workspace_globs_exclusions_and_independent_nested_workspaces() {
-    let root = std::env::temp_dir().join(format!("nia-workspace-globs-{}", std::process::id()));
+    let root = lock_test_root("workspace-globs");
     for name in ["app", "core", "excluded"] {
         fs::create_dir_all(root.join("packages").join(name)).unwrap();
         fs::write(
@@ -1837,7 +1837,7 @@ fn workspace_globs_exclusions_and_independent_nested_workspaces() {
 
 #[test]
 fn workspace_rejects_unlisted_packages_invalid_patterns_and_ambiguous_names() {
-    let root = std::env::temp_dir().join(format!("nia-workspace-invalid-{}", std::process::id()));
+    let root = lock_test_root("workspace-invalid");
     for name in ["app", "other"] {
         fs::create_dir_all(root.join(name)).unwrap();
         fs::write(
