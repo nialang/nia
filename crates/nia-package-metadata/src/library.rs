@@ -239,6 +239,12 @@ impl ClientRequirements {
     }
 }
 
+/// Compiler-owned module name used to reach one imported native library's
+/// generated bindings from a serialized template call.
+pub fn library_binding_module_name(identity: &str) -> String {
+    format!("nia_library_{}", blake3::hash(identity.as_bytes()).to_hex())
+}
+
 #[cfg(not(windows))]
 fn replace_requirements_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     fs::rename(temporary, destination)
@@ -2101,6 +2107,11 @@ impl ContractDifference {
 }
 
 impl Interface {
+    /// Closed native exports referenced by the source-free template closure.
+    pub fn template_native_library_calls(&self) -> BTreeSet<(String, String)> {
+        template::native_library_calls(&self.templates, &self.traits)
+    }
+
     /// One definition per nominal identity in this library series.
     pub fn records(&self) -> Result<BTreeMap<&str, &str>, String> {
         let mut records = BTreeMap::new();
@@ -2440,6 +2451,7 @@ impl Library {
         dependencies: Vec<NativeDependency>,
     ) -> Result<(), String> {
         validate_native_dependencies(&dependencies, self.target)?;
+        validate_template_dependency_calls(&self.interface, &dependencies)?;
         let artifacts = self.artifact_paths(root).digests()?;
         let manifest = Manifest {
             epoch: nia_compat::PROTOCOL_EPOCH,
@@ -2486,6 +2498,7 @@ impl Library {
         }
         m.artifacts.validate(target)?;
         validate_native_dependencies(&m.dependencies, target)?;
+        validate_template_dependency_calls(&m.interface, &m.dependencies)?;
         let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
@@ -2516,9 +2529,92 @@ fn validate_native_dependencies(
     Ok(())
 }
 
+fn validate_template_dependency_calls(
+    interface: &Interface,
+    dependencies: &[NativeDependency],
+) -> Result<(), String> {
+    for (identity, name) in interface.template_native_library_calls() {
+        let dependency = dependencies
+            .iter()
+            .find(|dependency| dependency.identity == identity)
+            .ok_or_else(|| {
+                format!("template call to `{name}` has no recorded library dependency {identity}")
+            })?;
+        let requirements = dependency.requirements.as_ref().ok_or_else(|| {
+            format!(
+                "template call to `{name}` is missing its recorded native dependency requirement"
+            )
+        })?;
+        if !requirements
+            .exports
+            .iter()
+            .any(|export| export.name == name)
+        {
+            return Err(format!(
+                "template call to `{name}` is missing its recorded native export requirement"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_native_calls_require_a_bundled_requirement_edge() {
+        let provider = requirements_library();
+        let identity = provider.identity();
+        let ty = vec![template::Op::Primitive { ty: Scalar::I32 }];
+        let interface = Interface {
+            publisher: "example".into(),
+            name: "wrapper".into(),
+            series: "stable".into(),
+            exports: vec![],
+            templates: vec![Template {
+                name: Some("apply".into()),
+                binders: vec![template::Binder::Type],
+                predicates: vec![],
+                parameters: vec![ty.clone()],
+                result: ty.clone(),
+                body: vec![
+                    template::Op::Argument { index: 0 },
+                    template::Op::LibraryCall {
+                        identity: identity.clone(),
+                        name: "read".into(),
+                        parameters: vec![ty.clone()],
+                        result: ty,
+                    },
+                ],
+            }],
+            traits: vec![],
+        };
+        assert!(validate_template_dependency_calls(&interface, &[]).is_err());
+
+        let dependency = NativeDependency {
+            alias: "math".into(),
+            index_path: format!(
+                "dependencies/{}/interface.nialib",
+                blake3::hash(identity.as_bytes()).to_hex()
+            ),
+            identity: identity.clone(),
+            requirements: None,
+        };
+        assert!(validate_template_dependency_calls(&interface, &[dependency]).is_err());
+
+        let dependency = NativeDependency {
+            requirements: Some(provider.requirements(&["unrelated"]).unwrap()),
+            alias: "math".into(),
+            index_path: format!(
+                "dependencies/{}/interface.nialib",
+                blake3::hash(identity.as_bytes()).to_hex()
+            ),
+            identity,
+        };
+        assert!(validate_template_dependency_calls(&interface, &[dependency]).is_err());
+    }
+
     #[test]
     fn value_records_require_one_bounded_complete_type() {
         use ValuePart::*;
@@ -2820,8 +2916,8 @@ mod tests {
             ),
         ] {
             check(narrow, ty, fits).unwrap();
-            check(wide, ty, too_big).unwrap();
-            assert!(check(narrow, ty, too_big).is_err(), "{too_big:?}");
+            check(wide, ty, too_big.clone()).unwrap();
+            assert!(check(narrow, ty, too_big.clone()).is_err(), "{too_big:?}");
         }
     }
 

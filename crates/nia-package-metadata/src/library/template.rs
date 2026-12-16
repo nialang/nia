@@ -4,7 +4,7 @@
 mod bounds;
 mod calls;
 mod traits;
-pub use calls::bindings;
+pub use calls::{bindings, native_library_calls};
 pub use traits::{
     AssociatedValue, Implementation, MemberType, Method, MethodBody, Receiver, Trait, TraitRef,
 };
@@ -44,7 +44,7 @@ impl Arithmetic {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Integer {
@@ -116,6 +116,12 @@ pub enum Op {
         types: u32,
         constants: u32,
         values: u32,
+    },
+    LibraryCall {
+        identity: String,
+        name: String,
+        parameters: Vec<Vec<Op>>,
+        result: Vec<Op>,
     },
 }
 
@@ -397,7 +403,7 @@ impl<'a> Scope<'a> {
             return Err("template expression too large".into());
         }
         let mut stack = Vec::new();
-        for &op in ops {
+        for op in ops.iter().cloned() {
             let mut depth = 1;
             let term = match op {
                 Op::Integer {
@@ -507,6 +513,39 @@ impl<'a> Scope<'a> {
                         &mut stack,
                         &mut depth,
                     )?
+                }
+                Op::LibraryCall {
+                    identity,
+                    name,
+                    parameters,
+                    result,
+                } => {
+                    if identity.is_empty()
+                        || !identifier(&name)
+                        || parameters.len() > 64
+                        || result.is_empty()
+                        || parameters.iter().any(|parameter| parameter.is_empty())
+                    {
+                        return Err("invalid external library call signature".into());
+                    }
+                    let alias = super::library_binding_module_name(&identity);
+                    let mut arguments = Vec::with_capacity(parameters.len());
+                    for parameter in parameters.iter().rev() {
+                        let actual = pop(&mut stack, &mut depth)?;
+                        let expected = self
+                            .decode(parameter, &[], constraints, definitions)?
+                            .into_type()?;
+                        let (actual, spelling) = actual.into_value()?;
+                        if actual != expected {
+                            return Err("external library call parameter mismatch".into());
+                        }
+                        arguments.push(spelling);
+                    }
+                    arguments.reverse();
+                    let result = self
+                        .decode(&result, &[], constraints, definitions)?
+                        .into_type()?;
+                    Term::Value(result, format!("{alias}::{name}({})", arguments.join(", ")))
                 }
                 Op::Argument { index } => Term::Value(
                     params
@@ -668,10 +707,17 @@ mod tests {
         let sub = Op::Binary {
             op: Arithmetic::Sub,
         };
-        let array = vec![param, param, size, one, sub, Op::Array];
+        let array = vec![
+            param.clone(),
+            param.clone(),
+            size.clone(),
+            one.clone(),
+            sub.clone(),
+            Op::Array,
+        ];
         let mut template = Template {
             predicates: vec![Predicate {
-                subject: vec![param],
+                subject: vec![param.clone()],
                 bounds: vec![Bound {
                     target: TraitRef::Builtin {
                         tag: nia_ids::BuiltinTrait::Sized.stable_tag(),
@@ -687,7 +733,14 @@ mod tests {
         let decoded: Template = toml::from_str(&toml::to_string(&template).unwrap()).unwrap();
         assert_eq!(decoded, template);
         decoded.validate().unwrap();
-        template.result = vec![param, one, param, size, sub, Op::Array];
+        template.result = vec![
+            param.clone(),
+            one.clone(),
+            param.clone(),
+            size.clone(),
+            sub.clone(),
+            Op::Array,
+        ];
         assert_ne!(
             template.shape(&template.parameters[0]).unwrap(),
             template.shape(&template.result).unwrap()
@@ -707,24 +760,24 @@ mod tests {
             builtin: nia_ids::LayoutBuiltin::Size.stable_tag(),
         };
         for body in [
-            vec![n, size],
-            vec![arg, size],
-            vec![ty, Op::Layout { builtin: u32::MAX }],
-            vec![ty, arg, Op::Array, size],
+            vec![n.clone(), size.clone()],
+            vec![arg.clone(), size.clone()],
+            vec![ty.clone(), Op::Layout { builtin: u32::MAX }],
+            vec![ty.clone(), arg.clone(), Op::Array, size.clone()],
             vec![
-                ty,
-                n,
+                ty.clone(),
+                n.clone(),
                 Op::Binary {
                     op: Arithmetic::Add,
                 },
             ],
-            vec![ty, ty, Op::Array, size],
-            vec![ty, n, Op::Array],
+            vec![ty.clone(), ty.clone(), Op::Array, size.clone()],
+            vec![ty.clone(), n.clone(), Op::Array],
         ] {
             assert!(
                 Template {
-                    parameters: vec![vec![ty]],
-                    result: vec![ty],
+                    parameters: vec![vec![ty.clone()]],
+                    result: vec![ty.clone()],
                     body,
                     ..identity()
                 }
@@ -778,7 +831,7 @@ mod tests {
         let param = |index| Op::Param { index };
         let arg = |index| Op::Argument { index };
         let constant = |index| Op::Constant { index };
-        let call = Op::Call {
+        let call = || Op::Call {
             target: 1,
             types: 1,
             constants: 1,
@@ -789,7 +842,7 @@ mod tests {
             binders: vec![Binder::Type, Binder::Usize],
             parameters: vec![array.clone()],
             result: array,
-            body: vec![param(0), constant(1), arg(0), call],
+            body: vec![param(0), constant(1), arg(0), call()],
             ..identity()
         };
         let formal = vec![param(1), constant(0), Op::Array];
@@ -802,10 +855,10 @@ mod tests {
         };
         bindings(&[root.clone(), helper.clone()], &[]).unwrap();
         for invalid in [
-            vec![param(0), Op::Literal { value: 2 }, arg(0), call],
-            vec![param(0), arg(0), arg(0), call],
-            vec![constant(1), param(0), arg(0), call],
-            vec![param(0), constant(1), call],
+            vec![param(0), Op::Literal { value: 2 }, arg(0), call()],
+            vec![param(0), arg(0), arg(0), call()],
+            vec![constant(1), param(0), arg(0), call()],
+            vec![param(0), constant(1), call()],
             vec![
                 param(0),
                 constant(1),
@@ -915,8 +968,8 @@ mod tests {
             low: 0,
         };
         let mut root = Template {
-            parameters: vec![vec![param, Op::Literal { value: 2 }, Op::Array]],
-            body: vec![Op::Argument { index: 0 }, index, Op::Index],
+            parameters: vec![vec![param.clone(), Op::Literal { value: 2 }, Op::Array]],
+            body: vec![Op::Argument { index: 0 }, index.clone(), Op::Index],
             ..identity()
         };
         root.validate().unwrap();
@@ -942,12 +995,12 @@ mod tests {
         let arg = Op::Argument { index: 0 };
         for body in [
             vec![],
-            vec![arg, arg],
+            vec![arg.clone(), arg.clone()],
             vec![Op::Argument { index: 1 }],
             vec![Op::Constant { index: 0 }],
-            vec![arg, Op::Field { index: 0 }],
-            vec![arg, arg, Op::Index],
-            vec![arg, Op::Tuple { fields: 2 }],
+            vec![arg.clone(), Op::Field { index: 0 }],
+            vec![arg.clone(), arg.clone(), Op::Index],
+            vec![arg.clone(), Op::Tuple { fields: 2 }],
             vec![arg; MAX_VALUE_PARTS + 1],
         ] {
             assert!(
@@ -984,6 +1037,58 @@ mod tests {
     }
 
     #[test]
+    fn external_library_calls_round_trip_and_validate_their_signature() {
+        let scalar = vec![Op::Primitive { ty: Scalar::I32 }];
+        let call = Op::LibraryCall {
+            identity: "example.math.core.3".into(),
+            name: "increment".into(),
+            parameters: vec![scalar.clone()],
+            result: scalar.clone(),
+        };
+        let template = Template {
+            name: Some("apply_increment".into()),
+            binders: vec![Binder::Type],
+            predicates: vec![],
+            parameters: vec![scalar.clone()],
+            result: scalar,
+            body: vec![Op::Argument { index: 0 }, call.clone()],
+        };
+        let encoded = toml::to_string(&template).unwrap();
+        let decoded: Template = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, template);
+        decoded.validate().unwrap();
+        let generated = bindings(std::slice::from_ref(&decoded), &[]).unwrap();
+        assert!(generated.contains("using nia_library_"));
+        assert!(generated.contains("::increment(arg0)"));
+
+        let mut malformed = decoded.clone();
+        malformed.body[1] = match call.clone() {
+            Op::LibraryCall {
+                name,
+                parameters,
+                result,
+                ..
+            } => Op::LibraryCall {
+                identity: String::new(),
+                name,
+                parameters,
+                result,
+            },
+            _ => unreachable!(),
+        };
+        assert!(malformed.validate().is_err());
+
+        let mut mismatch = decoded;
+        mismatch.body[0] = Op::Integer {
+            ty: Scalar::I64,
+            negative: false,
+            high: 0,
+            low: 1,
+        };
+        assert!(mismatch.validate().is_err());
+    }
+
+    #[test]
     fn associated_projection_operations_round_trip_in_persisted_templates() {
         let projection = Op::Projection {
             slot: 3,
@@ -1001,7 +1106,7 @@ mod tests {
                     bindings: vec![],
                 }],
             }],
-            parameters: vec![vec![Op::Param { index: 0 }, projection]],
+            parameters: vec![vec![Op::Param { index: 0 }, projection.clone()]],
             result: vec![Op::Param { index: 0 }, projection],
             body: vec![Op::Argument { index: 0 }],
         };

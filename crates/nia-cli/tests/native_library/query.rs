@@ -639,6 +639,123 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn source_free_templates_call_bundled_native_dependencies() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-library-native-dependency");
+    let dependency_dir = root.join("dependency");
+    let wrapper_dir = root.join("wrapper");
+    fs::create_dir_all(&dependency_dir).unwrap();
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let dependency_source = dependency_dir.join("provider.nia");
+    let dependency_selection = dependency_dir.join("exports.toml");
+    let dependency_package = dependency_dir.join("dist");
+    fs::write(&dependency_source, "pub fun value() i32 { 42 }\n").unwrap();
+    fs::write(
+        &dependency_selection,
+        "publisher='example'\nname='template_dep'\nseries='stable'\nlinkage='static'\nexports=['value']\n",
+    )
+    .unwrap();
+    let dependency_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&dependency_source)
+        .arg("--publish-library")
+        .arg(&dependency_selection)
+        .arg("--out-dir")
+        .arg(&dependency_package)
+        .arg("--release")
+        .output_timeout_in_session("publish a native dependency used by a template");
+    assert!(
+        dependency_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dependency_publish.stderr)
+    );
+
+    let wrapper_source = wrapper_dir.join("provider.nia");
+    let wrapper_selection = wrapper_dir.join("exports.toml");
+    let wrapper_package = wrapper_dir.join("dist");
+    fs::write(
+        &wrapper_source,
+        "using dep;\npub fun read[T](ignored:T) i32 { dep::value() }\n",
+    )
+    .unwrap();
+    fs::write(
+        &wrapper_selection,
+        "publisher='example'\nname='template_wrapper'\nseries='stable'\nlinkage='interface'\ntemplates=['read']\n",
+    )
+    .unwrap();
+    let dependency_mapping = format!(
+        "dep={}",
+        dependency_package.join("interface.nialib").display()
+    );
+    let wrapper_publish = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&wrapper_source)
+        .arg("-M")
+        .arg(&dependency_mapping)
+        .arg("--publish-library")
+        .arg(&wrapper_selection)
+        .arg("--out-dir")
+        .arg(&wrapper_package)
+        .arg("--release")
+        .output_timeout_in_session("publish an interface template with a native dependency");
+    assert!(
+        wrapper_publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wrapper_publish.stderr)
+    );
+
+    let wrapper_index = wrapper_package.join("interface.nialib");
+    let bytes = fs::read(&wrapper_index).unwrap();
+    let manifest: toml::Value = toml::from_str(std::str::from_utf8(&bytes[40..]).unwrap()).unwrap();
+    let dependency = manifest["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dependency| dependency["alias"].as_str() == Some("dep"))
+        .expect("the template dependency is recorded");
+    assert_eq!(
+        dependency["requirements"]["exports"][0]["name"].as_str(),
+        Some("value"),
+        "the template's external native call is a client requirement"
+    );
+
+    fs::remove_file(&dependency_source).unwrap();
+    fs::remove_file(&dependency_selection).unwrap();
+    fs::remove_file(&wrapper_source).unwrap();
+    fs::remove_file(&wrapper_selection).unwrap();
+    let client = root.join("client.nia");
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &client,
+        r#"using wrapper;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(wrapper::read[i32](0))!
+}
+"#,
+    )
+    .unwrap();
+    let wrapper_mapping = format!("wrapper={}", wrapper_index.display());
+    let build = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&client)
+        .arg("-M")
+        .arg(&wrapper_mapping)
+        .arg("-o")
+        .arg(&executable)
+        .output_timeout_in_session("link a source-free template's native dependency");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = std::process::Command::new(&executable)
+        .output_timeout_in_session("run the source-free template dependency client");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+}
+
+#[test]
 fn static_library_publication_carries_source_free_library_dependencies() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("static-library-source-free-dependency");

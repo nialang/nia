@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod traits;
 use super::super::BodyCheckQuery;
+use super::super::ModuleGraphQuery;
 use super::{
     CompilerDatabase, ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery,
     ItemSignaturesQuery, TypeNormalizationQuery,
@@ -20,11 +21,20 @@ use nia_ty::{
     ConstBinaryOp, ConstComputationKind, ConstGenericValue, PrimitiveTy, TyKind,
     const_generic_value_from_array_len,
 };
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Supply {
     pub(super) templates: Vec<Template>,
     pub(super) traits: Vec<Trait>,
+}
+
+#[derive(Clone)]
+struct NativeFunctionCall {
+    identity: String,
+    name: String,
+    parameters: Vec<InternedTyId>,
+    result: InternedTyId,
 }
 
 pub(super) fn collect(
@@ -38,10 +48,49 @@ pub(super) fn collect(
     }
     let defs = db.source_definitions(module)?;
     let store = db.type_store();
+    let mut native_functions = HashMap::new();
+    let graph = db.db.get(ModuleGraphQuery)?;
+    for module_node in graph.modules() {
+        let Some(identity) = super::super::library_binding_identity(&module_node.path) else {
+            continue;
+        };
+        let owner_defs = db.source_definitions(module_node.id)?;
+        let signatures = db.db.get(ItemSignaturesQuery(module_node.id))?;
+        for (&def_id, signature) in &signatures.semantic.functions {
+            let Some(definition) = owner_defs.defs.get(def_id) else {
+                continue;
+            };
+            if definition.kind != nia_defs::DefKind::Function
+                || definition.parent.is_some()
+                || definition.visibility != nia_ids::Visibility::Public
+            {
+                continue;
+            }
+            let Some(name) = db.source_symbol_text(definition.name) else {
+                continue;
+            };
+            native_functions.insert(
+                GlobalDefId {
+                    module_id: module_node.id,
+                    def_id,
+                },
+                NativeFunctionCall {
+                    identity: identity.clone(),
+                    name: name.to_string(),
+                    parameters: signature
+                        .params
+                        .iter()
+                        .map(|parameter| parameter.ty)
+                        .collect(),
+                    result: signature.return_type,
+                },
+            );
+        }
+    }
     let mut roots = roots.iter().collect::<Vec<_>>();
     roots.sort_unstable();
     let mut queue = Functions::default();
-    let mut traits = traits::Traits::default();
+    let mut traits = traits::Traits::with_native_functions(native_functions.clone());
     for name in roots {
         let symbol = SymbolId::from_stable_hash(stable_hash(name));
         let Some(id) = defs.module_scope.values.get(&symbol) else {
@@ -187,6 +236,7 @@ fn extract<'a>(
         params: Vec::new(),
         lengths,
         kind,
+        native_functions: traits.native_functions(),
     };
     Ok(Template {
         name: name.map(str::to_owned),
@@ -209,9 +259,34 @@ struct Encoder<'a, F> {
     params: Vec<nia_ids::LocalId>,
     lengths: &'a nia_const_check::ConstArrayLengths,
     kind: F,
+    native_functions: &'a HashMap<GlobalDefId, NativeFunctionCall>,
 }
 
 impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
+    fn external_call<'args>(
+        &mut self,
+        function: &NativeFunctionCall,
+        args: &'args [TypedExpr],
+        stack: &mut Vec<Input<'args>>,
+    ) -> Result<Op, &'static str> {
+        if args.len() != function.parameters.len() {
+            return Err("external library call arity mismatch");
+        }
+        stack.extend(args.iter().map(Input::Expr));
+        let parameters = function
+            .parameters
+            .iter()
+            .map(|&ty| self.encode(Input::Type(ty)))
+            .collect::<Result<_, _>>()?;
+        let result = self.encode(Input::Type(function.result))?;
+        Ok(Op::LibraryCall {
+            identity: function.identity.clone(),
+            name: function.name.clone(),
+            parameters,
+            result,
+        })
+    }
+
     fn binders(&self) -> Result<Vec<Binder>, &'static str> {
         self.generics
             .iter()
@@ -695,6 +770,9 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 callee: TypedCallee::Function(id),
                 args,
             } => {
+                if let Some(function) = self.native_functions.get(id).cloned() {
+                    return self.external_call(&function, args, stack);
+                }
                 stack.extend(args.iter().map(Input::Expr));
                 Op::Call {
                     target: self.definitions.reference(*id)?,
@@ -713,6 +791,12 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     },
                 args,
             } => {
+                if let Some(function) = self.native_functions.get(def_id).cloned() {
+                    if !types.is_empty() || !const_args.is_empty() {
+                        return Err("external native exports must be closed functions");
+                    }
+                    return self.external_call(&function, args, stack);
+                }
                 stack.extend(types.iter().copied().map(Input::Type));
                 for arg in const_args {
                     if !self.is_usize(arg.ty) {

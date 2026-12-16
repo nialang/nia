@@ -22,7 +22,7 @@ fn fixture() -> (Template, Trait) {
             }],
         }],
         body: vec![
-            param[0],
+            param[0].clone(),
             Op::Argument { index: 0 },
             Op::Dispatch {
                 slot: 0,
@@ -297,7 +297,7 @@ fn associated_const_projection_round_trips_types_and_requires_a_bound() {
                 arguments: 1,
             },
         ),
-        (Vec::new(), root.body[2]),
+        (Vec::new(), root.body[2].clone()),
         (
             root.predicates.clone(),
             Op::ConstProjection {
@@ -520,9 +520,9 @@ fn generic_defaults_check_binders_and_override_slots() {
     decl.implementations.push(Implementation {
         binders: vec![Binder::Type],
         predicates: vec![],
-        subject: vec![param, param, Op::TupleType { fields: 2 }],
+        subject: vec![param.clone(), param.clone(), Op::TupleType { fields: 2 }],
         arguments: vec![],
-        associated: vec![vec![param]],
+        associated: vec![vec![param.clone()]],
         associated_values: vec![],
         bodies: vec![],
     });
@@ -592,7 +592,7 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
             }],
         }],
         body: vec![
-            param[0],
+            param[0].clone(),
             Op::Argument { index: 0 },
             Op::Dispatch {
                 slot: 1,
@@ -636,9 +636,9 @@ fn associated_value_initializers_reject_runtime_operations_and_cycles() {
     let mut implementation = Implementation {
         binders: vec![],
         predicates: vec![],
-        subject: vec![usize_ty],
+        subject: vec![usize_ty.clone()],
         arguments: vec![],
-        associated: vec![vec![usize_ty]],
+        associated: vec![vec![usize_ty.clone()]],
         associated_values: vec![vec![Op::Literal { value: 9 }]],
         bodies: vec![MethodBody {
             method: 0,
@@ -654,7 +654,7 @@ fn associated_value_initializers_reject_runtime_operations_and_cycles() {
     check(&implementation).unwrap();
     for invalid in [
         vec![
-            usize_ty,
+            usize_ty.clone(),
             Op::ConstProjection {
                 slot: 0,
                 associated: 0,
@@ -697,7 +697,7 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
     ] {
         let text = toml::to_string(&op).unwrap();
         assert_eq!(toml::from_str::<Op>(&text).unwrap(), op);
-        assert!(decode(op).is_ok());
+        assert!(decode(op.clone()).is_ok());
     }
     for op in [
         int(Scalar::I8, true, 129),
@@ -716,6 +716,6 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
             bits: f64::NAN.to_bits(),
         },
     ] {
-        assert!(decode(op).is_err(), "{op:?}");
+        assert!(decode(op.clone()).is_err(), "{op:?}");
     }
 }

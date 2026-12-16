@@ -15,9 +15,25 @@ pub(super) struct Traits {
     ids: Vec<GlobalDefId>,
     methods: Vec<Vec<GlobalDefId>>,
     pub(super) declarations: Vec<Trait>,
+    native_functions: std::collections::HashMap<GlobalDefId, super::NativeFunctionCall>,
 }
 
 impl Traits {
+    pub(super) fn native_functions(
+        &self,
+    ) -> &std::collections::HashMap<GlobalDefId, super::NativeFunctionCall> {
+        &self.native_functions
+    }
+
+    pub(super) fn with_native_functions(
+        native_functions: std::collections::HashMap<GlobalDefId, super::NativeFunctionCall>,
+    ) -> Self {
+        Self {
+            native_functions,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn slot(&self, id: GlobalDefId) -> Result<u32, &'static str> {
         self.ids
             .iter()
@@ -106,6 +122,7 @@ impl Traits {
                 .collect(),
         );
         self.declarations.push(declaration.clone());
+        let native_functions = self.native_functions.clone();
         for supertrait in &sig.supertraits {
             let Some(TyKind::Nominal { def_id, .. }) = kind(supertrait.ty) else {
                 return Ok(Err(format!("unsupported supertrait of {name}")));
@@ -146,6 +163,7 @@ impl Traits {
                     params: Vec::new(),
                     lengths: &lengths,
                     kind,
+                    native_functions: &native_functions,
                 };
                 for supertrait in &sig.supertraits {
                     let Some(TyKind::Nominal {
@@ -202,6 +220,7 @@ impl Traits {
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
+                native_functions: &native_functions,
             };
             match encoder.predicates(&sig.where_predicates) {
                 Ok(value) => value,
@@ -217,6 +236,7 @@ impl Traits {
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
+                native_functions: &native_functions,
             };
             method.predicates = match encoder.predicates(&signature.signature.where_predicates) {
                 Ok(value) => value,
@@ -234,6 +254,7 @@ impl Traits {
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
+                native_functions: &native_functions,
             };
             let mut defaults = Vec::new();
             for (index, method) in sig
@@ -308,6 +329,7 @@ impl Traits {
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
+                native_functions: &native_functions,
             };
             match encode_impl(
                 &mut encoder,

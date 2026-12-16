@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct calls retain the callee's own binders and evaluation boundary.
+use super::super::library_binding_module_name;
 use super::{Binder, Length, MAX_DEFINITIONS, MAX_VALUE_PARTS, Op, Shape, Template, Term, pop};
+use std::fmt::Write;
 
 pub fn bindings(
     definitions: &[Template],
@@ -18,6 +20,25 @@ pub fn bindings(
     let mut work = Vec::new();
     let mut visited = vec![false; definitions.len()];
     let mut incoming = vec![0usize; definitions.len()];
+    let mut external_libraries = std::collections::BTreeSet::new();
+    for op in definitions
+        .iter()
+        .flat_map(|definition| definition.body.iter())
+        .chain(
+            traits
+                .iter()
+                .flat_map(|declaration| declaration.bodies())
+                .flatten(),
+        )
+    {
+        if let Op::LibraryCall { identity, .. } = op {
+            external_libraries.insert(identity.as_str());
+        }
+    }
+    let mut code = String::new();
+    for identity in external_libraries {
+        writeln!(code, "using {};", library_binding_module_name(identity)).unwrap();
+    }
     for (i, d) in definitions.iter().enumerate() {
         if d.name.is_some() {
             work.push(i);
@@ -75,7 +96,7 @@ pub fn bindings(
     if incoming.iter().any(|&n| n != 0) {
         return Err("recursive template dependency".into());
     }
-    let mut code = super::traits::declarations(traits, definitions, target)?;
+    code.push_str(&super::traits::declarations(traits, definitions, target)?);
     for (index, definition) in definitions.iter().enumerate() {
         code.push_str(
             &definition
@@ -106,6 +127,26 @@ fn targets(body: &[Op]) -> impl Iterator<Item = usize> + '_ {
         Op::Call { target, .. } => Some(*target as usize),
         _ => None,
     })
+}
+
+pub fn native_library_calls(
+    definitions: &[Template],
+    traits: &[super::Trait],
+) -> std::collections::BTreeSet<(String, String)> {
+    definitions
+        .iter()
+        .flat_map(|definition| definition.body.iter())
+        .chain(
+            traits
+                .iter()
+                .flat_map(|declaration| declaration.bodies())
+                .flatten(),
+        )
+        .filter_map(|op| match op {
+            Op::LibraryCall { identity, name, .. } => Some((identity.clone(), name.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Template {
@@ -181,7 +222,7 @@ impl Template {
                     Op::Param { index } | Op::Constant { index } => {
                         expanded.extend_from_slice(&substitutions[*index as usize])
                     }
-                    _ => expanded.push(*op),
+                    _ => expanded.push(op.clone()),
                 }
                 if expanded.len() > MAX_VALUE_PARTS {
                     return Err("expanded template type too large".into());

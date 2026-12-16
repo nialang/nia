@@ -245,13 +245,17 @@ evidence covers static archives and the same-build experimental index format.
 It does not verify transitive shared-image installation, platform loader
 search paths, cross-compiler compatibility or registry package resolution.
 
-Bundling a library dependency does not yet make every template dependency
-callable. Template bodies can call functions serialized in the same interface,
-but the template operation set has no stable external-library call instruction
-for a dependency's closed native export. Publishing a template that directly
-calls such an export currently fails during template collection. A future
-format change must bind that operation to the dependency identity and recorded
-export requirement before this use is supported.
+Template bodies can call a dependency's closed native export through a
+serialized library-call operation that records the dependency identity,
+export name, and complete argument and result types. The generated source-free
+binding imports the compiler-owned module for that identity. Publication and
+index loading both require a matching bundled dependency and a recorded
+requirement for the referenced export. The CLI regression publishes a wrapper
+template around a native export, removes the provider source, maps only the
+wrapper index, and builds and runs the resulting client. This currently covers
+closed, non-generic native functions on the tested Windows x64 and Linux x86-64
+paths. It does not yet establish transitive shared-image deployment or the full
+cross-target ABI and object-ownership matrix.
 
 ## Boundary admission
 
