@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn archive_invocation_is_deterministic_and_preserves_member_order() {
-    let tool = fingerprint_linker("archive-invocation", b"archive-tool");
+    let root = nia_test_support::test_dir("linker-archive-invocation");
+    let tool = fingerprint_linker(&root, b"archive-tool");
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
 
@@ -27,7 +28,8 @@ fn archive_invocation_is_deterministic_and_preserves_member_order() {
 
 #[test]
 fn archive_environment_fingerprint_tracks_tool_target_and_toolchain() {
-    let tool = fingerprint_linker("archive-fingerprint", b"archive-tool-v1");
+    let root = nia_test_support::test_dir("linker-archive-fingerprint");
+    let tool = fingerprint_linker(&root, b"archive-tool-v1");
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
     let toolchain = nia_toolchain::ToolchainIdentityFingerprint::from_parts([1, 2]);
@@ -59,7 +61,8 @@ fn archive_environment_fingerprint_tracks_tool_target_and_toolchain() {
 
 #[test]
 fn archive_result_fingerprint_tracks_typed_inputs_and_environment() {
-    let tool = fingerprint_linker("archive-result-fingerprint", b"archive-tool-v1");
+    let root = nia_test_support::test_dir("linker-archive-result-fingerprint");
+    let tool = fingerprint_linker(&root, b"archive-tool-v1");
     let inputs = link_inputs("first.o");
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
@@ -136,7 +139,8 @@ fn archive_result_fingerprint_tracks_typed_inputs_and_environment() {
 
 #[test]
 fn explicit_missing_archive_tool_is_rejected() {
-    let missing = env::temp_dir().join(format!("nia-missing-archive-tool-{}", std::process::id()));
+    let root = nia_test_support::test_dir("missing-archive-tool");
+    let missing = root.join(format!("missing-tool{}", env::consts::EXE_SUFFIX));
     let error = ArchiveOptions::default()
         .with_tool(ArchiveTool::with_program(missing.to_string_lossy()))
         .invocation(&[], PathBuf::from("empty.a"))

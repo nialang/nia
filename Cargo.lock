@@ -1578,6 +1578,7 @@ dependencies = [
  "nia-query",
  "nia-source",
  "nia-target",
+ "nia-test-support",
  "nia-toolchain",
 ]
 

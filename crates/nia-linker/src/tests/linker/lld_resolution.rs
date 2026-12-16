@@ -129,7 +129,7 @@ fn lld_invocation_adds_native_linux_library_paths() {
 #[test]
 fn lld_invocation_resolves_program_from_path() {
     let _guard = ENV_LOCK.lock().expect("env test lock");
-    let root = env::temp_dir().join(format!("nia-linker-lld-path-{}", std::process::id()));
+    let root = nia_test_support::test_dir("linker-lld-path");
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("create bin dir");
     // Installed as a host executable: `ld.lld.exe` on Windows, even though
@@ -161,10 +161,7 @@ fn lld_invocation_resolves_program_from_path() {
 #[cfg(unix)]
 fn lld_invocation_ignores_non_executable_program_on_path() {
     let _guard = ENV_LOCK.lock().expect("env test lock");
-    let root = env::temp_dir().join(format!(
-        "nia-linker-lld-non-executable-{}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("linker-lld-non-executable");
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("create bin dir");
     fs::write(bin.join("ld.lld"), "").expect("write mock linker");
@@ -220,8 +217,7 @@ fn lld_invocation_reports_missing_program() {
 #[test]
 fn lld_invocation_uses_bundled_program_before_path() {
     let _guard = ENV_LOCK.lock().expect("env test lock");
-    let root = env::temp_dir().join(format!("nia-linker-lld-bundled-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create bundled linker directory");
+    let root = nia_test_support::test_dir("linker-lld-bundled");
     let linker = root.join("ld.lld");
     fs::write(&linker, "").expect("write bundled linker");
     make_executable(&linker);
@@ -295,8 +291,7 @@ fn default_flavor_follows_the_target_object_format() {
 #[test]
 fn discovered_lld_selects_the_target_flavor_explicitly() {
     let _guard = ENV_LOCK.lock().expect("env test lock");
-    let root = env::temp_dir().join(format!("nia-linker-lld-flavor-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create bundled linker directory");
+    let root = nia_test_support::test_dir("linker-lld-flavor");
     // One LLD binary, whatever its name, links every object format.
     let linker = root.join("ld.lld");
     fs::write(&linker, "").expect("write bundled linker");
@@ -330,8 +325,7 @@ fn discovered_lld_selects_the_target_flavor_explicitly() {
 
 #[test]
 fn discovered_named_lld_link_driver_does_not_receive_flavor_argument() {
-    let root = env::temp_dir().join(format!("nia-linker-lld-link-driver-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create bundled linker directory");
+    let root = nia_test_support::test_dir("linker-lld-link-driver");
     let linker = root.join(format!("lld-link{}", env::consts::EXE_SUFFIX));
     fs::write(&linker, "").expect("write mock linker");
     make_executable(&linker);
@@ -472,8 +466,7 @@ fn darwin_tbd_stub_satisfies_an_undefined_symbol_link() {
         return;
     }
 
-    let root = env::temp_dir().join(format!("nia-linker-darwin-tbd-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create Darwin link test directory");
+    let root = nia_test_support::test_dir("linker-darwin-tbd");
     let source = root.join("main.c");
     let object = root.join("main.o");
     let stub = root.join("libSystem.tbd");

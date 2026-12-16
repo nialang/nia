@@ -12,11 +12,8 @@ fn link_inputs(path: &str) -> IncrementalLinkInputs<PathBuf> {
     .expect("build incremental link inputs")
 }
 
-fn fingerprint_linker(name: &str, bytes: &[u8]) -> PathBuf {
-    let path = env::temp_dir().join(format!(
-        "nia-linker-fingerprint-{name}-{}",
-        std::process::id()
-    ));
+fn fingerprint_linker(root: &Path, bytes: &[u8]) -> PathBuf {
+    let path = root.join("mock-linker");
     fs::write(&path, bytes).expect("write fingerprint linker");
     make_executable(&path);
     path

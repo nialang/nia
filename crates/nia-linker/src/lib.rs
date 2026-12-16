@@ -2189,7 +2189,8 @@ mod tests {
         let bytes = (0..(64 * 1024 * 3 + 17))
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>();
-        let path = fingerprint_linker("streamed-tool-fingerprint", &bytes);
+        let root = nia_test_support::test_dir("streamed-tool-fingerprint");
+        let path = fingerprint_linker(&root, &bytes);
         let mut expected = QueryFingerprintBuilder::new(ARCHIVE_TOOL_DOMAIN);
         expected.write_bytes(&bytes);
         let mut streamed = QueryFingerprintBuilder::new(ARCHIVE_TOOL_DOMAIN);

@@ -28,8 +28,7 @@ fn detects_native_dynamic_linker_from_usr_bin_env() {
 #[test]
 #[cfg(target_os = "linux")]
 fn elf_interpreter_reads_bounded_program_headers_and_payload() {
-    let root = env::temp_dir().join(format!("nia-linker-elf-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create ELF test root");
+    let root = nia_test_support::test_dir("linker-elf");
     let path = root.join("program");
     let interpreter = b"/lib64/ld-linux-x86-64.so.2\0";
     let mut elf = vec![0; 64 + 56 + interpreter.len()];
@@ -67,7 +66,7 @@ fn elf_interpreter_reads_bounded_program_headers_and_payload() {
 
 #[test]
 fn ld_so_conf_reader_follows_simple_include_patterns() {
-    let root = env::temp_dir().join(format!("nia-linker-ld-so-conf-{}", std::process::id()));
+    let root = nia_test_support::test_dir("linker-ld-so-conf");
     let lib = root.join("lib");
     let conf_dir = root.join("conf.d");
     fs::create_dir_all(&lib).expect("create lib dir");
@@ -91,10 +90,7 @@ fn ld_so_conf_reader_follows_simple_include_patterns() {
 
 #[test]
 fn ld_so_conf_includes_are_sorted_and_oversized_files_are_ignored() {
-    let root = env::temp_dir().join(format!(
-        "nia-linker-ld-so-conf-bounds-{}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("linker-ld-so-conf-bounds");
     let first = root.join("first");
     let second = root.join("second");
     let smuggled = root.join("smuggled");
@@ -134,10 +130,7 @@ fn ld_so_conf_includes_are_sorted_and_oversized_files_are_ignored() {
 
 #[test]
 fn ld_so_conf_reader_visits_canonical_files_once() {
-    let root = env::temp_dir().join(format!(
-        "nia-linker-ld-so-conf-cycle-{}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("linker-ld-so-conf-cycle");
     let lib = root.join("lib");
     fs::create_dir_all(&lib).expect("create lib dir");
     fs::write(
@@ -161,10 +154,7 @@ fn ld_so_conf_reader_visits_canonical_files_once() {
 fn ld_so_conf_symlink_keeps_the_include_base_of_the_visible_path() {
     use std::os::unix::fs::symlink;
 
-    let root = env::temp_dir().join(format!(
-        "nia-linker-ld-so-conf-symlink-{}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("linker-ld-so-conf-symlink");
     let visible = root.join("visible");
     let storage = root.join("storage");
     let lib = visible.join("lib");

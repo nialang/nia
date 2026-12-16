@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn link_result_fingerprint_depends_on_typed_identity_not_object_representation() {
-    let linker = fingerprint_linker("representation", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-representation");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let paths = link_inputs("main.o");
     let bytes = IncrementalLinkInputs::new(vec![IncrementalLinkInput {
         key: paths.as_slice()[0].key.clone(),
@@ -32,7 +33,8 @@ fn link_result_fingerprint_depends_on_typed_identity_not_object_representation()
 
 #[test]
 fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
-    let linker = fingerprint_linker("tracked-inputs", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-tracked-inputs");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let inputs = link_inputs("main.o");
     let options = fingerprint_options(&linker);
     let baseline = options
@@ -153,7 +155,8 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
 
 #[test]
 fn static_archive_fingerprints_track_identity_and_contents_but_not_physical_paths() {
-    let linker = fingerprint_linker("static-archive-inputs", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-static-archive-inputs");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let inputs = link_inputs("main.o");
     let fingerprint = |archives| {
         fingerprint_options(&linker)
@@ -202,7 +205,8 @@ fn static_archive_fingerprints_track_identity_and_contents_but_not_physical_path
 
 #[test]
 fn link_result_fingerprint_rejects_untracked_external_inputs() {
-    let linker = fingerprint_linker("opaque-inputs", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-opaque-inputs");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let inputs = link_inputs("main.o");
 
     assert_eq!(
@@ -244,7 +248,8 @@ fn link_result_fingerprint_rejects_untracked_external_inputs() {
 
 #[test]
 fn link_result_environment_match_tracks_toolchain_target_linker_and_options() {
-    let linker = fingerprint_linker("environment-match", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-environment-match");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let options = fingerprint_options(&linker);
     let toolchain = nia_toolchain::ToolchainIdentityFingerprint::current();
     let expected = options
@@ -296,7 +301,8 @@ fn link_result_environment_match_tracks_toolchain_target_linker_and_options() {
 
 #[test]
 fn system_import_descriptions_are_target_identity_but_paths_are_not() {
-    let linker = fingerprint_linker("system-imports", b"linker-v1");
+    let root = nia_test_support::test_dir("linker-system-imports");
+    let linker = fingerprint_linker(&root, b"linker-v1");
     let inputs = link_inputs("main.obj");
     let windows = target("x86_64-pc-windows-msvc");
     let fingerprint = |path: &str, description: &[u8]| {
