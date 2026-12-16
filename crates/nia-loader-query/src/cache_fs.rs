@@ -89,17 +89,8 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-loader-cache-fs-{name}-{}-{}",
-            std::process::id(),
-            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("loader-cache-fs-{name}"))
     }
 
     #[test]
@@ -114,9 +105,6 @@ mod tests {
             .expect_err("namespace symlink must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!outside.join("frontend").exists());
-
-        let _ = fs::remove_dir_all(root);
-        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
@@ -129,7 +117,5 @@ mod tests {
         symlink(&target, &link).expect("create cache symlink");
 
         assert!(open_cache_file(&link).is_err());
-
-        let _ = fs::remove_dir_all(root);
     }
 }
