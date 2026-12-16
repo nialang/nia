@@ -1528,9 +1528,7 @@ fn identity_count(identity: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::PackageKey;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    use nia_test_support::test_dir;
 
     #[test]
     fn streamed_content_identity_matches_bytes_and_rejects_length_changes() {
@@ -1643,12 +1641,8 @@ mod tests {
         }
     }
 
-    fn root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-external-command-cache-{name}-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-external-command-cache-{name}"))
     }
 
     fn changed_dependencies(
@@ -1744,13 +1738,12 @@ mod tests {
         write_entry(&mut streamed, &identity, &mut outputs).unwrap();
 
         assert_eq!(streamed, encode_entry(&identity, &payloads));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn publication_rejects_output_changed_after_capture() {
         let root = root("changed-after-capture");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let payloads = vec![b"first".to_vec(), b"second".to_vec()];
         let mut outputs = cache_outputs(&root, "changed", &payloads);
@@ -1763,13 +1756,12 @@ mod tests {
             cache.lookup(&identity).unwrap(),
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::NotFound)
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn immutable_identity_rejects_different_outputs() {
         let root = root("nondeterministic");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let first = vec![b"first".to_vec(), b"second".to_vec()];
         let changed = vec![b"changed".to_vec(), b"second".to_vec()];
@@ -1779,13 +1771,12 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(lookup_payloads(&cache, &identity), first);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn dependency_artifact_change_has_its_own_invalidation_reason() {
         let root = root("dependency-invalidation");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         publish_payloads(
             &cache,
@@ -1803,13 +1794,12 @@ mod tests {
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::Invalidated(reasons))
                 if reasons == [ActionCacheInvalidation::Dependencies]
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn invalidation_scan_streams_large_payloads() {
         let root = root("stream-large-invalidation");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let payloads = vec![
             vec![7; 3 * EXTERNAL_COMMAND_IDENTITY_STREAM_BYTES + 17],
@@ -1826,13 +1816,12 @@ mod tests {
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::Invalidated(reasons))
                 if reasons == [ActionCacheInvalidation::Dependencies]
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn invalidation_scan_retires_malformed_identity_length() {
         let root = root("malformed-invalidation-length");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let path = cache.path(identity.fingerprints);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1847,13 +1836,12 @@ mod tests {
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         ));
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn invalidation_scan_retires_payload_checksum_damage() {
         let root = root("damaged-invalidation-payload");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         publish_payloads(
             &cache,
@@ -1873,13 +1861,12 @@ mod tests {
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         ));
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn exact_lookup_retires_payload_checksum_damage() {
         let root = root("damaged-exact-payload");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         publish_payloads(
             &cache,
@@ -1899,13 +1886,12 @@ mod tests {
             ExternalCommandCacheLookup::Miss(ActionCacheMissReason::Corrupt)
         ));
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cache_hit_rechecks_payload_during_restore() {
         let root = root("restore-revalidation");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let payloads = vec![b"first".to_vec(), b"second".to_vec()];
         publish_payloads(&cache, &identity, &root, "restore", &payloads).unwrap();
@@ -1921,13 +1907,12 @@ mod tests {
             .write_payload(1, &mut Vec::new())
             .expect_err("restore must revalidate the opened cache entry");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn locked_invalidation_retirement_preserves_valid_replacement() {
         let root = root("preserve-replacement");
-        let cache = ExternalCommandCache::new(root.clone());
+        let cache = ExternalCommandCache::new(root.to_path_buf());
         let identity = identity();
         let payloads = vec![b"first".to_vec(), b"second".to_vec()];
         let path = cache.path(identity.fingerprints);
@@ -1942,7 +1927,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(lookup_payloads(&cache, &identity), payloads);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
