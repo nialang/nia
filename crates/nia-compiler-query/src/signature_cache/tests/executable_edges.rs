@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn executable_value_ref_edges_rehydrate_current_modules_and_retire_corruption() {
     let root = temp_dir("executable_value_ref_edges");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let module = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let dependency = StableModuleKey::from_source_identity(SourceIdentity::new("src/dep.nia"));
     let source = crate::source_content_fingerprint("fun main() i32 { dep() }");
@@ -108,5 +108,4 @@ fn executable_value_ref_edges_rehydrate_current_modules_and_retire_corruption() 
         ExecutableValueRefEdgesLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }

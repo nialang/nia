@@ -120,7 +120,7 @@ fn type_resolution_encoding_rejects_foreign_source_and_revision() {
 #[test]
 fn type_resolution_rehydrates_current_source_module_and_symbol_owners() {
     let root = temp_dir("type_resolution_rehydrate");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let module = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let dependency = StableModuleKey::from_source_identity(SourceIdentity::new("src/dep.nia"));
     let source = crate::source_content_fingerprint("type Value = dep::Value");
@@ -246,7 +246,7 @@ fn type_resolution_rehydrates_current_source_module_and_symbol_owners() {
         ("src/main.nia".to_string(), new_module),
         ("src/dep.nia".to_string(), new_dependency),
     ]);
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let loaded = cache
         .load_type_resolution(
             SignatureTypeResolutionIdentity {
@@ -330,5 +330,4 @@ fn type_resolution_rehydrates_current_source_module_and_symbol_owners() {
         SignatureTypeResolutionLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }

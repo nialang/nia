@@ -546,8 +546,6 @@ mod tests {
     use nia_diagnostic::codes;
     use nia_ids::{ConstExprId, GlobalConstExprId, ModuleIdAllocator};
     use nia_source::{SourceId, SourceIdentity, SourcePath, SourceRevision};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     trait TestTypeStoreAppend {
         fn test_intern(&self, kind: TyKind) -> InternedTyId;
     }

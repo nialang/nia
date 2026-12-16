@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn type_lowering_roundtrip_rehydrates_canonical_type_graph() {
     let root = temp_dir("type_lowering_rehydrate");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let module = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let dependency = StableModuleKey::from_source_identity(SourceIdentity::new("src/dep.nia"));
     let source = crate::source_content_fingerprint("signature lowering fixture");
@@ -213,7 +213,7 @@ fn type_lowering_roundtrip_rehydrates_canonical_type_graph() {
         ("src/main.nia".to_string(), new_module),
         ("src/dep.nia".to_string(), new_dependency),
     ]);
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let loaded = cache
         .load_type_lowering(
             SignatureTypeLoweringIdentity {
@@ -280,7 +280,6 @@ fn type_lowering_roundtrip_rehydrates_canonical_type_graph() {
         SignatureTypeLoweringLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn extension_validation_diagnostics_roundtrip_and_retire_corruption() {
     let root = temp_dir("extension_validation_diagnostics");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let module = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let source = crate::source_content_fingerprint("extend ! { fun invalid(self) () {} }");
     let program_sources = crate::frontend_program_source_fingerprint([(&module, source, 128)]);
@@ -79,5 +79,4 @@ fn extension_validation_diagnostics_roundtrip_and_retire_corruption() {
         ExtensionValidationDiagnosticsLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }

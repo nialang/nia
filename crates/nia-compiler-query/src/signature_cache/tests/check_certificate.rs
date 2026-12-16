@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn check_certificate_roundtrips_and_retires_corruption() {
     let root = temp_dir("check_certificate");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let entry = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let namespace = crate::FrontendCacheNamespace::at_baseline_cpu(
         &nia_target::TargetConfig::host().expect("tests run on a maintained host"),
@@ -57,5 +57,4 @@ fn check_certificate_roundtrips_and_retires_corruption() {
         CheckCertificateLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }

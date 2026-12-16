@@ -3,12 +3,7 @@ use super::*;
 
 #[test]
 fn provider_settlement_publishes_final_signature_products() {
-    static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "nia-settled-signature-products-{}-{cache_id}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("settled-signature-products");
     let source = "fun main() i32 { 1 }";
     let source_fingerprint = crate::source_content_fingerprint(source);
     let database = || {
@@ -17,7 +12,7 @@ fn provider_settlement_publishes_final_signature_products() {
         let db = query_db_with_frontend_cache(
             fixture.program(),
             HashMap::from([(module_id, (source_fingerprint, source.len()))]),
-            root.clone(),
+            root.to_path_buf(),
             false,
         );
         (module_id, db)
@@ -46,17 +41,11 @@ fn provider_settlement_publishes_final_signature_products() {
         0,
         "the final settled product should be reusable in a new query database"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn deferred_signatures_use_their_own_graph_after_provider_growth() {
-    static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "nia-signature-publication-graph-growth-{}-{cache_id}",
-        std::process::id(),
-    ));
+    let root = nia_test_support::test_dir("signature-publication-graph-growth");
     let revision = crate::ProviderFactRevision::default();
     let mut fixture = LoadedProgramFixture::new("main.nia", "pub fun value() i32 { 42 }");
     let module = fixture.entry_id();
@@ -70,7 +59,7 @@ fn deferred_signatures_use_their_own_graph_after_provider_growth() {
     };
     let build = |facts| {
         super::super::CompilerDatabase::new(
-            CompileRequest::new(facts).with_frontend_cache_dir(Some(root.clone())),
+            CompileRequest::new(facts).with_frontend_cache_dir(Some(root.to_path_buf())),
         )
         .unwrap()
     };
@@ -110,17 +99,11 @@ fn deferred_signatures_use_their_own_graph_after_provider_growth() {
         ),
         1,
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
-    static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "nia-clean-check-certificate-{}-{cache_id}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("clean-check-certificate");
     let compile = |source: &str, verify: bool| {
         let fixture = LoadedProgramFixture::new("main.nia", source);
         let module_id = fixture.entry_id();
@@ -130,7 +113,7 @@ fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
                 module_id,
                 (crate::source_content_fingerprint(source), source.len()),
             )]),
-            root.clone(),
+            root.to_path_buf(),
             verify,
         );
         let inputs = Arc::clone(&db.context().inputs);
@@ -199,7 +182,7 @@ fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
                 invalid_source.len(),
             ),
         )]),
-        root.clone(),
+        root.to_path_buf(),
         false,
     );
     let invalid_inputs = Arc::clone(&invalid_db.context().inputs);
@@ -251,14 +234,12 @@ fn persistent_check_certificate_reuses_diagnostics_and_verifies_fresh() {
         query_executions(&warm_after_verification, "entry_checked_program"),
         0
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn verification_repairs_well_formed_incorrect_function_facts() {
     use crate::signature_cache::function_facts;
-    let root =
-        std::env::temp_dir().join(format!("nia-verify-function-facts-{}", std::process::id()));
+    let root = nia_test_support::test_dir("verify-function-facts");
     let source = "fun main() i32 { 42 }";
     let compile = |verify, inject: Option<bool>| {
         let fixture = LoadedProgramFixture::new("main.nia", source);
@@ -269,7 +250,7 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
                 module,
                 (crate::source_content_fingerprint(source), source.len()),
             )]),
-            root.clone(),
+            root.to_path_buf(),
             verify,
         );
         let ctx = db.context();
@@ -340,17 +321,11 @@ fn verification_repairs_well_formed_incorrect_function_facts() {
     compile(true, Some(false));
     compile(true, Some(true));
     compile(false, None);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn persistent_executable_value_ref_edges_skip_resolution_and_verify_replacement() {
-    static CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let cache_id = CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "nia-executable-value-ref-edges-{}-{cache_id}",
-        std::process::id()
-    ));
+    let root = nia_test_support::test_dir("executable-value-ref-edges");
     let source = "fun helper() i32 { 1 } fun main() i32 { helper() }";
     let source_fingerprint = crate::source_content_fingerprint(source);
     let compile = |verify| {
@@ -359,7 +334,7 @@ fn persistent_executable_value_ref_edges_skip_resolution_and_verify_replacement(
         let db = query_db_with_frontend_cache(
             fixture.program(),
             HashMap::from([(module_id, (source_fingerprint, source.len()))]),
-            root.clone(),
+            root.to_path_buf(),
             verify,
         );
         let defs = db.expect_get(ModuleDefsQuery(module_id));
@@ -423,7 +398,7 @@ fn persistent_executable_value_ref_edges_skip_resolution_and_verify_replacement(
         cold_owner.def_id,
         program_sources,
     );
-    let cache = crate::signature_cache::PersistentSignatureCache::new(root.clone());
+    let cache = crate::signature_cache::PersistentSignatureCache::new(root.to_path_buf());
     cache.remove_executable_value_ref_edges(key);
     cache
         .publish_executable_value_ref_edges(
@@ -455,5 +430,4 @@ fn persistent_executable_value_ref_edges_skip_resolution_and_verify_replacement(
         "executable_value_ref_edges",
         "executable_value_ref_item"
     ));
-    let _ = std::fs::remove_dir_all(root);
 }

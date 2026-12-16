@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
     let root = temp_dir("item_signatures_rehydrate");
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let module = StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia"));
     let dependency = StableModuleKey::from_source_identity(SourceIdentity::new("src/dep.nia"));
     let source = crate::source_content_fingerprint("item signature fixture");
@@ -285,7 +285,7 @@ fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
         ("src/main.nia".to_string(), new_module),
         ("src/dep.nia".to_string(), new_dependency),
     ]);
-    let cache = PersistentSignatureCache::new(root.clone());
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
     let loaded = cache
         .load_item_signatures(
             SignatureItemSignaturesIdentity {
@@ -361,7 +361,6 @@ fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
         SignatureItemSignaturesLookup::Corrupt
     );
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

@@ -1155,6 +1155,7 @@ dependencies = [
  "nia-syntax",
  "nia-target",
  "nia-target-config",
+ "nia-test-support",
  "nia-timing",
  "nia-toolchain",
  "nia-trait-solve",
