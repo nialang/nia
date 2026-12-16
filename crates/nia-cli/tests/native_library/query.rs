@@ -424,6 +424,39 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
         std::collections::BTreeSet::from(["answer", "apply"])
     );
     let symbol = published.symbol();
+    let conflicting_provider = root.join("conflicting-provider.nia");
+    let conflicting_selection = root.join("conflicting-exports.toml");
+    let conflicting_package = root.join("conflicting-dist");
+    fs::write(
+        &conflicting_provider,
+        "extern fun host_service(value: i32) i32;\nfun adjust(value: i32) i32 { host_service(value) }\npub fun answer() i32 { adjust(42) }\npub fun apply(value: i32) i32 { adjust(value) }\n",
+    )
+    .unwrap();
+    fs::write(
+        &conflicting_selection,
+        "publisher='example'\nname='extern_closure'\nseries='stable'\nlinkage='static'\nexports=['answer','apply']\n",
+    )
+    .unwrap();
+    let conflicting_publication = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&conflicting_provider)
+        .arg("--publish-library")
+        .arg(&conflicting_selection)
+        .arg("--out-dir")
+        .arg(&conflicting_package)
+        .arg("--release")
+        .output_timeout_in_session("publish conflicting archive with the same library identity");
+    assert!(
+        conflicting_publication.status.success(),
+        "{}",
+        String::from_utf8_lossy(&conflicting_publication.stderr)
+    );
+    let conflicting_index = conflicting_package.join("interface.nialib");
+    assert_eq!(
+        PublishedIndex::read(&conflicting_index).identity(),
+        published.identity(),
+        "different release directories deliberately claim the same library identity"
+    );
     let duplicate_client = root.join("duplicate-client.nia");
     fs::write(
         &duplicate_client,
@@ -437,7 +470,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     )
     .unwrap();
     let first_mapping = format!("extern_closure={}", index.display());
-    let second_mapping = format!("alternate={}", index.display());
+    let second_mapping = format!("alternate={}", conflicting_index.display());
     let duplicate = support::nia_command()
         .arg("check")
         .arg(&duplicate_client)

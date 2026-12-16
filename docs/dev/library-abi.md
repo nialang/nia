@@ -642,9 +642,13 @@ same index and archive. Both roots reach one private helper, which preserves
 one unresolved `host_service` reference. The test proves a missing service
 fails at link time and each client's definition satisfies the archive and
 runs. Mapping the same identity twice under separate aliases in one client is
-rejected before link planning, which prevents duplicate strong owners. This
-verifies archive granularity and symbol ownership for these fixtures, not
-arbitrary multi-root archive extraction or per-instance ownership.
+rejected before link planning, which prevents duplicate strong owners. The
+regression uses two separately published archives from different directories
+that claim the same identity and provide different implementations. Its
+diagnostic names both aliases, so the conflict is visible before archive
+resolution. This verifies identity-level conflict rejection and archive
+granularity for these fixtures, not arbitrary multi-root archive extraction,
+package dependency diamond resolution or per-instance ownership.
 
 Backend lowering also assigns one deterministic owner to semantically equal
 generic enum layout instances discovered from multiple modules. The owner uses
