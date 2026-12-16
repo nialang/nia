@@ -2496,7 +2496,8 @@ mod tests {
             ))
             .unwrap(),
         );
-        let path = test_dir("lsp-hover-publication").join("root.nia");
+        let root = test_dir("lsp-hover-publication");
+        let path = root.join("root.nia");
         let uri = analysis::uri(&path).unwrap();
         let documents = Arc::new(Documents::from([(
             path.clone(),
@@ -2645,7 +2646,8 @@ mod tests {
             workspace_root().join("lib"),
         ))
         .unwrap();
-        let path = test_dir("lsp-release-projection").join("root.nia");
+        let root = test_dir("lsp-release-projection");
+        let path = root.join("root.nia");
         let uri = analysis::uri(&path).unwrap();
         let mut work = Work {
             structure: StructureOptions::default(),
@@ -3007,7 +3009,8 @@ mod tests {
             workspace_root().join("lib"),
         ))
         .unwrap();
-        let path = test_dir("lsp-early-member").join("root.nia");
+        let root = test_dir("lsp-early-member");
+        let path = root.join("root.nia");
         let uri = analysis::uri(&path).unwrap();
         let source = "struct Shape { height: i32 }\nfun read(shape: &Shape) i32 { shape.he }\n";
         let offset = source.find("he }").unwrap() + 2;

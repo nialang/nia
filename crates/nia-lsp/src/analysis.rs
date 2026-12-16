@@ -4470,7 +4470,8 @@ mod tests {
     #[test]
     fn member_probe_reuses_candidates_with_current_replacement_range() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
-        let path = test_dir("lsp-member-probe").join("root.nia");
+        let root = test_dir("lsp-member-probe");
+        let path = root.join("root.nia");
         let mut session = test_session();
         let cancel = Cancellation::default();
         let mut complete = |version, field, prefix: &str| {
@@ -4560,11 +4561,11 @@ mod tests {
     #[test]
     fn saving_an_installed_overlay_keeps_its_analysis() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
-        let path = test_dir("lsp-save-overlay").join("root.nia");
+        let root = test_dir("lsp-save-overlay");
+        let path = root.join("root.nia");
         let mut session = test_session();
         let cancel = Cancellation::default();
         let source = "pub fun value() i32 { 2 }\n";
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "pub fun value() i32 { 1 }\n").unwrap();
         let documents = Documents::from([(
             path.clone(),
@@ -4872,8 +4873,8 @@ mod tests {
         );
         assert_eq!(restored.first_error(), None);
 
-        let standalone = test_dir("lsp-editor-entry-eviction").join("main.nia");
-        std::fs::create_dir_all(standalone.parent().unwrap()).unwrap();
+        let standalone_root = test_dir("lsp-editor-entry-eviction");
+        let standalone = standalone_root.join("main.nia");
         std::fs::write(&standalone, "fun main() i32 { 0 }\n").unwrap();
         session.analyze(&documents, &standalone).unwrap();
         let retained = session.analyze(&documents, &entry).unwrap();
@@ -5861,7 +5862,8 @@ mod tests {
     #[test]
     fn method_references_use_the_callee_token_even_when_the_receiver_has_the_same_name() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
-        let entry = test_dir("lsp-method-references").join("main.nia");
+        let root = test_dir("lsp-method-references");
+        let entry = root.join("main.nia");
         let source = concat!(
             "struct Counter { value: i32 }\n",
             "extend Counter { fun read[T](&self, value: T) T { value } }\n",
@@ -5926,7 +5928,8 @@ mod tests {
     #[test]
     fn inlay_hints_show_types_of_unannotated_binding_patterns() {
         let _resources = acquire_test_resources(TestWorkload::Compiler);
-        let path = test_dir("lsp-inferred-hints").join("main.nia");
+        let root = test_dir("lsp-inferred-hints");
+        let path = root.join("main.nia");
         let source = concat!(
             "struct Boxed[T] { item: T }\n",
             "fun make() Boxed[i32] { .{ item: 1 } }\n",
