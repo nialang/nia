@@ -13,8 +13,9 @@ pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative
 
 use std::{
     cell::Cell,
+    collections::HashMap,
     ffi::OsStr,
-    fs,
+    fs::{self, File, OpenOptions},
     io::{self, Read},
     marker::PhantomData,
     ops::Deref,
@@ -45,6 +46,7 @@ static COMPILER_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
 #[cfg(target_os = "linux")]
 static LINUX_PAGE_SIZE: OnceLock<usize> = OnceLock::new();
 
@@ -86,7 +88,23 @@ impl AsRef<OsStr> for TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        let mut delay = Duration::from_millis(10);
+        for attempt in 0..5 {
+            match fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "warning: could not remove Nia test directory {}: {error}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -200,7 +218,97 @@ fn shared_artifact_cache_root(program: &OsStr) -> PathBuf {
             Some(format!("{}-{}", metadata.len(), modified.as_nanos()))
         })
         .unwrap_or_else(|| "unknown".to_owned());
-    workspace_temp_root("nia_test_artifact_caches").join(stamp)
+    let base = workspace_temp_root("nia_test_artifact_caches");
+    fs::create_dir_all(&base).expect("create shared test artifact cache root");
+    let registry = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("registry.lock"))
+        .expect("open test artifact cache registry lock");
+    registry.lock().expect("lock test artifact cache registry");
+
+    let root = base.join(stamp);
+    fs::create_dir_all(&root).expect("create shared test artifact cache");
+    let leases = ARTIFACT_CACHE_LEASES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut leases = leases.lock().unwrap_or_else(|error| error.into_inner());
+    if !leases.contains_key(&root) {
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("lease.lock"))
+            .expect("open shared test artifact cache lease");
+        lease
+            .lock_shared()
+            .expect("hold shared test artifact cache lease");
+        leases.insert(root.clone(), lease);
+    }
+    prune_artifact_cache_roots(&base, &root);
+    drop(leases);
+    drop(registry);
+    root
+}
+
+const RETAINED_ARTIFACT_CACHE_ROOTS: usize = 2;
+
+fn prune_artifact_cache_roots(base: &Path, current: &Path) {
+    let mut candidates = fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path == current || !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let (size, modified) = name.split_once('-')?;
+            if size.is_empty()
+                || modified.is_empty()
+                || !size.bytes().all(|byte| byte.is_ascii_digit())
+                || !modified.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            let modified = modified.parse::<u128>().ok()?;
+            Some((modified, path))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
+
+    let mut retained = 0;
+    for (_, path) in candidates {
+        if retained < RETAINED_ARTIFACT_CACHE_ROOTS - 1 {
+            retained += 1;
+            continue;
+        }
+        let lease = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.join("lease.lock"))
+        {
+            Ok(lease) => lease,
+            Err(_) => continue,
+        };
+        match lease.try_lock() {
+            Ok(()) => {
+                if let Err(error) = fs::remove_dir_all(&path) {
+                    eprintln!(
+                        "warning: could not remove stale Nia test artifact cache {}: {error}",
+                        path.display()
+                    );
+                }
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(_)) => {}
+        }
+    }
 }
 
 /// Creates a process/thread-unique temporary directory for one test.
@@ -210,7 +318,7 @@ pub fn test_dir(name: &str) -> TestDir {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut key = DefaultHasher::new();
     env!("CARGO_MANIFEST_DIR").hash(&mut key);
-    let root = std::env::temp_dir().join(format!("nia-{:016x}", key.finish()));
+    let root = test_temp_root().join(format!("nia-{:016x}", key.finish()));
     fs::create_dir_all(&root).expect("create test scratch root");
     let name = test_dir_component(name);
     loop {
@@ -1099,7 +1207,25 @@ fn workspace_temp_root(kind: &str) -> PathBuf {
     let workspace = env!("CARGO_MANIFEST_DIR")
         .replace(['/', '\\'], "_")
         .replace(':', "_");
-    std::env::temp_dir().join(kind).join(workspace)
+    test_temp_root().join(kind).join(workspace)
+}
+
+/// Root for test scratch directories and shared test caches.
+///
+/// Set `NIA_TEST_TEMP_ROOT` to an absolute path to keep test artifacts off the
+/// system temporary volume. The default remains the platform temporary root.
+fn test_temp_root() -> PathBuf {
+    match std::env::var_os("NIA_TEST_TEMP_ROOT").filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            assert!(
+                path.is_absolute(),
+                "NIA_TEST_TEMP_ROOT must be an absolute path"
+            );
+            path
+        }
+        None => std::env::temp_dir(),
+    }
 }
 
 // Slot paths stay in place. Never unlink a locked file, since another opener
@@ -1176,6 +1302,34 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_cache_pruning_is_bounded_and_preserves_active_roots() {
+        let root = test_dir("artifact-cache-pruning");
+        let base = root.join("caches");
+        fs::create_dir_all(&base).unwrap();
+        let current = base.join("100-100");
+        let recent = base.join("90-90");
+        let active = base.join("80-80");
+        let stale = base.join("70-70");
+        for path in [&current, &recent, &active, &stale] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let active_lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(active.join("lease.lock"))
+            .unwrap();
+        active_lease.lock_shared().unwrap();
+
+        prune_artifact_cache_roots(&base, &current);
+
+        assert!(recent.exists(), "one previous cache root is retained");
+        assert!(active.exists(), "a cache root in active use is retained");
+        assert!(!stale.exists(), "older inactive cache roots are retired");
+    }
 
     fn large_memory_limit() -> usize {
         usize::try_from(8u64 * 1024 * 1024 * 1024).unwrap_or(3usize * 1024 * 1024 * 1024)
@@ -1283,7 +1437,7 @@ mod tests {
     }
 
     #[test]
-    fn test_directory_names_cannot_escape_the_system_temp_directory() {
+    fn test_directory_names_cannot_escape_the_configured_root() {
         assert_eq!(test_dir_component("../outside\\test"), "---outside-test");
         assert_eq!(test_dir_component(""), "test");
         assert!(test_dir_component(&"x".repeat(100)).len() <= 64);

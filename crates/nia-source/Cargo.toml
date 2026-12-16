@@ -10,5 +10,8 @@ blake3.workspace = true
 nia-hash.workspace = true
 parking_lot.workspace = true
 
+[dev-dependencies]
+nia-test-support.workspace = true
+
 [lib]
 path = "src/lib.rs"

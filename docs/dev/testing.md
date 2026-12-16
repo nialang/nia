@@ -123,14 +123,16 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   the last permit. Keep dependent cache edits and their assertions sequential.
 - Scratch storage has an owner. Use `nia_test_support::test_dir`, whose guard
   removes the whole tree on drop, including during unwinding. Shared helpers
-  never return an unowned `PathBuf` under the system temporary directory.
+  never return an unowned `PathBuf` under the system temporary directory. The
+  LLVM codegen tests use this guard too. `NIA_TEST_TEMP_ROOT` can point all
+  harness scratch and shared cache storage at an absolute path on another
+  volume.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
 the VM's resources under WSL, and system memory on bare Linux, Windows, and
-macOS hosts. There are no per-machine test profiles or private environment
-switches; a host whose memory cannot be read runs compiler and runtime work
-one at a time. The accounting details are documented in
+macOS hosts. There are no per-machine test profiles; a host whose memory cannot
+be read runs compiler and runtime work one at a time. The accounting details are documented in
 `crates/nia-test-support/src/lib.rs`. Set `NIA_TEST_RESOURCE_TRACE=1` to print
 pool sizes, per-thread queue time (`local_wait_us`), cross-process acquisition
 time including memory pressure (`process_wait_us`), session duration
@@ -142,11 +144,14 @@ The OS releases the locks on process exit. Empty files are reusable slots
 and must stay in place while any test process is running.
 
 `nia build` commands from the harness share one compiler-cache root per `nia`
-binary, under the system temporary directory, so the build runner and the
-standard library are compiled once per test run rather than once per test
-package. Configure, action, and suite caches stay in the test package's (or
-test workspace's) own `build/cache/`, so tests of cache behavior see only their
-own records.
+binary. The active cache root and newest inactive root are retained. OS leases
+protect roots used by other test processes while stale inactive roots are
+removed, avoiding one full compiler cache per historical executable build.
+Storage defaults to the system temporary directory and follows
+`NIA_TEST_TEMP_ROOT` when set. The build runner and standard library are shared
+across test packages. Configure, action, and suite caches stay in the test
+package's (or test workspace's) own `build/cache/`, so tests of cache behavior
+see only their own records.
 
 Tests use the same public compiler, build, and LLVM contracts as production;
 the harness bounds resources but does not change production semantics.

@@ -1039,8 +1039,7 @@ mod tests {
 
     #[test]
     fn source_database_reads_parent_relative_physical_path() {
-        let root =
-            std::env::temp_dir().join(format!("nia-source-parent-relative-{}", std::process::id()));
+        let root = nia_test_support::test_dir("source-parent-relative");
         let child = root.join("child");
         fs::create_dir_all(&child).expect("create child directory");
         fs::write(root.join("dep.nia"), "parent").expect("write parent source");
@@ -1347,8 +1346,8 @@ mod tests {
 
     #[test]
     fn filesystem_source_reads_reject_oversized_files_before_storing_them() {
-        let path =
-            std::env::temp_dir().join(format!("nia-source-oversized-{}", std::process::id()));
+        let root = nia_test_support::test_dir("source-oversized");
+        let path = root.join("input.nia");
         let file = fs::File::create(&path).expect("create oversized source");
         file.set_len((MAX_SOURCE_FILE_BYTES + 1) as u64)
             .expect("extend oversized source");

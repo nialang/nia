@@ -1086,6 +1086,7 @@ dependencies = [
  "nia-static-ir",
  "nia-symbol",
  "nia-target",
+ "nia-test-support",
  "nia-timing",
  "nia-toolchain",
  "nia-ty",
@@ -1917,6 +1918,7 @@ version = "0.4.0-dev"
 dependencies = [
  "blake3",
  "nia-hash",
+ "nia-test-support",
  "parking_lot",
 ]
 

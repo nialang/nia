@@ -29,10 +29,7 @@ pub(super) use nia_static_ir::{StaticFieldInit, StaticInit};
 pub(super) use nia_symbol::{SymbolId, known, stable_hash};
 pub(super) use nia_ty::{ArrayLenTy, BuiltinTrait, PrimitiveTy, TraitId, TyKind};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-
-static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) trait TestTypeStoreAppend {
     fn test_intern(&self, kind: TyKind) -> nia_ids::InternedTyId;
@@ -639,16 +636,8 @@ pub(super) fn write_smoke_case(root: &std::path::Path, case: &EmitSmokeCase) {
     }
 }
 
-pub(super) fn temp_dir(name: &str) -> std::path::PathBuf {
-    let mut dir = std::env::temp_dir();
-    let id = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.push(format!(
-        "nia_codegen_llvm_{name}_{}_{:?}_{id}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+pub(super) fn temp_dir(name: &str) -> nia_test_support::TestDir {
+    nia_test_support::test_dir(&format!("codegen-llvm-{name}"))
 }
 
 pub(super) fn assert_substrings_in_order(haystack: &str, needles: &[&str]) {
