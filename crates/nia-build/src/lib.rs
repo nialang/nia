@@ -5262,11 +5262,8 @@ version = \"1.0.0\"
 
     #[test]
     fn own_library_is_bound_by_package_name_and_rejects_conflicting_names() {
-        let root = normalize_host_path(
-            temp_root("own_library_binding")
-                .canonicalize()
-                .expect("canonicalize temp root"),
-        );
+        let root_guard = temp_root("own_library_binding");
+        let root = normalize_host_path(root_guard.canonicalize().expect("canonicalize temp root"));
         std::fs::create_dir_all(root.join("src")).expect("create sources");
         std::fs::write(root.join("src/root.nia"), "").expect("write library");
         std::fs::write(
@@ -5337,17 +5334,16 @@ version = \"1.0.0\"
             error.contains("package `root` has a library, but `root` is reserved by the compiler"),
             "{error}"
         );
+        drop(root_guard);
+        assert!(!root.exists(), "package fixture must be reclaimed");
     }
 
     #[test]
     fn build_runner_module_map_exposes_declared_build_dependency_libraries() {
         // Package metadata reports canonical roots, which expand 8.3 short
         // names such as a CI runner's `RUNNER~1` temp directory.
-        let root = normalize_host_path(
-            temp_root("build_runner_build_dependencies")
-                .canonicalize()
-                .expect("canonicalize temp root"),
-        );
+        let root_guard = temp_root("build_runner_build_dependencies");
+        let root = normalize_host_path(root_guard.canonicalize().expect("canonicalize temp root"));
         let dependency = root.join("vendor/json");
         std::fs::create_dir_all(&dependency).expect("create build dependency");
         std::fs::write(
@@ -5389,6 +5385,8 @@ version = \"1.0.0\"
             )
         );
         assert!(module_map.get("json").is_none());
+        drop(root_guard);
+        assert!(!root.exists(), "package fixture must be reclaimed");
     }
 
     #[test]
@@ -5546,11 +5544,8 @@ version = \"1.0.0\"
     #[test]
     fn package_roots_distinguish_manifest_and_local_sources() {
         // See `build_runner_module_map_exposes_declared_build_dependency_libraries`.
-        let root = normalize_host_path(
-            temp_root("package_roots_manifest_and_local_sources")
-                .canonicalize()
-                .expect("canonicalize temp root"),
-        );
+        let root_guard = temp_root("package_roots_manifest_and_local_sources");
+        let root = normalize_host_path(root_guard.canonicalize().expect("canonicalize temp root"));
         for path in ["root-bar", "foo", "foo/bar"] {
             std::fs::create_dir_all(root.join(path)).expect("create package root");
         }
@@ -5594,6 +5589,8 @@ version = \"1.0.0\"
             package_source_root(&invocation, &transitive),
             Some(root.join("foo/bar"))
         );
+        drop(root_guard);
+        assert!(!root.exists(), "package fixture must be reclaimed");
     }
 
     #[test]
