@@ -1436,17 +1436,8 @@ fn workspace_members_cannot_configure_registries() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn profile_test_root(label: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "nia-profiles-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    root
+fn profile_test_root(label: &str) -> nia_test_support::TestDir {
+    nia_test_support::test_dir(&format!("package-profile-{label}"))
 }
 
 #[test]
