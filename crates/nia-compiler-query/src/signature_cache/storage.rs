@@ -747,19 +747,12 @@ fn remove_cache_entry(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "nia-signature-cache-{name}-{}-{}",
-            std::process::id(),
-            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("signature-cache-storage-{name}"))
     }
 
     #[test]
@@ -782,9 +775,6 @@ mod tests {
             .expect_err("namespace symlink must be rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!outside.join("frontend").exists());
-
-        let _ = fs::remove_dir_all(root);
-        let _ = fs::remove_dir_all(outside);
     }
 
     #[cfg(unix)]
@@ -798,13 +788,12 @@ mod tests {
         symlink(&target, &link).expect("create cache symlink");
 
         assert!(open_signature_cache_file(&link).is_err());
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn oversized_entry_is_rejected_from_metadata_without_full_read() {
-        let path = test_root("oversized");
+        let root = test_root("oversized");
+        let path = root.join("entry.bin");
         {
             let file = File::create(&path).expect("create sparse cache entry");
             file.set_len((MAX_ENTRY_BYTES + 1) as u64)
@@ -835,7 +824,6 @@ mod tests {
         retire_corrupt(&path, &observed);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -857,7 +845,6 @@ mod tests {
         retire_oversized(&path);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -870,7 +857,6 @@ mod tests {
         atomic_publish(&path, b"loser", false).expect("publish without replacement");
 
         assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 
     #[test]
@@ -903,6 +889,5 @@ mod tests {
                     .to_string_lossy()
                     .contains(".tmp-"))
         );
-        fs::remove_dir_all(root).expect("remove cache root");
     }
 }
