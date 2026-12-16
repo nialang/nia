@@ -677,9 +677,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn test_root(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("nia-query-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        root
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        nia_test_support::test_dir(&format!("query-resources-{name}"))
     }
 }

@@ -1888,6 +1888,7 @@ dependencies = [
  "nia-alloc",
  "nia-hash",
  "nia-ice",
+ "nia-test-support",
  "nia-timing",
  "parking_lot",
  "stacker",

@@ -21,6 +21,7 @@ libc.workspace = true
 
 [dev-dependencies]
 nia-alloc.workspace = true
+nia-test-support.workspace = true
 
 [lib]
 path = "src/lib.rs"
