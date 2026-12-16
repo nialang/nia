@@ -810,6 +810,7 @@ fn generated_io(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
 
     #[test]
     fn generated_stream_comparison_is_bounded_and_exact() {
@@ -821,18 +822,11 @@ mod tests {
 
     #[test]
     fn generated_file_match_accepts_exact_regular_file() {
-        let root = std::env::temp_dir().join(format!(
-            "nia-generated-match-{}-{}",
-            std::process::id(),
-            GENERATED_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = test_dir("nia-generated-match");
         let path = root.join("output");
         fs::write(&path, b"accepted").unwrap();
 
         assert!(generated_file_matches(&path, b"accepted"));
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -840,19 +834,12 @@ mod tests {
     fn generated_file_match_rejects_symlink() {
         use std::os::unix::fs::symlink;
 
-        let root = std::env::temp_dir().join(format!(
-            "nia-generated-match-{}-{}",
-            std::process::id(),
-            GENERATED_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = test_dir("nia-generated-match-symlink");
         let target = root.join("target");
         let alias = root.join("alias");
         fs::write(&target, b"accepted").unwrap();
         symlink(&target, &alias).unwrap();
 
         assert!(!generated_file_matches(&alias, b"accepted"));
-
-        let _ = fs::remove_dir_all(root);
     }
 }
