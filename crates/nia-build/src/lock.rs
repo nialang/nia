@@ -557,23 +557,17 @@ fn process_start_time(_pid: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nia_test_support::test_dir;
     use std::sync::atomic::AtomicBool;
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    fn test_root(name: &str) -> PathBuf {
-        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "nia-build-lock-{name}-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        root
+    fn test_root(name: &str) -> nia_test_support::TestDir {
+        test_dir(&format!("nia-build-lock-{name}"))
     }
 
     #[test]
     fn matching_lock_paths_serialize() {
-        let path = test_root("serialize").join("output.lock");
+        let root = test_root("serialize");
+        let path = root.join("output.lock");
         let first = ScopedFileLock::acquire(path.clone()).unwrap();
         let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
@@ -594,7 +588,8 @@ mod tests {
 
     #[test]
     fn observed_lock_wait_reports_contention_and_acquisition_once() {
-        let path = test_root("observed").join("output.lock");
+        let root = test_root("observed");
+        let path = root.join("output.lock");
         let first = ScopedFileLock::acquire(path.clone()).unwrap();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
@@ -644,7 +639,6 @@ mod tests {
         .unwrap();
         assert!(events.is_empty());
         drop(lock);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -668,7 +662,6 @@ mod tests {
         assert!(lock.is_none());
         assert_eq!(events, [LockWaitEvent::Contended, LockWaitEvent::Cancelled]);
         drop(held);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -692,12 +685,12 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(events, [LockWaitEvent::Contended, LockWaitEvent::Failed]);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cancelled_lock_wait_returns_without_acquiring() {
-        let path = test_root("cancelled").join("output.lock");
+        let root = test_root("cancelled");
+        let path = root.join("output.lock");
         let held = ScopedFileLock::acquire(path.clone()).unwrap();
         let cancellation = std::sync::Arc::new(AtomicBool::new(false));
         let worker_cancellation = std::sync::Arc::clone(&cancellation);
@@ -724,7 +717,8 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn dead_owner_is_reclaimed_without_age_delay() {
-        let path = test_root("stale").join("output.lock");
+        let root = test_root("stale");
+        let path = root.join("output.lock");
         let pid = std::process::id();
         let start_time = process_start_time(pid).unwrap();
         fs::write(&path, format!("{pid}:{}:0\n", start_time + 1)).unwrap();
@@ -751,7 +745,8 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "linux", windows))]
     fn reclaiming_a_live_lock_preserves_the_canonical_path() {
-        let path = test_root("live-reclaim").join("output.lock");
+        let root = test_root("live-reclaim");
+        let path = root.join("output.lock");
         let lock = ScopedFileLock::acquire(path.clone()).unwrap();
         let token = lock.token.clone();
 
@@ -765,7 +760,8 @@ mod tests {
     #[test]
     #[cfg(any(unix, windows))]
     fn oversized_owner_record_is_never_parsed_from_its_valid_prefix() {
-        let path = test_root("oversized-owner").join("output.lock");
+        let root = test_root("oversized-owner");
+        let path = root.join("output.lock");
         let identity = ProcessIdentity::current();
         let mut owner = format!("{}:{}:0\n", identity.pid, identity.start_time).into_bytes();
         owner.resize(MAX_LOCK_OWNER_BYTES + 1, b'x');
@@ -804,13 +800,12 @@ mod tests {
         symlink(&target, &alias).unwrap();
 
         assert_eq!(read_lock_owner(&alias), None);
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn drop_does_not_remove_an_oversized_replacement_record() {
-        let path = test_root("oversized-replacement").join("output.lock");
+        let root = test_root("oversized-replacement");
+        let path = root.join("output.lock");
         let lock = ScopedFileLock::acquire(path.clone()).unwrap();
         fs::write(&path, vec![b'x'; MAX_LOCK_OWNER_BYTES + 1]).unwrap();
 
