@@ -105,10 +105,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
 
     // A template that does not match its arguments is a failure too.
-    let mut room: [u8; 128] = [0; 128];
-    let mut memory = io::FixedBufferWriter::init(room);
-    let mut strict: log::WriterSink[io::FixedBufferWriter] = .init(memory);
-    strict.info("{} {}", [1]);
+    // The record includes the source path. Keep writer capacity independent
+    // of the checkout and scratch directory when testing formatting failures.
+    let mut discard = io::DiscardingWriter::init();
+    let mut strict: log::WriterSink[io::DiscardingWriter] = .init(discard);
+    // Even a large prefix must not mask the missing second argument.
+    strict.info("{>256} {}", [1]);
     strict.info("{", []);
     let keptMissing = if strict.status() is .MissingArgument! { true } else { false };
     if not keptMissing {
