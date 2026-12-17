@@ -8,10 +8,7 @@ use std::{
     fmt,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
 };
 
 use cap_std::fs::OpenOptions as CapOpenOptions;
@@ -21,7 +18,7 @@ use serde::Deserialize;
 #[cfg(test)]
 use std::fs;
 
-use crate::{PackageId, PackageVersion, StagingDirectory};
+use crate::{PackageId, PackageVersion, StagingDirectory, StagingFile};
 
 const INDEX_SCHEMA_VERSION: u32 = 1;
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
@@ -31,7 +28,6 @@ const PACKAGE_ARCHIVE_SCHEMA: u32 = 1;
 const MAX_PACKAGE_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKAGE_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_PACKAGE_ARCHIVE_PATH_BYTES: usize = 4096;
-static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// One validated versioned registry index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -762,18 +758,11 @@ fn write_atomic_os(parent: &Dir, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let (temporary, mut file) = allocate_cache_staging(parent)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        parent.rename(&temporary, parent, name)?;
-        sync_open_directory(parent)
-    })();
-    if result.is_err() {
-        let _ = parent.remove_file(&temporary);
-    }
-    result
+    let mut temporary = StagingFile::create(parent, "nia-cache")?;
+    temporary.write_all(bytes)?;
+    temporary.sync_all()?;
+    temporary.publish_to(name)?;
+    sync_open_directory(parent)
 }
 
 pub(super) fn sync_open_directory(directory: &Dir) -> io::Result<()> {
@@ -786,24 +775,6 @@ pub(super) fn sync_open_directory(directory: &Dir) -> io::Result<()> {
         let _ = directory;
         Ok(())
     }
-}
-
-fn allocate_cache_staging(parent: &Dir) -> io::Result<(String, cap_std::fs::File)> {
-    for _ in 0..128 {
-        let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".nia-cache-{}-{sequence}.tmp", std::process::id());
-        let mut options = CapOpenOptions::new();
-        options.write(true).create_new(true);
-        match parent.open_with(&name, &options) {
-            Ok(file) => return Ok((name, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate registry cache staging path",
-    ))
 }
 
 fn validate_archive_tree(entries: &[RegistryArchiveEntry]) -> io::Result<()> {
@@ -1079,6 +1050,28 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect::<Vec<_>>();
         assert_eq!(cache_entries, [std::ffi::OsString::from("package")]);
+    }
+
+    #[test]
+    fn cache_staging_file_is_removed_on_drop_and_persisted_after_capability_rename() {
+        let root = nia_test_support::test_dir("nia-registry-staging-file");
+        let directory = open_cache_root(&root, true).unwrap();
+        {
+            let mut staging = StagingFile::create(&directory, "test-cache").unwrap();
+            staging.write_all(b"discard me").unwrap();
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
+
+        let mut staging = StagingFile::create(&directory, "test-cache").unwrap();
+        staging.write_all(b"published").unwrap();
+        staging.sync_all().unwrap();
+        staging
+            .publish_to(OsStr::new("entry"))
+            .expect("publish through the creating capability");
+        drop(staging);
+        assert_eq!(fs::read(root.join("entry")).unwrap(), b"published");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

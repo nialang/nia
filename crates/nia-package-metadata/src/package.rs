@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     fmt,
     fs::File,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -107,6 +107,103 @@ impl Drop for StagingDirectory {
                 Err(error) => {
                     eprintln!(
                         "warning: could not remove package staging directory `{}`: {error}",
+                        self.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Owns a single package-cache staging file through its creating directory
+/// capability so publication and cleanup remain relative to that capability.
+pub(crate) struct StagingFile {
+    parent: Dir,
+    name: String,
+    file: Option<cap_std::fs::File>,
+    armed: bool,
+}
+
+impl StagingFile {
+    pub(crate) fn create(parent: &Dir, prefix: &str) -> io::Result<Self> {
+        if prefix.is_empty()
+            || !prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "package staging file prefix is invalid",
+            ));
+        }
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let owned_parent = parent.try_clone()?;
+        for _ in 0..128 {
+            let sequence = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!(".{prefix}-{}-{sequence}.tmp", std::process::id());
+            let mut options = CapOpenOptions::new();
+            options.write(true).create_new(true);
+            match parent.open_with(&name, &options) {
+                Ok(file) => {
+                    return Ok(Self {
+                        parent: owned_parent,
+                        name,
+                        file: Some(file),
+                        armed: true,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate package staging file",
+        ))
+    }
+
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("package staging file is closed"))?
+            .write_all(bytes)
+    }
+
+    pub(crate) fn sync_all(&mut self) -> io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("package staging file is closed"))?
+            .sync_all()
+    }
+
+    pub(crate) fn publish_to(&mut self, destination: &OsStr) -> io::Result<()> {
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
+        self.parent.rename(&self.name, &self.parent, destination)?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.armed {
+            return;
+        }
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..5 {
+            match self.parent.remove_file(&self.name) {
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "warning: could not remove package staging file `{}`: {error}",
                         self.name
                     );
                 }
