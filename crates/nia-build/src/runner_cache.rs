@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Content-addressed cache for generated host build runners.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
+use std::fs::OpenOptions;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt as _;
 
@@ -29,7 +30,6 @@ const MAX_RUNNER_INPUT_DEPTH: usize = 256;
 const STREAM_BYTES: usize = 64 * 1024;
 const RUNNER_CACHE_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.build.runner-cache.framed");
-static NEXT_TEMPORARY_FILE: AtomicU64 = AtomicU64::new(0);
 const RUNNER_CACHE_MUTATION_LOCK_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.build.runner-cache-mutation-lock");
 
@@ -205,30 +205,18 @@ fn install_file(path: &std::path::Path, bytes: &[u8], executable: bool) -> io::R
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("runner cache path has no parent"))?;
-    let temporary = parent.join(format!(
-        ".runner-cache-{}-{}",
-        std::process::id(),
-        NEXT_TEMPORARY_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        mark_executable(&file, executable)?;
-        drop(file);
-        nia_compat::replace_path(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    let mut temporary = nia_compat::TemporaryFile::create_in(parent, "nia-runner-cache", "tmp")?;
+    temporary.write_all(bytes)?;
+    mark_executable(&mut temporary, executable)?;
+    temporary.sync_all()?;
+    temporary.close()?;
+    nia_compat::replace_path(temporary.path(), path)?;
+    temporary.persist();
+    Ok(())
 }
 
 #[cfg(unix)]
-fn mark_executable(file: &fs::File, executable: bool) -> io::Result<()> {
+fn mark_executable(file: &mut nia_compat::TemporaryFile, executable: bool) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     if executable {
         file.set_permissions(fs::Permissions::from_mode(0o755))?;
@@ -237,14 +225,14 @@ fn mark_executable(file: &fs::File, executable: bool) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn mark_executable(_file: &fs::File, _executable: bool) -> io::Result<()> {
+fn mark_executable(_file: &mut nia_compat::TemporaryFile, _executable: bool) -> io::Result<()> {
     // Windows determines executability from the PE image rather than mode
     // bits. The linked runner is already a native executable at this point.
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-fn mark_executable(_file: &fs::File, _executable: bool) -> io::Result<()> {
+fn mark_executable(_file: &mut nia_compat::TemporaryFile, _executable: bool) -> io::Result<()> {
     Ok(())
 }
 
@@ -737,6 +725,32 @@ mod tests {
             RunnerCacheStatus::Miss(RunnerCacheMissReason::InvalidRecord)
         ));
         assert!(!cache.exists());
+    }
+
+    #[test]
+    fn failed_runner_cache_replacement_reclaims_the_temporary_file() {
+        let root = test_dir("runner-cache-failed-publication");
+        let invocation = invocation(&root);
+        fs::create_dir_all(invocation.runner_executable.parent().unwrap()).unwrap();
+        fs::write(&invocation.runner_executable, b"runner executable").unwrap();
+        let cache = cache_path(&invocation, "blocked");
+        fs::create_dir_all(&cache).unwrap();
+
+        assert!(publish_executable(&invocation, "blocked", None).is_err());
+        assert!(
+            cache.is_dir(),
+            "the conflicting cache destination is preserved"
+        );
+        let temporary_exists = fs::read_dir(cache.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("nia-runner-cache-")
+            });
+        assert!(!temporary_exists, "failed publication leaves no stage");
     }
 
     #[test]
