@@ -178,54 +178,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         let library_dir = publish_darwin_library(&root.join(target), target, "static");
         let index = library_dir.join("interface.nialib");
         assert!(!root.join(target).join("provider.nia").exists());
-        let symbol = PublishedIndex::read(&index).symbol();
-        let archive = library_dir.join(format!("lib{symbol}.a"));
-        let members = Command::new("llvm-ar")
-            .args(["t"])
-            .arg(&archive)
-            .output_timeout_in_session("inspect Darwin static archive members");
-        assert!(
-            members.status.success(),
-            "{}",
-            String::from_utf8_lossy(&members.stderr)
-        );
-        let members = String::from_utf8(members.stdout).unwrap();
-        let members = members.lines().collect::<Vec<_>>();
-        assert_eq!(
-            members.len(),
-            2,
-            "archive contains duplicate object members: {members:?}"
-        );
-        assert_eq!(
-            members
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from(["0000_nia_compiler_builtins.o", "0001_query.o",]),
-            "the Darwin archive must contain exactly the compiler support and query linkage units"
-        );
-        let symbols = Command::new("llvm-nm")
-            .args(["-A"])
-            .arg(&archive)
-            .output_timeout_in_session("inspect Darwin static archive query owner");
-        assert!(
-            symbols.status.success(),
-            "{}",
-            String::from_utf8_lossy(&symbols.stderr)
-        );
-        let symbols = String::from_utf8(symbols.stdout).unwrap();
-        let query_definitions = symbols
-            .lines()
-            .filter(|line| {
-                line.split_whitespace().last() == Some(format!("_{symbol}").as_str())
-                    && line.split_whitespace().any(|word| word == "T")
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            query_definitions.len(),
-            1,
-            "Darwin query entry must have one archive owner: {symbols}"
-        );
+        super::archive::check(&library_dir, &PublishedIndex::read(&index), &[]);
 
         let client = root.join(format!("client-{arch}"));
         build_darwin_client(&client_source, &index, target, &client);
