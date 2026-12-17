@@ -163,6 +163,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   Native library publication uses `TemporaryDirectory` for its sibling staging
   root, so concurrent publishers receive distinct roots and abandoned
   intermediate files are reclaimed when publication returns or unwinds.
+  Windows publication through `nia_compat::replace_path` supports long drive
+  and UNC paths for both the staging file and its destination. External tools
+  may impose their own length limits.
   Build-runner cleanup diagnostics retain the original runner failure and list
   every runner-owned path whose cleanup failed, including the executable.
 

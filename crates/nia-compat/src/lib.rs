@@ -276,10 +276,43 @@ impl Drop for TemporaryDirectory {
     }
 }
 
+#[cfg(windows)]
+fn publication_path(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        path::{Component, Prefix},
+    };
+
+    // Resolve relative components before enabling verbatim Win32 syntax.
+    // The destination may not exist yet, so do not canonicalize either path.
+    let absolute = std::path::absolute(path)?;
+    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NUL in publication path",
+        ));
+    }
+    // MAX_PATH includes the terminating NUL, which is appended below.
+    if wide.len() >= windows_sys::Win32::Foundation::MAX_PATH as usize
+        && let Some(Component::Prefix(prefix)) = absolute.components().next()
+    {
+        match prefix.kind() {
+            Prefix::Disk(_) => {
+                wide.splice(..0, r"\\?\".encode_utf16());
+            }
+            Prefix::UNC(..) => {
+                wide.splice(..2, r"\\?\UNC\".encode_utf16());
+            }
+            _ => {} // Already verbatim or in a device namespace.
+        }
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Replaces a filesystem destination with a fully written sibling path.
-/// Windows' `rename` does not replace an existing destination, so all cache
-/// and publication owners use this boundary instead of relying on host
-/// rename behavior.
+/// Windows uses native replacement with a write-through move fallback.
 pub fn replace_path(
     source: impl AsRef<std::path::Path>,
     destination: impl AsRef<std::path::Path>,
@@ -292,17 +325,8 @@ pub fn replace_path(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        let source = source
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
-        let destination = destination
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
+        let source = publication_path(source)?;
+        let destination = publication_path(destination)?;
         let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
                 destination.as_ptr(),
@@ -1112,6 +1136,60 @@ mod tests {
             PROTOCOL_EPOCH
         );
         assert_eq!(PROTOCOL_EPOCH, 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_paths_preserve_unc_and_verbatim_names() {
+        use std::path::Path;
+        let suffix = "component\\".repeat(30);
+        let expected = format!(r"\\?\UNC\server\share\{suffix}file");
+        for path in [format!(r"\\server\share\{suffix}file"), expected.clone()] {
+            let wide = super::publication_path(Path::new(&path)).unwrap();
+            assert_eq!(String::from_utf16(&wide).unwrap(), format!("{expected}\0"));
+        }
+        assert_eq!(
+            super::publication_path(Path::new("\\\\?\\C:\\invalid\0name"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+
+        let unc_prefix = r"\\server\share\";
+        let below_limit = format!(
+            "{unc_prefix}{}",
+            "x".repeat(259 - unc_prefix.encode_utf16().count())
+        );
+        let at_limit = format!(
+            "{unc_prefix}{}",
+            "x".repeat(260 - unc_prefix.encode_utf16().count())
+        );
+        assert!(
+            !String::from_utf16(&super::publication_path(Path::new(&below_limit)).unwrap())
+                .unwrap()
+                .starts_with(r"\\?\")
+        );
+        assert!(
+            String::from_utf16(&super::publication_path(Path::new(&at_limit)).unwrap())
+                .unwrap()
+                .starts_with(r"\\?\UNC\")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_path_publishes_and_replaces_beyond_max_path() {
+        let root = nia_test_support::test_dir("long-publication");
+        let directory = root.join("nested".repeat(20)).join("output".repeat(20));
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("stage");
+        let destination = directory.join("published");
+        for bytes in [b"first", b"again"] {
+            fs::write(&source, bytes).unwrap();
+            super::replace_path(&source, &destination).unwrap();
+            assert!(!source.exists());
+            assert_eq!(fs::read(&destination).unwrap(), bytes);
+        }
     }
 
     #[test]
