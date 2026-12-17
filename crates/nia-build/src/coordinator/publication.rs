@@ -647,8 +647,6 @@ pub(super) fn staged_output_io(
     }
 }
 
-pub(super) static GENERATED_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 pub(super) fn write_generated_file(
     action: &PlanAction,
     build_dir: &Path,
@@ -673,35 +671,23 @@ pub(super) fn write_generated_file(
             )
         })?;
     ensure_generated_output_parent(action, build_dir, parent)?;
-    let (temporary_path, mut temporary) = create_generated_temporary(action, parent)?;
-    let result = (|| {
-        temporary
-            .write_all(contents)
-            .map_err(|error| generated_io(action, &temporary_path, "write", error))?;
-        temporary
-            .sync_all()
-            .map_err(|error| generated_io(action, &temporary_path, "sync", error))?;
-        drop(temporary);
-        nia_compat::replace_path(&temporary_path, output)
-            .map_err(|error| generated_io(action, output, "publish", error))?;
-        nia_compat::sync_directory(parent)
-            .map_err(|error| generated_io(action, parent, "sync parent directory for", error))
-    })();
-    if result.is_err() {
-        match fs::remove_file(&temporary_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(generated_io(
-                    action,
-                    &temporary_path,
-                    "clean up temporary",
-                    error,
-                ));
-            }
-        }
-    }
-    result
+    let mut temporary = nia_compat::TemporaryFile::create_in(parent, "nia-generated", "tmp")
+        .map_err(|error| generated_io(action, parent, "create temporary in", error))?;
+    let temporary_path = temporary.path().to_owned();
+    temporary
+        .write_all(contents)
+        .map_err(|error| generated_io(action, &temporary_path, "write", error))?;
+    temporary
+        .sync_all()
+        .map_err(|error| generated_io(action, &temporary_path, "sync", error))?;
+    temporary
+        .close()
+        .map_err(|error| generated_io(action, &temporary_path, "close", error))?;
+    nia_compat::replace_path(&temporary_path, output)
+        .map_err(|error| generated_io(action, output, "publish", error))?;
+    temporary.persist();
+    nia_compat::sync_directory(parent)
+        .map_err(|error| generated_io(action, parent, "sync parent directory for", error))
 }
 
 fn generated_file_matches(path: &Path, expected: &[u8]) -> bool {
@@ -759,38 +745,6 @@ pub(super) fn install_artifact_io(
         operation,
         error,
     }
-}
-
-fn create_generated_temporary(
-    action: &PlanAction,
-    parent: &std::path::Path,
-) -> Result<(PathBuf, fs::File), CoordinatorError> {
-    let owner = ProcessIdentity::current();
-    for _ in 0..128 {
-        let sequence = GENERATED_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(
-            ".nia-generated-{}-{}-{sequence}.tmp",
-            owner.pid, owner.start_time
-        ));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(generated_io(action, &path, "create temporary", error)),
-        }
-    }
-    Err(generated_io(
-        action,
-        parent,
-        "create unique temporary in",
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "exhausted generated-file temporary names",
-        ),
-    ))
 }
 
 fn generated_io(
