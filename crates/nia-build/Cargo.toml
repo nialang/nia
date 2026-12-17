@@ -31,6 +31,9 @@ nia-toolchain.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+cap-std = "4.0.3"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 

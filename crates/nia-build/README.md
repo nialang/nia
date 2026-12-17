@@ -520,7 +520,13 @@ copying only declared inputs; the copy rejects links and reparse points and
 is bounded by depth 256, 1,000,000 entries, and 64 MiB of copied bytes. Only
 typed input arguments and declared stdin are remapped into the view; literal
 arguments keep their exact text, and declared outputs keep their staged build
-paths. Before the command runs, the coordinator records a BLAKE3 content
+paths. The staging directory is owned for the full copy and command lifetime,
+including partial-copy failures. On Unix, copied read-only directories retain
+their permissions during execution. If removal fails for lack of permission,
+the coordinator restores owner access through directory handles without
+following links. Removal retries transient filesystem errors and emits a
+warning if the directory still cannot be removed. Before the command runs,
+the coordinator records a BLAKE3 content
 snapshot of the view; after a successful exit it compares a second snapshot
 and fails the action when any file other than a declared output was created,
 changed, or deleted. Standard input is always either closed or the declared

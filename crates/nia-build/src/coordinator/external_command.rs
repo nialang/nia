@@ -532,12 +532,96 @@ pub(super) struct ExternalExecutionPolicy<'a> {
     pub(super) declared_output_paths: &'a [PathBuf],
 }
 
-/// Provides cacheable commands with a filesystem view containing only their
-/// declared inputs. Relative access to an undeclared package or build file
-/// therefore fails in the child process instead of silently becoming an
-/// untracked cache input.
+/// Owns the staging directory as soon as its creation succeeds.
+struct TemporaryInputDirectory {
+    path: PathBuf,
+}
+
+impl TemporaryInputDirectory {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    // A copied directory can be readable but not writable. Preserve those
+    // permissions through execution, and repair only the private copies if
+    // removal fails. The child may have introduced links anywhere in the view.
+    #[cfg(unix)]
+    fn restore_directory_access(&self) -> io::Result<()> {
+        use cap_std::fs::{Dir, OpenOptions, OpenOptionsExt as _};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn restore(directory: fs::File, depth: usize, remaining: &mut usize) -> io::Result<()> {
+            // External roots can start at .nia-inputs/<index>/<name>.
+            if depth > MAX_EXTERNAL_DIRECTORY_DEPTH + 3 {
+                return Err(io::Error::other("input staging cleanup depth exceeded"));
+            }
+            let mut permissions = directory.metadata()?.permissions();
+            if permissions.mode() & 0o300 != 0o300 {
+                permissions.set_mode(permissions.mode() | 0o300);
+                directory.set_permissions(permissions)?;
+            }
+            let directory = Dir::from_std_file(directory);
+            let mut options = OpenOptions::new();
+            options
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+            for entry in directory.entries()? {
+                *remaining = remaining.checked_sub(1).ok_or_else(|| {
+                    io::Error::other("input staging cleanup entry limit exceeded")
+                })?;
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    let child = entry.open_with(&options)?.into_std();
+                    restore(child, depth + 1, remaining)?;
+                }
+            }
+            Ok(())
+        }
+
+        let directory = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.path)?;
+        // Allow one index directory per input and the shared .nia-inputs.
+        let mut remaining = 2 * MAX_EXTERNAL_DIRECTORY_ENTRIES + 1;
+        restore(directory, 0, &mut remaining)
+    }
+}
+
+impl Drop for TemporaryInputDirectory {
+    fn drop(&mut self) {
+        let mut delay = Duration::from_millis(10);
+        for attempt in 0..5 {
+            match fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                #[cfg(unix)]
+                Err(error) if attempt == 0 && error.kind() == io::ErrorKind::PermissionDenied => {
+                    let _ = self.restore_directory_access();
+                }
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    use std::io::Write as _;
+
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "warning: could not remove Nia command input staging directory {}: {error}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Provides cacheable commands with a working directory containing their
+/// declared inputs, so relative accesses cannot silently read undeclared files
+/// from the original working directory.
 struct DeclaredInputIsolation {
-    root: PathBuf,
+    root: TemporaryInputDirectory,
     mappings: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -547,19 +631,29 @@ impl DeclaredInputIsolation {
         working_directory: &Path,
         inputs: &[PathBuf],
     ) -> Result<Self, CoordinatorError> {
-        let root = std::env::temp_dir().join(format!(
+        Self::create_in(&std::env::temp_dir(), action, working_directory, inputs)
+    }
+
+    fn create_in(
+        temporary_parent: &Path,
+        action: &PlanAction,
+        working_directory: &Path,
+        inputs: &[PathBuf],
+    ) -> Result<Self, CoordinatorError> {
+        let path = temporary_parent.join(format!(
             "nia-command-inputs-{}-{}-{}",
             std::process::id(),
             action.key.name(),
             INPUT_ISOLATION_SEQUENCE.fetch_add(1, Ordering::Relaxed),
         ));
-        fs::create_dir(&root).map_err(|error| CoordinatorError::ExternalCommandIo {
+        fs::create_dir(&path).map_err(|error| CoordinatorError::ExternalCommandIo {
             action: action.key.clone(),
-            path: root.clone(),
+            path: path.clone(),
             operation: "create command input isolation",
             error,
         })?;
-        let result = (|| {
+        let root = TemporaryInputDirectory { path };
+        let mappings = (|| {
             let mut mappings = Vec::with_capacity(inputs.len());
             let mut entries_seen = 0;
             let mut bytes_copied = 0;
@@ -576,37 +670,30 @@ impl DeclaredInputIsolation {
             });
             for (index, input) in ordered_inputs {
                 let destination = if let Ok(relative) = input.strip_prefix(working_directory) {
-                    root.join(relative)
+                    root.path().join(relative)
                 } else {
-                    root.join(".nia-inputs").join(index.to_string()).join(
-                        input.file_name().ok_or_else(|| {
+                    root.path()
+                        .join(".nia-inputs")
+                        .join(index.to_string())
+                        .join(input.file_name().ok_or_else(|| {
                             io::Error::new(
                                 io::ErrorKind::InvalidInput,
                                 "declared command input has no file name",
                             )
-                        })?,
-                    )
+                        })?)
                 };
                 copy_isolated_path(input, &destination, 0, &mut entries_seen, &mut bytes_copied)?;
                 mappings.push((input.clone(), destination));
             }
-            Ok(Self {
-                root: root.clone(),
-                mappings,
-            })
-        })();
-        match result {
-            Ok(isolation) => Ok(isolation),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&root);
-                Err(CoordinatorError::ExternalCommandIo {
-                    action: action.key.clone(),
-                    path: root,
-                    operation: "copy command declared inputs",
-                    error,
-                })
-            }
-        }
+            Ok(mappings)
+        })()
+        .map_err(|error| CoordinatorError::ExternalCommandIo {
+            action: action.key.clone(),
+            path: root.path().to_path_buf(),
+            operation: "copy command declared inputs",
+            error,
+        })?;
+        Ok(Self { root, mappings })
     }
 
     fn map_path(&self, path: &Path) -> PathBuf {
@@ -622,12 +709,6 @@ impl DeclaredInputIsolation {
                 })
             })
             .unwrap_or_else(|| path.to_path_buf())
-    }
-}
-
-impl Drop for DeclaredInputIsolation {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -727,13 +808,12 @@ pub(super) fn execute_external_command_with_input_isolation(
     let isolation = DeclaredInputIsolation::create(action, request.working_directory, inputs)?;
     let arguments = map_isolated_arguments(&isolation, request.arguments, input_argument_indices);
     let stdin = request.stdin.map(|path| isolation.map_path(path));
-    let working_directory = isolation.root.clone();
     execute_external_command_with_writer(
         action,
         ResolvedExternalCommand {
             program: request.program,
             arguments: &arguments,
-            working_directory: &working_directory,
+            working_directory: isolation.root.path(),
             environment_policy: request.environment_policy,
             environment: request.environment,
             stdin: stdin.as_deref(),
@@ -1288,6 +1368,57 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn input_isolation_reclaims_read_only_directories_without_following_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = test_dir("nia-build-input-isolation-read-only");
+        let source = root.join("inputs");
+        let outside = root.join("outside");
+        let staging = root.join("staging");
+        for directory in [&source, &outside, &staging] {
+            fs::create_dir(directory).unwrap();
+        }
+        fs::write(source.join("input"), b"original").unwrap();
+        fs::write(outside.join("keep"), b"unrelated").unwrap();
+        let original_mode = fs::metadata(&source).unwrap().permissions();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+        let action = PlanAction {
+            key: ActionKey::new(PackageKey::root(), "read-only").unwrap(),
+            kind: ActionKind::Aggregate,
+        };
+        let isolation = DeclaredInputIsolation::create_in(
+            &staging,
+            &action,
+            &root,
+            std::slice::from_ref(&source),
+        )
+        .unwrap();
+        let copied = isolation.map_path(&source);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&copied), 0o555);
+        symlink(&outside, isolation.root.path().join("link")).unwrap();
+        // Exercise the handle walk even when the suite can bypass mode bits.
+        isolation.root.restore_directory_access().unwrap();
+        assert_eq!(mode(&copied), 0o755);
+        assert_eq!(mode(&outside), 0o555);
+        fs::set_permissions(&copied, fs::Permissions::from_mode(0o555)).unwrap();
+        drop(isolation);
+        let modes = (mode(&source), mode(&outside));
+        fs::set_permissions(&source, original_mode.clone()).unwrap();
+        fs::set_permissions(&outside, original_mode).unwrap();
+        // Restore the fixture even if a broken cleanup left read-only copies.
+        if copied.exists() {
+            fs::set_permissions(&copied, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(modes, (0o555, 0o555));
+        assert_eq!(fs::read(source.join("input")).unwrap(), b"original");
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"unrelated");
+        assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn input_isolation_preserves_executable_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1332,6 +1463,39 @@ mod tests {
         assert_eq!(fs::read(&copied).unwrap(), b"declared");
         drop(isolation);
         assert!(!copied.exists(), "temporary input view must be cleaned up");
+    }
+
+    #[test]
+    fn input_isolation_copy_failure_removes_partial_staging_tree() {
+        let root = test_dir("nia-build-input-isolation-copy-failure");
+        fs::create_dir_all(&root).expect("create isolation failure root");
+        let staging_parent = root.join("staging");
+        fs::create_dir(&staging_parent).expect("create isolated staging parent");
+        let present = root.join("a-present.txt");
+        let missing = root.join("z-missing.txt");
+        fs::write(&present, b"copied before failure").expect("write first declared input");
+        let action = PlanAction {
+            key: ActionKey::new(PackageKey::root(), "isolation-copy-failure").unwrap(),
+            kind: ActionKind::Aggregate,
+        };
+
+        let result =
+            DeclaredInputIsolation::create_in(&staging_parent, &action, &root, &[present, missing]);
+        assert!(matches!(
+            result,
+            Err(CoordinatorError::ExternalCommandIo {
+                operation: "copy command declared inputs",
+                error,
+                ..
+            }) if error.kind() == io::ErrorKind::NotFound
+        ));
+        assert_eq!(
+            fs::read_dir(&staging_parent)
+                .expect("read isolated staging parent")
+                .count(),
+            0,
+            "partial staging tree must be removed when input copying fails"
+        );
     }
 
     #[test]
