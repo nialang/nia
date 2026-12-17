@@ -9,9 +9,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{self, Cursor, Read, Write},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
 };
 
 use nia_compat::formats::{COMPILER_EMIT_CACHE, COMPILER_EMIT_ENTRY};
@@ -23,7 +22,7 @@ use nia_target_config::BuildProfile;
 use nia_toolchain::ToolchainIdentity;
 
 use super::{
-    ActionCacheInvalidation, ActionCacheMissReason, BoundedCacheEntry, CACHE_STAGE_SEQUENCE,
+    ActionCacheInvalidation, ActionCacheMissReason, BoundedCacheEntry,
     MAX_COMPILER_CACHE_ENTRY_BYTES,
     compiler_check::{
         COMPILER_CHECK_COMPILATION_MODE_DOMAIN, COMPILER_CHECK_CONFIGURATION_DOMAIN,
@@ -352,28 +351,15 @@ impl CompilerEmitCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid compiler-emit cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = parent.join(format!(
-            ".nia-compiler-emit-cache-{}-{}.tmp",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
         let encoded = encode_entry(identity, reference);
         validate_compiler_cache_entry_size(&encoded)?;
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            file.write_all(&encoded)?;
-            file.sync_all()?;
-            drop(file);
-            self.install_immutable_entry(&staged, &path, identity, reference)?;
-            nia_compat::sync_directory(parent)
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
-        }
-        result
+        let mut staged =
+            nia_compat::TemporaryFile::create_in(parent, "nia-compiler-emit-cache", "tmp")?;
+        staged.write_all(&encoded)?;
+        staged.sync_all()?;
+        staged.close()?;
+        self.install_immutable_entry(staged.path(), &path, identity, reference)?;
+        nia_compat::sync_directory(parent)
     }
 
     pub(crate) fn retire(

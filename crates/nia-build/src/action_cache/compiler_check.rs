@@ -8,9 +8,8 @@
 
 use std::{
     fs,
-    io::{self, Cursor, Write},
+    io::{self, Cursor},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
 };
 
 use nia_compat::formats::{COMPILER_CHECK_CACHE, COMPILER_CHECK_ENTRY};
@@ -23,7 +22,7 @@ use nia_target_config::BuildProfile;
 use nia_toolchain::ToolchainIdentity;
 
 use super::{
-    ActionCacheInvalidation, ActionCacheMissReason, BoundedCacheEntry, CACHE_STAGE_SEQUENCE,
+    ActionCacheInvalidation, ActionCacheMissReason, BoundedCacheEntry,
     MAX_COMPILER_CACHE_ENTRY_BYTES, ensure_cache_directory, fingerprint_text,
     logical_path_identity, package_roots_identity, read_bounded_compiler_cache_entry, read_bytes,
     read_fingerprint, read_u64, typed_action_identity, validate_cache_namespace,
@@ -388,28 +387,15 @@ impl CompilerCheckCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid compiler-check cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = parent.join(format!(
-            ".nia-compiler-check-cache-{}-{}.tmp",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
         let encoded = encode_entry(identity);
         validate_compiler_cache_entry_size(&encoded)?;
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            file.write_all(&encoded)?;
-            file.sync_all()?;
-            drop(file);
-            self.install_immutable_entry(&staged, &path, identity)?;
-            nia_compat::sync_directory(parent)
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
-        }
-        result
+        let mut staged =
+            nia_compat::TemporaryFile::create_in(parent, "nia-compiler-check-cache", "tmp")?;
+        staged.write_all(&encoded)?;
+        staged.sync_all()?;
+        staged.close()?;
+        self.install_immutable_entry(staged.path(), &path, identity)?;
+        nia_compat::sync_directory(parent)
     }
 
     fn lookup_invalidation(
