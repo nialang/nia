@@ -682,12 +682,12 @@ pub enum BuildError {
         /// Underlying filesystem error.
         error: io::Error,
     },
-    /// Runner execution failed and private handoff cleanup also failed.
-    RunnerHandoffCleanup {
+    /// Runner execution failed and one or more runner-owned files could not be removed.
+    RunnerCleanup {
         /// Original runner failure, when execution or validation also failed.
         primary: Option<Box<BuildError>>,
         /// Every handoff cleanup failure, retaining its path and operation.
-        failures: Vec<RunnerHandoffCleanupFailure>,
+        failures: Vec<RunnerCleanupFailure>,
     },
     /// A runner-configuration field exceeds its codec limit.
     RunnerConfigurationFieldTooLarge {
@@ -769,7 +769,7 @@ pub enum BuildError {
 
 /// One failed cleanup operation for a runner-owned handoff file.
 #[derive(Debug)]
-pub struct RunnerHandoffCleanupFailure {
+pub struct RunnerCleanupFailure {
     /// Handoff path that could not be removed.
     pub path: PathBuf,
     /// Cleanup operation presented in diagnostics.
@@ -879,13 +879,13 @@ impl fmt::Display for BuildError {
                 "failed to remove build-runner configuration `{}`: {error}",
                 path.display()
             ),
-            Self::RunnerHandoffCleanup { primary, failures } => {
+            Self::RunnerCleanup { primary, failures } => {
                 if let Some(primary) = primary {
                     write!(f, "{primary}; ")?;
                 }
                 write!(
                     f,
-                    "{} build-runner handoff cleanup operation(s) failed",
+                    "{} build-runner cleanup operation(s) failed",
                     failures.len()
                 )
             }
@@ -4074,7 +4074,7 @@ fn run_build_runner(
         if let Err(error) = fs::remove_file(path)
             && error.kind() != io::ErrorKind::NotFound
         {
-            cleanup_failures.push(RunnerHandoffCleanupFailure {
+            cleanup_failures.push(RunnerCleanupFailure {
                 path: path.clone(),
                 operation,
                 error,
@@ -4084,7 +4084,7 @@ fn run_build_runner(
     if cleanup_failures.is_empty() {
         result
     } else {
-        Err(BuildError::RunnerHandoffCleanup {
+        Err(BuildError::RunnerCleanup {
             primary: result.err().map(Box::new),
             failures: cleanup_failures,
         })
@@ -4319,17 +4319,35 @@ fn run_and_cleanup_build_runner_draft(
             progress,
         )
     });
-    let cleanup = match fs::remove_file(runner_executable) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(BuildError::CleanupRunnerExecutable {
+    let cleanup_failure = match fs::remove_file(runner_executable) {
+        Ok(()) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => Some(RunnerCleanupFailure {
             path: runner_executable.to_path_buf(),
+            operation: "remove runner executable",
             error,
         }),
     };
-    match result {
-        Ok(draft) => cleanup.map(|()| draft),
-        Err(error) => Err(error),
+    match (result, cleanup_failure) {
+        (result, None) => result,
+        (
+            Err(BuildError::RunnerCleanup {
+                primary,
+                mut failures,
+            }),
+            Some(failure),
+        ) => {
+            failures.push(failure);
+            Err(BuildError::RunnerCleanup { primary, failures })
+        }
+        (Err(primary), Some(failure)) => Err(BuildError::RunnerCleanup {
+            primary: Some(Box::new(primary)),
+            failures: vec![failure],
+        }),
+        (Ok(_), Some(failure)) => Err(BuildError::RunnerCleanup {
+            primary: None,
+            failures: vec![failure],
+        }),
     }
 }
 
@@ -4881,10 +4899,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn runner_reports_primary_and_all_handoff_cleanup_failures() {
+    fn runner_reports_primary_and_all_cleanup_failures() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = temp_root("runner_reports_primary_and_all_handoff_cleanup_failures");
+        let root = temp_root("runner_reports_primary_and_all_cleanup_failures");
         std::fs::write(root.join("build.nia"), "").expect("write build script");
         let invocation = resolve_build_invocation(
             BuildRequest::new(test_toolchain_layout())
@@ -4896,7 +4914,7 @@ mod tests {
         std::fs::write(
             &invocation.runner_executable,
             format!(
-                "#!/bin/sh\nrm -f '{}' '{}'\nmkdir '{}' '{}'\n",
+                "#!/bin/sh\nrm -f '{}' '{}' \"$0\"\nmkdir '{}' '{}' \"$0\"\n",
                 invocation.plan_draft.display(),
                 invocation.runner_config.display(),
                 invocation.plan_draft.display(),
@@ -4919,14 +4937,15 @@ mod tests {
         let report = crate::report::render_build_error(&error, None, None);
         assert!(report.contains(&invocation.plan_draft.display().to_string()));
         assert!(report.contains(&invocation.runner_config.display().to_string()));
-        let BuildError::RunnerHandoffCleanup { primary, failures } = error else {
+        assert!(report.contains(&invocation.runner_executable.display().to_string()));
+        let BuildError::RunnerCleanup { primary, failures } = error else {
             panic!("expected combined cleanup error, got {error:?}");
         };
         assert!(matches!(
             primary.as_deref(),
             Some(BuildError::ReadPlanDraft { .. })
         ));
-        assert_eq!(failures.len(), 2);
+        assert_eq!(failures.len(), 3);
         assert!(
             failures
                 .iter()
@@ -4936,6 +4955,11 @@ mod tests {
             failures
                 .iter()
                 .any(|failure| failure.path == invocation.runner_config)
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.path == invocation.runner_executable)
         );
     }
 

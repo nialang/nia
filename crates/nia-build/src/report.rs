@@ -252,7 +252,7 @@ fn build_error_diagnostics(error: &BuildError) -> Vec<Diagnostic> {
         BuildError::CleanupRunnerExecutable { path, error } => {
             io_plan_diagnostic("remove runner executable", path, error)
         }
-        BuildError::RunnerHandoffCleanup { primary, failures } => {
+        BuildError::RunnerCleanup { primary, failures } => {
             let mut diagnostics = primary
                 .as_deref()
                 .map(build_error_diagnostics)
