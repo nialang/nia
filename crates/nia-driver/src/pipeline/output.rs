@@ -2,9 +2,9 @@
 //! Filesystem publication primitives for driver-produced artifacts.
 
 use std::{
-    env, fs, io,
+    fs, io,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[cfg(unix)]
@@ -129,66 +129,6 @@ pub(super) fn object_file_name(index: usize, key: &nia_codegen_llvm::CodegenUnit
     format!("{index:04}_{clean}.o")
 }
 
-#[derive(Debug)]
-pub(super) struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    pub(super) fn new(prefix: &str) -> io::Result<Self> {
-        const ATTEMPTS: usize = 128;
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        for _ in 0..ATTEMPTS {
-            let path = env::temp_dir().join(format!(
-                "{prefix}_{}_{}",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            match Self::create_at(path) {
-                Ok(owner) => return Ok(owner),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not allocate a unique temporary directory name",
-        ))
-    }
-
-    fn create_at(path: PathBuf) -> io::Result<Self> {
-        fs::create_dir(&path)?;
-        Ok(Self { path })
-    }
-
-    pub(super) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let mut delay = std::time::Duration::from_millis(10);
-        for attempt in 0..5 {
-            match fs::remove_dir_all(&self.path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-                Err(_) if attempt < 4 => {
-                    std::thread::sleep(delay);
-                    delay *= 2;
-                }
-                Err(error) => {
-                    let _ = writeln!(
-                        io::stderr().lock(),
-                        "warning: could not remove Nia temporary directory {}: {error}",
-                        self.path.display()
-                    );
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,23 +136,6 @@ mod tests {
 
     fn output_test_dir(name: &str) -> TestDir {
         test_dir(&format!("driver-output-{name}"))
-    }
-
-    #[test]
-    fn production_temp_dir_is_created_exclusively_and_removed_by_its_owner() {
-        let root = output_test_dir("production-temp-dir");
-        let first_path = root.join("first");
-        let second_path = root.join("second");
-        fs::create_dir(&second_path).unwrap();
-
-        let first = TempDir::create_at(first_path.clone()).unwrap();
-        let error = TempDir::create_at(second_path.clone())
-            .expect_err("an existing directory cannot be adopted");
-
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        drop(first);
-        assert!(!first_path.exists());
-        assert!(second_path.is_dir());
     }
 
     #[test]

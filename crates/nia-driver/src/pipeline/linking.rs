@@ -11,10 +11,10 @@ use std::{
 
 use super::emission::ObjectEmissionMode;
 use super::output::{
-    TempDir, ensure_output_directory, install_streamed_output, object_file_name, write_output_file,
+    ensure_output_directory, install_streamed_output, object_file_name, write_output_file,
 };
 use super::*;
-use nia_compat::TemporaryFile;
+use nia_compat::{TemporaryDirectory, TemporaryFile};
 use nia_linker::{ArchiveOptions, LinkOptions, LinkerFlavor, SystemImportLibrary};
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
@@ -426,7 +426,7 @@ impl Driver {
         link_options: LinkOptions,
         timings: TimingMode,
     ) -> DriverOutput<ExecutableArtifact> {
-        let temp = match TempDir::new("nia_emit_exe") {
+        let temp = match TemporaryDirectory::create_in(&std::env::temp_dir(), "nia_emit_exe") {
             Ok(temp) => temp,
             Err(error) => {
                 return DriverOutput::from_error(DriverError::Io {
@@ -643,7 +643,7 @@ impl Driver {
                 cache_reference: Some(StaticArchiveCacheReference::from(archive_fingerprint)),
             });
         }
-        let temp = match TempDir::new("nia_archive") {
+        let temp = match TemporaryDirectory::create_in(&std::env::temp_dir(), "nia_archive") {
             Ok(temp) => temp,
             Err(error) => {
                 return DriverOutput::from_error(DriverError::Io {

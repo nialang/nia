@@ -22,7 +22,6 @@ const MAX_EXTERNAL_DIRECTORY_IDENTITY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTERNAL_DIRECTORY_DEPTH: usize = 256;
 const MAX_EXTERNAL_DIRECTORY_ENTRIES: usize = 1_000_000;
 const MAX_ISOLATED_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-static INPUT_ISOLATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct ExternalDirectoryIdentityPlan {
     path: PathBuf,
@@ -510,12 +509,12 @@ pub(super) struct ExternalExecutionPolicy<'a> {
 
 /// Owns the staging directory as soon as its creation succeeds.
 struct TemporaryInputDirectory {
-    path: PathBuf,
+    owner: nia_compat::TemporaryDirectory,
 }
 
 impl TemporaryInputDirectory {
     fn path(&self) -> &Path {
-        &self.path
+        self.owner.path()
     }
 
     // A copied directory can be readable but not writable. Preserve those
@@ -557,7 +556,7 @@ impl TemporaryInputDirectory {
         let directory = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&self.path)?;
+            .open(self.path())?;
         // Allow one index directory per input and the shared .nia-inputs.
         let mut remaining = 2 * MAX_EXTERNAL_DIRECTORY_ENTRIES + 1;
         restore(directory, 0, &mut remaining)
@@ -568,7 +567,7 @@ impl Drop for TemporaryInputDirectory {
     fn drop(&mut self) {
         let mut delay = Duration::from_millis(10);
         for attempt in 0..5 {
-            match fs::remove_dir_all(&self.path) {
+            match fs::remove_dir_all(self.path()) {
                 Ok(()) => return,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return,
                 #[cfg(unix)]
@@ -585,7 +584,7 @@ impl Drop for TemporaryInputDirectory {
                     let _ = writeln!(
                         io::stderr().lock(),
                         "warning: could not remove Nia command input staging directory {}: {error}",
-                        self.path.display()
+                        self.path().display()
                     );
                 }
             }
@@ -616,19 +615,15 @@ impl DeclaredInputIsolation {
         working_directory: &Path,
         inputs: &[PathBuf],
     ) -> Result<Self, CoordinatorError> {
-        let path = temporary_parent.join(format!(
-            "nia-command-inputs-{}-{}-{}",
-            std::process::id(),
-            action.key.name(),
-            INPUT_ISOLATION_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir(&path).map_err(|error| CoordinatorError::ExternalCommandIo {
-            action: action.key.clone(),
-            path: path.clone(),
-            operation: "create command input isolation",
-            error,
-        })?;
-        let root = TemporaryInputDirectory { path };
+        let owner =
+            nia_compat::TemporaryDirectory::create_in(temporary_parent, "nia-command-inputs")
+                .map_err(|error| CoordinatorError::ExternalCommandIo {
+                    action: action.key.clone(),
+                    path: temporary_parent.to_path_buf(),
+                    operation: "create command input isolation",
+                    error,
+                })?;
+        let root = TemporaryInputDirectory { owner };
         let mappings = (|| {
             let mut mappings = Vec::with_capacity(inputs.len());
             let mut copy = IsolatedInputCopy::new();

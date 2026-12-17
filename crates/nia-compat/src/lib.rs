@@ -145,6 +145,81 @@ impl Drop for TemporaryFile {
     }
 }
 
+/// Owns one exclusively created temporary directory and removes it when dropped.
+#[derive(Debug)]
+pub struct TemporaryDirectory {
+    path: std::path::PathBuf,
+}
+
+impl TemporaryDirectory {
+    /// Creates a unique child directory under `parent` using a validated name prefix.
+    pub fn create_in(parent: &std::path::Path, prefix: &str) -> std::io::Result<Self> {
+        if prefix.is_empty()
+            || !prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "temporary directory prefix must be a simple name component",
+            ));
+        }
+
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        for _ in 0..TEMPORARY_FILE_NAME_ATTEMPTS {
+            let path = parent.join(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ));
+            match Self::create_at(path) {
+                Ok(owner) => return Ok(owner),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique temporary directory name",
+        ))
+    }
+
+    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir(&path)?;
+        Ok(Self { path })
+    }
+
+    /// Returns the path reserved by this owner.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    use std::io::Write as _;
+
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "warning: could not remove Nia temporary directory {}: {error}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Replaces a filesystem destination with a fully written sibling path.
 /// Windows' `rename` does not replace an existing destination, so all cache
 /// and publication owners use this boundary instead of relying on host
@@ -898,6 +973,45 @@ mod tests {
             );
         }
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn temporary_directory_is_exclusive_and_removed_by_its_owner() {
+        let root = nia_test_support::test_dir("compat-temporary-directory");
+        let first = super::TemporaryDirectory::create_in(&root, "scratch")
+            .expect("create first temporary directory");
+        let second = super::TemporaryDirectory::create_in(&root, "scratch")
+            .expect("create second temporary directory");
+        assert_ne!(first.path(), second.path());
+        fs::write(first.path().join("payload"), b"owned").unwrap();
+        let first_path = first.path().to_owned();
+        let second_path = second.path().to_owned();
+
+        drop(first);
+        drop(second);
+
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn temporary_directory_rejects_existing_entries_and_unsafe_prefixes() {
+        let root = nia_test_support::test_dir("compat-temporary-directory-collision");
+        let path = root.join("occupied-42-0");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("payload"), b"preserve").unwrap();
+
+        let error = super::TemporaryDirectory::create_at(path.clone())
+            .expect_err("existing directory cannot be adopted");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path.join("payload")).unwrap(), b"preserve");
+        assert_eq!(
+            super::TemporaryDirectory::create_in(&root, "../escape")
+                .expect_err("unsafe prefix must be rejected")
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

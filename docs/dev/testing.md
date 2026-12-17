@@ -136,10 +136,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   For example, run `$env:NIA_TEST_TEMP_ROOT = 'D:\NiaTestTemp'` in PowerShell
   before Cargo. Use the same root for concurrent runs so they share resource
   limits. Changing roots leaves previous caches in place.
-- Production one-file scratch artifacts use `nia_compat::TemporaryFile`.
-  It reserves a unique path with exclusive creation and removes the artifact
-  when its owner drops, including when a write or consumer operation fails.
-  Keep the owner alive for the full lifetime of APIs that reopen the path.
+- Production scratch files and directories use `nia_compat::TemporaryFile`
+  and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
+  and remove owned artifacts when their owners drop. Keep the owner alive for
+  the full lifetime of APIs that reopen a file path. Directory owners should
+  be composed with specialized cleanup when staged contents need permission
+  repair before removal.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
