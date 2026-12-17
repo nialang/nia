@@ -1,9 +1,8 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read, Write},
+    fs::{self, File},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use nia_compat::formats::{
@@ -64,8 +63,6 @@ const MODULE_DEPENDENCIES_PAYLOAD_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.module-dependencies-payload");
 const PUBLIC_SURFACE_FACTS_PAYLOAD_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.public-surface-facts-payload");
-static FRONTEND_CACHE_STAGE_ID: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Debug)]
 pub(crate) struct PersistentFrontendCache {
     root: PathBuf,
@@ -210,10 +207,9 @@ impl PersistentFrontendCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid frontend cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
         let encoded =
             encode_provider_summary(key, namespace, module, item_signature, summary, symbols)?;
-        atomic_publish(&staged, &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_provider_summary(&self, key: FrontendProviderSummaryCacheKey) {
@@ -288,7 +284,6 @@ impl PersistentFrontendCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid frontend facade facts path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
         let encoded = encode_facade_facts(
             key,
             namespace,
@@ -298,7 +293,7 @@ impl PersistentFrontendCache {
             facts,
             symbols,
         )?;
-        atomic_publish(&staged, &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_facade_facts(&self, key: FrontendFacadeFactsCacheKey) {
@@ -384,7 +379,6 @@ impl PersistentFrontendCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid frontend module dependencies path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
         let encoded = encode_module_dependencies(
             key,
             namespace,
@@ -394,7 +388,7 @@ impl PersistentFrontendCache {
             declarations,
             symbols,
         )?;
-        atomic_publish(&staged, &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_module_dependencies(&self, key: FrontendModuleDependenciesCacheKey) {
@@ -471,9 +465,8 @@ impl PersistentFrontendCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid frontend public surface facts path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
         let encoded = encode_public_surface_facts(key, namespace, module, source, facts, symbols)?;
-        atomic_publish(&staged, &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_public_surface_facts(&self, key: FrontendPublicSurfaceFactsCacheKey) {
@@ -541,9 +534,8 @@ impl PersistentFrontendCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid frontend manifest path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
         let encoded = encode_dependency_manifest(key, namespace, module, source, item_signature);
-        atomic_publish(&staged, &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_dependency_manifest(&self, key: FrontendSourceCacheKey) {
@@ -669,43 +661,24 @@ fn remove_cache_entry(root: &Path, path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-fn staged_path(path: &Path) -> PathBuf {
-    path.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        FRONTEND_CACHE_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-fn atomic_publish(staged: &Path, path: &Path, encoded: &[u8]) -> io::Result<()> {
+fn atomic_publish(path: &Path, encoded: &[u8]) -> io::Result<()> {
     validate_cache_entry_size(encoded.len())?;
-    if let Err(error) = write_staged_file(staged, encoded) {
-        let _ = fs::remove_file(staged);
-        return Err(error);
-    }
-    let result = (|| {
-        let _lock = FrontendCacheMutationLock::acquire(path)?;
-        if path.is_file() {
-            return Ok(());
-        }
-        fs::rename(staged, path)
-    })();
-    if result.is_err() || staged.exists() {
-        let _ = fs::remove_file(staged);
-    }
-    result
-}
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid frontend cache path"))?;
+    let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-frontend-cache", "tmp")?;
+    staged.write_all(encoded)?;
+    staged.close()?;
 
-fn write_staged_file(staged: &Path, encoded: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(staged)?;
+    let _lock = FrontendCacheMutationLock::acquire(path)?;
+    if path.is_file() {
+        return Ok(());
+    }
     // Frontend products are validated, disposable cache entries. Closing the
     // staged file before rename preserves atomic visibility to concurrent
     // readers; a crash may lose an entry, which becomes a cache miss or
     // corruption instead of imposing an fsync on every cold compilation.
-    file.write_all(encoded)
+    fs::rename(staged.path(), path)
 }
 
 fn validate_cache_entry_size(len: usize) -> io::Result<()> {
@@ -1841,13 +1814,41 @@ mod tests {
         let root = test_root("publication-winner");
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
-        let staged = staged_path(&path);
         fs::write(&path, b"winner").expect("write winning entry");
 
-        atomic_publish(&staged, &path, b"loser").expect("publish competing entry");
+        atomic_publish(&path, b"loser").expect("publish competing entry");
 
         assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
-        assert!(!staged.exists());
+        assert!(
+            fs::read_dir(&root)
+                .expect("list cache directory")
+                .all(|entry| !entry
+                    .expect("list cache entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("nia-frontend-cache-"))
+        );
+    }
+
+    #[test]
+    fn failed_publication_reclaims_staging_file() {
+        let root = test_root("failed-publication");
+        fs::create_dir_all(&root).expect("create cache root");
+        let path = root.join("entry.bin");
+        fs::create_dir(&path).expect("block file publication with a directory");
+
+        assert!(atomic_publish(&path, b"cache record").is_err());
+
+        assert!(path.is_dir(), "the existing destination directory survives");
+        assert!(
+            fs::read_dir(&root)
+                .expect("list cache directory")
+                .all(|entry| !entry
+                    .expect("list cache entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("nia-frontend-cache-"))
+        );
     }
 
     #[test]

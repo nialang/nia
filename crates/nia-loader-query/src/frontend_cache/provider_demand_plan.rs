@@ -129,7 +129,7 @@ impl PersistentFrontendCache {
         let path = self.provider_demand_plan_path(identity.key, plan_record_fingerprint(&encoded));
         let directory = self.provider_demand_plan_directory(identity.key);
         ensure_cache_directory(&self.root, &directory)?;
-        atomic_publish(&staged_path(&path), &path, &encoded)
+        atomic_publish(&path, &encoded)
     }
 
     pub(crate) fn remove_provider_demand_plan_record(
