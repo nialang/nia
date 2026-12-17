@@ -502,8 +502,10 @@ reads and writes, and the build holds a cacheable command to it:
 
 - The command runs from a temporary working directory that contains only its
   declared inputs, so a relative read of an undeclared file fails. Symbolic
-  links among the inputs, and input trees beyond the depth, entry, or byte
-  limits, are rejected.
+  links among the inputs and trees beyond the depth or entry limits are
+  rejected. The command can stage up to 64 MiB across all declared inputs.
+  Keep the inputs stable throughout the build. If the builder detects a
+  length change while copying a file, it stops before launching the command.
 - Only the typed input arguments (`packageInput`, `buildInput`,
   `artifactInput`, `objectInput`, `staticArchiveInput`) and a declared stdin
   are mapped into that directory; literal arguments keep their exact text.

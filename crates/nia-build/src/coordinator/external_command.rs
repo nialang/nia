@@ -11,12 +11,12 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 
 #[derive(Clone, Copy)]
-enum ExternalIdentityKind {
+enum ExternalFileKind {
     Tool,
     Input,
 }
 
-const EXTERNAL_DIRECTORY_IDENTITY_STREAM_BYTES: usize = 64 * 1024;
+const EXTERNAL_INPUT_STREAM_BYTES: usize = 64 * 1024;
 const EXTERNAL_DIRECTORY_IDENTITY_MAGIC: &[u8] = b"NIA-DIR1\0";
 const MAX_EXTERNAL_DIRECTORY_IDENTITY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTERNAL_DIRECTORY_DEPTH: usize = 256;
@@ -110,7 +110,7 @@ pub(super) fn read_external_identity_file(
     path: &Path,
     operation: &'static str,
 ) -> Result<ExternalCommandContentIdentity, CoordinatorError> {
-    read_external_identity_regular_file(action, path, operation, ExternalIdentityKind::Tool, false)
+    read_external_identity_regular_file(action, path, operation, ExternalFileKind::Tool)
 }
 
 pub(super) fn read_external_identity_input(
@@ -125,7 +125,7 @@ pub(super) fn read_external_identity_input(
             operation,
             error,
         })?;
-    if is_reparse_point(&metadata) {
+    if is_link_or_reparse_point(&metadata) {
         return Err(CoordinatorError::ExternalCommandIo {
             action: action.key.clone(),
             path: path.to_path_buf(),
@@ -141,8 +141,7 @@ pub(super) fn read_external_identity_input(
             action,
             path,
             operation,
-            ExternalIdentityKind::Input,
-            true,
+            ExternalFileKind::Input,
         );
     }
     if metadata.is_dir() {
@@ -159,39 +158,43 @@ pub(super) fn read_external_identity_input(
     })
 }
 
+fn open_external_file(path: &Path, kind: ExternalFileKind) -> io::Result<(fs::File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // Search results can name a tool through a symlink. Declared inputs must
+    // be regular files even if the directory entry changed after planning.
+    if matches!(kind, ExternalFileKind::Input) {
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || (matches!(kind, ExternalFileKind::Input) && is_link_or_reparse_point(&metadata))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cache identity must be a regular, non-link file",
+        ));
+    }
+    Ok((file, metadata))
+}
+
 fn read_external_identity_regular_file(
     action: &PlanAction,
     path: &Path,
     operation: &'static str,
-    kind: ExternalIdentityKind,
-    reject_symlink: bool,
+    kind: ExternalFileKind,
 ) -> Result<ExternalCommandContentIdentity, CoordinatorError> {
     let result = (|| -> io::Result<ExternalCommandContentIdentity> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        if reject_symlink {
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
-        #[cfg(windows)]
-        if reject_symlink {
-            options.custom_flags(
-                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-            );
-        }
-        let mut file = options.open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || (reject_symlink && is_reparse_point(&metadata)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "cache identity must be a regular, non-link file",
-            ));
-        }
+        let (mut file, metadata) = open_external_file(path, kind)?;
         match kind {
-            ExternalIdentityKind::Tool => {
+            ExternalFileKind::Tool => {
                 ExternalCommandContentIdentity::tool_from_reader(&mut file, metadata.len())
             }
-            ExternalIdentityKind::Input => {
+            ExternalFileKind::Input => {
                 ExternalCommandContentIdentity::input_from_reader(&mut file, metadata.len())
             }
         }
@@ -212,7 +215,7 @@ fn read_external_identity_directory(
     let result = (|| -> io::Result<ExternalCommandContentIdentity> {
         let plan = plan_external_identity_directory(path, 0)?;
         ExternalCommandContentIdentity::input_from_encoder(plan.encoded_len, |writer| {
-            let mut buffer = [0; EXTERNAL_DIRECTORY_IDENTITY_STREAM_BYTES];
+            let mut buffer = [0; EXTERNAL_INPUT_STREAM_BYTES];
             stream_external_identity_directory(&plan, writer, &mut buffer)
         })
     })();
@@ -238,7 +241,7 @@ fn plan_external_identity_directory(
         ));
     }
     let metadata = fs::symlink_metadata(path)?;
-    if is_reparse_point(&metadata) || !metadata.is_dir() {
+    if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("cache input directory `{}` changed type", path.display()),
@@ -279,7 +282,7 @@ fn plan_external_identity_directory(
         encoded_len = checked_directory_identity_len(encoded_len, 1)?;
         let child = entry.path();
         let metadata = fs::symlink_metadata(&child)?;
-        if is_reparse_point(&metadata) {
+        if is_link_or_reparse_point(&metadata) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -366,7 +369,7 @@ fn stream_external_identity_directory(
             ExternalDirectoryIdentityEntryKind::File { path, length } => {
                 writer.write_chunk(&[0])?;
                 writer.write_chunk(&length.to_le_bytes())?;
-                stream_external_identity_file(path, *length, writer, buffer)?;
+                stream_input_file(path, *length, buffer, |chunk| writer.write_chunk(chunk))?;
             }
             ExternalDirectoryIdentityEntryKind::Directory(nested) => {
                 writer.write_chunk(&[1])?;
@@ -380,7 +383,7 @@ fn stream_external_identity_directory(
 
 fn sorted_external_directory_names(path: &Path) -> io::Result<Vec<Vec<u8>>> {
     let metadata = fs::symlink_metadata(path)?;
-    if is_reparse_point(&metadata) || !metadata.is_dir() {
+    if is_link_or_reparse_point(&metadata) || !metadata.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("cache input directory `{}` changed type", path.display()),
@@ -400,63 +403,36 @@ fn sorted_external_directory_names(path: &Path) -> io::Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-
-        metadata.file_attributes()
-            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-            != 0
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = metadata;
-        false
-    }
-}
-
-fn stream_external_identity_file(
+/// Fingerprinting and staging must consume exactly the planned bytes. Never
+/// forward a trailing byte to the sink, even when the file keeps growing.
+fn stream_input_file(
     path: &Path,
     expected_len: u64,
-    writer: &mut QueryFingerprintBytesWriter<'_>,
     buffer: &mut [u8],
-) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    #[cfg(windows)]
-    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    let mut file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() != expected_len {
-        return Err(io::Error::new(
+    mut consume: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<fs::Permissions> {
+    let (mut file, metadata) = open_external_file(path, ExternalFileKind::Input)?;
+    let changed = || {
+        io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "cache input file `{}` changed while it was fingerprinted",
-                path.display()
-            ),
-        ));
+            format!("command input file `{}` changed length", path.display()),
+        )
+    };
+    if metadata.len() != expected_len {
+        return Err(changed());
     }
     let mut remaining = expected_len;
     while remaining != 0 {
         let chunk_len = crate::stream_chunk_len(remaining, buffer.len());
-        file.read_exact(&mut buffer[..chunk_len])?;
-        writer.write_chunk(&buffer[..chunk_len])?;
+        let chunk = &mut buffer[..chunk_len];
+        file.read_exact(chunk)?;
+        consume(chunk)?;
         remaining -= chunk_len as u64;
     }
-    let mut trailing = [0; 1];
-    if file.read(&mut trailing)? != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "cache input file `{}` grew while it was fingerprinted",
-                path.display()
-            ),
-        ));
+    if file.read(&mut [0])? != 0 || file.metadata()?.len() != expected_len {
+        return Err(changed());
     }
-    Ok(())
+    Ok(metadata.permissions())
 }
 
 pub(super) fn open_staged_external_outputs(
@@ -655,8 +631,7 @@ impl DeclaredInputIsolation {
         let root = TemporaryInputDirectory { path };
         let mappings = (|| {
             let mut mappings = Vec::with_capacity(inputs.len());
-            let mut entries_seen = 0;
-            let mut bytes_copied = 0;
+            let mut copy = IsolatedInputCopy::new();
             // Copy an ancestor before any of its declared descendants. A
             // command may declare both a directory and a file below it, and
             // the resulting view must not depend on declaration order.
@@ -682,7 +657,7 @@ impl DeclaredInputIsolation {
                             )
                         })?)
                 };
-                copy_isolated_path(input, &destination, 0, &mut entries_seen, &mut bytes_copied)?;
+                copy.copy_path(input, &destination, 0)?;
                 mappings.push((input.clone(), destination));
             }
             Ok(mappings)
@@ -733,68 +708,77 @@ fn map_isolated_arguments(
         .collect()
 }
 
-fn copy_isolated_path(
-    source: &Path,
-    destination: &Path,
-    depth: usize,
-    entries_seen: &mut usize,
-    bytes_copied: &mut u64,
-) -> io::Result<()> {
-    if depth > MAX_EXTERNAL_DIRECTORY_DEPTH {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "declared command input exceeds the isolation depth limit",
-        ));
-    }
-    *entries_seen += 1;
-    if *entries_seen > MAX_EXTERNAL_DIRECTORY_ENTRIES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "declared command inputs exceed the isolation entry limit",
-        ));
-    }
-    let metadata = fs::symlink_metadata(source)?;
-    if is_reparse_point(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "declared command input cannot be a link or reparse point",
-        ));
-    }
-    if metadata.is_dir() {
-        fs::create_dir_all(destination)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            copy_isolated_path(
-                &entry.path(),
-                &destination.join(entry.file_name()),
-                depth + 1,
-                entries_seen,
-                bytes_copied,
-            )?;
+/// One budget and one reusable buffer for the entire declared input view.
+struct IsolatedInputCopy {
+    entries_seen: usize,
+    remaining_bytes: u64,
+    buffer: Vec<u8>,
+}
+
+impl IsolatedInputCopy {
+    fn new() -> Self {
+        Self {
+            entries_seen: 0,
+            remaining_bytes: MAX_ISOLATED_INPUT_BYTES,
+            buffer: vec![0; EXTERNAL_INPUT_STREAM_BYTES],
         }
-        fs::set_permissions(destination, metadata.permissions())?;
-    } else if metadata.is_file() {
-        *bytes_copied = bytes_copied
-            .checked_add(metadata.len())
-            .filter(|bytes| *bytes <= MAX_ISOLATED_INPUT_BYTES)
-            .ok_or_else(|| {
+    }
+
+    fn copy_path(&mut self, source: &Path, destination: &Path, depth: usize) -> io::Result<()> {
+        if depth > MAX_EXTERNAL_DIRECTORY_DEPTH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared command input exceeds the isolation depth limit",
+            ));
+        }
+        self.entries_seen += 1;
+        if self.entries_seen > MAX_EXTERNAL_DIRECTORY_ENTRIES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared command inputs exceed the isolation entry limit",
+            ));
+        }
+        let metadata = fs::symlink_metadata(source)?;
+        if is_link_or_reparse_point(&metadata) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared command input cannot be a link or reparse point",
+            ));
+        }
+        if metadata.is_dir() {
+            fs::create_dir_all(destination)?;
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                self.copy_path(
+                    &entry.path(),
+                    &destination.join(entry.file_name()),
+                    depth + 1,
+                )?;
+            }
+            fs::set_permissions(destination, metadata.permissions())
+        } else if metadata.is_file() {
+            let length = metadata.len();
+            self.remaining_bytes = self.remaining_bytes.checked_sub(length).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     "declared command inputs exceed the isolation byte limit",
                 )
             })?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut output = fs::File::create(destination)?;
+            let permissions = stream_input_file(source, length, &mut self.buffer, |chunk| {
+                output.write_all(chunk)
+            })?;
+            output.set_permissions(permissions)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared command input is not a regular file or directory",
+            ))
         }
-        fs::copy(source, destination)?;
-        fs::set_permissions(destination, metadata.permissions())?;
-    } else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "declared command input is not a regular file or directory",
-        ));
     }
-    Ok(())
 }
 
 pub(super) fn execute_external_command_with_input_isolation(
@@ -1465,6 +1449,77 @@ mod tests {
         assert!(!copied.exists(), "temporary input view must be cleaned up");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn input_isolation_reclaims_a_copy_exceeding_its_reported_length() {
+        // procfs reports a zero-length regular file with nonempty contents.
+        let source = Path::new("/proc/self/cmdline");
+        assert_eq!(fs::metadata(source).unwrap().len(), 0);
+        assert!(!fs::read(source).unwrap().is_empty());
+        let root = test_dir("nia-build-growing-input");
+        let action = PlanAction {
+            key: ActionKey::new(PackageKey::root(), "growing-input").unwrap(),
+            kind: ActionKind::Aggregate,
+        };
+        let result = DeclaredInputIsolation::create_in(
+            &root,
+            &action,
+            Path::new("/proc/self"),
+            &[source.to_owned()],
+        );
+        assert!(matches!(result, Err(CoordinatorError::ExternalCommandIo {
+            operation: "copy command declared inputs", error, ..
+        }) if error.kind() == io::ErrorKind::InvalidData));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn input_isolation_rejects_length_changes_during_streaming() {
+        let root = test_dir("nia-build-changing-input");
+        let source = root.join("source");
+        for (change_at, new_len, expected, written) in [
+            (4, 9, io::ErrorKind::InvalidData, 8),
+            (4, 5, io::ErrorKind::UnexpectedEof, 4),
+            (8, 3, io::ErrorKind::InvalidData, 8),
+        ] {
+            fs::write(&source, b"abcdefgh").unwrap();
+            let mut output = Vec::new();
+            let error = stream_input_file(&source, 8, &mut [0; 4], |chunk| {
+                output.extend_from_slice(chunk);
+                // Shrinking after the last read must also fail the final length check.
+                if output.len() == change_at {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&source)?
+                        .set_len(new_len)?;
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), expected);
+            assert_eq!(output, &b"abcdefgh"[..written]);
+        }
+    }
+
+    #[test]
+    fn input_isolation_charges_one_budget_across_files_before_writing() {
+        let root = test_dir("nia-build-input-byte-budget");
+        let source = root.join("source");
+        fs::write(&source, b"data").unwrap();
+        let mut copy = IsolatedInputCopy::new();
+        copy.remaining_bytes = 4;
+        copy.copy_path(&source, &root.join("first"), 0).unwrap();
+        assert_eq!(fs::read(root.join("first")).unwrap(), b"data");
+        assert_eq!(copy.remaining_bytes, 0);
+        let second = root.join("second");
+        let error = copy.copy_path(&source, &second, 0).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!second.try_exists().unwrap());
+        fs::write(&source, b"").unwrap();
+        copy.copy_path(&source, &second, 0).unwrap();
+        assert_eq!(fs::metadata(second).unwrap().len(), 0);
+    }
+
     #[test]
     fn input_isolation_copy_failure_removes_partial_staging_tree() {
         let root = test_dir("nia-build-input-isolation-copy-failure");
@@ -1573,7 +1628,7 @@ fn collect_directory_state_recursive(
         // link can point outside the declared working directory and must not
         // turn that external tree into an observed output set.
         let metadata = fs::symlink_metadata(&path)?;
-        if is_reparse_point(&metadata) {
+        if is_link_or_reparse_point(&metadata) {
             continue;
         }
         if metadata.is_file() {

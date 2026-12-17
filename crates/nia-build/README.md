@@ -516,9 +516,15 @@ record, and cache failures fall back to running the suite.
 A cacheable external command runs in a temporary working-directory view
 created under the system temporary directory and named
 `nia-command-inputs-<pid>-<action>-<sequence>`. The view is populated by
-copying only declared inputs; the copy rejects links and reparse points and
-is bounded by depth 256, 1,000,000 entries, and 64 MiB of copied bytes. Only
-typed input arguments and declared stdin are remapped into the view; literal
+copying only declared inputs. All inputs share a limit of 1,000,000 entries
+and 64 MiB of copied bytes. The coordinator rejects links, reparse points
+and trees deeper than 256 levels. It reserves each file's reported length
+before writing and streams at most that many bytes through a reusable 64 KiB
+buffer. A short read, trailing data or a change in the opened file's length
+fails staging before the command runs. These checks do not detect same-size
+edits or provide a snapshot of a concurrently modified tree.
+
+Only typed input arguments and declared stdin are remapped into the view; literal
 arguments keep their exact text, and declared outputs keep their staged build
 paths. The staging directory is owned for the full copy and command lifetime,
 including partial-copy failures. On Unix, copied read-only directories retain
