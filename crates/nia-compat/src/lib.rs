@@ -17,6 +17,126 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod build_names;
 pub mod cache_namespace;
 
+const TEMPORARY_FILE_NAME_ATTEMPTS: usize = 128;
+
+/// Owns one exclusively created temporary file and removes it when dropped.
+///
+/// The name includes the process and a sequence number. Existing paths are
+/// never opened or truncated. Call [`TemporaryFile::close`] before handing the
+/// path to an API that opens it by name.
+#[derive(Debug)]
+pub struct TemporaryFile {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl TemporaryFile {
+    /// Creates a unique file under `parent` with a validated, single-component
+    /// name prefix and extension.
+    pub fn create_in(
+        parent: &std::path::Path,
+        prefix: &str,
+        extension: &str,
+    ) -> std::io::Result<Self> {
+        fn valid_component(value: &str) -> bool {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }
+        if !valid_component(prefix) || !valid_component(extension) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "temporary file prefix and extension must be simple name components",
+            ));
+        }
+
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        for _ in 0..TEMPORARY_FILE_NAME_ATTEMPTS {
+            let path = parent.join(format!(
+                "{prefix}-{}-{}.{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                extension,
+            ));
+            match Self::create_at(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                result => return result,
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique temporary file name",
+        ))
+    }
+
+    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self {
+            path,
+            file: Some(file),
+        })
+    }
+
+    /// Returns the path reserved by this owner.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Writes bytes to the exclusively created file.
+    pub fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.write_with(|file| std::io::Write::write_all(file, bytes))
+    }
+
+    /// Flushes and closes the file handle so another API can open `path`.
+    pub fn close(&mut self) -> std::io::Result<()> {
+        if let Some(mut file) = self.file.take() {
+            std::io::Write::flush(&mut file)?;
+        }
+        Ok(())
+    }
+
+    fn write_with(
+        &mut self,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("temporary file is closed"))?;
+        write(file)
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..5 {
+            match std::fs::remove_file(&self.path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    use std::io::Write as _;
+
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "warning: could not remove Nia temporary file {}: {error}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Replaces a filesystem destination with a fully written sibling path.
 /// Windows' `rename` does not replace an existing destination, so all cache
 /// and publication owners use this boundary instead of relying on host
@@ -702,6 +822,75 @@ mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
     use super::{COMPILER_VERSION, PROTOCOL_EPOCH, formats, toolchain_manifest};
+
+    #[test]
+    fn temporary_file_is_exclusive_and_removed_by_its_owner() {
+        let root = nia_test_support::test_dir("compat-temporary-file");
+        let mut first = super::TemporaryFile::create_in(&root, "artifact", "tmp")
+            .expect("create first temporary file");
+        let second = super::TemporaryFile::create_in(&root, "artifact", "tmp")
+            .expect("create second temporary file");
+        assert_ne!(first.path(), second.path());
+        first.write_all(b"contents").unwrap();
+        first.close().unwrap();
+        assert_eq!(fs::read(first.path()).unwrap(), b"contents");
+        let first_path = first.path().to_owned();
+        let second_path = second.path().to_owned();
+
+        drop(first);
+        drop(second);
+
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn temporary_file_collision_does_not_replace_the_existing_file() {
+        let root = nia_test_support::test_dir("compat-temporary-file-collision");
+        let path = root.join("existing.tmp");
+        fs::write(&path, b"owned elsewhere").unwrap();
+
+        let error = super::TemporaryFile::create_at(path.clone())
+            .expect_err("existing temporary path must not be adopted");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path).unwrap(), b"owned elsewhere");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn temporary_file_write_failure_closes_and_removes_the_partial_file() {
+        let root = nia_test_support::test_dir("compat-temporary-file-write-failure");
+        let path = root.join("partial.tmp");
+        let mut file = super::TemporaryFile::create_at(path.clone()).unwrap();
+        let error = file
+            .write_with(|file| {
+                std::io::Write::write_all(file, b"partial")?;
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            })
+            .expect_err("injected write failure");
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+
+        drop(file);
+
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn temporary_file_names_cannot_escape_their_parent() {
+        let root = nia_test_support::test_dir("compat-temporary-file-name");
+        for (prefix, extension) in [("../outside", "tmp"), ("valid", "../tmp")] {
+            assert_eq!(
+                super::TemporaryFile::create_in(&root, prefix, extension)
+                    .expect_err("path components must be rejected")
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
 
     #[test]
     fn protocol_epoch_tracks_the_active_release_line() {

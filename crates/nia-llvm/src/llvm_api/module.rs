@@ -269,15 +269,19 @@ impl<'ctx> Module<'ctx> {
 
     #[cfg(windows)]
     fn ir_string_via_temp_file(&self) -> LlvmResult<String> {
-        // Timestamps are too coarse to separate concurrent printers on
-        // Windows; the process-wide sequence keeps every path distinct.
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let unique = format!(
-            "nia_llvm_ir_{}_{}.ll",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(unique);
+        self.ir_string_via_temp_file_in(&std::env::temp_dir())
+    }
+
+    #[cfg(windows)]
+    fn ir_string_via_temp_file_in(&self, parent: &std::path::Path) -> LlvmResult<String> {
+        let mut temporary_file = nia_compat::TemporaryFile::create_in(parent, "nia_llvm_ir", "ll")
+            .map_err(|error| {
+                LlvmError::error(format!("Failed to create temporary LLVM IR file: {error}"))
+            })?;
+        let path = temporary_file.path().to_owned();
+        temporary_file.close().map_err(|error| {
+            LlvmError::error(format!("Failed to close temporary LLVM IR file: {error}"))
+        })?;
         let path_cstr = to_c_string(&path.to_string_lossy())?;
         let mut message = ptr::null_mut();
 
@@ -291,9 +295,6 @@ impl<'ctx> Module<'ctx> {
                 unsafe { LLVMDisposeMessage(message) };
                 text
             };
-            // LLVM may create or truncate the output before reporting a
-            // failure. Do not leave that partial diagnostic artifact behind.
-            let _ = std::fs::remove_file(&path);
             return Err(LlvmError::error(text));
         }
         // The message is owned by the caller whenever LLVM supplies one,
@@ -302,15 +303,13 @@ impl<'ctx> Module<'ctx> {
             unsafe { LLVMDisposeMessage(message) };
         }
 
-        let read_result = std::fs::read_to_string(&path).map_err(|err| {
+        std::fs::read_to_string(&path).map_err(|err| {
             LlvmError::error(format!(
                 "Failed to read printed LLVM IR from `{}`: {}",
                 path.display(),
                 err
             ))
-        });
-        let _ = std::fs::remove_file(path);
-        read_result
+        })
     }
 
     #[cfg(not(windows))]
@@ -462,6 +461,19 @@ fn require_handle<T>(raw: *mut T, kind: &str) -> LlvmResult<*mut T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ir_dump_reclaims_its_temporary_file() {
+        let root = nia_test_support::test_dir("llvm-ir-dump");
+        let context = Context::create().unwrap();
+        let module = context.create_module("ir-dump-cleanup").unwrap();
+
+        let ir = module.ir_string_via_temp_file_in(&root).unwrap();
+
+        assert!(ir.contains("ir-dump-cleanup"));
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    }
 
     #[test]
     fn rejects_null_module_allocations_before_wrapper_construction() {
