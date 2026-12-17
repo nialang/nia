@@ -155,6 +155,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   recovery records use `TemporaryFile::create_at` for their protocol-defined
   paths, preserving exclusive creation and syncing contents before the owner
   persists the record for recovery.
+  Native library publication uses `TemporaryDirectory` for its sibling staging
+  root, so concurrent publishers receive distinct roots and abandoned
+  intermediate files are reclaimed when publication returns or unwinds.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,

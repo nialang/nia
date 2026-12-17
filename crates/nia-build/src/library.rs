@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native library publication and source-free bindings.
+use nia_compat::TemporaryDirectory;
 use nia_driver::{CheckRequest, Driver, SourcePath};
 use nia_linker::{
     ArchiveOptions, ExecutableForm, ExecutableLinker, Interpreter, LinkOptions,
@@ -906,14 +907,6 @@ fn archive_link_input(library: &Library, path: PathBuf) -> Result<StaticArchiveL
     read().map_err(|error| format!("cannot read library archive {}: {error}", path.display()))
 }
 
-/// Keep unsealed records and intermediate objects out of the published tree.
-struct Stage(PathBuf);
-impl Drop for Stage {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 pub fn publish(
     driver: &Driver,
     request: CheckRequest,
@@ -935,13 +928,11 @@ pub fn publish(
     }
     let parent = root.parent().ok_or("missing library output parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let dir = parent.join(format!(".nia-library-{}", std::process::id()));
-    fs::create_dir(&dir).map_err(|e| format!("cannot stage {}: {e}", dir.display()))?;
-    let stage = Stage(dir);
-    let output = stage.0.join("package");
+    let stage = create_library_stage(parent)?;
+    let output = stage.join("package");
     fs::create_dir(&output).map_err(|e| e.to_string())?;
     if library.linkage() != Linkage::Interface {
-        publish_native(driver, request, &library, &stage.0, &output)?;
+        publish_native(driver, request, &library, &stage, &output)?;
     }
     if imports
         .0
@@ -957,6 +948,11 @@ pub fn publish(
     let dependencies = imports.bundle_declared_dependencies(&output, &roots, &library.interface)?;
     library.seal_with_dependencies(&output, dependencies)?;
     fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+}
+
+fn create_library_stage(parent: &Path) -> Result<TemporaryDirectory, String> {
+    TemporaryDirectory::create_in(parent, ".nia-library")
+        .map_err(|error| format!("cannot stage library under {}: {error}", parent.display()))
 }
 
 fn publish_native(
@@ -1039,4 +1035,27 @@ fn link_shared(
         fs::remove_file(map).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_library_stage;
+
+    #[test]
+    fn concurrent_library_stages_have_independent_owned_roots() {
+        let root = nia_test_support::test_dir("nia-library-stage-ownership");
+        let first = create_library_stage(&root).expect("create first stage");
+        let second = create_library_stage(&root).expect("create second stage");
+        assert_ne!(first.path(), second.path());
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        assert!(first_path.is_dir());
+        assert!(second_path.is_dir());
+
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.is_dir());
+        drop(second);
+        assert!(!second_path.exists());
+    }
 }
