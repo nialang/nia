@@ -30,7 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::collections::HashSet;
 
 const MAX_PARALLEL_COMPILERS: usize = 8;
@@ -896,7 +896,7 @@ struct ProcessUsage {
 }
 
 const fn process_usage_status() -> &'static str {
-    if cfg!(any(target_os = "linux", windows)) {
+    if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
         "available"
     } else {
         "unavailable"
@@ -1054,7 +1054,106 @@ fn process_group_id(pid: u32) -> Option<u32> {
         .ok()
 }
 
-#[cfg(all(not(target_os = "linux"), not(windows)))]
+#[cfg(target_os = "macos")]
+fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
+    use std::{collections::VecDeque, ffi::c_void, mem::size_of};
+
+    let mut process_ids = vec![0i32; 4096];
+    loop {
+        let buffer_bytes = process_ids.len().checked_mul(size_of::<libc::pid_t>())?;
+        let buffer_bytes = i32::try_from(buffer_bytes).ok()?;
+        // SAFETY: the buffer is writable for the advertised byte length. The
+        // API returns the number of process identifiers written.
+        let reported_count = unsafe {
+            libc::proc_listallpids(process_ids.as_mut_ptr().cast::<c_void>(), buffer_bytes)
+        };
+        if reported_count < 0 {
+            return None;
+        }
+        let reported_count = usize::try_from(reported_count).ok()?;
+        if let Some(process_count) = completed_process_count(reported_count, process_ids.len()) {
+            process_ids.truncate(process_count);
+            break;
+        }
+        if process_ids.len() >= 1 << 18 {
+            return None;
+        }
+        process_ids.resize(process_ids.len().saturating_mul(2), 0);
+    }
+
+    let mut children_by_pid = HashMap::<u32, Vec<u32>>::with_capacity(process_ids.len());
+    let mut visible_pids = HashSet::with_capacity(process_ids.len());
+    for pid in process_ids.into_iter().filter(|pid| *pid > 0) {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        // SAFETY: proc_pidinfo writes no more than the exact size supplied.
+        // A process may disappear between the PID snapshot and this query.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast::<c_void>(),
+                i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?,
+            )
+        };
+        if written == i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()? {
+            let info = unsafe { info.assume_init() };
+            visible_pids.insert(info.pbi_pid);
+            children_by_pid
+                .entry(info.pbi_ppid)
+                .or_default()
+                .push(info.pbi_pid);
+        }
+    }
+    if !visible_pids.contains(&root_pid) {
+        return None;
+    }
+
+    let mut descendants = HashSet::from([root_pid]);
+    let mut pending = VecDeque::from([root_pid]);
+    while let Some(parent_pid) = pending.pop_front() {
+        if let Some(children) = children_by_pid.get(&parent_pid) {
+            for child_pid in children {
+                if descendants.insert(*child_pid) {
+                    pending.push_back(*child_pid);
+                }
+            }
+        }
+    }
+    let mut usage = ProcessUsage::default();
+    for pid in descendants {
+        usage.processes += 1;
+        let Ok(pid) = i32::try_from(pid) else {
+            continue;
+        };
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+        // SAFETY: proc_pidinfo writes no more than the exact task-info size.
+        // Some descendant processes may become inaccessible or exit.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast::<c_void>(),
+                i32::try_from(size_of::<libc::proc_taskinfo>()).ok()?,
+            )
+        };
+        if written == i32::try_from(size_of::<libc::proc_taskinfo>()).ok()? {
+            let info = unsafe { info.assume_init() };
+            usage.rss_bytes = usage
+                .rss_bytes
+                .saturating_add(usize::try_from(info.pti_resident_size).unwrap_or(usize::MAX));
+        }
+    }
+    Some(usage)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn completed_process_count(reported_count: usize, capacity: usize) -> Option<usize> {
+    (reported_count < capacity).then_some(reported_count)
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn process_group_usage(_root_pid: u32) -> Option<ProcessUsage> {
     None
 }
@@ -1554,17 +1653,58 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, target_os = "macos"))]
+    use std::ops::{Deref, DerefMut};
+
+    #[cfg(any(windows, target_os = "macos"))]
+    struct TestProcess(std::process::Child);
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl Deref for TestProcess {
+        type Target = std::process::Child;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl DerefMut for TestProcess {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl Drop for TestProcess {
+        fn drop(&mut self) {
+            terminate_child(&mut self.0);
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn spawn_test_process(command: &mut Command) -> io::Result<TestProcess> {
+        prepare_command(command);
+        command.spawn().map(TestProcess)
+    }
 
     #[test]
     fn process_usage_trace_reports_platform_support() {
         assert_eq!(
             process_usage_status(),
-            if cfg!(any(target_os = "linux", windows)) {
+            if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
                 "available"
             } else {
                 "unavailable"
             }
         );
+    }
+
+    #[test]
+    fn process_list_capacity_uses_pid_count_not_byte_count() {
+        assert_eq!(completed_process_count(3, 4096), Some(3));
+        assert_eq!(completed_process_count(4096, 4096), None);
     }
 
     #[cfg(windows)]
@@ -1581,13 +1721,13 @@ mod tests {
         let root = test_dir("windows-process-usage-tree");
         let marker = root.join("descendant-survived");
         let ready = marker.with_extension("ready");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+        let mut command = Command::new(std::env::current_exe().expect("test executable"));
+        command
             .args(["--exact", "tests::process_tree_parent_worker"])
             .env(TREE_MARKER, &marker)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn process-tree parent");
+            .stderr(Stdio::null());
+        let mut child = spawn_test_process(&mut command).expect("spawn process-tree parent");
         let started = Instant::now();
         while !ready.exists() {
             assert!(started.elapsed() < Duration::from_secs(10));
@@ -1603,8 +1743,44 @@ mod tests {
         let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
         assert!(usage.processes >= 2, "expected parent and child: {usage:?}");
         assert!(usage.rss_bytes > 0);
-        terminate_child(&mut child);
-        let _ = child.wait();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_process_usage_includes_the_current_process() {
+        let usage = process_group_usage(std::process::id()).expect("snapshot process tree");
+        assert!(usage.processes >= 1);
+        assert!(usage.rss_bytes > 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_process_usage_includes_descendants() {
+        let root = test_dir("macos-process-usage-tree");
+        let marker = root.join("descendant-survived");
+        let ready = marker.with_extension("ready");
+        let mut command = Command::new(std::env::current_exe().expect("test executable"));
+        command
+            .args(["--exact", "tests::process_tree_parent_worker"])
+            .env(TREE_MARKER, &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = spawn_test_process(&mut command).expect("spawn process-tree parent");
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(
+                child
+                    .try_wait()
+                    .expect("check process-tree parent")
+                    .is_none()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
+        assert!(usage.processes >= 2, "expected parent and child: {usage:?}");
+        assert!(usage.rss_bytes > 0);
     }
 
     const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";

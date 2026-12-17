@@ -203,7 +203,7 @@ described in [`tools/release/README.md`](../../tools/release/README.md).
 | `NIA_LSP_TIMINGS` | Development | `summary` makes `nia-lsp` print a JSON timing report on stderr at shutdown; `detail` adds individual compiler query timings. See [Testing](testing.md#language-server). |
 | `LLVM_SYS_231_PREFIX` | Build | `llvm-sys` override for a non-standard LLVM installation. |
 | `NIA_TEST_SHARED_ARTIFACT_CACHE` | Tests | Set by `nia-test-support` for child `nia build` processes: an absolute directory that holds the runner and compiler-product caches shared by every test package in one run. Not a user option. |
-| `NIA_TEST_RESOURCE_TRACE=1` | Tests | Prints permit waits for managed test commands. Linux and Windows also report peak process count and RSS. macOS marks those process metrics unavailable. Useful when tuning a new host; it does not change scheduling or limits. |
+| `NIA_TEST_RESOURCE_TRACE=1` | Tests | Prints permit waits for managed test commands. Linux, Windows, and macOS also report peak process count and RSS using their native process interfaces. Useful when tuning a new host; it does not change scheduling or limits. |
 | `NIA_UPDATE_SNAPSHOTS=1` | Tests | Makes the `nia-driver` check cases rewrite a changed `main.snap` instead of failing, for review as a diff. |
 
 Test-only fixture variables such as `NIA_TEST_ENV` may appear inside tests that

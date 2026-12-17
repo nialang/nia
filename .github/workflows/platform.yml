@@ -244,7 +244,7 @@ jobs:
       - name: Format and lint
         run: |
           cargo fmt --all -- --check
-          cargo clippy -p nia-package-metadata -p nia-cli --tests --no-default-features --features llvm-static -- -D warnings
+          cargo clippy -p nia-package-metadata -p nia-cli -p nia-test-support --tests --no-default-features --features llvm-static -- -D warnings
 
       - name: Exercise the packaged Darwin language server
         id: darwin-lsp
@@ -269,7 +269,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/platform-evidence
-          cargo test -p nia-package-metadata -p nia-cli --tests --no-default-features --features llvm-static --no-fail-fast -- --nocapture \
+          cargo test -p nia-package-metadata -p nia-cli -p nia-test-support --tests --no-default-features --features llvm-static --no-fail-fast -- --nocapture \
             2>&1 | tee target/platform-evidence/suite.log
 
       - name: Record Darwin execution evidence
