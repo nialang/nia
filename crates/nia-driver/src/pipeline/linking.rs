@@ -4,7 +4,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -20,6 +20,95 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
 // Keep enough headroom for the executable path and Windows' command-line
 // quoting. The hard CreateProcess limit is 32,768 UTF-16 code units.
 const WINDOWS_RESPONSE_FILE_THRESHOLD: usize = 24 * 1024;
+
+/// Owns the one linker response file needed when a Windows link command is
+/// too long for CreateProcess. The linker consumes it while this guard lives.
+#[derive(Debug)]
+struct LinkerResponseFile {
+    path: PathBuf,
+    file: Option<fs::File>,
+}
+
+const MAX_RESPONSE_FILE_NAME_ATTEMPTS: usize = 128;
+
+impl LinkerResponseFile {
+    fn create(parent: &std::path::Path, arguments: &[String]) -> io::Result<Self> {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        for _ in 0..MAX_RESPONSE_FILE_NAME_ATTEMPTS {
+            let path = parent.join(format!(
+                "nia-linker-{}-{}.rsp",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ));
+            match Self::create_at(path, arguments) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => return result,
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique linker response-file name",
+        ))
+    }
+
+    fn create_at(path: PathBuf, arguments: &[String]) -> io::Result<Self> {
+        Self::create_at_with(path, |file| {
+            file.write_all(windows_response_file_contents(arguments).as_bytes())?;
+            file.flush()
+        })
+    }
+
+    fn create_at_with(
+        path: PathBuf,
+        write_contents: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let mut owner = Self {
+            path,
+            file: Some(file),
+        };
+        let file = owner
+            .file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("new response file is closed"))?;
+        write_contents(file)?;
+        drop(owner.file.take());
+        Ok(owner)
+    }
+
+    fn argument(&self) -> OsString {
+        let mut argument = OsString::from("@");
+        argument.push(&self.path);
+        argument
+    }
+}
+
+impl Drop for LinkerResponseFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..5 {
+            match fs::remove_file(&self.path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "warning: could not remove Nia linker response file {}: {error}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+    }
+}
 
 struct BoundedToolProcess {
     status: std::process::ExitStatus,
@@ -505,27 +594,28 @@ impl Driver {
             Ok(invocation) => invocation,
             Err(error) => return DriverOutput::from_error(DriverError::LinkerConfig(error)),
         };
-        let command_args = if cfg!(windows)
+        let response_file = if cfg!(windows)
             && link_options
                 .linker
                 .flavor_for(self.config.artifact_target)
                 .is_ok_and(|flavor| {
                     needs_windows_response_file(&invocation.program, &invocation.args, flavor)
                 }) {
-            let response_file = temp.path().join("linker.rsp");
-            if let Err(error) = fs::write(
-                &response_file,
-                windows_response_file_contents(&invocation.args),
-            ) {
-                return DriverOutput::from_error(DriverError::Io {
-                    path: response_file,
-                    operation: "write linker response file",
-                    error,
-                });
+            match LinkerResponseFile::create(temp.path(), &invocation.args) {
+                Ok(response_file) => Some(response_file),
+                Err(error) => {
+                    return DriverOutput::from_error(DriverError::Io {
+                        path: temp.path().to_path_buf(),
+                        operation: "write linker response file",
+                        error,
+                    });
+                }
             }
-            let mut response_argument = OsString::from("@");
-            response_argument.push(response_file);
-            vec![response_argument]
+        } else {
+            None
+        };
+        let command_args = if let Some(response_file) = &response_file {
+            vec![response_file.argument()]
         } else {
             invocation.args.iter().map(OsString::from).collect()
         };
@@ -822,6 +912,65 @@ mod tool_process_tests {
 #[cfg(test)]
 mod response_file_tests {
     use super::*;
+    use nia_test_support::test_dir;
+
+    #[test]
+    fn linker_response_file_lives_through_invocation_and_is_removed_by_its_owner() {
+        let root = test_dir("driver-linker-response-file");
+        let contents = vec!["object with spaces.obj".to_owned()];
+        let response_file = LinkerResponseFile::create(&root, &contents)
+            .expect("create owned linker response file");
+        let path = response_file.path.clone();
+
+        assert_eq!(
+            fs::read_to_string(&path).expect("read response file"),
+            windows_response_file_contents(&contents)
+        );
+        assert_eq!(response_file.argument(), {
+            let mut argument = OsString::from("@");
+            argument.push(&path);
+            argument
+        });
+        assert!(
+            path.is_file(),
+            "linker input must remain while its owner lives"
+        );
+
+        drop(response_file);
+
+        assert!(!path.exists(), "owner must remove its response file");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn linker_response_file_collision_preserves_the_existing_file() {
+        let root = test_dir("driver-linker-response-collision");
+        let path = root.join("existing.rsp");
+        fs::write(&path, b"owned elsewhere").expect("write collision target");
+
+        let error = LinkerResponseFile::create_at(path.clone(), &["replacement".to_owned()])
+            .expect_err("response file must not replace an existing path");
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path).unwrap(), b"owned elsewhere");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn linker_response_file_write_failure_removes_its_partial_file() {
+        let root = test_dir("driver-linker-response-write-failure");
+        let path = root.join("partial.rsp");
+
+        let error = LinkerResponseFile::create_at_with(path.clone(), |file| {
+            file.write_all(b"partial")?;
+            Err(io::ErrorKind::BrokenPipe.into())
+        })
+        .expect_err("failed response-file writes must fail");
+
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(!path.exists(), "partial response file must be removed");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
 
     #[test]
     fn windows_response_arguments_preserve_spaces_quotes_and_trailing_slashes() {
