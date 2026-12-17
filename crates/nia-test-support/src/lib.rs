@@ -8,6 +8,7 @@
 //! combined resident-memory estimate. File locks extend the same
 //! contract across concurrently running Cargo test processes.
 mod cases;
+mod usage;
 
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
 
@@ -30,9 +31,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(any(windows, target_os = "macos"))]
-use std::collections::HashSet;
-
 const MAX_PARALLEL_COMPILERS: usize = 8;
 const BUILD_SCHEDULING_SLOTS: usize = 2;
 const MAX_PARALLEL_RUNTIMES: usize = 32;
@@ -52,8 +50,6 @@ static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_PROCESS_SCRATCH_ROOT: OnceLock<PathBuf> = OnceLock::new();
 static TEST_PROCESS_SCRATCH_LEASE: OnceLock<File> = OnceLock::new();
 static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static LINUX_PAGE_SIZE: OnceLock<usize> = OnceLock::new();
 
 thread_local! {
     // Explicit test-wide sessions already reserve the process budget for all
@@ -840,67 +836,26 @@ fn wait_child_timeout(
     context: &str,
 ) -> Result<ExitStatus, ()> {
     let start = Instant::now();
-    let mut last_sample = start;
-    let mut peak_usage = ProcessUsage::default();
-    if resource_trace_enabled()
-        && let Some(usage) = process_group_usage(child.id())
-    {
-        peak_usage = usage;
-    }
-    loop {
-        if resource_trace_enabled() && last_sample.elapsed() >= Duration::from_millis(100) {
-            if let Some(usage) = process_group_usage(child.id()) {
-                peak_usage.processes = peak_usage.processes.max(usage.processes);
-                peak_usage.rss_bytes = peak_usage.rss_bytes.max(usage.rss_bytes);
-            }
-            last_sample = Instant::now();
+    let mut trace = resource_trace_enabled().then(|| usage::UsageTrace::start(child.id()));
+    let result = loop {
+        if let Some(trace) = &mut trace {
+            trace.sample_if_due();
         }
         match child.try_wait() {
-            Ok(Some(status)) => {
-                if resource_trace_enabled() {
-                    trace_resource(format_args!(
-                        "command context={context:?} pid={} elapsed={:?} peak_usage={} peak_processes={} peak_rss_mib={:.1}",
-                        child.id(),
-                        start.elapsed(),
-                        process_usage_status(),
-                        peak_usage.processes,
-                        bytes_to_mib(peak_usage.rss_bytes),
-                    ));
-                }
-                return Ok(status);
-            }
+            Ok(Some(status)) => break Ok(status),
             Ok(None) if start.elapsed() >= timeout => {
                 terminate_child(child);
                 let _ = child.wait();
-                if resource_trace_enabled() {
-                    trace_resource(format_args!(
-                        "command context={context:?} pid={} timed_out=true peak_usage={} peak_processes={} peak_rss_mib={:.1}",
-                        child.id(),
-                        process_usage_status(),
-                        peak_usage.processes,
-                        bytes_to_mib(peak_usage.rss_bytes),
-                    ));
-                }
-                return Err(());
+                break Err(());
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => panic!("{context}: failed to wait for command: {error}"),
         }
+    };
+    if let Some(trace) = trace {
+        trace.report(context, start.elapsed(), result.is_err());
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct ProcessUsage {
-    processes: usize,
-    rss_bytes: usize,
-}
-
-const fn process_usage_status() -> &'static str {
-    if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
-        "available"
-    } else {
-        "unavailable"
-    }
+    result
 }
 
 fn resource_trace_enabled() -> bool {
@@ -913,249 +868,6 @@ fn trace_resource(message: std::fmt::Arguments<'_>) {
 
 fn bytes_to_mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
-}
-
-#[cfg(target_os = "linux")]
-fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
-    let process_group = process_group_id(root_pid)?;
-    let mut usage = ProcessUsage::default();
-    for entry in fs::read_dir("/proc").ok()?.flatten() {
-        let Some(_) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        let Some((_, tail)) = stat.rsplit_once(") ") else {
-            continue;
-        };
-        let fields = tail.split_whitespace().collect::<Vec<_>>();
-        let Some(current_group) = fields.get(2).and_then(|field| field.parse::<u32>().ok()) else {
-            continue;
-        };
-        if current_group != process_group {
-            continue;
-        }
-        let Some(rss_pages) = fields.get(21).and_then(|field| field.parse::<u64>().ok()) else {
-            continue;
-        };
-        let rss_bytes = rss_pages.saturating_mul(linux_page_size() as u64) as usize;
-        usage.processes += 1;
-        usage.rss_bytes = usage.rss_bytes.saturating_add(rss_bytes);
-    }
-    Some(usage)
-}
-
-#[cfg(windows)]
-fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-                TH32CS_SNAPPROCESS,
-            },
-            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-            Threading::{OpenProcess, PROCESS_QUERY_INFORMATION},
-        },
-    };
-
-    // SAFETY: the snapshot is closed after enumeration. PROCESSENTRY32W is
-    // initialized with the required size and reused only by ToolHelp calls.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot.is_null() || snapshot as isize == -1 {
-        return None;
-    }
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..unsafe { std::mem::zeroed() }
-    };
-    let mut processes = Vec::new();
-    let mut found = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while found {
-        processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
-        found = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
-    }
-    unsafe {
-        CloseHandle(snapshot);
-    }
-    if !processes.iter().any(|(pid, _)| *pid == root_pid) {
-        return None;
-    }
-
-    let mut descendants = HashSet::from([root_pid]);
-    loop {
-        let previous = descendants.len();
-        for (pid, parent) in &processes {
-            if descendants.contains(parent) {
-                descendants.insert(*pid);
-            }
-        }
-        if descendants.len() == previous {
-            break;
-        }
-    }
-
-    let mut usage = ProcessUsage::default();
-    for pid in descendants {
-        usage.processes += 1;
-        // SAFETY: a successful handle is used only for the matching process
-        // status query and then closed. Processes may exit between snapshot
-        // enumeration and opening, which is treated as unavailable RSS.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
-        if process.is_null() {
-            continue;
-        }
-        let mut counters = PROCESS_MEMORY_COUNTERS {
-            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            ..unsafe { std::mem::zeroed() }
-        };
-        if unsafe {
-            GetProcessMemoryInfo(
-                process,
-                &mut counters,
-                size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-            )
-        } != 0
-        {
-            usage.rss_bytes = usage.rss_bytes.saturating_add(counters.WorkingSetSize);
-        }
-        unsafe {
-            CloseHandle(process);
-        }
-    }
-    Some(usage)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_page_size() -> usize {
-    *LINUX_PAGE_SIZE.get_or_init(|| {
-        // `_SC_PAGESIZE` is a process property and has no mutable aliasing or
-        // lifetime requirements; sysconf returns -1 when the host cannot
-        // report it, in which case Linux's documented 4 KiB default is safe
-        // for diagnostics.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        usize::try_from(page_size).unwrap_or(4096)
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn process_group_id(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(") ")?
-        .1
-        .split_whitespace()
-        .nth(2)?
-        .parse()
-        .ok()
-}
-
-#[cfg(target_os = "macos")]
-fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
-    use std::{collections::VecDeque, ffi::c_void, mem::size_of};
-
-    let mut process_ids = vec![0i32; 4096];
-    loop {
-        let buffer_bytes = process_ids.len().checked_mul(size_of::<libc::pid_t>())?;
-        let buffer_bytes = i32::try_from(buffer_bytes).ok()?;
-        // SAFETY: the buffer is writable for the advertised byte length. The
-        // API returns the number of process identifiers written.
-        let reported_count = unsafe {
-            libc::proc_listallpids(process_ids.as_mut_ptr().cast::<c_void>(), buffer_bytes)
-        };
-        if reported_count < 0 {
-            return None;
-        }
-        let reported_count = usize::try_from(reported_count).ok()?;
-        if let Some(process_count) = completed_process_count(reported_count, process_ids.len()) {
-            process_ids.truncate(process_count);
-            break;
-        }
-        if process_ids.len() >= 1 << 18 {
-            return None;
-        }
-        process_ids.resize(process_ids.len().saturating_mul(2), 0);
-    }
-
-    let mut children_by_pid = HashMap::<u32, Vec<u32>>::with_capacity(process_ids.len());
-    let mut visible_pids = HashSet::with_capacity(process_ids.len());
-    for pid in process_ids.into_iter().filter(|pid| *pid > 0) {
-        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-        // SAFETY: proc_pidinfo writes no more than the exact size supplied.
-        // A process may disappear between the PID snapshot and this query.
-        let written = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                info.as_mut_ptr().cast::<c_void>(),
-                i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?,
-            )
-        };
-        if written == i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()? {
-            let info = unsafe { info.assume_init() };
-            visible_pids.insert(info.pbi_pid);
-            children_by_pid
-                .entry(info.pbi_ppid)
-                .or_default()
-                .push(info.pbi_pid);
-        }
-    }
-    if !visible_pids.contains(&root_pid) {
-        return None;
-    }
-
-    let mut descendants = HashSet::from([root_pid]);
-    let mut pending = VecDeque::from([root_pid]);
-    while let Some(parent_pid) = pending.pop_front() {
-        if let Some(children) = children_by_pid.get(&parent_pid) {
-            for child_pid in children {
-                if descendants.insert(*child_pid) {
-                    pending.push_back(*child_pid);
-                }
-            }
-        }
-    }
-    let mut usage = ProcessUsage::default();
-    for pid in descendants {
-        usage.processes += 1;
-        let Ok(pid) = i32::try_from(pid) else {
-            continue;
-        };
-        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-        // SAFETY: proc_pidinfo writes no more than the exact task-info size.
-        // Some descendant processes may become inaccessible or exit.
-        let written = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTASKINFO,
-                0,
-                info.as_mut_ptr().cast::<c_void>(),
-                i32::try_from(size_of::<libc::proc_taskinfo>()).ok()?,
-            )
-        };
-        if written == i32::try_from(size_of::<libc::proc_taskinfo>()).ok()? {
-            let info = unsafe { info.assume_init() };
-            usage.rss_bytes = usage
-                .rss_bytes
-                .saturating_add(usize::try_from(info.pti_resident_size).unwrap_or(usize::MAX));
-        }
-    }
-    Some(usage)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn completed_process_count(reported_count: usize, capacity: usize) -> Option<usize> {
-    (reported_count < capacity).then_some(reported_count)
-}
-
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-fn process_group_usage(_root_pid: u32) -> Option<ProcessUsage> {
-    None
 }
 
 fn output_tail(bytes: &[u8]) -> String {
@@ -1653,29 +1365,8 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(any(windows, target_os = "macos"))]
-    use std::ops::{Deref, DerefMut};
+    pub(super) struct TestProcess(pub(super) std::process::Child);
 
-    #[cfg(any(windows, target_os = "macos"))]
-    struct TestProcess(std::process::Child);
-
-    #[cfg(any(windows, target_os = "macos"))]
-    impl Deref for TestProcess {
-        type Target = std::process::Child;
-
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    impl DerefMut for TestProcess {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.0
-        }
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
     impl Drop for TestProcess {
         fn drop(&mut self) {
             terminate_child(&mut self.0);
@@ -1683,104 +1374,29 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
-    fn spawn_test_process(command: &mut Command) -> io::Result<TestProcess> {
-        prepare_command(command);
-        command.spawn().map(TestProcess)
-    }
-
-    #[test]
-    fn process_usage_trace_reports_platform_support() {
-        assert_eq!(
-            process_usage_status(),
-            if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
-                "available"
-            } else {
-                "unavailable"
-            }
-        );
-    }
-
-    #[test]
-    fn process_list_capacity_uses_pid_count_not_byte_count() {
-        assert_eq!(completed_process_count(3, 4096), Some(3));
-        assert_eq!(completed_process_count(4096, 4096), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_process_usage_includes_the_current_process() {
-        let usage = process_group_usage(std::process::id()).expect("snapshot process tree");
-        assert!(usage.processes >= 1);
-        assert!(usage.rss_bytes > 0);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_process_usage_includes_descendants() {
-        let root = test_dir("windows-process-usage-tree");
-        let marker = root.join("descendant-survived");
+    pub(super) fn spawn_test_tree(marker: &Path) -> TestProcess {
         let ready = marker.with_extension("ready");
         let mut command = Command::new(std::env::current_exe().expect("test executable"));
         command
             .args(["--exact", "tests::process_tree_parent_worker"])
-            .env(TREE_MARKER, &marker)
+            .env(TREE_MARKER, marker)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = spawn_test_process(&mut command).expect("spawn process-tree parent");
+        prepare_command(&mut command);
+        let mut child = TestProcess(command.spawn().expect("spawn process-tree parent"));
         let started = Instant::now();
         while !ready.exists() {
             assert!(started.elapsed() < Duration::from_secs(10));
             assert!(
                 child
+                    .0
                     .try_wait()
                     .expect("check process-tree parent")
                     .is_none()
             );
             thread::sleep(Duration::from_millis(10));
         }
-
-        let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
-        assert!(usage.processes >= 2, "expected parent and child: {usage:?}");
-        assert!(usage.rss_bytes > 0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_process_usage_includes_the_current_process() {
-        let usage = process_group_usage(std::process::id()).expect("snapshot process tree");
-        assert!(usage.processes >= 1);
-        assert!(usage.rss_bytes > 0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_process_usage_includes_descendants() {
-        let root = test_dir("macos-process-usage-tree");
-        let marker = root.join("descendant-survived");
-        let ready = marker.with_extension("ready");
-        let mut command = Command::new(std::env::current_exe().expect("test executable"));
-        command
-            .args(["--exact", "tests::process_tree_parent_worker"])
-            .env(TREE_MARKER, &marker)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = spawn_test_process(&mut command).expect("spawn process-tree parent");
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            assert!(
-                child
-                    .try_wait()
-                    .expect("check process-tree parent")
-                    .is_none()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
-        assert!(usage.processes >= 2, "expected parent and child: {usage:?}");
-        assert!(usage.rss_bytes > 0);
+        child
     }
 
     const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
@@ -1824,29 +1440,7 @@ mod tests {
     fn terminating_a_timed_out_command_reaps_its_descendants() {
         let root = test_dir("timeout-process-tree");
         let marker = root.join("descendant-survived");
-        let ready = marker.with_extension("ready");
-        let mut command = Command::new(std::env::current_exe().expect("test executable"));
-        command
-            .args(["--exact", "tests::process_tree_parent_worker"])
-            .env(TREE_MARKER, &marker)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        prepare_command(&mut command);
-        let mut child = command.spawn().expect("spawn process-tree parent");
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            assert!(
-                child
-                    .try_wait()
-                    .expect("check process-tree parent")
-                    .is_none()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        terminate_child(&mut child);
-        let _ = child.wait();
+        drop(spawn_test_tree(&marker));
         thread::sleep(Duration::from_millis(1_000));
         assert!(
             !marker.exists(),
