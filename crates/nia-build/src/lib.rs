@@ -682,6 +682,13 @@ pub enum BuildError {
         /// Underlying filesystem error.
         error: io::Error,
     },
+    /// Runner execution failed and private handoff cleanup also failed.
+    RunnerHandoffCleanup {
+        /// Original runner failure, when execution or validation also failed.
+        primary: Option<Box<BuildError>>,
+        /// Every handoff cleanup failure, retaining its path and operation.
+        failures: Vec<RunnerHandoffCleanupFailure>,
+    },
     /// A runner-configuration field exceeds its codec limit.
     RunnerConfigurationFieldTooLarge {
         /// Field role reported to the user.
@@ -758,6 +765,17 @@ pub enum BuildError {
         /// Directory where upward discovery started.
         start: PathBuf,
     },
+}
+
+/// One failed cleanup operation for a runner-owned handoff file.
+#[derive(Debug)]
+pub struct RunnerHandoffCleanupFailure {
+    /// Handoff path that could not be removed.
+    pub path: PathBuf,
+    /// Cleanup operation presented in diagnostics.
+    pub operation: &'static str,
+    /// Underlying filesystem failure.
+    pub error: io::Error,
 }
 
 impl fmt::Display for BuildError {
@@ -861,6 +879,16 @@ impl fmt::Display for BuildError {
                 "failed to remove build-runner configuration `{}`: {error}",
                 path.display()
             ),
+            Self::RunnerHandoffCleanup { primary, failures } => {
+                if let Some(primary) = primary {
+                    write!(f, "{primary}; ")?;
+                }
+                write!(
+                    f,
+                    "{} build-runner handoff cleanup operation(s) failed",
+                    failures.len()
+                )
+            }
             Self::RunnerConfigurationFieldTooLarge { role, len } => write!(
                 f,
                 "failed to encode build-runner configuration: {role} is {len} bytes",
@@ -4038,26 +4066,28 @@ fn run_build_runner(
             }),
         }
     })();
-    let plan_cleanup = match fs::remove_file(&invocation.plan_draft) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(BuildError::CleanupPlanDraft {
-            path: invocation.plan_draft.clone(),
-            error,
-        }),
-    };
-    let config_cleanup = match fs::remove_file(&invocation.runner_config) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(BuildError::CleanupRunnerConfiguration {
-            path: invocation.runner_config.clone(),
-            error,
-        }),
-    };
-    let cleanup = plan_cleanup.and(config_cleanup);
-    match result {
-        Ok(plan) => cleanup.map(|()| plan),
-        Err(error) => Err(error),
+    let mut cleanup_failures = Vec::new();
+    for (path, operation) in [
+        (&invocation.plan_draft, "remove plan draft"),
+        (&invocation.runner_config, "remove runner configuration"),
+    ] {
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            cleanup_failures.push(RunnerHandoffCleanupFailure {
+                path: path.clone(),
+                operation,
+                error,
+            });
+        }
+    }
+    if cleanup_failures.is_empty() {
+        result
+    } else {
+        Err(BuildError::RunnerHandoffCleanup {
+            primary: result.err().map(Box::new),
+            failures: cleanup_failures,
+        })
     }
 }
 
@@ -4847,6 +4877,66 @@ mod tests {
         assert!(matches!(error, BuildError::RunnerObservations { .. }));
         assert!(!invocation.runner_config.exists());
         assert!(!invocation.plan_draft.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runner_reports_primary_and_all_handoff_cleanup_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root("runner_reports_primary_and_all_handoff_cleanup_failures");
+        std::fs::write(root.join("build.nia"), "").expect("write build script");
+        let invocation = resolve_build_invocation(
+            BuildRequest::new(test_toolchain_layout())
+                .with_root(&root)
+                .with_forward_output(false),
+        )
+        .expect("build invocation");
+        prepare_build_directories(&invocation).expect("prepare build directories");
+        std::fs::write(
+            &invocation.runner_executable,
+            format!(
+                "#!/bin/sh\nrm -f '{}' '{}'\nmkdir '{}' '{}'\n",
+                invocation.plan_draft.display(),
+                invocation.runner_config.display(),
+                invocation.plan_draft.display(),
+                invocation.runner_config.display()
+            ),
+        )
+        .expect("write fake runner");
+        std::fs::set_permissions(
+            &invocation.runner_executable,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("make fake runner executable");
+
+        let error = run_and_cleanup_build_runner(
+            &invocation,
+            &invocation.runner_executable,
+            "cleanup-failures",
+        )
+        .expect_err("directories at handoff paths must prevent cleanup");
+        let report = crate::report::render_build_error(&error, None, None);
+        assert!(report.contains(&invocation.plan_draft.display().to_string()));
+        assert!(report.contains(&invocation.runner_config.display().to_string()));
+        let BuildError::RunnerHandoffCleanup { primary, failures } = error else {
+            panic!("expected combined cleanup error, got {error:?}");
+        };
+        assert!(matches!(
+            primary.as_deref(),
+            Some(BuildError::ReadPlanDraft { .. })
+        ));
+        assert_eq!(failures.len(), 2);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.path == invocation.plan_draft)
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.path == invocation.runner_config)
+        );
     }
 
     #[test]

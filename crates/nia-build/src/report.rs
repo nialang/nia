@@ -252,6 +252,20 @@ fn build_error_diagnostics(error: &BuildError) -> Vec<Diagnostic> {
         BuildError::CleanupRunnerExecutable { path, error } => {
             io_plan_diagnostic("remove runner executable", path, error)
         }
+        BuildError::RunnerHandoffCleanup { primary, failures } => {
+            let mut diagnostics = primary
+                .as_deref()
+                .map(build_error_diagnostics)
+                .unwrap_or_default();
+            for failure in failures {
+                diagnostics.extend(io_plan_diagnostic(
+                    failure.operation,
+                    &failure.path,
+                    &failure.error,
+                ));
+            }
+            diagnostics
+        }
         // A draft that decodes but breaks a plan rule records what the build
         // script declared, so the script is at fault, not the handoff files.
         BuildError::ReadPlanDraft {

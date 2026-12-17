@@ -158,6 +158,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   Native library publication uses `TemporaryDirectory` for its sibling staging
   root, so concurrent publishers receive distinct roots and abandoned
   intermediate files are reclaimed when publication returns or unwinds.
+  Build-runner handoff diagnostics retain the original runner failure and list
+  every handoff path whose cleanup failed.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
