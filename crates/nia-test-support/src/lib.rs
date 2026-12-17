@@ -856,9 +856,10 @@ fn wait_child_timeout(
             Ok(Some(status)) => {
                 if resource_trace_enabled() {
                     trace_resource(format_args!(
-                        "command context={context:?} pid={} elapsed={:?} peak_processes={} peak_rss_mib={:.1}",
+                        "command context={context:?} pid={} elapsed={:?} peak_usage={} peak_processes={} peak_rss_mib={:.1}",
                         child.id(),
                         start.elapsed(),
+                        process_usage_status(),
                         peak_usage.processes,
                         bytes_to_mib(peak_usage.rss_bytes),
                     ));
@@ -870,8 +871,9 @@ fn wait_child_timeout(
                 let _ = child.wait();
                 if resource_trace_enabled() {
                     trace_resource(format_args!(
-                        "command context={context:?} pid={} timed_out=true peak_processes={} peak_rss_mib={:.1}",
+                        "command context={context:?} pid={} timed_out=true peak_usage={} peak_processes={} peak_rss_mib={:.1}",
                         child.id(),
+                        process_usage_status(),
                         peak_usage.processes,
                         bytes_to_mib(peak_usage.rss_bytes),
                     ));
@@ -888,6 +890,14 @@ fn wait_child_timeout(
 struct ProcessUsage {
     processes: usize,
     rss_bytes: usize,
+}
+
+const fn process_usage_status() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "available"
+    } else {
+        "unavailable"
+    }
 }
 
 fn resource_trace_enabled() -> bool {
@@ -1460,6 +1470,18 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_usage_trace_reports_platform_support() {
+        assert_eq!(
+            process_usage_status(),
+            if cfg!(target_os = "linux") {
+                "available"
+            } else {
+                "unavailable"
+            }
+        );
+    }
 
     const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
     const TREE_READY: &str = "NIA_TEST_PROCESS_TREE_READY";

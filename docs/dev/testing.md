@@ -172,7 +172,8 @@ be read runs compiler and runtime work one at a time. The accounting details are
 `crates/nia-test-support/src/lib.rs`. Set `NIA_TEST_RESOURCE_TRACE=1` to print
 pool sizes, per-thread queue time (`local_wait_us`), cross-process acquisition
 time including memory pressure (`process_wait_us`), session duration
-(`held_us`), release time (`release_us`), and per-command peaks where available.
+(`held_us`), release time (`release_us`), and per-command peak process count
+and RSS on Linux. Windows and macOS report process metrics as unavailable.
 Concurrent and nested durations overlap. Use suite wall time for comparisons.
 
 Each pool locks fixed slot files under the checkout's temporary directory.
