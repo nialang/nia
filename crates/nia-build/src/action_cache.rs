@@ -9,9 +9,9 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{self, Cursor, Read, Write},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::AtomicU64,
 };
 
 use nia_build_plan::{ActionKind, MAX_PLAN_BYTES, MAX_PLAN_STRING_BYTES, PlanAction};
@@ -25,6 +25,8 @@ use crate::{
     ActionKey, ArtifactKey, LogicalPath, LogicalPathRoot,
     lock::{LockWaitObserver, ScopedFileLock},
 };
+
+static CACHE_STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod compiler_check;
 mod compiler_emit;
@@ -46,7 +48,6 @@ pub(crate) use external_command::{
 };
 pub(crate) use test_suite::{TestSuiteCache, TestSuiteCacheIdentity, TestSuiteCacheLookup};
 
-static CACHE_STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// Compiler action-cache entries contain identities and typed references, not
 /// object payloads. Keep their budget aligned with compiler persistence files.
 const MAX_COMPILER_CACHE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
@@ -512,27 +513,14 @@ impl GeneratedFileCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid generated-file cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = parent.join(format!(
-            ".nia-generated-cache-{}-{}.tmp",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
         let encoded = encode_entry(identity, payload);
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            file.write_all(&encoded)?;
-            file.sync_all()?;
-            drop(file);
-            self.install_immutable_entry(&staged, &path, identity)?;
-            nia_compat::sync_directory(parent)
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
-        }
-        result
+        let mut staged =
+            nia_compat::TemporaryFile::create_in(parent, "nia-generated-cache", "tmp")?;
+        staged.write_all(&encoded)?;
+        staged.sync_all()?;
+        staged.close()?;
+        self.install_immutable_entry(staged.path(), &path, identity)?;
+        nia_compat::sync_directory(parent)
     }
 
     fn lookup_invalidation(
@@ -1605,6 +1593,31 @@ mod tests {
             .expect_err("mismatched payload contents");
         assert_eq!(contents_error.kind(), io::ErrorKind::InvalidInput);
         assert!(!cache.path(identity.fingerprints).exists());
+    }
+
+    #[test]
+    fn failed_generated_file_publication_reclaims_its_stage() {
+        let root = test_root("failed-publication-stage");
+        let cache = GeneratedFileCache::new(root.to_path_buf());
+        let identity = identity(&output("generated/source.nia"), b"source", toolchain());
+        let destination = cache.path(identity.fingerprints);
+        fs::create_dir_all(&destination).expect("block entry publication with a directory");
+
+        assert!(cache.publish(&identity, b"source").is_err());
+        assert!(
+            destination.is_dir(),
+            "the conflicting destination is preserved"
+        );
+        let staged = fs::read_dir(destination.parent().expect("entry directory"))
+            .expect("read cache directory")
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("nia-generated-cache-")
+            });
+        assert!(!staged, "failed publication must reclaim its staged file");
     }
 
     #[test]
