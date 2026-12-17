@@ -1138,10 +1138,15 @@ fn test_memory_budget(total: usize) -> usize {
 
 struct ResourcePool {
     capacity: usize,
-    available: Mutex<usize>,
+    state: Mutex<ResourcePoolState>,
     ready: Condvar,
     slot_root: PathBuf,
     memory_limit: Option<usize>,
+}
+
+struct ResourcePoolState {
+    available: usize,
+    waiting_by_weight: Vec<usize>,
 }
 
 impl ResourcePool {
@@ -1153,7 +1158,10 @@ impl ResourcePool {
     fn with_memory_gate(capacity: usize, slot_root: PathBuf, memory_limit: Option<usize>) -> Self {
         Self {
             capacity,
-            available: Mutex::new(capacity),
+            state: Mutex::new(ResourcePoolState {
+                available: capacity,
+                waiting_by_weight: vec![0; capacity.saturating_add(1)],
+            }),
             ready: Condvar::new(),
             slot_root,
             memory_limit,
@@ -1174,15 +1182,23 @@ impl ResourcePool {
         }
         let reserved_slots = requested_slots.clamp(1, self.capacity);
         let start = resource_trace_enabled().then(Instant::now);
-        let mut available = lock_unpoisoned(&self.available);
-        while *available < reserved_slots {
-            available = self
+        let mut state = lock_unpoisoned(&self.state);
+        // Keep weight priority registered until OS slots are acquired. A
+        // build waiting on another test process must not lose its local
+        // reservation to a stream of smaller requests while it polls.
+        state.waiting_by_weight[reserved_slots] += 1;
+        while state.available < reserved_slots
+            || state.waiting_by_weight[reserved_slots + 1..]
+                .iter()
+                .any(|waiting| *waiting != 0)
+        {
+            state = self
                 .ready
-                .wait(available)
+                .wait(state)
                 .unwrap_or_else(|error| error.into_inner());
         }
-        *available -= reserved_slots;
-        drop(available);
+        state.available -= reserved_slots;
+        drop(state);
         let local = start.map(|start| start.elapsed());
         let minimum_available_memory = self
             .memory_limit
@@ -1195,13 +1211,14 @@ impl ResourcePool {
         ) {
             Ok(slots) => slots,
             Err(error) => {
-                self.release(reserved_slots);
+                self.finish_acquisition(reserved_slots, reserved_slots);
                 panic!(
                     "failed to acquire Nia test resource session in {}: {error}",
                     self.slot_root.display()
                 );
             }
         };
+        self.finish_acquisition(reserved_slots, 0);
         if let (Some(start), Some(local)) = (start, local) {
             trace_resource(format_args!(
                 "permit test={} pool={} slots={} local_wait_us={} process_wait_us={}",
@@ -1223,7 +1240,15 @@ impl ResourcePool {
     }
 
     fn release(&self, reserved_slots: usize) {
-        *lock_unpoisoned(&self.available) += reserved_slots;
+        lock_unpoisoned(&self.state).available += reserved_slots;
+        self.ready.notify_all();
+    }
+
+    fn finish_acquisition(&self, weight: usize, release_slots: usize) {
+        let mut state = lock_unpoisoned(&self.state);
+        state.waiting_by_weight[weight] -= 1;
+        state.available += release_slots;
+        drop(state);
         self.ready.notify_all();
     }
 }
@@ -1967,9 +1992,131 @@ mod tests {
         let root = test_slot_root("weighted-sessions");
         let pool = ResourcePool::new(4, root.to_path_buf());
         let session = pool.acquire(2, 0);
-        assert_eq!(*lock_unpoisoned(&pool.available), 2);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 2);
         drop(session);
-        assert_eq!(*lock_unpoisoned(&pool.available), 4);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 4);
+    }
+
+    #[test]
+    fn small_requests_cannot_starve_a_waiting_build_reservation() {
+        let root = test_slot_root("weighted-resource-fairness");
+        let pool = std::sync::Arc::new(ResourcePool::new(2, root.to_path_buf()));
+        let holder = pool.acquire(1, 0);
+        let (build_acquired_tx, build_acquired_rx) = std::sync::mpsc::channel();
+        let (release_build_tx, release_build_rx) = std::sync::mpsc::channel();
+        let build_pool = std::sync::Arc::clone(&pool);
+        let build_waiter = thread::spawn(move || {
+            let build = build_pool.acquire(2, 0);
+            build_acquired_tx
+                .send(())
+                .expect("report build reservation");
+            release_build_rx.recv().expect("wait to release build");
+            drop(build);
+        });
+
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[2] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+
+        let (small_acquired_tx, small_acquired_rx) = std::sync::mpsc::channel();
+        let small_pool = std::sync::Arc::clone(&pool);
+        let small_waiter = thread::spawn(move || {
+            let small = small_pool.acquire(1, 0);
+            small_acquired_tx
+                .send(())
+                .expect("report small reservation");
+            drop(small);
+        });
+        drop(holder);
+
+        build_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiting build should receive its two slots first");
+        assert!(
+            small_acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "one-slot work bypassed an admitted build reservation"
+        );
+        release_build_tx
+            .send(())
+            .expect("release build reservation");
+        small_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("small request should proceed after build releases");
+        build_waiter.join().expect("build waiter");
+        small_waiter.join().expect("small waiter");
+    }
+
+    #[test]
+    fn weighted_priority_covers_cross_process_slot_waits() {
+        let root = test_slot_root("weighted-cross-process-fairness");
+        let occupied = (0..3)
+            .map(|index| try_slot(&root, index).unwrap().expect("hold process slot"))
+            .collect::<Vec<_>>();
+        let pool = std::sync::Arc::new(ResourcePool::new(4, root.to_path_buf()));
+        let (build_acquired_tx, build_acquired_rx) = std::sync::mpsc::channel();
+        let (release_build_tx, release_build_rx) = std::sync::mpsc::channel();
+        let build_pool = std::sync::Arc::clone(&pool);
+        let build_waiter = thread::spawn(move || {
+            let build = build_pool.acquire(2, 0);
+            build_acquired_tx
+                .send(())
+                .expect("report build reservation");
+            release_build_rx.recv().expect("wait to release build");
+            drop(build);
+        });
+
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[2] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(30));
+
+        let (small_acquired_tx, small_acquired_rx) = std::sync::mpsc::channel();
+        let small_pool = std::sync::Arc::clone(&pool);
+        let small_waiter = thread::spawn(move || {
+            let small = small_pool.acquire(1, 0);
+            small_acquired_tx
+                .send(())
+                .expect("report small reservation");
+            drop(small);
+        });
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[1] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        assert!(
+            small_acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "one-slot request bypassed a build waiting on process slots"
+        );
+        drop(occupied);
+        build_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiting build should receive process slots");
+        release_build_tx
+            .send(())
+            .expect("release build reservation");
+        small_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("small request proceeds after build releases");
+        build_waiter.join().expect("build waiter");
+        small_waiter.join().expect("small waiter");
     }
 
     #[test]
@@ -1978,7 +2125,7 @@ mod tests {
         let pool = ResourcePool::new(1, root.to_path_buf());
         let reservation = pool.acquire(0, 0);
 
-        assert_eq!(*lock_unpoisoned(&pool.available), 1);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 1);
         assert!(reservation.slots.is_empty());
     }
 

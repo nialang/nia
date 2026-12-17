@@ -178,6 +178,11 @@ Concurrent and nested durations overlap. Use suite wall time for comparisons.
 Each pool locks fixed slot files under the checkout's temporary directory.
 The OS releases the locks on process exit. Empty files are reusable slots
 and must stay in place while any test process is running.
+Within one test process, queued requests that need more scheduling slots keep
+priority while acquiring their cross-process locks, so a stream of one-slot
+compiler work cannot indefinitely starve a waiting build. OS file-lock
+contention between separate test processes still uses bounded polling rather
+than a globally FIFO queue.
 
 `nia build` commands from the harness share one compiler-cache root per `nia`
 binary. The active cache root and newest inactive root are retained. OS leases
