@@ -159,8 +159,12 @@ be read runs compiler and runtime work one at a time. The accounting details are
 pool sizes, per-thread queue time (`local_wait_us`), cross-process acquisition
 time including memory pressure (`process_wait_us`), session duration
 (`held_us`), release time (`release_us`), and per-command peak process count
-and RSS. Linux walks `/proc` and macOS uses libproc process and task
-information. Sampling only runs when resource tracing is enabled.
+and RSS. Linux walks `/proc`, Windows uses ToolHelp and process working sets,
+and macOS uses libproc process and task information. `peak_usage=available`
+means every sampled process supplied RSS data, `partial` means some samples
+were incomplete, and `unavailable` means the process tree could not be
+sampled. A measured zero RSS is reported separately from a missing measurement.
+Sampling only runs when resource tracing is enabled.
 Concurrent and nested durations overlap. Use suite wall time for comparisons.
 
 Each pool locks fixed slot files under the checkout's temporary directory.

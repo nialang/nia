@@ -8,6 +8,7 @@
 //! combined resident-memory estimate. File locks extend the same
 //! contract across concurrently running Cargo test processes.
 mod cases;
+mod usage;
 
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
 
@@ -30,9 +31,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "macos")]
-use std::collections::HashSet;
-
 const MAX_PARALLEL_COMPILERS: usize = 8;
 const BUILD_SCHEDULING_SLOTS: usize = 2;
 const MAX_PARALLEL_RUNTIMES: usize = 32;
@@ -49,9 +47,9 @@ static COMPILER_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static TEST_PROCESS_SCRATCH_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static TEST_PROCESS_SCRATCH_LEASE: OnceLock<File> = OnceLock::new();
 static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static LINUX_PAGE_SIZE: OnceLock<usize> = OnceLock::new();
 
 thread_local! {
     // Explicit test-wide sessions already reserve the process budget for all
@@ -332,15 +330,111 @@ pub fn test_dir(name: &str) -> TestDir {
     let mut key = DefaultHasher::new();
     env!("CARGO_MANIFEST_DIR").hash(&mut key);
     let root = test_temp_root().join(format!("nia-{:016x}", key.finish()));
-    fs::create_dir_all(&root).expect("create test scratch root");
+    let process_root = test_process_scratch_root(&root);
     let name = test_dir_component(name);
     loop {
         let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = root.join(format!("{name}-{}-{id}", std::process::id()));
+        let path = process_root.join(format!("{name}-{}-{id}", std::process::id()));
         match fs::create_dir(&path) {
             Ok(()) => return TestDir { path },
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("create test directory {}: {error}", path.display()),
+        }
+    }
+}
+
+fn test_process_scratch_root(root: &Path) -> &Path {
+    TEST_PROCESS_SCRATCH_ROOT
+        .get_or_init(|| {
+            fs::create_dir_all(root).expect("create test scratch root");
+            prune_test_process_roots(root);
+            let pid = std::process::id();
+            let claim = loop {
+                let sequence = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = root.join(format!("process-{pid}-{sequence}.claim"));
+                match OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(file) => break (path, file),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("claim test process scratch ownership: {error}"),
+                }
+            };
+            claim.1.lock().expect("lock test process scratch lease");
+            let lease = root.join(format!("process-{pid}.lease"));
+            fs::rename(&claim.0, &lease).expect("publish test process scratch lease");
+            let process_root = root.join(format!("process-{pid}"));
+            fs::create_dir(&process_root).expect("create process test scratch root");
+            TEST_PROCESS_SCRATCH_LEASE
+                .set(claim.1)
+                .expect("initialize test process scratch lease once");
+            process_root
+        })
+        .as_path()
+}
+
+fn prune_test_process_roots(root: &Path) {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            eprintln!(
+                "warning: cannot inspect test scratch root {}: {error}",
+                root.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(pid) = name
+            .strip_prefix("process-")
+            .and_then(|name| name.strip_suffix(".lease"))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let process_root = root.join(format!("process-{pid}"));
+        if !process_root.is_dir() {
+            continue;
+        }
+        let lease = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(lease) => lease,
+            Err(error) => {
+                eprintln!(
+                    "warning: cannot inspect test scratch lease {}: {error}",
+                    path.display()
+                );
+                continue;
+            }
+        };
+        match lease.try_lock() {
+            Ok(()) => {
+                if let Err(error) = fs::remove_dir_all(&process_root) {
+                    eprintln!(
+                        "warning: cannot reclaim stale test scratch {}: {error}",
+                        process_root.display()
+                    );
+                    continue;
+                }
+                drop(lease);
+                if let Err(error) = fs::remove_file(&path)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    eprintln!(
+                        "warning: cannot remove test scratch lease {}: {error}",
+                        path.display()
+                    );
+                }
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                eprintln!(
+                    "warning: cannot lock test scratch lease {}: {error}",
+                    path.display()
+                );
+            }
         }
     }
 }
@@ -725,7 +819,16 @@ fn prepare_command(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-fn prepare_command(_command: &mut Command) {}
+fn prepare_command(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
 
 fn wait_child_timeout(
     child: &mut std::process::Child,
@@ -733,57 +836,26 @@ fn wait_child_timeout(
     context: &str,
 ) -> Result<ExitStatus, ()> {
     let start = Instant::now();
-    let mut last_sample = start;
-    let mut peak_usage = ProcessUsage::default();
-    if resource_trace_enabled()
-        && let Some(usage) = process_group_usage(child.id())
-    {
-        peak_usage = usage;
-    }
-    loop {
-        if resource_trace_enabled() && last_sample.elapsed() >= Duration::from_millis(100) {
-            if let Some(usage) = process_group_usage(child.id()) {
-                peak_usage.processes = peak_usage.processes.max(usage.processes);
-                peak_usage.rss_bytes = peak_usage.rss_bytes.max(usage.rss_bytes);
-            }
-            last_sample = Instant::now();
+    let mut trace = resource_trace_enabled().then(|| usage::UsageTrace::start(child.id()));
+    let result = loop {
+        if let Some(trace) = &mut trace {
+            trace.sample_if_due();
         }
         match child.try_wait() {
-            Ok(Some(status)) => {
-                if resource_trace_enabled() {
-                    trace_resource(format_args!(
-                        "command context={context:?} pid={} elapsed={:?} peak_processes={} peak_rss_mib={:.1}",
-                        child.id(),
-                        start.elapsed(),
-                        peak_usage.processes,
-                        bytes_to_mib(peak_usage.rss_bytes),
-                    ));
-                }
-                return Ok(status);
-            }
+            Ok(Some(status)) => break Ok(status),
             Ok(None) if start.elapsed() >= timeout => {
                 terminate_child(child);
                 let _ = child.wait();
-                if resource_trace_enabled() {
-                    trace_resource(format_args!(
-                        "command context={context:?} pid={} timed_out=true peak_processes={} peak_rss_mib={:.1}",
-                        child.id(),
-                        peak_usage.processes,
-                        bytes_to_mib(peak_usage.rss_bytes),
-                    ));
-                }
-                return Err(());
+                break Err(());
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => panic!("{context}: failed to wait for command: {error}"),
         }
+    };
+    if let Some(trace) = trace {
+        trace.report(context, start.elapsed(), result.is_err());
     }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ProcessUsage {
-    processes: usize,
-    rss_bytes: usize,
+    result
 }
 
 fn resource_trace_enabled() -> bool {
@@ -798,168 +870,6 @@ fn bytes_to_mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-#[cfg(target_os = "linux")]
-fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
-    let process_group = process_group_id(root_pid)?;
-    let mut usage = ProcessUsage::default();
-    for entry in fs::read_dir("/proc").ok()?.flatten() {
-        let Some(_) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        let Some((_, tail)) = stat.rsplit_once(") ") else {
-            continue;
-        };
-        let fields = tail.split_whitespace().collect::<Vec<_>>();
-        let Some(current_group) = fields.get(2).and_then(|field| field.parse::<u32>().ok()) else {
-            continue;
-        };
-        if current_group != process_group {
-            continue;
-        }
-        let Some(rss_pages) = fields.get(21).and_then(|field| field.parse::<u64>().ok()) else {
-            continue;
-        };
-        let rss_bytes = rss_pages.saturating_mul(linux_page_size() as u64) as usize;
-        usage.processes += 1;
-        usage.rss_bytes = usage.rss_bytes.saturating_add(rss_bytes);
-    }
-    Some(usage)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_page_size() -> usize {
-    *LINUX_PAGE_SIZE.get_or_init(|| {
-        // `_SC_PAGESIZE` is a process property and has no mutable aliasing or
-        // lifetime requirements; sysconf returns -1 when the host cannot
-        // report it, in which case Linux's documented 4 KiB default is safe
-        // for diagnostics.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        usize::try_from(page_size).unwrap_or(4096)
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn process_group_id(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(") ")?
-        .1
-        .split_whitespace()
-        .nth(2)?
-        .parse()
-        .ok()
-}
-
-#[cfg(target_os = "macos")]
-fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
-    use std::{collections::VecDeque, ffi::c_void, mem::size_of};
-
-    let mut process_ids = vec![0i32; 4096];
-    loop {
-        let buffer_bytes = process_ids.len().checked_mul(size_of::<libc::pid_t>())?;
-        let buffer_bytes = i32::try_from(buffer_bytes).ok()?;
-        // SAFETY: the buffer is writable for the advertised byte length. The
-        // API returns the number of process identifiers written.
-        let reported_count = unsafe {
-            libc::proc_listallpids(process_ids.as_mut_ptr().cast::<c_void>(), buffer_bytes)
-        };
-        if reported_count < 0 {
-            return None;
-        }
-        let reported_count = usize::try_from(reported_count).ok()?;
-        if let Some(process_count) = completed_process_count(reported_count, process_ids.len()) {
-            process_ids.truncate(process_count);
-            break;
-        }
-        if process_ids.len() >= 1 << 18 {
-            return None;
-        }
-        process_ids.resize(process_ids.len().saturating_mul(2), 0);
-    }
-
-    let mut children_by_pid = HashMap::<u32, Vec<u32>>::with_capacity(process_ids.len());
-    let mut visible_pids = HashSet::with_capacity(process_ids.len());
-    for pid in process_ids.into_iter().filter(|pid| *pid > 0) {
-        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-        // SAFETY: proc_pidinfo writes no more than the exact size supplied.
-        // A process may disappear between the PID snapshot and this query.
-        let written = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                info.as_mut_ptr().cast::<c_void>(),
-                i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?,
-            )
-        };
-        if written == i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()? {
-            let info = unsafe { info.assume_init() };
-            visible_pids.insert(info.pbi_pid);
-            children_by_pid
-                .entry(info.pbi_ppid)
-                .or_default()
-                .push(info.pbi_pid);
-        }
-    }
-    if !visible_pids.contains(&root_pid) {
-        return None;
-    }
-
-    let mut descendants = HashSet::from([root_pid]);
-    let mut pending = VecDeque::from([root_pid]);
-    while let Some(parent_pid) = pending.pop_front() {
-        if let Some(children) = children_by_pid.get(&parent_pid) {
-            for child_pid in children {
-                if descendants.insert(*child_pid) {
-                    pending.push_back(*child_pid);
-                }
-            }
-        }
-    }
-    let mut usage = ProcessUsage::default();
-    for pid in descendants {
-        usage.processes += 1;
-        let Ok(pid) = i32::try_from(pid) else {
-            continue;
-        };
-        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-        // SAFETY: proc_pidinfo writes no more than the exact task-info size.
-        // Some descendant processes may become inaccessible or exit.
-        let written = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTASKINFO,
-                0,
-                info.as_mut_ptr().cast::<c_void>(),
-                i32::try_from(size_of::<libc::proc_taskinfo>()).ok()?,
-            )
-        };
-        if written == i32::try_from(size_of::<libc::proc_taskinfo>()).ok()? {
-            let info = unsafe { info.assume_init() };
-            usage.rss_bytes = usage
-                .rss_bytes
-                .saturating_add(usize::try_from(info.pti_resident_size).unwrap_or(usize::MAX));
-        }
-    }
-    Some(usage)
-}
-
-#[cfg(target_os = "macos")]
-fn completed_process_count(reported_count: usize, capacity: usize) -> Option<usize> {
-    (reported_count < capacity).then_some(reported_count)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_group_usage(_root_pid: u32) -> Option<ProcessUsage> {
-    None
-}
-
 fn output_tail(bytes: &[u8]) -> String {
     const MAX_TAIL: usize = 4096;
     let start = bytes.len().saturating_sub(MAX_TAIL);
@@ -968,20 +878,33 @@ fn output_tail(bytes: &[u8]) -> String {
 
 #[cfg(unix)]
 fn terminate_child(child: &mut std::process::Child) {
-    let _ = Command::new("kill")
-        .arg("-TERM")
-        .arg(format!("-{}", child.id()))
-        .status();
-    thread::sleep(Duration::from_millis(100));
-    if matches!(child.try_wait(), Ok(None)) {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg(format!("-{}", child.id()))
-            .status();
+    if let Ok(group) = i32::try_from(child.id()) {
+        unsafe {
+            libc::kill(-group, libc::SIGTERM);
+        }
+        thread::sleep(Duration::from_millis(100));
+        unsafe {
+            // Kill the whole group even if the leader exited on SIGTERM.
+            // Descendants may ignore the graceful signal and keep pipes open.
+            libc::kill(-group, libc::SIGKILL);
+        }
+    } else {
+        let _ = child.kill();
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn terminate_child(child: &mut std::process::Child) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn terminate_child(child: &mut std::process::Child) {
     let _ = child.kill();
 }
@@ -1120,10 +1043,15 @@ fn test_memory_budget(total: usize) -> usize {
 
 struct ResourcePool {
     capacity: usize,
-    available: Mutex<usize>,
+    state: Mutex<ResourcePoolState>,
     ready: Condvar,
     slot_root: PathBuf,
     memory_limit: Option<usize>,
+}
+
+struct ResourcePoolState {
+    available: usize,
+    waiting_by_weight: Vec<usize>,
 }
 
 impl ResourcePool {
@@ -1135,7 +1063,10 @@ impl ResourcePool {
     fn with_memory_gate(capacity: usize, slot_root: PathBuf, memory_limit: Option<usize>) -> Self {
         Self {
             capacity,
-            available: Mutex::new(capacity),
+            state: Mutex::new(ResourcePoolState {
+                available: capacity,
+                waiting_by_weight: vec![0; capacity.saturating_add(1)],
+            }),
             ready: Condvar::new(),
             slot_root,
             memory_limit,
@@ -1156,15 +1087,23 @@ impl ResourcePool {
         }
         let reserved_slots = requested_slots.clamp(1, self.capacity);
         let start = resource_trace_enabled().then(Instant::now);
-        let mut available = lock_unpoisoned(&self.available);
-        while *available < reserved_slots {
-            available = self
+        let mut state = lock_unpoisoned(&self.state);
+        // Keep weight priority registered until OS slots are acquired. A
+        // build waiting on another test process must not lose its local
+        // reservation to a stream of smaller requests while it polls.
+        state.waiting_by_weight[reserved_slots] += 1;
+        while state.available < reserved_slots
+            || state.waiting_by_weight[reserved_slots + 1..]
+                .iter()
+                .any(|waiting| *waiting != 0)
+        {
+            state = self
                 .ready
-                .wait(available)
+                .wait(state)
                 .unwrap_or_else(|error| error.into_inner());
         }
-        *available -= reserved_slots;
-        drop(available);
+        state.available -= reserved_slots;
+        drop(state);
         let local = start.map(|start| start.elapsed());
         let minimum_available_memory = self
             .memory_limit
@@ -1177,13 +1116,14 @@ impl ResourcePool {
         ) {
             Ok(slots) => slots,
             Err(error) => {
-                self.release(reserved_slots);
+                self.finish_acquisition(reserved_slots, reserved_slots);
                 panic!(
                     "failed to acquire Nia test resource session in {}: {error}",
                     self.slot_root.display()
                 );
             }
         };
+        self.finish_acquisition(reserved_slots, 0);
         if let (Some(start), Some(local)) = (start, local) {
             trace_resource(format_args!(
                 "permit test={} pool={} slots={} local_wait_us={} process_wait_us={}",
@@ -1205,7 +1145,15 @@ impl ResourcePool {
     }
 
     fn release(&self, reserved_slots: usize) {
-        *lock_unpoisoned(&self.available) += reserved_slots;
+        lock_unpoisoned(&self.state).available += reserved_slots;
+        self.ready.notify_all();
+    }
+
+    fn finish_acquisition(&self, weight: usize, release_slots: usize) {
+        let mut state = lock_unpoisoned(&self.state);
+        state.waiting_by_weight[weight] -= 1;
+        state.available += release_slots;
+        drop(state);
         self.ready.notify_all();
     }
 }
@@ -1417,108 +1365,43 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
-    use std::ops::{Deref, DerefMut};
+    pub(super) struct TestProcess(pub(super) std::process::Child);
 
-    #[cfg(target_os = "macos")]
-    struct TestProcess(std::process::Child);
-
-    #[cfg(target_os = "macos")]
-    impl Deref for TestProcess {
-        type Target = std::process::Child;
-
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    impl DerefMut for TestProcess {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.0
-        }
-    }
-
-    #[cfg(target_os = "macos")]
     impl Drop for TestProcess {
         fn drop(&mut self) {
-            if let Ok(process_group) = i32::try_from(self.0.id()) {
-                unsafe {
-                    libc::kill(-process_group, libc::SIGTERM);
-                }
-                thread::sleep(Duration::from_millis(100));
-                unsafe {
-                    libc::kill(-process_group, libc::SIGKILL);
-                }
-            }
+            terminate_child(&mut self.0);
             let _ = self.0.wait();
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn spawn_test_process(command: &mut Command) -> io::Result<TestProcess> {
-        prepare_command(command);
-        command.spawn().map(TestProcess)
-    }
-
-    #[cfg(target_os = "macos")]
-    const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
-    #[cfg(target_os = "macos")]
-    const TREE_READY: &str = "NIA_TEST_PROCESS_TREE_READY";
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn process_list_capacity_uses_pid_count_not_byte_count() {
-        assert_eq!(completed_process_count(3, 4096), Some(3));
-        assert_eq!(completed_process_count(4096, 4096), None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_process_usage_includes_the_current_process() {
-        let usage = process_group_usage(std::process::id()).expect("snapshot process tree");
-        assert!(usage.processes >= 1);
-        assert!(usage.rss_bytes > 0);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_process_usage_includes_descendants_and_reaps_them() {
-        let root = test_dir("macos-process-usage-tree");
-        let marker = root.join("descendant-survived");
+    pub(super) fn spawn_test_tree(marker: &Path) -> TestProcess {
         let ready = marker.with_extension("ready");
         let mut command = Command::new(std::env::current_exe().expect("test executable"));
         command
             .args(["--exact", "tests::process_tree_parent_worker"])
-            .env(TREE_MARKER, &marker)
+            .env(TREE_MARKER, marker)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = spawn_test_process(&mut command).expect("spawn process-tree parent");
+        prepare_command(&mut command);
+        let mut child = TestProcess(command.spawn().expect("spawn process-tree parent"));
         let started = Instant::now();
         while !ready.exists() {
             assert!(started.elapsed() < Duration::from_secs(10));
             assert!(
                 child
+                    .0
                     .try_wait()
                     .expect("check process-tree parent")
                     .is_none()
             );
             thread::sleep(Duration::from_millis(10));
         }
-
-        let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
-        assert!(
-            usage.processes >= 2,
-            "expected at least two processes, got {}",
-            usage.processes
-        );
-        assert!(usage.rss_bytes > 0);
-        drop(child);
-        thread::sleep(Duration::from_millis(1000));
-        assert!(!marker.exists(), "test child escaped process-tree cleanup");
+        child
     }
 
-    #[cfg(target_os = "macos")]
+    const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
+    const TREE_READY: &str = "NIA_TEST_PROCESS_TREE_READY";
+
     #[test]
     fn process_tree_marker_worker() {
         let (Some(marker), Some(ready)) =
@@ -1526,12 +1409,15 @@ mod tests {
         else {
             return;
         };
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
         fs::write(ready, b"ready").expect("publish descendant readiness");
         thread::sleep(Duration::from_millis(900));
         fs::write(marker, b"descendant survived termination").expect("publish descendant marker");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn process_tree_parent_worker() {
         let Some(marker) = std::env::var_os(TREE_MARKER) else {
@@ -1548,6 +1434,75 @@ mod tests {
             .expect("spawn process-tree descendant");
         std::mem::forget(child);
         thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn terminating_a_timed_out_command_reaps_its_descendants() {
+        let root = test_dir("timeout-process-tree");
+        let marker = root.join("descendant-survived");
+        drop(spawn_test_tree(&marker));
+        thread::sleep(Duration::from_millis(1_000));
+        assert!(
+            !marker.exists(),
+            "timed-out command descendant must not outlive its process tree"
+        );
+    }
+
+    #[test]
+    fn test_process_scratch_worker() {
+        const READY: &str = "NIA_TEST_PROCESS_SCRATCH_READY";
+        const RELEASE: &str = "NIA_TEST_PROCESS_SCRATCH_RELEASE";
+        let (Some(ready), Some(release)) = (std::env::var_os(READY), std::env::var_os(RELEASE))
+        else {
+            return;
+        };
+        let directory = test_dir("crash-owned-scratch");
+        fs::write(directory.join("payload"), b"still owned").expect("write child scratch");
+        fs::write(ready, directory.to_string_lossy().as_bytes()).expect("publish child path");
+        let release = PathBuf::from(release);
+        let started = Instant::now();
+        while !release.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn stale_test_scratch_is_reclaimed_only_after_process_exit() {
+        const READY: &str = "NIA_TEST_PROCESS_SCRATCH_READY";
+        const RELEASE: &str = "NIA_TEST_PROCESS_SCRATCH_RELEASE";
+        let root = test_dir("process-scratch-lease-test");
+        let scratch_root = root.parent().unwrap().parent().unwrap().to_path_buf();
+        let ready = root.join("child.ready");
+        let release = root.join("child.release");
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "tests::test_process_scratch_worker"])
+            .env(READY, &ready)
+            .env(RELEASE, &release)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start scratch owner process");
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(child.try_wait().expect("check child").is_none());
+            thread::sleep(Duration::from_millis(10));
+        }
+        let child_scratch =
+            PathBuf::from(fs::read_to_string(&ready).expect("read child scratch path"));
+        assert!(child_scratch.join("payload").exists());
+
+        prune_test_process_roots(&scratch_root);
+        assert!(
+            child_scratch.exists(),
+            "active process lease prevents cleanup"
+        );
+
+        child.kill().expect("terminate scratch owner");
+        child.wait().expect("wait for scratch owner");
+        prune_test_process_roots(&scratch_root);
+        assert!(!child_scratch.exists(), "dead process scratch is reclaimed");
     }
 
     #[test]
@@ -1815,6 +1770,27 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_directory_drop_reclaims_read_only_files() {
+        let directory = test_dir("readonly-file-cleanup");
+        let root = directory.to_path_buf();
+        let path = directory.join("readonly.txt");
+        fs::write(&path, b"private test scratch").expect("write test directory fixture");
+        let mut permissions = fs::metadata(&path)
+            .expect("read test file metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).expect("make test file read-only");
+
+        drop(directory);
+
+        assert!(
+            !root.exists(),
+            "owned TestDir must reclaim read-only descendants"
+        );
+    }
+
     #[test]
     fn test_directory_names_cannot_escape_the_configured_root() {
         assert_eq!(test_dir_component("../outside\\test"), "---outside-test");
@@ -1932,9 +1908,131 @@ mod tests {
         let root = test_slot_root("weighted-sessions");
         let pool = ResourcePool::new(4, root.to_path_buf());
         let session = pool.acquire(2, 0);
-        assert_eq!(*lock_unpoisoned(&pool.available), 2);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 2);
         drop(session);
-        assert_eq!(*lock_unpoisoned(&pool.available), 4);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 4);
+    }
+
+    #[test]
+    fn small_requests_cannot_starve_a_waiting_build_reservation() {
+        let root = test_slot_root("weighted-resource-fairness");
+        let pool = std::sync::Arc::new(ResourcePool::new(2, root.to_path_buf()));
+        let holder = pool.acquire(1, 0);
+        let (build_acquired_tx, build_acquired_rx) = std::sync::mpsc::channel();
+        let (release_build_tx, release_build_rx) = std::sync::mpsc::channel();
+        let build_pool = std::sync::Arc::clone(&pool);
+        let build_waiter = thread::spawn(move || {
+            let build = build_pool.acquire(2, 0);
+            build_acquired_tx
+                .send(())
+                .expect("report build reservation");
+            release_build_rx.recv().expect("wait to release build");
+            drop(build);
+        });
+
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[2] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+
+        let (small_acquired_tx, small_acquired_rx) = std::sync::mpsc::channel();
+        let small_pool = std::sync::Arc::clone(&pool);
+        let small_waiter = thread::spawn(move || {
+            let small = small_pool.acquire(1, 0);
+            small_acquired_tx
+                .send(())
+                .expect("report small reservation");
+            drop(small);
+        });
+        drop(holder);
+
+        build_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiting build should receive its two slots first");
+        assert!(
+            small_acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "one-slot work bypassed an admitted build reservation"
+        );
+        release_build_tx
+            .send(())
+            .expect("release build reservation");
+        small_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("small request should proceed after build releases");
+        build_waiter.join().expect("build waiter");
+        small_waiter.join().expect("small waiter");
+    }
+
+    #[test]
+    fn weighted_priority_covers_cross_process_slot_waits() {
+        let root = test_slot_root("weighted-cross-process-fairness");
+        let occupied = (0..3)
+            .map(|index| try_slot(&root, index).unwrap().expect("hold process slot"))
+            .collect::<Vec<_>>();
+        let pool = std::sync::Arc::new(ResourcePool::new(4, root.to_path_buf()));
+        let (build_acquired_tx, build_acquired_rx) = std::sync::mpsc::channel();
+        let (release_build_tx, release_build_rx) = std::sync::mpsc::channel();
+        let build_pool = std::sync::Arc::clone(&pool);
+        let build_waiter = thread::spawn(move || {
+            let build = build_pool.acquire(2, 0);
+            build_acquired_tx
+                .send(())
+                .expect("report build reservation");
+            release_build_rx.recv().expect("wait to release build");
+            drop(build);
+        });
+
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[2] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(30));
+
+        let (small_acquired_tx, small_acquired_rx) = std::sync::mpsc::channel();
+        let small_pool = std::sync::Arc::clone(&pool);
+        let small_waiter = thread::spawn(move || {
+            let small = small_pool.acquire(1, 0);
+            small_acquired_tx
+                .send(())
+                .expect("report small reservation");
+            drop(small);
+        });
+        let started = Instant::now();
+        loop {
+            if lock_unpoisoned(&pool.state).waiting_by_weight[1] == 1 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+            thread::yield_now();
+        }
+        assert!(
+            small_acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "one-slot request bypassed a build waiting on process slots"
+        );
+        drop(occupied);
+        build_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiting build should receive process slots");
+        release_build_tx
+            .send(())
+            .expect("release build reservation");
+        small_acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("small request proceeds after build releases");
+        build_waiter.join().expect("build waiter");
+        small_waiter.join().expect("small waiter");
     }
 
     #[test]
@@ -1943,7 +2041,7 @@ mod tests {
         let pool = ResourcePool::new(1, root.to_path_buf());
         let reservation = pool.acquire(0, 0);
 
-        assert_eq!(*lock_unpoisoned(&pool.available), 1);
+        assert_eq!(lock_unpoisoned(&pool.state).available, 1);
         assert!(reservation.slots.is_empty());
     }
 
