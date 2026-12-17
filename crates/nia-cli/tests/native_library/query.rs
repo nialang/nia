@@ -501,7 +501,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&members.stderr)
     );
     let members = String::from_utf8(members.stdout).unwrap();
-    let members = members.lines().collect::<Vec<_>>();
+    // Darwin archives include an `__.SYMDEF*` index member. It is linker
+    // metadata, not a published object, and must not change the object-set
+    // assertion shared by ELF, COFF, and Mach-O archives.
+    let members = members
+        .lines()
+        .filter(|member| !member.starts_with("__.SYMDEF"))
+        .collect::<Vec<_>>();
     assert_eq!(
         members.len(),
         2,
