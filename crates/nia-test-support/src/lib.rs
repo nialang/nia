@@ -1736,6 +1736,27 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_directory_drop_reclaims_read_only_files() {
+        let directory = test_dir("readonly-file-cleanup");
+        let root = directory.to_path_buf();
+        let path = directory.join("readonly.txt");
+        fs::write(&path, b"private test scratch").expect("write test directory fixture");
+        let mut permissions = fs::metadata(&path)
+            .expect("read test file metadata")
+            .permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).expect("make test file read-only");
+
+        drop(directory);
+
+        assert!(
+            !root.exists(),
+            "owned TestDir must reclaim read-only descendants"
+        );
+    }
+
     #[test]
     fn test_directory_names_cannot_escape_the_configured_root() {
         assert_eq!(test_dir_component("../outside\\test"), "---outside-test");
