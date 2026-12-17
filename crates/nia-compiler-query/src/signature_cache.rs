@@ -8,9 +8,9 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read, Write},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(windows)]
@@ -80,8 +80,6 @@ const EXTENSION_VALIDATION_DIAGNOSTICS_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.extension-validation-diagnostics.entry");
 const EXECUTABLE_VALUE_REF_EDGES_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.executable-value-ref-edges.entry");
-static STAGE_ID: AtomicU64 = AtomicU64::new(0);
-
 pub(crate) use nia_compat::cache_namespace::{ensure_cache_directory, validate_cache_namespace};
 
 pub(crate) fn open_signature_cache_file(path: &Path) -> io::Result<File> {

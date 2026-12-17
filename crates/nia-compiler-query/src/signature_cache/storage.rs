@@ -561,40 +561,25 @@ impl PersistentSignatureCache {
 
 fn atomic_publish(path: &Path, encoded: &[u8], replace: bool) -> io::Result<()> {
     validate_entry_size(encoded.len())?;
-    let stage_id = STAGE_ID.fetch_add(1, Ordering::Relaxed);
-    let staged = path.with_extension(format!("tmp-{}-{stage_id}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&staged)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid signature cache path"))?;
+    let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-signature-cache", "tmp")?;
     // Signature products are validated, disposable cache entries. Closing the
     // staged file before installation keeps partial writes out of readers'
     // view. A crash can leave a cache miss or a record the decoder rejects.
-    let written = file.write_all(encoded);
-    drop(file);
-    let installed = written.and_then(|()| install_staged_entry(path, &staged, replace));
-    if !matches!(installed, Ok(StageInstallation::Renamed)) {
-        let _ = fs::remove_file(&staged);
-    }
-    installed.map(|_| ())
+    staged.write_all(encoded)?;
+    staged.close()?;
+    install_staged_entry(path, staged.path(), replace)
 }
 
-enum StageInstallation {
-    Renamed,
-    StageRetained,
-}
-
-fn install_staged_entry(
-    path: &Path,
-    staged: &Path,
-    replace: bool,
-) -> io::Result<StageInstallation> {
+fn install_staged_entry(path: &Path, staged: &Path, replace: bool) -> io::Result<()> {
     if !replace {
         match fs::hard_link(staged, path) {
-            Ok(()) => return Ok(StageInstallation::StageRetained),
+            Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if open_signature_cache_file(path).is_ok() {
-                    return Ok(StageInstallation::StageRetained);
+                    return Ok(());
                 }
             }
             Err(error) if hard_links_unsupported(&error) => {}
@@ -607,10 +592,10 @@ fn install_staged_entry(
         // A file may have been retired before we acquired the lock. Retry
         // atomic insertion before using rename on a filesystem without links.
         match fs::hard_link(staged, path) {
-            Ok(()) => return Ok(StageInstallation::StageRetained),
+            Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if open_signature_cache_file(path).is_ok() {
-                    return Ok(StageInstallation::StageRetained);
+                    return Ok(());
                 }
                 // A vacant destination can receive a concurrent hard link
                 // without the lock. Rename only over a still-occupied path.
@@ -618,14 +603,14 @@ fn install_staged_entry(
             }
             Err(error) if hard_links_unsupported(&error) => {
                 if open_signature_cache_file(path).is_ok() {
-                    return Ok(StageInstallation::StageRetained);
+                    return Ok(());
                 }
             }
             Err(error) => return Err(error),
         }
     }
     fs::rename(staged, path)?;
-    Ok(StageInstallation::Renamed)
+    Ok(())
 }
 
 fn hard_links_unsupported(error: &io::Error) -> bool {
@@ -755,6 +740,21 @@ mod tests {
         nia_test_support::test_dir(&format!("signature-cache-storage-{name}"))
     }
 
+    fn assert_no_staging_files(root: &Path) {
+        assert!(
+            fs::read_dir(root)
+                .expect("list cache directory")
+                .all(|entry| {
+                    let name = entry
+                        .expect("list cache entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned();
+                    !name.starts_with("nia-signature-cache-") && !name.contains(".tmp-")
+                })
+        );
+    }
+
     #[test]
     fn entry_size_limit_is_shared_by_all_publishers() {
         validate_entry_size(MAX_ENTRY_BYTES).expect("limit itself is valid");
@@ -857,6 +857,20 @@ mod tests {
         atomic_publish(&path, b"loser", false).expect("publish without replacement");
 
         assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
+        assert_no_staging_files(&root);
+    }
+
+    #[test]
+    fn failed_publication_reclaims_its_staging_file() {
+        let root = test_root("failed-publication");
+        fs::create_dir_all(&root).expect("create cache root");
+        let path = root.join("entry.bin");
+        fs::create_dir(&path).expect("block file publication with a directory");
+
+        assert!(atomic_publish(&path, b"cache record", true).is_err());
+
+        assert!(path.is_dir(), "the existing destination directory survives");
+        assert_no_staging_files(&root);
     }
 
     #[test]
@@ -880,14 +894,6 @@ mod tests {
             fs::read(&path).expect("read winning entry").as_slice(),
             b"first" | b"second"
         ));
-        assert!(
-            fs::read_dir(&root)
-                .expect("list cache directory")
-                .all(|entry| !entry
-                    .expect("list cache entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".tmp-"))
-        );
+        assert_no_staging_files(&root);
     }
 }

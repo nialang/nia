@@ -150,7 +150,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   staged contents need permission repair before removal. Driver executable,
   archive, and object cache staging use this streaming owner and keep their
   existing sync, atomic replacement, executable-permission, and cache-conflict
-  behavior.
+  behavior. Persistent compiler signature-cache publication also uses this
+  owner across both hard-link and rename installation paths.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
