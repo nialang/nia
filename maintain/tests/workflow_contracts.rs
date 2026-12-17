@@ -442,10 +442,13 @@ fn vscode_comment_continuation_uses_the_language_configuration_schema() {
 
 #[test]
 fn platform_workflow_runs_both_darwin_execution_matrices() {
-    let workflow = workflow("platform.yml");
+    let platform = workflow("platform.yml");
+    let (_, workflow) = platform.split_once("\n  darwin:\n").expect("Darwin job");
     for runner in ["macos-15-intel", "macos-15"] {
         assert!(
-            workflow.contains(&format!("runner: {runner}")),
+            workflow
+                .lines()
+                .any(|line| line.trim() == format!("runner: {runner}")),
             "missing {runner}"
         );
     }
@@ -477,6 +480,27 @@ fn platform_workflow_runs_both_darwin_execution_matrices() {
     );
     assert!(workflow.contains("test -x \"${CLANG}\""));
     assert!(workflow.contains("ld64.lld"));
+}
+
+#[test]
+fn darwin_resource_tests_run_before_packaging_and_preserve_evidence() {
+    let platform = workflow("platform.yml");
+    let (_, darwin) = platform.split_once("\n  darwin:\n").expect("Darwin job");
+    let (before_packaging, after) = darwin.split_once("id: darwin-lsp").unwrap();
+    let (_, resources) = before_packaging.split_once("id: darwin-resources").unwrap();
+    let step = resources.split("\n      - name:").next().unwrap();
+    for required in [
+        "shell: bash",
+        "cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings",
+        "cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast",
+        "2>&1 | tee target/platform-evidence/resources.log",
+    ] {
+        assert!(step.contains(required), "missing resource check {required}");
+    }
+    assert!(
+        after.contains("printf 'resources_status=%s\\n' '${{ steps.darwin-resources.outcome }}'")
+    );
+    assert!(after.contains("target/platform-evidence/resources.log"));
 }
 
 #[test]

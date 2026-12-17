@@ -244,7 +244,16 @@ jobs:
       - name: Format and lint
         run: |
           cargo fmt --all -- --check
-          cargo clippy -p nia-package-metadata -p nia-cli -p nia-test-support --tests --no-default-features --features llvm-static -- -D warnings
+          cargo clippy -p nia-package-metadata -p nia-cli --tests --no-default-features --features llvm-static -- -D warnings
+
+      - name: Check Darwin test resources
+        id: darwin-resources
+        shell: bash
+        run: |
+          mkdir -p target/platform-evidence
+          cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings
+          cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast \
+            2>&1 | tee target/platform-evidence/resources.log
 
       - name: Exercise the packaged Darwin language server
         id: darwin-lsp
@@ -269,7 +278,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/platform-evidence
-          cargo test -p nia-package-metadata -p nia-cli -p nia-test-support --tests --no-default-features --features llvm-static --no-fail-fast -- --nocapture \
+          cargo test -p nia-package-metadata -p nia-cli --tests --no-default-features --features llvm-static --no-fail-fast -- --nocapture \
             2>&1 | tee target/platform-evidence/suite.log
 
       - name: Record Darwin execution evidence
@@ -278,6 +287,7 @@ jobs:
           mkdir -p target/platform-evidence
           {
             printf 'suite_status=%s\n' '${{ steps.darwin-suite.outcome }}'
+            printf 'resources_status=%s\n' '${{ steps.darwin-resources.outcome }}'
             printf 'lsp_status=%s\n' '${{ steps.darwin-lsp.outcome }}'
             printf 'commit=%s\n' "${GITHUB_SHA}"
             printf 'run_id=%s\n' "${GITHUB_RUN_ID}"
@@ -300,6 +310,7 @@ jobs:
           path: |
             target/platform-evidence/${{ matrix.name }}.txt
             target/platform-evidence/suite.log
+            target/platform-evidence/resources.log
             target/platform-evidence/lsp.log
           if-no-files-found: warn
           retention-days: 30
