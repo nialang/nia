@@ -50,35 +50,24 @@ mod tests {
 
     #[test]
     fn bounded_file_read_checks_metadata_and_preserves_io_errors() {
-        struct TemporaryFile(std::path::PathBuf);
-        impl Drop for TemporaryFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = TemporaryFile(
-            std::env::temp_dir().join(format!("nia-git-input-{}-{nonce}", std::process::id())),
-        );
-        let mut file = std::fs::File::create_new(&path.0).unwrap();
+        let root = nia_test_support::test_dir("git-bounded-file-read");
+        let path = root.join("input");
+        let mut file = std::fs::File::create_new(&path).unwrap();
         std::io::Write::write_all(&mut file, b"1234").unwrap();
         assert_eq!(
-            read_limited_file(&path.0, 4, "file too large").unwrap(),
+            read_limited_file(&path, 4, "file too large").unwrap(),
             b"1234"
         );
         assert_eq!(
-            read_limited_file(&path.0, 3, "file too large")
+            read_limited_file(&path, 3, "file too large")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
         );
         drop(file);
-        std::fs::remove_file(&path.0).unwrap();
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(
-            read_limited_file(&path.0, 4, "file too large")
+            read_limited_file(&path, 4, "file too large")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
