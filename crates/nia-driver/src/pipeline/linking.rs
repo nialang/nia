@@ -426,7 +426,16 @@ impl Driver {
         link_options: LinkOptions,
         timings: TimingMode,
     ) -> DriverOutput<ExecutableArtifact> {
-        let temp = TempDir::new("nia_emit_exe");
+        let temp = match TempDir::new("nia_emit_exe") {
+            Ok(temp) => temp,
+            Err(error) => {
+                return DriverOutput::from_error(DriverError::Io {
+                    path: std::env::temp_dir(),
+                    operation: "create temporary executable directory",
+                    error,
+                });
+            }
+        };
         let (link_options, system_imports) =
             match self.prepare_link_options(link_options, temp.path()) {
                 Ok(prepared) => prepared,
@@ -634,14 +643,16 @@ impl Driver {
                 cache_reference: Some(StaticArchiveCacheReference::from(archive_fingerprint)),
             });
         }
-        let temp = TempDir::new("nia_archive");
-        if let Err(error) = fs::create_dir_all(temp.path()) {
-            return DriverOutput::from_error(DriverError::Io {
-                path: temp.path().to_path_buf(),
-                operation: "create temporary archive directory",
-                error,
-            });
-        }
+        let temp = match TempDir::new("nia_archive") {
+            Ok(temp) => temp,
+            Err(error) => {
+                return DriverOutput::from_error(DriverError::Io {
+                    path: std::env::temp_dir(),
+                    operation: "create temporary archive directory",
+                    error,
+                });
+            }
+        };
         let mut inputs = Vec::with_capacity(objects.link_inputs.len());
         for (index, input) in objects.link_inputs.as_slice().iter().enumerate() {
             let object_path = temp.path().join(object_file_name(index, &input.key));
