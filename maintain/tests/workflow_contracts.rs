@@ -493,7 +493,7 @@ fn darwin_resource_tests_run_before_packaging_and_preserve_evidence() {
         "shell: bash",
         "cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings",
         "cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast",
-        "2>&1 | tee target/platform-evidence/resources.log",
+        "-- --show-output 2>&1 | tee -a target/platform-evidence/resources.log",
     ] {
         assert!(step.contains(required), "missing resource check {required}");
     }
@@ -501,6 +501,33 @@ fn darwin_resource_tests_run_before_packaging_and_preserve_evidence() {
         after.contains("printf 'resources_status=%s\\n' '${{ steps.darwin-resources.outcome }}'")
     );
     assert!(after.contains("target/platform-evidence/resources.log"));
+}
+
+#[test]
+fn manual_darwin_resource_check_reuses_native_matrix_and_commands() {
+    let platform = workflow("platform.yml");
+    let (full, resources) = platform.split_once("\n  darwin-resources-only:\n").unwrap();
+    assert!(full.contains("darwin_resources_only:\n"));
+    assert!(full.contains("type: boolean\n        default: false"));
+    assert_eq!(
+        full.matches("if: ${{ !inputs.darwin_resources_only }}")
+            .count(),
+        2
+    );
+    assert!(full.contains("matrix: &darwin-matrix"));
+    assert!(full.contains("run: &darwin-resource-checks |"));
+    for required in [
+        "if: inputs.darwin_resources_only",
+        "matrix: *darwin-matrix",
+        "runs-on: ${{ matrix.runner }}",
+        "run: *darwin-resource-checks",
+        "NIA_TEST_RESOURCE_TRACE: \"1\"",
+        "target/platform-evidence/resources.log",
+    ] {
+        assert!(resources.contains(required), "missing {required}");
+    }
+    assert!(!resources.contains("tools/llvm/"));
+    assert!(!resources.contains("tools/release/"));
 }
 
 #[test]

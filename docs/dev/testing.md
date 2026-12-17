@@ -42,6 +42,10 @@ Clippy, and tests. CI does more than the gates:
   and the test harness before packaging the language server. Each evidence
   artifact includes `resources_status` and the test output in `resources.log`
   alongside the packaged LSP smoke and package, CLI and standard-library results.
+  For a quick native check from a published branch, run
+  `gh workflow run platform.yml --ref <branch> -f darwin_resources_only=true`.
+  This manual mode runs the same resource checks on Intel and Apple silicon
+  with tracing enabled. It skips LLVM, packaging, CLI and Windows jobs.
 - `formal.yml` runs `lake build` in `formal/` when a
   [formal model](../../formal/README.md) or the code tied to it changes. Run
   it locally for such a change too.

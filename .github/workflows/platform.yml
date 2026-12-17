@@ -26,16 +26,22 @@ on:
       - "maintain/**"
       - "tools/**"
   workflow_dispatch:
+    inputs:
+      darwin_resources_only:
+        description: Run only native Darwin resource tests with tracing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: platform-${{ github.ref }}
+  group: platform-${{ inputs.darwin_resources_only && 'resources-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows-arm64:
+    if: ${{ !inputs.darwin_resources_only }}
     name: Windows correctness (ARM64)
     runs-on: windows-11-arm
     timeout-minutes: 180
@@ -159,12 +165,13 @@ jobs:
           retention-days: 30
 
   darwin:
+    if: ${{ !inputs.darwin_resources_only }}
     name: Darwin correctness (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &darwin-matrix
         include:
           - name: x86_64
             runner: macos-15-intel
@@ -249,11 +256,13 @@ jobs:
       - name: Check Darwin test resources
         id: darwin-resources
         shell: bash
-        run: |
+        run: &darwin-resource-checks |
           mkdir -p target/platform-evidence
+          test "$(uname -m)" = "${{ matrix.name }}"
+          echo "commit=${GITHUB_SHA} runner=${{ matrix.runner }} arch=$(uname -m)" | tee target/platform-evidence/resources.log
           cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings
           cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast \
-            2>&1 | tee target/platform-evidence/resources.log
+            -- --show-output 2>&1 | tee -a target/platform-evidence/resources.log
 
       - name: Exercise the packaged Darwin language server
         id: darwin-lsp
@@ -312,5 +321,34 @@ jobs:
             target/platform-evidence/suite.log
             target/platform-evidence/resources.log
             target/platform-evidence/lsp.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  darwin-resources-only:
+    if: inputs.darwin_resources_only
+    name: Darwin resources (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: *darwin-matrix
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      NIA_TEST_RESOURCE_TRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+      - name: Check Darwin test resources
+        shell: bash
+        run: *darwin-resource-checks
+      - name: Publish resource trace
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nia-darwin-resources-${{ matrix.name }}
+          path: target/platform-evidence/resources.log
           if-no-files-found: warn
           retention-days: 30
