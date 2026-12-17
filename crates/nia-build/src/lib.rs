@@ -3951,7 +3951,7 @@ fn run_build_runner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     prepare_process_group(&mut command);
-    let result =
+    let result = (|| -> Result<BuildDraft, BuildError> {
         match time_build_stage(invocation.timings, "build_runner_execute_process", || {
             execute_runner_process(
                 &mut command,
@@ -4036,7 +4036,8 @@ fn run_build_runner(
                 stdout: error.stdout,
                 stderr: error.stderr,
             }),
-        };
+        }
+    })();
     let plan_cleanup = match fs::remove_file(&invocation.plan_draft) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -4800,6 +4801,52 @@ mod tests {
         assert!(!invocation.runner_config.exists());
         assert!(!invocation.plan_draft.exists());
         assert!(!invocation.runner_executable.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_runner_observations_clean_handoff_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root("invalid_runner_observations_clean_handoff_files");
+        std::fs::write(root.join("build.nia"), "").expect("write build script");
+        let invocation = resolve_build_invocation(
+            BuildRequest::new(test_toolchain_layout())
+                .with_root(&root)
+                .with_forward_output(false),
+        )
+        .expect("build invocation");
+        prepare_build_directories(&invocation).expect("prepare build directories");
+
+        let mut draft = manifest_build_draft(&invocation).expect("valid manifest draft");
+        draft.observations = b"invalid observation manifest".to_vec();
+        let fixture = root.join("invalid-observations.draft");
+        std::fs::write(&fixture, draft.encode().expect("encode build draft"))
+            .expect("write invalid-observation draft");
+        std::fs::write(
+            &invocation.runner_executable,
+            format!(
+                "#!/bin/sh\ncp '{}' '{}'\n",
+                fixture.display(),
+                invocation.plan_draft.display()
+            ),
+        )
+        .expect("write fake runner");
+        std::fs::set_permissions(
+            &invocation.runner_executable,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("make fake runner executable");
+
+        let error = run_and_cleanup_build_runner(
+            &invocation,
+            &invocation.runner_executable,
+            "invalid-observations",
+        )
+        .expect_err("invalid observation manifest must fail");
+        assert!(matches!(error, BuildError::RunnerObservations { .. }));
+        assert!(!invocation.runner_config.exists());
+        assert!(!invocation.plan_draft.exists());
     }
 
     #[test]
