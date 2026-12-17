@@ -21,7 +21,7 @@ use serde::Deserialize;
 #[cfg(test)]
 use std::fs;
 
-use crate::{PackageId, PackageVersion};
+use crate::{PackageId, PackageVersion, StagingDirectory};
 
 const INDEX_SCHEMA_VERSION: u32 = 1;
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
@@ -396,10 +396,10 @@ pub fn extract_registry_archive(
         .file_name()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| invalid_index("registry package destination has no name"))?;
-    let staging_name = allocate_archive_staging(&parent_dir)?;
-    let result = (|| {
+    let mut staging = StagingDirectory::create(&parent_dir, "nia-package")?;
+    (|| {
         {
-            let staging_dir = open_cache_directory(&parent_dir, &staging_name, false)?;
+            let staging_dir = open_cache_directory(&parent_dir, staging.name(), false)?;
             write_archive_entries(&staging_dir, &entries)?;
         }
         match parent_dir.symlink_metadata(destination_name) {
@@ -412,29 +412,9 @@ pub fn extract_registry_archive(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        parent_dir.rename(&staging_name, &parent_dir, destination_name)?;
+        staging.rename_to(destination_name)?;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = parent_dir.remove_dir_all(&staging_name);
-    }
-    result
-}
-
-fn allocate_archive_staging(parent: &Dir) -> io::Result<String> {
-    for _ in 0..128 {
-        let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".nia-package-{}-{sequence}.tmp", std::process::id());
-        match parent.create_dir(&name) {
-            Ok(()) => return Ok(name),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate registry package staging directory",
-    ))
+    })()
 }
 
 fn write_archive_entries(root: &Dir, entries: &[RegistryArchiveEntry]) -> io::Result<()> {
@@ -1094,6 +1074,11 @@ mod tests {
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
+        let cache_entries = fs::read_dir(root.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(cache_entries, [std::ffi::OsString::from("package")]);
     }
 
     #[cfg(unix)]

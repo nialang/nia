@@ -44,6 +44,77 @@ const PACKAGE_SOURCE_DOMAIN: FingerprintDomain = FingerprintDomain::new("nia.tom
 const TYPE_GRAPH_MAGIC: &[u8; 8] = b"NIATYP\0\0";
 const TYPE_GRAPH_SCHEMA: u32 = PROTOCOL_EPOCH;
 
+/// Owns a package-cache staging directory through the capability directory
+/// that created it, so cleanup never needs to resolve an ambient path.
+pub(crate) struct StagingDirectory {
+    parent: Dir,
+    name: String,
+    armed: bool,
+}
+
+impl StagingDirectory {
+    pub(crate) fn create(parent: &Dir, prefix: &str) -> io::Result<Self> {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let owned_parent = parent.try_clone()?;
+        for _ in 0..128 {
+            let sequence = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!(".{prefix}-{}-{sequence}.tmp", std::process::id());
+            match parent.create_dir(&name) {
+                Ok(()) => {
+                    return Ok(Self {
+                        parent: owned_parent,
+                        name,
+                        armed: true,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate package staging directory",
+        ))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Transfers the owned directory into its published destination.
+    pub(crate) fn rename_to(&mut self, destination_name: &OsStr) -> io::Result<()> {
+        self.parent
+            .rename(&self.name, &self.parent, destination_name)?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..5 {
+            match self.parent.remove_dir_all(&self.name) {
+                Ok(()) => return,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "warning: could not remove package staging directory `{}`: {error}",
+                        self.name
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[path = "package/identity.rs"]
 mod identity;
 pub use identity::*;
