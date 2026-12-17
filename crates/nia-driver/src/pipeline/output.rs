@@ -5,7 +5,6 @@ use std::{
     env, fs, io,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicU64, atomic::Ordering},
 };
 
 #[cfg(unix)]
@@ -16,7 +15,6 @@ use std::os::windows::fs::MetadataExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 
 const FILE_STREAM_BYTES: usize = 64 * 1024;
-static OUTPUT_STAGE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Creates a directory path without following a symbolic link or reparse
 /// point in any existing or newly-created component.
@@ -80,39 +78,26 @@ pub(super) fn install_streamed_output(source: &Path, output: &Path) -> io::Resul
     if !parent.as_os_str().is_empty() {
         ensure_output_directory(parent)?;
     }
-    let staged = output.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        OUTPUT_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut staged_file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staged)?;
-        let mut buffer = [0; FILE_STREAM_BYTES];
-        let mut remaining = length;
-        while remaining != 0 {
-            let chunk_len = crate::stream_chunk_len(remaining, buffer.len());
-            source_file.read_exact(&mut buffer[..chunk_len])?;
-            staged_file.write_all(&buffer[..chunk_len])?;
-            remaining -= chunk_len as u64;
-        }
-        let mut trailing = [0; 1];
-        if source_file.read(&mut trailing)? != 0 || source_file.metadata()?.len() != length {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "tool output changed length while it was installed",
-            ));
-        }
-        staged_file.sync_all()?;
-        drop(staged_file);
-        nia_compat::replace_path(&staged, output)
-    })();
-    if result.is_err() || staged.exists() {
-        let _ = fs::remove_file(&staged);
+    let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-output-stage", "tmp")?;
+    let staged_path = staged.path().to_owned();
+    let mut buffer = [0; FILE_STREAM_BYTES];
+    let mut remaining = length;
+    while remaining != 0 {
+        let chunk_len = crate::stream_chunk_len(remaining, buffer.len());
+        source_file.read_exact(&mut buffer[..chunk_len])?;
+        staged.write_all(&buffer[..chunk_len])?;
+        remaining -= chunk_len as u64;
     }
-    result
+    let mut trailing = [0; 1];
+    if source_file.read(&mut trailing)? != 0 || source_file.metadata()?.len() != length {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "tool output changed length while it was installed",
+        ));
+    }
+    staged.sync_all()?;
+    staged.close()?;
+    nia_compat::replace_path(staged_path, output)
 }
 
 /// Names the file that holds the `index`th object of a program, after the
@@ -254,6 +239,27 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read(output).expect("read existing output"), b"existing");
+    }
+
+    #[test]
+    fn failed_output_replacement_reclaims_the_staging_file() {
+        let root = output_test_dir("failed-output-replacement");
+        let source = root.join("source.a");
+        let output = root.join("output.a");
+        fs::write(&source, b"new archive").expect("write source");
+        fs::create_dir(&output).expect("create incompatible destination");
+
+        assert!(install_streamed_output(&source, &output).is_err());
+
+        assert!(
+            output.is_dir(),
+            "failed publication must preserve destination"
+        );
+        let entries = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2, "staging file must be reclaimed");
     }
 
     #[cfg(unix)]

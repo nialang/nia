@@ -91,6 +91,14 @@ impl TemporaryFile {
         self.write_with(|file| std::io::Write::write_all(file, bytes))
     }
 
+    /// Flushes file contents to stable storage before publication.
+    pub fn sync_all(&mut self) -> std::io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("temporary file is closed"))?
+            .sync_all()
+    }
+
     /// Flushes and closes the file handle so another API can open `path`.
     pub fn close(&mut self) -> std::io::Result<()> {
         if let Some(mut file) = self.file.take() {
