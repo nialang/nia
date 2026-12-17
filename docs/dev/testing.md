@@ -111,7 +111,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - Run child commands with the `CommandExt` helpers
   (`output_timeout_for_compiler`, `output_timeout_for_build`,
   `output_timeout_for_runtime`, `output_timeout_in_session`). They apply
-  timeouts, bounded output, and process-tree cleanup.
+  timeouts, bounded output, and process-tree cleanup. Unix commands get a
+  dedicated process group that receives TERM followed by KILL. Windows
+  commands get a new process group and timeout cleanup uses `taskkill /T /F`
+  so descendants cannot keep captured output pipes open.
 - A test that issues several compiler or build commands holds one session from
   `acquire_test_resources(TestWorkload::Compiler | TestWorkload::Build)`.
   Nested helpers reuse it rather than charging twice. Unit tests that construct

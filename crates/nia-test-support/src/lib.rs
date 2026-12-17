@@ -820,7 +820,16 @@ fn prepare_command(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-fn prepare_command(_command: &mut Command) {}
+fn prepare_command(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
 
 fn wait_child_timeout(
     child: &mut std::process::Child,
@@ -964,20 +973,33 @@ fn output_tail(bytes: &[u8]) -> String {
 
 #[cfg(unix)]
 fn terminate_child(child: &mut std::process::Child) {
-    let _ = Command::new("kill")
-        .arg("-TERM")
-        .arg(format!("-{}", child.id()))
-        .status();
-    thread::sleep(Duration::from_millis(100));
-    if matches!(child.try_wait(), Ok(None)) {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg(format!("-{}", child.id()))
-            .status();
+    if let Ok(group) = i32::try_from(child.id()) {
+        unsafe {
+            libc::kill(-group, libc::SIGTERM);
+        }
+        thread::sleep(Duration::from_millis(100));
+        unsafe {
+            // Kill the whole group even if the leader exited on SIGTERM.
+            // Descendants may ignore the graceful signal and keep pipes open.
+            libc::kill(-group, libc::SIGKILL);
+        }
+    } else {
+        let _ = child.kill();
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn terminate_child(child: &mut std::process::Child) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn terminate_child(child: &mut std::process::Child) {
     let _ = child.kill();
 }
@@ -1413,6 +1435,77 @@ fn memory_pressure_allows(minimum_available_memory: Option<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
+    const TREE_READY: &str = "NIA_TEST_PROCESS_TREE_READY";
+
+    #[test]
+    fn process_tree_marker_worker() {
+        let (Some(marker), Some(ready)) =
+            (std::env::var_os(TREE_MARKER), std::env::var_os(TREE_READY))
+        else {
+            return;
+        };
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+        fs::write(ready, b"ready").expect("publish descendant readiness");
+        thread::sleep(Duration::from_millis(900));
+        fs::write(marker, b"descendant survived termination").expect("publish descendant marker");
+    }
+
+    #[test]
+    fn process_tree_parent_worker() {
+        let Some(marker) = std::env::var_os(TREE_MARKER) else {
+            return;
+        };
+        let ready = PathBuf::from(&marker).with_extension("ready");
+        let child = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "tests::process_tree_marker_worker"])
+            .env(TREE_MARKER, marker)
+            .env(TREE_READY, ready)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn process-tree descendant");
+        std::mem::forget(child);
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn terminating_a_timed_out_command_reaps_its_descendants() {
+        let root = test_dir("timeout-process-tree");
+        let marker = root.join("descendant-survived");
+        let ready = marker.with_extension("ready");
+        let mut command = Command::new(std::env::current_exe().expect("test executable"));
+        command
+            .args(["--exact", "tests::process_tree_parent_worker"])
+            .env(TREE_MARKER, &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        prepare_command(&mut command);
+        let mut child = command.spawn().expect("spawn process-tree parent");
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(
+                child
+                    .try_wait()
+                    .expect("check process-tree parent")
+                    .is_none()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        terminate_child(&mut child);
+        let _ = child.wait();
+        thread::sleep(Duration::from_millis(1_000));
+        assert!(
+            !marker.exists(),
+            "timed-out command descendant must not outlive its process tree"
+        );
+    }
 
     #[test]
     fn test_process_scratch_worker() {
