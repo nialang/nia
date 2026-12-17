@@ -3,9 +3,8 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(windows)]
@@ -29,7 +28,6 @@ const CONFIGURE_CACHE_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.build.configure-cache");
 const CONFIGURE_CACHE_MUTATION_LOCK_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.build.configure-cache-mutation-lock");
-static NEXT_TEMPORARY_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// Inputs that determine whether a configured plan may be reused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,27 +322,14 @@ impl ConfigureCache {
         let parent = path.parent().expect("configure cache path has parent");
         ensure_cache_directory(&self.cache_dir, parent)?;
         let _lock = self.acquire_mutation_lock(&path)?;
-        let temporary = parent.join(format!(
-            ".{}.tmp-{}-{}",
-            path.file_name().unwrap().to_string_lossy(),
-            std::process::id(),
-            NEXT_TEMPORARY_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            nia_compat::replace_path(&temporary, &path)?;
-            nia_compat::sync_directory(parent)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        let mut temporary =
+            nia_compat::TemporaryFile::create_in(parent, "nia-configure-cache", "tmp")?;
+        temporary.write_all(&bytes)?;
+        temporary.sync_all()?;
+        temporary.close()?;
+        nia_compat::replace_path(temporary.path(), &path)?;
+        temporary.persist();
+        nia_compat::sync_directory(parent)
     }
 
     /// Reads and validates a manifest; corruption is reported as a cache miss.
