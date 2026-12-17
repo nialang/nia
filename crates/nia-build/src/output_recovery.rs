@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeSet,
     fmt, fs, io,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -800,12 +800,12 @@ fn read_bounded_contents(reader: &mut impl Read, expected_len: usize) -> io::Res
 
 fn write_synced_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     validate_transaction_record_size(bytes.len())?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let mut file = nia_compat::TemporaryFile::create_at(path.to_path_buf())?;
     file.write_all(bytes)?;
-    file.sync_all()
+    file.sync_all()?;
+    file.close()?;
+    file.persist();
+    Ok(())
 }
 
 fn validate_transaction_record_size(length: usize) -> io::Result<()> {
@@ -1007,6 +1007,34 @@ mod tests {
             .map(|path| (*path, TransactionOutputKind::File))
             .collect::<Vec<_>>();
         test_typed_transaction(name, &outputs)
+    }
+
+    #[test]
+    fn synced_new_record_uses_exclusive_shared_file_ownership() {
+        let root = test_dir("nia-output-recovery-exclusive-record");
+        let occupied = root.join("occupied.bin");
+        fs::create_dir(&occupied).expect("create occupied destination");
+
+        let error = write_synced_new(&occupied, b"must not replace directory")
+            .expect_err("journal records must use exclusive creation");
+
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+            ),
+            "exclusive creation must reject an occupied path: {error}"
+        );
+        assert!(occupied.is_dir(), "the existing directory must survive");
+        assert_eq!(fs::read_dir(&root).expect("list test root").count(), 1);
+
+        let record = root.join("record.bin");
+        write_synced_new(&record, b"durable record").expect("write new record");
+        assert_eq!(
+            fs::read(record).expect("read durable record"),
+            b"durable record"
+        );
+        assert_eq!(fs::read_dir(&root).expect("list test root").count(), 2);
     }
 
     fn test_typed_transaction(

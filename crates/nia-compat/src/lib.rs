@@ -71,7 +71,12 @@ impl TemporaryFile {
         ))
     }
 
-    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+    /// Exclusively creates and owns the file at `path`.
+    ///
+    /// Existing files, directories, and links are never adopted or replaced.
+    /// The owner removes the created file on drop unless [`persist`](Self::persist)
+    /// transfers responsibility after publication.
+    pub fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

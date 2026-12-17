@@ -151,7 +151,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   archive, and object cache staging use this streaming owner and keep their
   existing sync, atomic replacement, executable-permission, and cache-conflict
   behavior. Persistent compiler signature-cache publication also uses this
-  owner across both hard-link and rename installation paths.
+  owner across both hard-link and rename installation paths. Durable output
+  recovery records use `TemporaryFile::create_at` for their protocol-defined
+  paths, preserving exclusive creation and syncing contents before the owner
+  persists the record for recovery.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,
