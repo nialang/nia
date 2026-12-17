@@ -1396,6 +1396,60 @@ mod tests {
         assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn input_isolation_reclaims_read_only_file_copies_on_windows() {
+        let root = test_dir("nia-build-input-isolation-read-only-file");
+        let source_root = root.join("inputs");
+        let staging_parent = root.join("staging");
+        fs::create_dir(&source_root).expect("create source root");
+        fs::create_dir(&staging_parent).expect("create staging parent");
+        let source = source_root.join("readonly.txt");
+        fs::write(&source, b"read-only input").expect("write source");
+        let source_permissions = fs::metadata(&source)
+            .expect("read source metadata")
+            .permissions();
+        let mut readonly_permissions = source_permissions.clone();
+        readonly_permissions.set_readonly(true);
+        fs::set_permissions(&source, readonly_permissions).expect("make source read-only");
+
+        let action = PlanAction {
+            key: ActionKey::new(PackageKey::root(), "read-only-file").unwrap(),
+            kind: ActionKind::Aggregate,
+        };
+        let isolation = DeclaredInputIsolation::create_in(
+            &staging_parent,
+            &action,
+            &source_root,
+            std::slice::from_ref(&source),
+        )
+        .expect("create input isolation");
+        let copied = isolation.map_path(&source);
+        assert!(
+            fs::metadata(&copied)
+                .expect("read copied metadata")
+                .permissions()
+                .readonly()
+        );
+
+        drop(isolation);
+
+        assert_eq!(
+            fs::read_dir(&staging_parent)
+                .expect("list staging parent")
+                .count(),
+            0,
+            "read-only staging copy must be reclaimed"
+        );
+        assert!(
+            fs::metadata(&source)
+                .expect("read original metadata")
+                .permissions()
+                .readonly()
+        );
+        fs::set_permissions(&source, source_permissions).expect("restore source permissions");
+    }
+
     #[cfg(unix)]
     #[test]
     fn input_isolation_preserves_executable_permissions() {
