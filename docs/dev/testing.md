@@ -38,8 +38,10 @@ Clippy, and tests. CI does more than the gates:
   the portable semantic crates for `wasm32-unknown-unknown`, cross-links probe
   programs for Windows and Darwin on Linux and for Linux and Darwin on Windows,
   and runs each probe on a runner of its target system.
-- `platform.yml` runs the package, executable, and standard-library suites on
-  Darwin and smoke-tests the packaged Darwin language server.
+- On both Darwin architectures, `platform.yml` checks host memory reporting
+  and the test harness before packaging the language server. Each evidence
+  artifact includes `resources_status` and the test output in `resources.log`
+  alongside the packaged LSP smoke and package, CLI and standard-library results.
 - `formal.yml` runs `lake build` in `formal/` when a
   [formal model](../../formal/README.md) or the code tied to it changes. Run
   it locally for such a change too.
