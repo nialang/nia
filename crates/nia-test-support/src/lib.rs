@@ -30,6 +30,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use std::collections::HashSet;
+
 const MAX_PARALLEL_COMPILERS: usize = 8;
 const BUILD_SCHEDULING_SLOTS: usize = 2;
 const MAX_PARALLEL_RUNTIMES: usize = 32;
@@ -886,14 +889,14 @@ fn wait_child_timeout(
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct ProcessUsage {
     processes: usize,
     rss_bytes: usize,
 }
 
 const fn process_usage_status() -> &'static str {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", windows)) {
         "available"
     } else {
         "unavailable"
@@ -947,6 +950,87 @@ fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
     Some(usage)
 }
 
+#[cfg(windows)]
+fn process_group_usage(root_pid: u32) -> Option<ProcessUsage> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::{OpenProcess, PROCESS_QUERY_INFORMATION},
+        },
+    };
+
+    // SAFETY: the snapshot is closed after enumeration. PROCESSENTRY32W is
+    // initialized with the required size and reused only by ToolHelp calls.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot as isize == -1 {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut processes = Vec::new();
+    let mut found = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while found {
+        processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        found = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    if !processes.iter().any(|(pid, _)| *pid == root_pid) {
+        return None;
+    }
+
+    let mut descendants = HashSet::from([root_pid]);
+    loop {
+        let previous = descendants.len();
+        for (pid, parent) in &processes {
+            if descendants.contains(parent) {
+                descendants.insert(*pid);
+            }
+        }
+        if descendants.len() == previous {
+            break;
+        }
+    }
+
+    let mut usage = ProcessUsage::default();
+    for pid in descendants {
+        usage.processes += 1;
+        // SAFETY: a successful handle is used only for the matching process
+        // status query and then closed. Processes may exit between snapshot
+        // enumeration and opening, which is treated as unavailable RSS.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+        if process.is_null() {
+            continue;
+        }
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        if unsafe {
+            GetProcessMemoryInfo(
+                process,
+                &mut counters,
+                size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        } != 0
+        {
+            usage.rss_bytes = usage.rss_bytes.saturating_add(counters.WorkingSetSize);
+        }
+        unsafe {
+            CloseHandle(process);
+        }
+    }
+    Some(usage)
+}
+
 #[cfg(target_os = "linux")]
 fn linux_page_size() -> usize {
     *LINUX_PAGE_SIZE.get_or_init(|| {
@@ -970,7 +1054,7 @@ fn process_group_id(pid: u32) -> Option<u32> {
         .ok()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 fn process_group_usage(_root_pid: u32) -> Option<ProcessUsage> {
     None
 }
@@ -1475,12 +1559,52 @@ mod tests {
     fn process_usage_trace_reports_platform_support() {
         assert_eq!(
             process_usage_status(),
-            if cfg!(target_os = "linux") {
+            if cfg!(any(target_os = "linux", windows)) {
                 "available"
             } else {
                 "unavailable"
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_process_usage_includes_the_current_process() {
+        let usage = process_group_usage(std::process::id()).expect("snapshot process tree");
+        assert!(usage.processes >= 1);
+        assert!(usage.rss_bytes > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_process_usage_includes_descendants() {
+        let root = test_dir("windows-process-usage-tree");
+        let marker = root.join("descendant-survived");
+        let ready = marker.with_extension("ready");
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "tests::process_tree_parent_worker"])
+            .env(TREE_MARKER, &marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn process-tree parent");
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(
+                child
+                    .try_wait()
+                    .expect("check process-tree parent")
+                    .is_none()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let usage = process_group_usage(child.id()).expect("snapshot descendant process tree");
+        assert!(usage.processes >= 2, "expected parent and child: {usage:?}");
+        assert!(usage.rss_bytes > 0);
+        terminate_child(&mut child);
+        let _ = child.wait();
     }
 
     const TREE_MARKER: &str = "NIA_TEST_PROCESS_TREE_MARKER";
