@@ -6,6 +6,8 @@ use std::{
     process::Command,
 };
 
+#[path = "native_library/archive.rs"]
+mod archive;
 #[path = "native_library/callbacks.rs"]
 mod callbacks;
 #[path = "native_library/enums.rs"]

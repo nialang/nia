@@ -423,7 +423,6 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
             .collect::<std::collections::BTreeSet<_>>(),
         std::collections::BTreeSet::from(["answer", "apply"])
     );
-    let symbol = published.symbol();
     let conflicting_provider = root.join("conflicting-provider.nia");
     let conflicting_selection = root.join("conflicting-exports.toml");
     let conflicting_package = root.join("conflicting-dist");
@@ -464,7 +463,9 @@ fn static_archive_preserves_exported_transitive_extern_dependencies() {
 using std::process;
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    process::ExitCode(extern_closure::answer())!`n}`n"#,
+    process::ExitCode(extern_closure::answer())!
+}
+"#,
     )
     .unwrap();
     let first_mapping = format!("extern_closure={}", index.display());
@@ -483,82 +484,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
             && duplicate_diagnostic.contains("alternate"),
         "duplicate archive identity must be rejected before link planning: {duplicate_diagnostic}"
     );
-    #[cfg(windows)]
-    let archive = package.join(format!("lib{symbol}.lib"));
-    #[cfg(not(windows))]
-    let archive = package.join(format!("lib{symbol}.a"));
-    #[cfg(windows)]
-    let archiver = "llvm-ar";
-    #[cfg(not(windows))]
-    let archiver = "ar";
-    let members = std::process::Command::new(archiver)
-        .args(["t"])
-        .arg(&archive)
-        .output_timeout_in_session("inspect static library archive members");
-    assert!(
-        members.status.success(),
-        "{}",
-        String::from_utf8_lossy(&members.stderr)
-    );
-    let members = String::from_utf8(members.stdout).unwrap();
-    // Darwin archives include an `__.SYMDEF*` index member. It is linker
-    // metadata, not a published object, and must not change the object-set
-    // assertion shared by ELF, COFF, and Mach-O archives.
-    let members = members
-        .lines()
-        .filter(|member| !member.starts_with("__.SYMDEF"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        members.len(),
-        2,
-        "archive contains duplicate object members: {members:?}"
-    );
-    assert_eq!(
-        members
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from(["0000_nia_compiler_builtins.o", "0001_query.o",]),
-        "the archive must contain exactly the compiler support and query linkage units"
-    );
-    #[cfg(windows)]
-    let symbol_tool = "llvm-nm";
-    #[cfg(not(windows))]
-    let symbol_tool = "nm";
-    let symbols = std::process::Command::new(symbol_tool)
-        .args(["-A"])
-        .arg(&archive)
-        .output_timeout_in_session("inspect static library archive symbols");
-    assert!(
-        symbols.status.success(),
-        "{}",
-        String::from_utf8_lossy(&symbols.stderr)
-    );
-    let symbols = String::from_utf8(symbols.stdout).unwrap();
-    let query_definitions = symbols
-        .lines()
-        .filter(|line| {
-            line.split_whitespace().last() == Some(symbol.as_str())
-                && line.split_whitespace().any(|word| word == "T")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        query_definitions.len(),
-        1,
-        "the query root must have exactly one archive owner: {symbols}"
-    );
-    let host_service_references = symbols
-        .lines()
-        .filter(|line| {
-            line.split_whitespace().last() == Some("host_service")
-                && line.split_whitespace().any(|word| word == "U")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        host_service_references.len(),
-        1,
-        "the shared helper must retain one unresolved host_service reference: {symbols}"
-    );
+    super::archive::check(&package, &published, &["host_service"]);
     fs::remove_file(provider).unwrap();
     fs::remove_file(selection).unwrap();
 
