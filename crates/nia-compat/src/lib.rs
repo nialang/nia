@@ -149,15 +149,18 @@ impl Drop for TemporaryFile {
 #[derive(Debug)]
 pub struct TemporaryDirectory {
     path: std::path::PathBuf,
+    remove_on_drop: bool,
 }
 
 impl TemporaryDirectory {
     /// Creates a unique child directory under `parent` using a validated name prefix.
     pub fn create_in(parent: &std::path::Path, prefix: &str) -> std::io::Result<Self> {
         if prefix.is_empty()
-            || !prefix
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || !prefix.bytes().enumerate().all(|(index, byte)| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'_')
+                    || (index == 0 && byte == b'.')
+            })
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -186,17 +189,42 @@ impl TemporaryDirectory {
 
     fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir(&path)?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            remove_on_drop: true,
+        })
     }
 
     /// Returns the path reserved by this owner.
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
+
+    /// Keeps the directory in place after publication to its final path.
+    pub fn persist(mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+impl std::ops::Deref for TemporaryDirectory {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &Self::Target {
+        self.path()
+    }
+}
+
+impl AsRef<std::path::Path> for TemporaryDirectory {
+    fn as_ref(&self) -> &std::path::Path {
+        self.path()
+    }
 }
 
 impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
+        if !self.remove_on_drop {
+            return;
+        }
         let mut delay = std::time::Duration::from_millis(10);
         for attempt in 0..5 {
             match std::fs::remove_dir_all(&self.path) {
@@ -1012,6 +1040,21 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn persisted_temporary_directory_survives_owner_drop() {
+        let root = nia_test_support::test_dir("compat-persisted-temporary-directory");
+        let owner = super::TemporaryDirectory::create_in(&root, ".published")
+            .expect("create temporary directory");
+        let path = owner.path().to_owned();
+        fs::write(path.join("payload"), b"published").unwrap();
+
+        owner.persist();
+
+        assert_eq!(fs::read(path.join("payload")).unwrap(), b"published");
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
     }
 
     #[test]

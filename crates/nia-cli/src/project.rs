@@ -198,27 +198,18 @@ pub(crate) fn init_project(
         .unwrap_or_else(|| root.parent().unwrap_or(&root));
     let staging = create_temporary_directory(staging_parent, "nia-init")?;
     let result = if workspace {
-        populate_workspace(&staging, &member_names, artifacts.normalized())
+        populate_workspace(staging.as_ref(), &member_names, artifacts.normalized())
     } else {
         populate_package(
-            &staging,
+            staging.as_ref(),
             &member_names[0],
             artifacts.normalized(),
             shared_package.as_ref(),
             containing_workspace.is_none(),
         )
     };
-    if let Err(error) = result {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    let mut files = match collect_regular_files(&staging) {
-        Ok(files) => files,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
+    result?;
+    let mut files = collect_regular_files(&staging)?;
     files.sort_by_key(|path| path == Path::new("nia.toml"));
     // `init` adds Nia's ignore rule when no ignore file exists, while leaving
     // repository-specific ignore policy entirely under the user's control.
@@ -231,7 +222,6 @@ pub(crate) fn init_project(
         let destination = root.join(relative);
         if destination.exists() || fs::symlink_metadata(&destination).is_ok() {
             rollback_created(&created_files, &created_dirs);
-            let _ = fs::remove_dir_all(&staging);
             return Err(format!("refusing to overwrite `{}`", destination.display()));
         }
     }
@@ -242,14 +232,12 @@ pub(crate) fn init_project(
             && let Err(error) = create_real_directories_recording(parent, &root, &mut created_dirs)
         {
             rollback_created(&created_files, &created_dirs);
-            let _ = fs::remove_dir_all(&staging);
             return Err(format!("cannot create `{}`: {error}", parent.display()));
         }
         match copy_file_new(&source, &destination) {
             Ok(()) => created_files.push(destination),
             Err(error) => {
                 rollback_created(&created_files, &created_dirs);
-                let _ = fs::remove_dir_all(&staging);
                 return Err(format!(
                     "cannot create `{}`: {error}",
                     destination.display()
@@ -263,7 +251,6 @@ pub(crate) fn init_project(
         if !error.preserve_package {
             rollback_created(&created_files, &created_dirs);
         }
-        let _ = fs::remove_dir_all(&staging);
         return Err(if error.preserve_package {
             format!(
                 "{}; generated package files remain at `{}`",
@@ -274,7 +261,6 @@ pub(crate) fn init_project(
             error.message
         });
     }
-    let _ = fs::remove_dir_all(&staging);
     Ok(())
 }
 
@@ -579,19 +565,20 @@ fn create_workspace_package(
         .ok_or_else(|| format!("project path `{}` has no parent", destination.display()))?;
     let staging_parent = target.root.parent().unwrap_or(&target.root);
     let staging = create_temporary_directory(staging_parent, "nia-new-member")?;
-    if let Err(error) = populate_package(&staging, name, artifacts, Some(&shared_package), false) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
+    populate_package(
+        staging.as_ref(),
+        name,
+        artifacts,
+        Some(&shared_package),
+        false,
+    )?;
     let mut created_dirs = Vec::new();
     let mut created_files = Vec::new();
     if let Err(error) = create_real_directories_recording(parent, &target.root, &mut created_dirs) {
-        let _ = fs::remove_dir_all(&staging);
         rollback_created(&[], &created_dirs);
         return Err(format!("cannot create `{}`: {error}", parent.display()));
     }
     if let Err(error) = fs::create_dir(&destination) {
-        let _ = fs::remove_dir_all(&staging);
         rollback_created(&[], &created_dirs);
         return Err(format!(
             "cannot create project directory `{}`: {error}",
@@ -602,7 +589,6 @@ fn create_workspace_package(
     let mut files = match collect_regular_files(&staging) {
         Ok(files) => files,
         Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
             rollback_created(&created_files, &created_dirs);
             return Err(error);
         }
@@ -616,14 +602,12 @@ fn create_workspace_package(
                 create_real_directories_recording(parent, &target.root, &mut created_dirs)
         {
             rollback_created(&created_files, &created_dirs);
-            let _ = fs::remove_dir_all(&staging);
             return Err(format!("cannot create `{}`: {error}", parent.display()));
         }
         match copy_file_new(&source, &target_file) {
             Ok(()) => created_files.push(target_file),
             Err(error) => {
                 rollback_created(&created_files, &created_dirs);
-                let _ = fs::remove_dir_all(&staging);
                 return Err(format!(
                     "cannot create `{}`: {error}",
                     target_file.display()
@@ -631,7 +615,6 @@ fn create_workspace_package(
             }
         }
     }
-    let _ = fs::remove_dir_all(&staging);
     let destination_root = match fs::canonicalize(&destination) {
         Ok(root) => root,
         Err(error) => {
@@ -920,37 +903,28 @@ fn create_new_tree(
         )
     })?;
     let staging = create_temporary_directory(parent, "nia-new")?;
-    if let Err(error) = populate(&staging) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
+    populate(staging.as_ref())?;
     if root.exists() || fs::symlink_metadata(&root).is_ok() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(format!("destination `{}` already exists", root.display()));
     }
-    fs::rename(&staging, &root).map_err(|error| {
-        let _ = fs::remove_dir_all(&staging);
-        format!("cannot create project `{}`: {error}", root.display())
-    })
+    fs::rename(staging.path(), &root)
+        .map_err(|error| format!("cannot create project `{}`: {error}", root.display()))?;
+    staging.persist();
+    Ok(())
 }
 
-fn create_temporary_directory(parent: &Path, label: &str) -> Result<PathBuf, String> {
+fn create_temporary_directory(
+    parent: &Path,
+    label: &str,
+) -> Result<nia_compat::TemporaryDirectory, String> {
     create_real_directory(parent).map_err(|error| {
         format!(
             "cannot create staging parent `{}`: {error}",
             parent.display()
         )
     })?;
-    for _ in 0..128 {
-        let id = TEMPORARY_ID.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(".{label}-{}-{id}", std::process::id()));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("cannot create staging directory: {error}")),
-        }
-    }
-    Err("cannot allocate a unique staging directory".to_owned())
+    nia_compat::TemporaryDirectory::create_in(parent, &format!(".{label}"))
+        .map_err(|error| format!("cannot create staging directory: {error}"))
 }
 
 fn create_real_directory(path: &Path) -> Result<(), String> {
