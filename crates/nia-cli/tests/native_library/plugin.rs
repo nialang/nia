@@ -68,6 +68,7 @@ fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &P
     );
 }
 
+#[cfg(any(all(windows, target_arch = "x86_64"), all(unix, target_os = "linux")))]
 fn publish_single_answer_interface(root: &Path, name: &str) -> std::path::PathBuf {
     let provider = root.join("provider.nia");
     let selection = root.join("exports.toml");
