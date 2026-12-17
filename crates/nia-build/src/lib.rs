@@ -4631,18 +4631,17 @@ mod tests {
 
     #[test]
     fn resolves_relative_root_to_absolute_invocation_paths() {
-        // Cargo runs unit tests from the crate directory; the fixture must stay
-        // relative to it, so it goes under the workspace's ignored target/.
-        let relative_root = PathBuf::from("../../target")
-            .join("nia-build-tests")
-            .join(format!("relative-root-{}", std::process::id()));
+        // Keep the fixture path relative to Cargo's crate working directory so
+        // this still verifies relative package-root resolution.
+        let temporary_parent = PathBuf::from("../../target/nia-build-tests");
+        std::fs::create_dir_all(&temporary_parent).expect("create relative fixture parent");
+        let scratch = nia_compat::TemporaryDirectory::create_in(&temporary_parent, "relative-root")
+            .expect("create owned relative fixture");
+        let relative_root = scratch.path().join("package");
         let root = env::current_dir()
             .expect("current test directory")
             .join(&relative_root);
         let child = root.join("src/nested");
-        if root.exists() {
-            std::fs::remove_dir_all(&root).expect("remove old relative-root fixture");
-        }
         std::fs::create_dir_all(&child).expect("create relative child");
         std::fs::write(root.join("build.nia"), "").expect("write build script");
 
@@ -4672,7 +4671,6 @@ mod tests {
                 path.display()
             );
         }
-        std::fs::remove_dir_all(&root).expect("remove relative-root fixture");
     }
 
     #[test]
