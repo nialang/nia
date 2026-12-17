@@ -139,9 +139,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - Production scratch files and directories use `nia_compat::TemporaryFile`
   and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
   and remove owned artifacts when their owners drop. Keep the owner alive for
-  the full lifetime of APIs that reopen a file path. Directory owners should
-  be composed with specialized cleanup when staged contents need permission
-  repair before removal.
+  the full lifetime of APIs that reopen a file path. `TemporaryFile::write_with`
+  supports bounded streaming writers while keeping the file handle private to
+  the owner. Directory owners should be composed with specialized cleanup when
+  staged contents need permission repair before removal.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,

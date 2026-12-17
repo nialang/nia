@@ -13,7 +13,6 @@ use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
 };
 
 use nia_build_plan::{MAX_ITEMS, MAX_PLAN_BYTES};
@@ -24,11 +23,11 @@ use nia_query::{
 use nia_toolchain::ToolchainIdentity;
 
 use super::{
-    ActionCacheInvalidation, ActionCacheMissReason, CACHE_STAGE_SEQUENCE, encoded_field_fits,
-    ensure_cache_directory, fingerprint_text, integer_component, logical_path_identity,
-    open_cache_entry, package_roots_identity, read_exact_or_corrupt, read_stream_fingerprint,
-    read_stream_u64, stream_has_trailing_byte, text_component, validate_cache_namespace,
-    write_bytes, write_fingerprint,
+    ActionCacheInvalidation, ActionCacheMissReason, encoded_field_fits, ensure_cache_directory,
+    fingerprint_text, integer_component, logical_path_identity, open_cache_entry,
+    package_roots_identity, read_exact_or_corrupt, read_stream_fingerprint, read_stream_u64,
+    stream_has_trailing_byte, text_component, validate_cache_namespace, write_bytes,
+    write_fingerprint,
 };
 #[cfg(test)]
 use super::{read_bytes, read_fingerprint, read_u64};
@@ -598,26 +597,12 @@ impl ExternalCommandCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid external-command cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = parent.join(format!(
-            ".nia-command-cache-{}-{}.tmp",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            write_entry(&mut file, identity, outputs)?;
-            file.sync_all()?;
-            drop(file);
-            self.install_immutable_entry(&staged, &path, identity, outputs)?;
-            nia_compat::sync_directory(parent)
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
-        }
-        result
+        let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-command-cache", "tmp")?;
+        staged.write_with(|file| write_entry(file, identity, outputs))?;
+        staged.sync_all()?;
+        staged.close()?;
+        self.install_immutable_entry(staged.path(), &path, identity, outputs)?;
+        nia_compat::sync_directory(parent)
     }
 
     fn lookup_invalidation(

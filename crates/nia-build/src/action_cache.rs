@@ -11,7 +11,6 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::AtomicU64,
 };
 
 use nia_build_plan::{ActionKind, MAX_PLAN_BYTES, MAX_PLAN_STRING_BYTES, PlanAction};
@@ -25,8 +24,6 @@ use crate::{
     ActionKey, ArtifactKey, LogicalPath, LogicalPathRoot,
     lock::{LockWaitObserver, ScopedFileLock},
 };
-
-static CACHE_STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod compiler_check;
 mod compiler_emit;

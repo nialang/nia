@@ -122,7 +122,8 @@ impl TemporaryFile {
         self.remove_on_drop = false;
     }
 
-    fn write_with(
+    /// Runs a streaming write against the exclusively created file.
+    pub fn write_with(
         &mut self,
         write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {

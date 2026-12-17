@@ -5,19 +5,14 @@
 //! proves that the exact suite identity completed successfully; failed or
 //! cancelled processes never publish a record.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::PathBuf,
-    sync::atomic::Ordering,
-};
+use std::{fs, io, path::PathBuf};
 
 use nia_compat::formats::{TEST_SUITE_CACHE, TEST_SUITE_ENTRY};
 use nia_query::{FingerprintDomain, QueryFingerprint, QueryFingerprintBuilder};
 
 use super::{
-    ActionCacheMissReason, BoundedCacheEntry, CACHE_STAGE_SEQUENCE, ensure_cache_directory,
-    fingerprint_text, read_bounded_cache_entry, validate_cache_namespace,
+    ActionCacheMissReason, BoundedCacheEntry, ensure_cache_directory, fingerprint_text,
+    read_bounded_cache_entry, validate_cache_namespace,
 };
 use crate::lock::{LockWaitEvent, ScopedFileLock};
 
@@ -143,34 +138,19 @@ impl TestSuiteCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid test-suite cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = parent.join(format!(
-            ".nia-test-suite-{}-{}.tmp",
-            std::process::id(),
-            CACHE_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
         let mut bytes = Vec::with_capacity(28);
         bytes.extend_from_slice(TEST_SUITE_ENTRY.magic);
         bytes.extend_from_slice(&TEST_SUITE_ENTRY.protocol_epoch.to_le_bytes());
         for part in identity.fingerprint.parts() {
             bytes.extend_from_slice(&part.to_le_bytes());
         }
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&staged)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            match fs::hard_link(&staged, &path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-                Err(error) => Err(error),
-            }
-        })();
-        drop(file);
-        let _ = fs::remove_file(&staged);
-        match result {
+        let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-test-suite", "tmp")?;
+        staged.write_all(&bytes)?;
+        staged.sync_all()?;
+        staged.close()?;
+        match fs::hard_link(staged.path(), &path) {
             Ok(()) => nia_compat::sync_directory(parent),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
         }
     }
