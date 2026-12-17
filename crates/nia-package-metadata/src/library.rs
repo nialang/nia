@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_RECORD: usize = 256 * 1024;
@@ -17,7 +16,6 @@ const MAX_EXPORTS: usize = 256;
 const MAX_LIBRARY_DEPENDENCIES: usize = 256;
 /// Maximum encoded `.nialib` index size, including its fixed 40-byte header.
 pub const MAX_LIBRARY_INDEX_BYTES: usize = MAX_RECORD + 40;
-static REQUIREMENTS_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub mod query;
 pub mod template;
@@ -119,43 +117,35 @@ impl ClientRequirements {
     /// serialization never publishes a partial record.
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let bytes = self.encode()?;
-        let file_name = path
-            .file_name()
-            .ok_or("requirements path has no file name")?;
-        let mut temporary_name = file_name.to_os_string();
-        temporary_name.push(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            REQUIREMENTS_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temporary = path.with_file_name(temporary_name);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temporary = nia_compat::TemporaryFile::create_in(parent, "nia-requirements", "tmp")
             .map_err(|error| {
                 format!(
-                    "cannot create library requirements {}: {error}",
-                    temporary.display()
+                    "cannot create library requirements beside {}: {error}",
+                    path.display()
                 )
             })?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
+        let temporary_path = temporary.path().to_owned();
+        temporary
+            .write_all(&bytes)
+            .and_then(|()| temporary.sync_all())
+            .and_then(|()| temporary.close())
             .map_err(|error| {
-                let _ = fs::remove_file(&temporary);
                 format!(
                     "cannot write library requirements {}: {error}",
-                    temporary.display()
+                    temporary_path.display()
                 )
             })?;
-        drop(file);
-        if let Err(error) = replace_requirements_file(&temporary, path) {
-            let _ = fs::remove_file(&temporary);
+        if let Err(error) = nia_compat::replace_path(&temporary_path, path) {
             return Err(format!(
                 "cannot publish library requirements {}: {error}",
                 path.display()
             ));
         }
+        temporary.persist();
         Ok(())
     }
 
@@ -243,44 +233,6 @@ impl ClientRequirements {
 /// generated bindings from a serialized template call.
 pub fn library_binding_module_name(identity: &str) -> String {
     format!("nia_library_{}", blake3::hash(identity.as_bytes()).to_hex())
-}
-
-#[cfg(not(windows))]
-fn replace_requirements_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
-    fs::rename(temporary, destination)
-}
-
-#[cfg(windows)]
-fn replace_requirements_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-
-    let temporary = temporary
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let destination = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    // SAFETY: both paths are NUL-terminated buffers that remain alive for the
-    // duration of the call. The operation replaces one file in place.
-    let result = unsafe {
-        MoveFileExW(
-            temporary.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

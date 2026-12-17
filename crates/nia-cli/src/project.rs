@@ -9,13 +9,11 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use nia_package_metadata::{PackageManifest, WorkspaceManifest, WorkspacePackageFields};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-static TEMPORARY_ID: AtomicU64 = AtomicU64::new(0);
 const GITIGNORE_TEMPLATE: &str = "/build/\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1108,39 +1106,16 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    for _ in 0..128 {
-        let id = TEMPORARY_ID.fetch_add(1, Ordering::Relaxed);
-        let temporary = parent.join(format!(".nia-{}-{id}.tmp", std::process::id()));
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let result = file.write_all(bytes).and_then(|()| {
-            if let Some(permissions) = &permissions {
-                file.set_permissions(permissions.clone())?;
-            }
-            file.sync_all()
-        });
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        if let Err(error) = nia_compat::replace_path(&temporary, path) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        return Ok(());
+    let mut temporary = nia_compat::TemporaryFile::create_in(parent, "nia", "tmp")?;
+    temporary.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        temporary.set_permissions(permissions)?;
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "cannot allocate a unique temporary file",
-    ))
+    temporary.sync_all()?;
+    temporary.close()?;
+    nia_compat::replace_path(temporary.path(), path)?;
+    temporary.persist();
+    Ok(())
 }
 
 #[cfg(test)]

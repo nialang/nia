@@ -101,6 +101,14 @@ impl TemporaryFile {
             .sync_all()
     }
 
+    /// Applies permissions to the exclusively created file.
+    pub fn set_permissions(&mut self, permissions: std::fs::Permissions) -> std::io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("temporary file is closed"))?
+            .set_permissions(permissions)
+    }
+
     /// Flushes and closes the file handle so another API can open `path`.
     pub fn close(&mut self) -> std::io::Result<()> {
         if let Some(mut file) = self.file.take() {
