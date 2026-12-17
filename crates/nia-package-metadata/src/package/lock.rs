@@ -729,8 +729,8 @@ impl PackageFetcher {
                         Some(cache) => cache,
                         None => open_cache_root(&self.cache_root, true)?,
                     };
-                    let staging_name = allocate_package_staging(&cache)?;
-                    let staging_directory = open_cache_directory(&cache, &staging_name, false)?;
+                    let mut staging = StagingDirectory::create(&cache, "fetch")?;
+                    let staging_directory = open_cache_directory(&cache, staging.name(), false)?;
                     let checkout = checkout_source(
                         &source,
                         fetch_rev
@@ -740,19 +740,12 @@ impl PackageFetcher {
                         &staging_directory,
                     );
                     drop(staging_directory);
-                    let fetched_revision = match checkout {
-                        Ok(revision) => revision,
-                        Err(error) => {
-                            let _ = cache.remove_dir_all(&staging_name);
-                            return Err(error);
-                        }
-                    };
+                    let fetched_revision = checkout?;
                     let destination_name = key.to_hex().to_string();
-                    if let Err(error) = cache.rename(&staging_name, &cache, &destination_name) {
-                        let _ = cache.remove_dir_all(&staging_name);
-                        if self.cached_package(&cache, &destination_name)?.is_none() {
-                            return Err(error);
-                        }
+                    if let Err(error) = staging.rename_to(std::ffi::OsStr::new(&destination_name))
+                        && self.cached_package(&cache, &destination_name)?.is_none()
+                    {
+                        return Err(error);
                     }
                     cache_directory = Some(cache);
                     self.lock.package.retain(|entry| {
@@ -1038,9 +1031,9 @@ impl PackageFetcher {
         self.registry_selected
             .insert(package.clone(), (registry.to_owned(), selected.clone()));
         let cache = open_cache_root(&self.cache_root, true)?;
-        let staging_name = allocate_package_staging(&cache)?;
-        let staging = self.cache_root.join(&staging_name);
-        let staging_directory = open_cache_directory(&cache, &staging_name, false)?;
+        let staging_owner = StagingDirectory::create(&cache, "fetch")?;
+        let staging = self.cache_root.join(staging_owner.name());
+        let staging_directory = open_cache_directory(&cache, staging_owner.name(), false)?;
         let temporary = staging.join("package");
         let result = (|| {
             extract_registry_archive(&archive, &archive_digest, &temporary)?;
@@ -1113,7 +1106,6 @@ impl PackageFetcher {
             Ok(destination)
         })();
         drop(staging_directory);
-        let _ = cache.remove_dir_all(&staging_name);
         result
     }
 
@@ -1662,23 +1654,6 @@ pub(super) fn git_lock_selector(
     } else {
         "head".to_string()
     }
-}
-
-pub(super) fn allocate_package_staging(cache_root: &Dir) -> io::Result<String> {
-    static NEXT_STAGING_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    for _ in 0..32 {
-        let sequence = NEXT_STAGING_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!(".fetch-{}-{sequence}.tmp", std::process::id());
-        match cache_root.create_dir(&name) {
-            Ok(()) => return Ok(name),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate package staging directory",
-    ))
 }
 
 pub(super) fn canonical_git_source(url: &str) -> io::Result<String> {
