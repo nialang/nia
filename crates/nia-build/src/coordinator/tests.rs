@@ -3233,6 +3233,60 @@ fn stale_pid_only_staging_names_do_not_exhaust_new_process_generation() {
 }
 
 #[test]
+fn dropping_unprepared_transaction_reclaims_staging_for_journal_recovery() {
+    let invocation = test_invocation();
+    fs::create_dir_all(&invocation.build_dir).unwrap();
+    let output = invocation.build_dir.join("tool/result.txt");
+    let staged = prepare_test_staged_outputs(&invocation, &[output]).unwrap();
+    let staging_directory = staged.directory.clone();
+    let journal_path = staged.journal.path().to_path_buf();
+
+    drop(staged);
+    assert!(
+        !staging_directory.exists(),
+        "unprepared scratch is reclaimed on unwind"
+    );
+    assert!(
+        journal_path.exists(),
+        "the journal remains for normal recovery"
+    );
+    recover_interrupted_output_transactions(&invocation.cache_dir, &invocation.build_dir)
+        .expect("recover the unprepared transaction journal");
+    assert!(
+        !journal_path.exists(),
+        "recovery removes its completed journal"
+    );
+}
+
+#[test]
+fn prepared_transaction_keeps_staging_for_recovery_during_unwind() {
+    let invocation = test_invocation();
+    fs::create_dir_all(&invocation.build_dir).unwrap();
+    let output = invocation.build_dir.join("tool/result.txt");
+    let staged = prepare_test_staged_outputs(&invocation, std::slice::from_ref(&output)).unwrap();
+    fs::write(&staged.outputs[0].temporary, b"new value").unwrap();
+    let staging_directory = staged.directory.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = publish_staged_outputs_with(&external_action(), staged, |_| {
+            panic!("simulated panic after transaction preparation")
+        });
+    }));
+
+    assert!(result.is_err());
+    assert!(
+        staging_directory.exists(),
+        "prepared recovery data must survive unwind"
+    );
+    recover_interrupted_output_transactions(&invocation.cache_dir, &invocation.build_dir)
+        .expect("recover the prepared transaction");
+    assert!(!staging_directory.exists());
+    assert!(
+        !output.exists(),
+        "uninstalled output remains absent after recovery"
+    );
+}
+
+#[test]
 #[cfg_attr(windows, ignore = "requires a POSIX shell fixture")]
 fn external_command_publishes_one_declared_output_atomically() {
     let invocation = test_invocation();

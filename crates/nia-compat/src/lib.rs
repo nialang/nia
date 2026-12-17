@@ -206,7 +206,11 @@ impl TemporaryDirectory {
         ))
     }
 
-    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+    /// Exclusively creates and owns the directory at `path`.
+    ///
+    /// This is intended for callers that must encode protocol-specific
+    /// ownership data into the directory name. Existing paths are preserved.
+    pub fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir(&path)?;
         Ok(Self {
             path,

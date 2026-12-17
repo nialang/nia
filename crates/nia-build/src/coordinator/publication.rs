@@ -25,6 +25,7 @@ static STAGED_OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub(super) struct StagedOutputTransaction {
     pub(super) build_dir: PathBuf,
     pub(super) directory: PathBuf,
+    directory_owner: Option<nia_compat::TemporaryDirectory>,
     pub(super) committed_directory: PathBuf,
     pub(super) outputs: Vec<StagedOutputEntry>,
     pub(super) journal: OutputTransactionJournal,
@@ -137,8 +138,8 @@ pub(super) fn prepare_typed_staged_outputs(
         if committed_directory.exists() {
             continue;
         }
-        match fs::create_dir(&directory) {
-            Ok(()) => {
+        match nia_compat::TemporaryDirectory::create_at(directory.clone()) {
+            Ok(directory_owner) => {
                 let outputs = resolved_outputs
                     .iter()
                     .enumerate()
@@ -165,7 +166,7 @@ pub(super) fn prepare_typed_staged_outputs(
                 ) {
                     Ok(journal) => journal,
                     Err(error) => {
-                        let _ = fs::remove_dir_all(&directory);
+                        drop(directory_owner);
                         return Err(staged_output_io(
                             action,
                             &directory,
@@ -178,6 +179,7 @@ pub(super) fn prepare_typed_staged_outputs(
                 return Ok(StagedOutputTransaction {
                     build_dir: build_dir.to_path_buf(),
                     directory,
+                    directory_owner: Some(directory_owner),
                     committed_directory,
                     outputs,
                     journal,
@@ -294,7 +296,7 @@ pub(super) fn publish_staged_outputs(
 
 pub(super) fn publish_staged_outputs_with(
     action: &PlanAction,
-    staged: StagedOutputTransaction,
+    mut staged: StagedOutputTransaction,
     mut before_install: impl FnMut(usize) -> io::Result<()>,
 ) -> Result<(), CoordinatorError> {
     // Preparation performs every fallible validation and durability step that
@@ -384,6 +386,9 @@ pub(super) fn publish_staged_outputs_with(
                     None,
                 )
             })?;
+        if let Some(owner) = staged.directory_owner.take() {
+            owner.persist();
+        }
         Ok(publications)
     })();
     let mut publications = match prepared {
