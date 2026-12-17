@@ -28,6 +28,7 @@ const TEMPORARY_FILE_NAME_ATTEMPTS: usize = 128;
 pub struct TemporaryFile {
     path: std::path::PathBuf,
     file: Option<std::fs::File>,
+    remove_on_drop: bool,
 }
 
 impl TemporaryFile {
@@ -78,6 +79,7 @@ impl TemporaryFile {
         Ok(Self {
             path,
             file: Some(file),
+            remove_on_drop: true,
         })
     }
 
@@ -107,6 +109,11 @@ impl TemporaryFile {
         Ok(())
     }
 
+    /// Keeps the file in place after publication to its final path.
+    pub fn persist(mut self) {
+        self.remove_on_drop = false;
+    }
+
     fn write_with(
         &mut self,
         write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
@@ -122,6 +129,9 @@ impl TemporaryFile {
 impl Drop for TemporaryFile {
     fn drop(&mut self) {
         drop(self.file.take());
+        if !self.remove_on_drop {
+            return;
+        }
         let mut delay = std::time::Duration::from_millis(10);
         for attempt in 0..5 {
             match std::fs::remove_file(&self.path) {
@@ -1000,6 +1010,21 @@ mod tests {
                 std::io::ErrorKind::InvalidInput
             );
         }
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn persisted_temporary_file_survives_owner_drop() {
+        let root = nia_test_support::test_dir("compat-persisted-temporary-file");
+        let mut owner = super::TemporaryFile::create_in(&root, "published", "tmp").unwrap();
+        owner.write_all(b"published").unwrap();
+        owner.close().unwrap();
+        let path = owner.path().to_owned();
+
+        owner.persist();
+
+        assert_eq!(fs::read(&path).unwrap(), b"published");
+        fs::remove_file(path).unwrap();
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
     }
 

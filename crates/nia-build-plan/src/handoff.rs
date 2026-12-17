@@ -8,17 +8,14 @@
 use super::{
     BuildDraft, BuildDraftError, BuildPlan, MAX_DRAFT_BYTES, PlanCodecError, runner_plan_checksum,
 };
-use nia_compat::formats::CONFIGURED_PLAN;
+use nia_compat::{TemporaryFile, formats::CONFIGURED_PLAN};
 use nia_target::CpuLevel;
 use nia_target_config::BuildProfile;
 use std::{
     fmt, fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
-
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Failure while durably publishing or reading a canonical build plan.
 #[derive(Debug)]
@@ -200,8 +197,8 @@ pub fn publish_build_plan(
         .ok_or_else(|| PlanHandoffError::MissingParent {
             path: path.to_path_buf(),
         })?;
-    let (temporary_path, mut temporary) = create_temporary(parent, path)?;
-    let mut cleanup = TemporaryCleanup::new(temporary_path.clone());
+    let mut temporary = create_temporary(parent)?;
+    let temporary_path = temporary.path().to_owned();
     temporary
         .write_all(&payload)
         .map_err(|error| PlanHandoffError::WriteTemporary {
@@ -214,13 +211,18 @@ pub fn publish_build_plan(
             path: temporary_path.clone(),
             error,
         })?;
-    drop(temporary);
+    temporary
+        .close()
+        .map_err(|error| PlanHandoffError::SyncTemporary {
+            path: temporary_path.clone(),
+            error,
+        })?;
     fs::rename(&temporary_path, path).map_err(|error| PlanHandoffError::Publish {
         from: temporary_path.clone(),
         to: path.to_path_buf(),
         error,
     })?;
-    cleanup.published = true;
+    temporary.persist();
     sync_parent_directory(parent).map_err(|error| PlanHandoffError::SyncDirectory {
         path: parent.to_path_buf(),
         error,
@@ -321,63 +323,13 @@ pub fn decode_build_plan(bytes: &[u8]) -> Result<BuildPlan, PlanCodecError> {
     BuildPlan::decode(bytes)
 }
 
-fn create_temporary(
-    parent: &Path,
-    destination: &Path,
-) -> Result<(PathBuf, fs::File), PlanHandoffError> {
-    let file_name = destination
-        .file_name()
-        .ok_or_else(|| PlanHandoffError::MissingParent {
-            path: destination.to_path_buf(),
-        })?;
-    for _ in 0..128 {
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let name = format!(
-            ".{}.tmp-{}-{id}",
-            file_name.to_string_lossy(),
-            std::process::id()
-        );
-        let path = parent.join(name);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(PlanHandoffError::CreateTemporary { path, error }),
+fn create_temporary(parent: &Path) -> Result<TemporaryFile, PlanHandoffError> {
+    TemporaryFile::create_in(parent, "nia-build-plan", "tmp").map_err(|error| {
+        PlanHandoffError::CreateTemporary {
+            path: parent.join("nia-build-plan-<unique>.tmp"),
+            error,
         }
-    }
-    let path = parent.join(format!(".{}.tmp", file_name.to_string_lossy()));
-    Err(PlanHandoffError::CreateTemporary {
-        path,
-        error: io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "temporary build-plan namespace exhausted",
-        ),
     })
-}
-
-struct TemporaryCleanup {
-    path: PathBuf,
-    published: bool,
-}
-
-impl TemporaryCleanup {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            published: false,
-        }
-    }
-}
-
-impl Drop for TemporaryCleanup {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
 }
 
 #[cfg(test)]
