@@ -147,7 +147,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   the full lifetime of APIs that reopen a file path. `TemporaryFile::write_with`
   supports bounded streaming writers while keeping the file handle private to
   the owner. Directory owners should be composed with specialized cleanup when
-  staged contents need permission repair before removal.
+  staged contents need permission repair before removal. Driver executable,
+  archive, and object cache staging use this streaming owner and keep their
+  existing sync, atomic replacement, executable-permission, and cache-conflict
+  behavior.
 
 Compiler and build work share a cross-process memory budget derived from the
 effective CPU and memory limits: cgroup limits in containers and rental hosts,

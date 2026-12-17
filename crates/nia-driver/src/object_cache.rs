@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::cache_fs::{
@@ -28,7 +27,6 @@ use nia_query::{FingerprintDomain, QueryFingerprintBuilder};
 const WORK_PRODUCT_STREAM_BYTES: usize = 64 * 1024;
 const WORK_PRODUCT_HEADER_PREFIX_BYTES: usize = 8 + 4 + 5 * 16 + 8;
 const WORK_PRODUCT_HEADER_SUFFIX_BYTES: usize = 8 + 16;
-static WORK_PRODUCT_STAGE_ID: AtomicU64 = AtomicU64::new(0);
 const OBJECT_WORK_PRODUCT_KEY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.object-work-product-key");
 const OBJECT_WORK_PRODUCT_PAYLOAD_DOMAIN: FingerprintDomain =
@@ -259,39 +257,30 @@ impl PersistentWorkProductCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid codegen work-product path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            write_work_product(&mut file, key, fingerprints, bytes, self.kind)?;
-            // Codegen work products are validated, disposable cache entries.
-            // Closing before rename preserves atomic visibility; a crash may
-            // only turn an entry into a cache miss or corrupt-entry recovery.
-            drop(file);
+        let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-work-product", "tmp")?;
+        staged.write_with(|file| write_work_product(file, key, fingerprints, bytes, self.kind))?;
+        // Codegen work products are validated, disposable cache entries.
+        // Closing before rename preserves atomic visibility; a crash may only
+        // turn an entry into a cache miss or corrupt-entry recovery.
+        staged.close()?;
 
-            let _lock = WorkProductMutationLock::acquire(&path)?;
-            match compare_installed(&path, key, fingerprints, bytes, self.kind)? {
-                InstalledEntry::NotFound => {}
-                InstalledEntry::Identical => return Ok(()),
-                InstalledEntry::Corrupt => {
-                    fs::remove_file(&path)?;
-                }
-                InstalledEntry::Collision => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "codegen work-product fingerprint collision",
-                    ));
-                }
+        let _lock = WorkProductMutationLock::acquire(&path)?;
+        match compare_installed(&path, key, fingerprints, bytes, self.kind)? {
+            InstalledEntry::NotFound => {}
+            InstalledEntry::Identical => return Ok(()),
+            InstalledEntry::Corrupt => {
+                fs::remove_file(&path)?;
             }
-            nia_compat::replace_path(&staged, &path)?;
-            Ok(())
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
+            InstalledEntry::Collision => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "codegen work-product fingerprint collision",
+                ));
+            }
         }
-        result
+        nia_compat::replace_path(staged.path(), &path)?;
+        staged.persist();
+        Ok(())
     }
 }
 
@@ -562,14 +551,6 @@ fn write_work_product(
     append_fingerprint(&mut header, payload_checksum(bytes, kind));
     output.write_all(&header)?;
     output.write_all(bytes)
-}
-
-fn staged_path(path: &Path) -> PathBuf {
-    path.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        WORK_PRODUCT_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 fn open_cache_file(path: &Path) -> io::Result<File> {

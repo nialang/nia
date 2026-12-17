@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::cache_fs::{
@@ -22,7 +21,6 @@ use nia_query::{FingerprintDomain, QueryFingerprintBuilder};
 const ARCHIVE_RESULT_PAYLOAD_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.archive-result-payload");
 const ARCHIVE_CACHE_STREAM_BYTES: usize = 64 * 1024;
-static ARCHIVE_CACHE_STAGE_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub(crate) struct PersistentArchiveCache {
@@ -79,35 +77,21 @@ impl PersistentArchiveCache {
         if !parent.as_os_str().is_empty() {
             ensure_output_directory(parent)?;
         }
-        let staged = staged_path(output);
-        let result: io::Result<bool> = (|| {
-            let mut staged_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            if !stream_payload(
-                &mut entry,
-                header.payload_len,
-                header.checksum,
-                Some(&mut staged_file),
-            )? {
-                return Ok(false);
-            }
-            staged_file.sync_all()?;
-            drop(staged_file);
-            nia_compat::replace_path(&staged, output)?;
-            Ok(true)
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
+        let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-archive", "tmp")?;
+        let mut copied = false;
+        staged.write_with(|file| {
+            copied = stream_payload(&mut entry, header.payload_len, header.checksum, Some(file))?;
+            Ok(())
+        })?;
+        if !copied {
+            retire_corrupt(&path, &mut entry);
+            return Ok(ArchiveCacheLookup::Corrupt);
         }
-        match result? {
-            true => Ok(ArchiveCacheLookup::Hit),
-            false => {
-                retire_corrupt(&path, &mut entry);
-                Ok(ArchiveCacheLookup::Corrupt)
-            }
-        }
+        staged.sync_all()?;
+        staged.close()?;
+        nia_compat::replace_path(staged.path(), output)?;
+        staged.persist();
+        Ok(ArchiveCacheLookup::Hit)
     }
 
     pub(crate) fn publish(
@@ -121,36 +105,27 @@ impl PersistentArchiveCache {
             .parent()
             .ok_or_else(|| io::Error::other("invalid static archive cache path"))?;
         ensure_cache_directory(&self.root, parent)?;
-        let staged = staged_path(&path);
-        let result = (|| {
-            let mut staged_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            write_archive(&mut staged_file, fingerprints, &mut archive)?;
-            staged_file.sync_all()?;
-            drop(staged_file);
+        let mut staged = nia_compat::TemporaryFile::create_in(parent, "nia-archive", "tmp")?;
+        staged.write_with(|file| write_archive(file, fingerprints, &mut archive))?;
+        staged.sync_all()?;
+        staged.close()?;
 
-            let _lock = ArchiveCacheMutationLock::acquire(&path)?;
-            match compare_installed(&path, fingerprints, &mut archive)? {
-                InstalledEntry::NotFound => {}
-                InstalledEntry::Identical => return Ok(()),
-                InstalledEntry::Corrupt => fs::remove_file(&path)?,
-                InstalledEntry::Collision => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "static archive cache fingerprint collision",
-                    ));
-                }
+        let _lock = ArchiveCacheMutationLock::acquire(&path)?;
+        match compare_installed(&path, fingerprints, &mut archive)? {
+            InstalledEntry::NotFound => {}
+            InstalledEntry::Identical => return Ok(()),
+            InstalledEntry::Corrupt => fs::remove_file(&path)?,
+            InstalledEntry::Collision => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "static archive cache fingerprint collision",
+                ));
             }
-            nia_compat::replace_path(&staged, &path)?;
-            let _ = nia_compat::sync_directory(parent);
-            Ok(())
-        })();
-        if result.is_err() || staged.exists() {
-            let _ = fs::remove_file(&staged);
         }
-        result
+        nia_compat::replace_path(staged.path(), &path)?;
+        staged.persist();
+        let _ = nia_compat::sync_directory(parent);
+        Ok(())
     }
 
     fn lookup_invalidation(
@@ -530,14 +505,6 @@ fn stream_file_chunks(
         ));
     }
     Ok(())
-}
-
-fn staged_path(path: &Path) -> PathBuf {
-    path.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        ARCHIVE_CACHE_STAGE_ID.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 fn open_cache_file(path: &Path) -> io::Result<File> {
