@@ -16,7 +16,7 @@ commands:
   audit system-imports     check system import descriptions against the sources
   report crate-boundaries  report workspace crate evidence
   report llvm-ir           rank generated LLVM IR modules and functions
-  report storage            inventory first-level build, test, cache, and CI storage
+  report storage            inventory build, test, cache, and CI storage
   baseline compiler        collect compiler performance samples
   baseline competitive     compare Nia, Rust, and Zig toolchains on fixed workloads
   baseline compare         compare compiler performance samples
@@ -111,7 +111,18 @@ fn llvm_ir_command(arguments: &[String]) -> MaintainResult<()> {
 
 fn storage_command(arguments: &[String]) -> MaintainResult<()> {
     let root = repository_root();
-    let mut options = storage::Options::for_repository(&root);
+    let options = storage_options(&root, arguments)?;
+    storage::run(&options)
+}
+
+fn storage_options(
+    root: &std::path::Path,
+    arguments: &[String],
+) -> MaintainResult<storage::Options> {
+    let mut options = storage::Options::for_repository(root);
+    let mut measure = false;
+    let mut max_depth = None;
+    let mut max_entries = None;
     let mut index = 0;
     while index < arguments.len() {
         let option = arguments[index].as_str();
@@ -122,12 +133,29 @@ fn storage_command(arguments: &[String]) -> MaintainResult<()> {
                 let value = take_value(arguments, &mut index, option)?;
                 options.older_than_days = Some(parse_usize(&value, option)? as u64);
             }
+            "--measure-bytes" => measure = true,
+            "--max-depth" => {
+                let value = take_value(arguments, &mut index, option)?;
+                max_depth = Some(parse_usize(&value, option)?);
+            }
+            "--max-entries" => {
+                let value = take_value(arguments, &mut index, option)?;
+                max_entries = Some(parse_usize(&value, option)?);
+            }
             "--json" => options.json = true,
             _ => return Err(format!("unknown storage report option: {option}")),
         }
         index += 1;
     }
-    storage::run(&options)
+    if measure || max_depth.is_some() || max_entries.is_some() {
+        if !measure {
+            return Err("--max-depth and --max-entries require --measure-bytes".to_owned());
+        }
+        let max_depth = max_depth.ok_or("--measure-bytes requires --max-depth")?;
+        let max_entries = max_entries.ok_or("--measure-bytes requires --max-entries")?;
+        options.measure = Some(storage::Measure::new(max_depth, max_entries)?);
+    }
+    Ok(options)
 }
 
 fn parse_f64(value: &str, option: &str) -> MaintainResult<f64> {
@@ -403,5 +431,39 @@ mod tests {
         let error = crate_boundaries_command(&["--max-rust-loc".to_owned(), "-1".to_owned()])
             .expect_err("negative source size should fail");
         assert!(error.contains("non-negative integer"));
+    }
+
+    #[test]
+    fn storage_measurement_requires_explicit_bounded_limits() {
+        let root = PathBuf::from("repository");
+        let error = storage_options(&root, &["--measure-bytes".to_owned()])
+            .expect_err("measurement requires explicit limits");
+        assert!(error.contains("--max-depth"));
+
+        let options = storage_options(
+            &root,
+            &[
+                "--measure-bytes".to_owned(),
+                "--max-depth".to_owned(),
+                "2".to_owned(),
+                "--max-entries".to_owned(),
+                "1000".to_owned(),
+            ],
+        )
+        .expect("valid bounded measurement options");
+        assert!(options.measure.is_some());
+
+        let error = storage_options(
+            &root,
+            &[
+                "--measure-bytes".to_owned(),
+                "--max-depth".to_owned(),
+                "65".to_owned(),
+                "--max-entries".to_owned(),
+                "1".to_owned(),
+            ],
+        )
+        .expect_err("depth is capped");
+        assert!(error.contains("must not exceed 64"));
     }
 }

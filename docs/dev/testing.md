@@ -165,6 +165,21 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   scratch, caches, and CI evidence. `--older-than-days N` filters by age and
   `--json` provides structured output. The report has no deletion mode, so it
   is safe to run while builds or tests are active.
+  The shallow report budgets 100,000 entries. Use the following command
+  to include logical file sizes within explicit depth and entry limits.
+
+  ```sh
+  cargo maintain report storage --root target/scratch --json --measure-bytes --max-depth 2 --max-entries 20000
+  ```
+
+  Each immediate child starts at depth zero and consumes one visit before
+  age filtering. A budget smaller than the top-level listing fails. Remaining
+  visits cover descendants in top-level path order. Maximum depth is 64 and
+  maximum budget is one million entries. Incomplete counts appear as `null`
+  or `-`. Check `measurement_complete` before comparing `apparent_bytes`.
+  Partial sizes are lower bounds. Each regular file path contributes its
+  length, including hard links. Symlinks and reparse points are skipped.
+  Use these figures to investigate storage, never to infer reclaimable space.
 - Production scratch files and directories use `nia_compat::TemporaryFile`
   and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
   and remove owned artifacts when their owners drop. Keep the owner alive for

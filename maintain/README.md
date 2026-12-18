@@ -46,8 +46,16 @@ baselines.
   It reports each path, a coarse ownership label, direct child count, and
   modification time. `--age` adds whole-day ages, `--older-than-days N`
   filters by that age, `--root PATH` selects another root, and `--json`
-  produces structured output. The command never deletes or recursively scans
-  entries.
+  produces structured output. The default budget is 100,000 entries across
+  the listing and direct counts. An incomplete count appears as `null` in
+  JSON or `-` in text. The report never deletes files.
+- `report storage --root target/scratch --measure-bytes --max-depth 2 --max-entries 20000 --json`
+  adds logical file sizes. Each top-level entry costs one visit before age
+  filtering. A root too wide for the budget fails without printing partial
+  rows. Remaining visits cover descendants in top-level path order. Depth
+  starts at zero for each row and can reach 64. The maximum budget is
+  1,000,000. A row with `measurement_complete=false` gives a lower bound.
+  Hard links count per path. Links and reparse points contribute no bytes.
 
 ## Repository Audits
 
