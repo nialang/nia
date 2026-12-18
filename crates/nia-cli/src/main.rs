@@ -1379,7 +1379,7 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
     if let Err(message) = context.settings.imports.install(&driver) {
         return library_error(message, format);
     }
-    let roots = match driver.imported_library_call_roots(&request).result {
+    let roots = match context.settings.imports.call_roots(&driver, &request) {
         Ok(roots) => roots,
         Err(error) => {
             entry.report_driver_error(&error, format);

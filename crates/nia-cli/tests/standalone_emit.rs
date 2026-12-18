@@ -38,7 +38,6 @@ fn run(root: &Path) -> Option<i32> {
 fn standalone_restores_only_complete_matching_actions() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("standalone-emit");
-    fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("main.nia"),
         r#"
@@ -54,20 +53,28 @@ pub fun main(init: process::Init) process::ExitCode!() {
     .unwrap();
     let dep = root.join("value.nia");
     fs::write(&dep, "pub fun get() u8 { 7 }").unwrap();
-    assert!(!hit(&emit(&root, &[])));
+    let cold = emit(&root, &[]);
+    assert!(!hit(&cold));
+    assert_eq!(cold["counters"]["driver.compiler_session.created"], 1);
     let path = root.join("app.exe");
     let bytes = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
-    let warm = emit(&root, &[]);
-    assert!(hit(&warm));
-    assert!(
-        !warm["timings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|stage| stage["name"] == "native_codegen_preparation")
-    );
-    assert_eq!(fs::read(&path).unwrap(), bytes);
+    // Exercise restoration both without an output and with it in place.
+    // Eager library root discovery used to mutate the provider plan before
+    // lookup and make the second identical request miss.
+    for _ in 0..2 {
+        let warm = emit(&root, &[]);
+        assert!(hit(&warm));
+        assert!(warm["counters"]["driver.compiler_session.created"].is_null());
+        assert!(
+            !warm["timings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|stage| stage["name"] == "native_codegen_preparation")
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
     assert_eq!(run(&root), Some(7));
     assert!(!hit(&emit(&root, &["--opt-report"])));
     assert!(!hit(&emit(&root, &["--release"])));

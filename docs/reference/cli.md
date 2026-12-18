@@ -402,6 +402,13 @@ are currently rejected.
 
 #### Library contract and reuse
 
+For `nia emit --exe --cache-dir <path>` without library imports, a matching
+loader manifest and executable cache entry allow the driver to restore the
+output without starting a compiler session. If the loader cannot establish
+the full set of inputs, the driver can run a check before reuse. Imported
+libraries need call and function reference information to determine native
+link requirements. This discovery can start a compiler session before lookup.
+
 Pass the same `--cache-dir` to consecutive `nia check` processes to reuse
 a matching check report. The generated module has a logical identity based
 on the library series. Moving the index or replacing an implementation with

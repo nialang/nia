@@ -210,6 +210,19 @@ impl Imports {
         Ok(())
     }
 
+    /// Only installed library bindings can contribute native call roots.
+    /// Discovering roots prepares codegen, so skip it for source-only programs.
+    pub fn call_roots(
+        &self,
+        driver: &Driver,
+        request: &CheckRequest,
+    ) -> Result<BTreeMap<String, Vec<String>>, nia_driver::DriverError> {
+        if self.0.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        driver.imported_library_call_roots(request).result
+    }
+
     pub fn link(
         &self,
         options: &mut LinkOptions,
@@ -915,9 +928,8 @@ pub fn publish(
     destination: &Path,
 ) -> Result<(), String> {
     let target = driver.config().artifact_target;
-    let roots = driver
-        .imported_library_call_roots(&request)
-        .result
+    let roots = imports
+        .call_roots(driver, &request)
         .map_err(|error| nia_driver::render_driver_error(&error, None, None))?;
     let library = Library::declaration(declaration, target, |selection| {
         driver.library_interface(&request, selection)
