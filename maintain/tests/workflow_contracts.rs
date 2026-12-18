@@ -279,6 +279,21 @@ fn git_fuzz_artifacts_have_bounded_failure_retention() {
 }
 
 #[test]
+fn git_parser_regressions_have_bounded_retention() {
+    let workflow = workflow("git-parsers.yml");
+    let upload = workflow
+        .split("      - name: Upload minimized property cases\n")
+        .nth(1)
+        .expect("property artifact upload step")
+        .split("\n      - name:")
+        .next()
+        .expect("property upload body");
+    assert!(upload.contains("if: always()"));
+    assert!(upload.contains("path: crates/nia-git/**/proptest-regressions/"));
+    assert!(upload.contains("retention-days: 14"));
+}
+
+#[test]
 fn release_workflow_publishes_the_supported_host_matrix() {
     let workflow = workflow("release.yml");
     assert!(workflow.contains("      - \"v*\""));

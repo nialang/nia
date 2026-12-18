@@ -75,3 +75,4 @@ jobs:
           name: nia-git-proptest-regressions-${{ matrix.os }}
           path: crates/nia-git/**/proptest-regressions/
           if-no-files-found: ignore
+          retention-days: 14
