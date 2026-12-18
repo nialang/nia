@@ -147,6 +147,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   limits. Maintenance-tool tests use the same override for their owned
   temporary directories. Nia compiler staging files also use this root while the
   variable is set. Changing roots leaves previous caches in place.
+- The Windows VS Code smoke script also uses NIA_TEST_TEMP_ROOT for its
+  profile and workspace, then removes the owned tree on success or failure.
 - `TestDir` scratch lives under a per-process directory protected by an OS
   lease. A later test process reclaims roots only after acquiring the lease,
   keeping concurrent test runs intact while recovering scratch left by forced

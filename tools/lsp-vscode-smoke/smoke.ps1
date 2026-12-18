@@ -19,6 +19,10 @@ $ErrorActionPreference = 'Stop'
 $executable = (Resolve-Path -LiteralPath $Code).Path
 $serverPath = (Resolve-Path -LiteralPath $Server).Path
 $vsixPath = (Resolve-Path -LiteralPath $Vsix).Path
+$configuredTemporaryRoot = $env:NIA_TEST_TEMP_ROOT
+if (-not $configuredTemporaryRoot -or -not [IO.Path]::IsPathRooted($configuredTemporaryRoot)) {
+    $configuredTemporaryRoot = [IO.Path]::GetTempPath()
+}
 $cliCommand = Get-Command $Cli -ErrorAction SilentlyContinue
 if (-not $cliCommand) { throw "cannot find VS Code CLI $Cli" }
 $cliPath = $cliCommand.Source
@@ -40,7 +44,7 @@ function Invoke-Waited([string] $FilePath, [string[]] $Arguments, [string] $What
 
 $harness = $PSScriptRoot
 $repository = Split-Path -Parent (Split-Path -Parent $harness)
-$root = Join-Path ([IO.Path]::GetTempPath()) ("nia-vscode-smoke-" + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $configuredTemporaryRoot ("nia-vscode-smoke-" + [guid]::NewGuid().ToString('N'))
 try {
     $user = Join-Path $root 'user'
     $settings = Join-Path $user 'User/settings.json'
