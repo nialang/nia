@@ -233,12 +233,17 @@ fn performance_workflow_uses_rust_baselines_and_preserves_evidence() {
         "--compiler-source-root \"${{ steps.main_baseline.outputs.source }}\"",
         "reference.json",
         "reference.log",
+        "rm -rf target/nia-perf",
     ] {
         assert!(
             workflow.contains(command),
             "missing paired baseline {command}"
         );
     }
+    assert!(
+        workflow.find("rm -rf target/nia-perf")
+            < workflow.find("Collect reference baseline on this runner")
+    );
     assert!(!workflow.contains("gh run download"));
     let reference = workflow
         .split("      - name: Collect reference baseline on this runner\n")
