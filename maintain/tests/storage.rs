@@ -62,13 +62,13 @@ fn cargo_profile_roles_require_real_sibling_markers() {
 }
 
 #[test]
-fn storage_recognizes_a_fresh_cargo_profile_and_preview_preserves_it() {
+fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
     let fixture = test_dir("storage-live-cargo");
     fs::create_dir(fixture.join("src")).unwrap();
     fs::write(fixture.join("src/lib.rs"), "pub fn value() -> u8 { 1 }").unwrap();
     fs::write(
         fixture.join("Cargo.toml"),
-        "[workspace]\n[package]\nname = \"storage-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        "[workspace]\n[package]\nname = \"storage-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[features]\nalternate = []\n",
     ).unwrap();
     let target = fixture.join("artifacts");
     let build = fixture.join("work");
@@ -83,8 +83,29 @@ fn storage_recognizes_a_fresh_cargo_profile_and_preview_preserves_it() {
             .env_remove("CARGO_BUILD_TARGET")
             .output_timeout_for_build("isolated Cargo inventory");
         assert!(output.status.success(), "{output:?}");
+        output.stdout
     };
-    cargo(&["check", "-j", "1"]);
+    let check = |feature: &str, fresh: bool| {
+        let stdout = cargo(&[
+            "check",
+            "-j",
+            "1",
+            "--message-format=json",
+            "--features",
+            feature,
+        ]);
+        let artifacts: Vec<_> = serde_json::Deserializer::from_slice(&stdout)
+            .into_iter::<Value>()
+            .map(Result::unwrap)
+            .filter(|event| {
+                event["reason"] == "compiler-artifact"
+                    && event["target"]["name"] == "storage_fixture"
+            })
+            .collect();
+        assert_eq!(artifacts.len(), 1, "{artifacts:?}");
+        assert_eq!(artifacts[0]["fresh"], fresh);
+    };
+    check("", false);
     let profile = build.join("debug");
     let rows = kinds(&profile, &[]);
     assert_eq!(rows["build"], "cargo-build-intermediates");
@@ -93,7 +114,7 @@ fn storage_recognizes_a_fresh_cargo_profile_and_preview_preserves_it() {
         Some("cargo-incremental"),
         "{rows:?}"
     );
-    let inspect = || {
+    let inspect = |members: u64| {
         let output = report(
             &profile,
             &[
@@ -110,12 +131,43 @@ fn storage_recognizes_a_fresh_cargo_profile_and_preview_preserves_it() {
         assert!(output.status.success(), "{output:?}");
         let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(rows[0]["measurement_status"], "complete");
-        rows[0]["apparent_bytes"].as_u64().unwrap()
+        let grouped = groups(&profile, "incremental", "2000");
+        assert_eq!(grouped.len(), 1, "{grouped:?}");
+        let group = &grouped[0];
+        assert_eq!(group["stem"], "storage_fixture");
+        assert_eq!(group["members"], members);
+        assert_eq!(group["measurement_complete"], true);
+        assert_eq!(group["apparent_bytes"], rows[0]["apparent_bytes"]);
+        assert_eq!(
+            group["measured_entries"].as_u64().unwrap() + 1,
+            rows[0]["measured_entries"]
+        );
+        eprintln!("cargo_incremental {group}");
+        grouped
     };
-    let before = inspect();
-    assert!(before > 0);
+    let before = inspect(1);
+    assert!(before[0]["apparent_bytes"].as_u64().unwrap() > 0);
+    check("", true);
+    assert_eq!(inspect(1), before);
+    for value in [12, 123, 1] {
+        fs::write(
+            fixture.join("src/lib.rs"),
+            format!("pub fn value() -> u8 {{ {value} }}"),
+        )
+        .unwrap();
+        check("", false);
+        let edited = inspect(1);
+        check("", true);
+        assert_eq!(inspect(1), edited);
+    }
+    check("alternate", false);
+    let variants = inspect(2);
+    for feature in ["", "alternate", ""] {
+        check(feature, true);
+        assert_eq!(inspect(2), variants);
+    }
     cargo(&["clean", "--dry-run", "-p", "storage-fixture"]);
-    assert_eq!(inspect(), before);
+    assert_eq!(inspect(2), variants);
 }
 
 #[test]

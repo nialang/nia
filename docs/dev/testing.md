@@ -228,6 +228,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   including host artifacts. Even a package-specific clean can invalidate
   multiple builds. Keep unrelated scratch and evidence under separate
   ownership and avoid deleting individual hashed directories by age.
+  To check growth after edits, run the isolated Cargo fixture with
+  `cargo test -p nia-maintain --test storage storage_tracks_cargo_edits_reuse_and_cleanup_preview -- --nocapture`.
+  It checks Cargo's structured freshness events, compares ordinary and
+  grouped measurements, and switches between two feature configurations.
+  Compare consecutive warm runs within a configuration. Rustc can retain
+  additional internal files after the first edit.
 - Production scratch files and directories use `nia_compat::TemporaryFile`
   and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
   and remove owned artifacts when their owners drop. Keep the owner alive for
