@@ -338,25 +338,21 @@ fn item_signatures_roundtrip_rehydrates_all_stable_fields() {
         .expect("encode rehydrated signatures");
     assert_eq!(old_payload, new_payload);
 
-    let path = cache.item_signatures_path(key);
+    let identity = SignatureItemSignaturesIdentity {
+        key,
+        namespace,
+        module: &module,
+        set: SignatureItemSet::Types,
+        program_sources,
+        source_len: 512,
+    };
+    let path = HistoryKey::from(identity).path(cache.root());
     let mut corrupt = fs::read(&path).expect("read signatures entry");
     corrupt[0] ^= 0xff;
     fs::write(&path, corrupt).expect("corrupt signatures entry");
     assert_eq!(
         cache
-            .load_item_signatures(
-                SignatureItemSignaturesIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set: SignatureItemSet::Types,
-                    program_sources,
-                    source_len: 512,
-                },
-                &modules,
-                &new_symbols,
-                &new_store,
-            )
+            .load_item_signatures(identity, &modules, &new_symbols, &new_store,)
             .expect("load corrupt signatures"),
         SignatureItemSignaturesLookup::Corrupt
     );

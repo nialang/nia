@@ -52,6 +52,8 @@ use crate::{
 };
 
 mod entry_codec;
+mod history;
+use history::{History, HistoryKey};
 mod executable_edges;
 pub(crate) mod function_facts;
 #[path = "signature_cache/item_signatures.rs"]

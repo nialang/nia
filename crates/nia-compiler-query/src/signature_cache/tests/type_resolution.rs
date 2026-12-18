@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn repeated_graphs_share_resolution_storage_without_aliasing_unpublished_keys() {
+    let root = temp_dir("resolution-history");
+    let cache = PersistentSignatureCache::new(root.to_path_buf());
+    let module = StableModuleKey::from_source_identity(SourceIdentity::new("main.nia"));
+    let namespace = FrontendCacheNamespace::from_parts([1, 2]);
+    let set = SignatureItemSet::Types;
+    let source_version = SourceVersion {
+        id: SourceId::isolated(),
+        revision: SourceRevision(1),
+    };
+    let identity = |n| {
+        let program_sources = FrontendProgramSourceFingerprint::from_parts([n, 1]);
+        let key =
+            FrontendSignatureTypeResolutionCacheKey::new(namespace, &module, set, program_sources);
+        SignatureTypeResolutionIdentity {
+            key,
+            namespace,
+            module: &module,
+            set,
+            program_sources,
+            source_version,
+            source_len: 1,
+        }
+    };
+    let store = nia_node_id::NodeStore::new();
+    let symbols = SymbolTable::new();
+    let resolution = TypeResolution {
+        node_type_names: Default::default(),
+        node_qualified_type_names: Default::default(),
+        unresolved_type_candidates: Default::default(),
+        node_const_generic_names: NodeMap::builder(&store).finish(),
+        diagnostics: Vec::new(),
+    };
+    let load = |n| {
+        cache
+            .load_type_resolution(identity(n), &HashMap::new(), &symbols, &store)
+            .unwrap()
+    };
+    for n in 0..24 {
+        assert_eq!(load(n), SignatureTypeResolutionLookup::NotFound);
+        cache
+            .publish_type_resolution(identity(n), &resolution, &HashMap::new(), &symbols, false)
+            .unwrap();
+    }
+    let directory = root.join("artifacts/frontend/protocol/signature-type-resolutions");
+    let files = fs::read_dir(directory)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "str"))
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    assert_eq!(load(15), SignatureTypeResolutionLookup::NotFound);
+    for n in 16..24 {
+        assert!(matches!(load(n), SignatureTypeResolutionLookup::Hit(_)));
+    }
+}
+
+#[test]
 fn type_resolution_encoding_is_independent_of_map_insertion_order() {
     let version = SourceVersion {
         id: SourceId::isolated(),
@@ -306,26 +364,22 @@ fn type_resolution_rehydrates_current_source_module_and_symbol_owners() {
     );
     assert_eq!(loaded.node_const_generic_names.store_id(), new_store.id());
 
-    let path = cache.type_resolution_path(key);
+    let identity = SignatureTypeResolutionIdentity {
+        key,
+        namespace,
+        module: &module,
+        set: SignatureItemSet::Types,
+        program_sources,
+        source_version: new_version,
+        source_len: 23,
+    };
+    let path = HistoryKey::from(identity).path(cache.root());
     let mut corrupt = fs::read(&path).expect("read entry");
     corrupt[0] ^= 0xff;
     fs::write(&path, corrupt).expect("corrupt entry");
     assert_eq!(
         cache
-            .load_type_resolution(
-                SignatureTypeResolutionIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set: SignatureItemSet::Types,
-                    program_sources,
-                    source_version: new_version,
-                    source_len: 23,
-                },
-                &modules,
-                &new_symbols,
-                &new_store,
-            )
+            .load_type_resolution(identity, &modules, &new_symbols, &new_store,)
             .expect("load corrupt entry"),
         SignatureTypeResolutionLookup::Corrupt
     );

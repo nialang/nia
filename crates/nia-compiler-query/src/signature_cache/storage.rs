@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-fn signature_product_directory(root: &Path, product: &str) -> PathBuf {
+pub(super) fn signature_product_directory(root: &Path, product: &str) -> PathBuf {
     root.join("artifacts")
         .join("frontend")
         .join(FRONTEND_CACHE.path_component)
@@ -74,6 +74,56 @@ impl PersistentSignatureCache {
         &self.root
     }
 
+    fn publish_history(
+        &self,
+        id: HistoryKey<'_>,
+        payload: &[u8],
+        replace: bool,
+        exists: &AtomicBool,
+    ) -> io::Result<()> {
+        let path = id.path(&self.root);
+        ensure_cache_directory(&self.root, path.parent().expect("signature directory"))?;
+        let _lock = lock_signature_entry(&path)?;
+        let previous = read_signature_cache_entry(&path)?;
+        let mut history = match &previous {
+            SignatureCacheEntryRead::Bytes(bytes) => id.decode(bytes).unwrap_or_default(),
+            _ => History::default(),
+        };
+        if replace || history.get(id).is_none() {
+            history.insert(id, payload);
+            write_history(&path, &history.encode(id)?)?;
+        }
+        exists.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn remove_history_version(
+        &self,
+        id: HistoryKey<'_>,
+        observed: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let path = id.path(&self.root);
+        let _lock = lock_signature_entry(&path)?;
+        let SignatureCacheEntryRead::Bytes(current) = read_signature_cache_entry(&path)? else {
+            return Ok(());
+        };
+        let Some(mut history) = id.decode(&current) else {
+            return Ok(());
+        };
+        let Some(payload) = history.get(id) else {
+            return Ok(());
+        };
+        if observed.is_some_and(|bytes| bytes != payload) {
+            return Ok(());
+        }
+        history.remove(id);
+        if history.is_empty() {
+            fs::remove_file(path)
+        } else {
+            write_history(&path, &history.encode(id)?)
+        }
+    }
+
     pub(crate) fn load_type_resolution(
         &self,
         identity: SignatureTypeResolutionIdentity<'_>,
@@ -91,7 +141,8 @@ impl PersistentSignatureCache {
             );
             return Ok(SignatureTypeResolutionLookup::NotFound);
         }
-        let path = self.type_resolution_path(identity.key);
+        let id = HistoryKey::from(identity);
+        let path = id.path(&self.root);
         let encoded = match read_signature_cache_entry(&path)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
@@ -102,9 +153,12 @@ impl PersistentSignatureCache {
                 return Ok(SignatureTypeResolutionLookup::NotFound);
             }
         };
-        let Some(payload) = decode_entry(&encoded, identity) else {
+        let Some(history) = id.decode(&encoded) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureTypeResolutionLookup::Corrupt);
+        };
+        let Some(payload) = history.get(id) else {
+            return Ok(SignatureTypeResolutionLookup::NotFound);
         };
         let Some(resolution) = decode_type_resolution(
             payload,
@@ -114,7 +168,7 @@ impl PersistentSignatureCache {
             symbols,
             node_store,
         ) else {
-            retire_corrupt(&path, &encoded);
+            let _ = self.remove_history_version(id, Some(payload));
             return Ok(SignatureTypeResolutionLookup::Corrupt);
         };
         Ok(SignatureTypeResolutionLookup::Hit(Box::new(resolution)))
@@ -131,29 +185,18 @@ impl PersistentSignatureCache {
         if !resolution.diagnostics.is_empty() {
             return Ok(());
         }
-        let path = self.type_resolution_path(identity.key);
-        if !replace && open_cache_file(&path).is_ok() {
-            self.type_resolution_directory_exists
-                .store(true, Ordering::Release);
-            return Ok(());
-        }
         let payload =
             encode_type_resolution(resolution, identity.source_version, module_paths, symbols)?;
-        let encoded = encode_entry(identity, &payload);
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("invalid signature cache path"))?;
-        ensure_cache_directory(&self.root, parent)?;
-        let publication = atomic_publish(&path, &encoded, replace);
-        if publication.is_ok() {
-            self.type_resolution_directory_exists
-                .store(true, Ordering::Release);
-        }
-        publication
+        self.publish_history(
+            identity.into(),
+            &payload,
+            replace,
+            &self.type_resolution_directory_exists,
+        )
     }
 
-    pub(crate) fn remove_type_resolution(&self, key: FrontendSignatureTypeResolutionCacheKey) {
-        remove_cache_entry(&self.type_resolution_path(key));
+    pub(crate) fn remove_type_resolution(&self, identity: SignatureTypeResolutionIdentity<'_>) {
+        let _ = self.remove_history_version(identity.into(), None);
     }
 
     pub(crate) fn load_type_lowering(
@@ -167,7 +210,8 @@ impl PersistentSignatureCache {
             nia_timing::emit_counter("frontend.signature_type_lowering_reuse_directory_skips", 1);
             return Ok(SignatureTypeLoweringLookup::NotFound);
         }
-        let path = self.type_lowering_path(identity.key);
+        let id = HistoryKey::from(identity);
+        let path = id.path(&self.root);
         let encoded = match read_signature_cache_entry(&path)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
@@ -178,15 +222,18 @@ impl PersistentSignatureCache {
                 return Ok(SignatureTypeLoweringLookup::NotFound);
             }
         };
-        let Some(payload) = decode_type_lowering_entry(&encoded, identity) else {
+        let Some(history) = id.decode(&encoded) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureTypeLoweringLookup::Corrupt);
+        };
+        let Some(payload) = history.get(id) else {
+            return Ok(SignatureTypeLoweringLookup::NotFound);
         };
         let Some(module_id) = modules
             .get(identity.module.source_identity().normalized_path())
             .copied()
         else {
-            retire_corrupt(&path, &encoded);
+            let _ = self.remove_history_version(id, Some(payload));
             return Ok(SignatureTypeLoweringLookup::Corrupt);
         };
         let Some(lowering) = decode_type_lowering(
@@ -199,7 +246,7 @@ impl PersistentSignatureCache {
             module_id,
         )?
         else {
-            retire_corrupt(&path, &encoded);
+            let _ = self.remove_history_version(id, Some(payload));
             return Ok(SignatureTypeLoweringLookup::Corrupt);
         };
         Ok(SignatureTypeLoweringLookup::Hit(Box::new(lowering)))
@@ -220,12 +267,6 @@ impl PersistentSignatureCache {
         {
             return Ok(());
         }
-        let path = self.type_lowering_path(identity.key);
-        if !replace && open_cache_file(&path).is_ok() {
-            self.type_lowering_directory_exists
-                .store(true, Ordering::Release);
-            return Ok(());
-        }
         let payload = encode_type_lowering(
             lowering,
             identity.source_version,
@@ -233,21 +274,16 @@ impl PersistentSignatureCache {
             symbols,
             type_store,
         )?;
-        let encoded = encode_type_lowering_entry(identity, &payload);
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("invalid signature cache path"))?;
-        ensure_cache_directory(&self.root, parent)?;
-        let publication = atomic_publish(&path, &encoded, replace);
-        if publication.is_ok() {
-            self.type_lowering_directory_exists
-                .store(true, Ordering::Release);
-        }
-        publication
+        self.publish_history(
+            identity.into(),
+            &payload,
+            replace,
+            &self.type_lowering_directory_exists,
+        )
     }
 
-    pub(crate) fn remove_type_lowering(&self, key: FrontendSignatureTypeLoweringCacheKey) {
-        remove_cache_entry(&self.type_lowering_path(key));
+    pub(crate) fn remove_type_lowering(&self, identity: SignatureTypeLoweringIdentity<'_>) {
+        let _ = self.remove_history_version(identity.into(), None);
     }
 
     pub(crate) fn load_item_signatures(
@@ -264,7 +300,8 @@ impl PersistentSignatureCache {
             );
             return Ok(SignatureItemSignaturesLookup::NotFound);
         }
-        let path = self.item_signatures_path(identity.key);
+        let id = HistoryKey::from(identity);
+        let path = id.path(&self.root);
         let encoded = match read_signature_cache_entry(&path)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
@@ -275,15 +312,18 @@ impl PersistentSignatureCache {
                 return Ok(SignatureItemSignaturesLookup::NotFound);
             }
         };
-        let Some(payload) = decode_item_signatures_entry(&encoded, identity) else {
+        let Some(history) = id.decode(&encoded) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureItemSignaturesLookup::Corrupt);
+        };
+        let Some(payload) = history.get(id) else {
+            return Ok(SignatureItemSignaturesLookup::NotFound);
         };
         let Some(module_id) = modules
             .get(identity.module.source_identity().normalized_path())
             .copied()
         else {
-            retire_corrupt(&path, &encoded);
+            let _ = self.remove_history_version(id, Some(payload));
             return Ok(SignatureItemSignaturesLookup::Corrupt);
         };
         let Some(signatures) = decode_item_signatures(
@@ -295,7 +335,7 @@ impl PersistentSignatureCache {
             module_id,
         )?
         else {
-            retire_corrupt(&path, &encoded);
+            let _ = self.remove_history_version(id, Some(payload));
             return Ok(SignatureItemSignaturesLookup::Corrupt);
         };
         Ok(SignatureItemSignaturesLookup::Hit(Box::new(signatures)))
@@ -313,28 +353,17 @@ impl PersistentSignatureCache {
         if !signatures.diagnostics.is_empty() {
             return Ok(());
         }
-        let path = self.item_signatures_path(identity.key);
-        if !replace && open_cache_file(&path).is_ok() {
-            self.item_signature_directory_exists
-                .store(true, Ordering::Release);
-            return Ok(());
-        }
         let payload = encode_item_signatures(signatures, module_paths, symbols, type_store)?;
-        let encoded = encode_item_signatures_entry(identity, &payload);
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("invalid signature cache path"))?;
-        ensure_cache_directory(&self.root, parent)?;
-        let publication = atomic_publish(&path, &encoded, replace);
-        if publication.is_ok() {
-            self.item_signature_directory_exists
-                .store(true, Ordering::Release);
-        }
-        publication
+        self.publish_history(
+            identity.into(),
+            &payload,
+            replace,
+            &self.item_signature_directory_exists,
+        )
     }
 
-    pub(crate) fn remove_item_signatures(&self, key: FrontendSignatureItemSignaturesCacheKey) {
-        remove_cache_entry(&self.item_signatures_path(key));
+    pub(crate) fn remove_item_signatures(&self, identity: SignatureItemSignaturesIdentity<'_>) {
+        let _ = self.remove_history_version(identity.into(), None);
     }
 
     pub(crate) fn load_extension_validation_diagnostics(
@@ -498,30 +527,6 @@ impl PersistentSignatureCache {
         remove_cache_entry(&self.check_certificate_path(key));
     }
 
-    pub(crate) fn type_resolution_path(
-        &self,
-        key: FrontendSignatureTypeResolutionCacheKey,
-    ) -> PathBuf {
-        let [first, second] = key.parts();
-        signature_product_directory(&self.root, "signature-type-resolutions")
-            .join(format!("{first:016x}{second:016x}.str"))
-    }
-
-    pub(crate) fn type_lowering_path(&self, key: FrontendSignatureTypeLoweringCacheKey) -> PathBuf {
-        let [first, second] = key.parts();
-        signature_product_directory(&self.root, "signature-type-lowerings")
-            .join(format!("{first:016x}{second:016x}.stl"))
-    }
-
-    pub(crate) fn item_signatures_path(
-        &self,
-        key: FrontendSignatureItemSignaturesCacheKey,
-    ) -> PathBuf {
-        let [first, second] = key.parts();
-        signature_product_directory(&self.root, "signature-item-signatures")
-            .join(format!("{first:016x}{second:016x}.sis"))
-    }
-
     pub(crate) fn extension_validation_diagnostics_path(
         &self,
         key: FrontendExtensionValidationDiagnosticsCacheKey,
@@ -559,7 +564,18 @@ impl PersistentSignatureCache {
     }
 }
 
+// Caller holds the mutation stripe across read, merge and replacement.
+fn write_history(path: &Path, encoded: &[u8]) -> io::Result<()> {
+    let staged = stage_entry(path, encoded)?;
+    fs::rename(staged.path(), path)
+}
+
 fn atomic_publish(path: &Path, encoded: &[u8], replace: bool) -> io::Result<()> {
+    let staged = stage_entry(path, encoded)?;
+    install_staged_entry(path, staged.path(), replace)
+}
+
+fn stage_entry(path: &Path, encoded: &[u8]) -> io::Result<nia_compat::TemporaryFile> {
     validate_entry_size(encoded.len())?;
     let parent = path
         .parent()
@@ -570,7 +586,7 @@ fn atomic_publish(path: &Path, encoded: &[u8], replace: bool) -> io::Result<()> 
     // view. A crash can leave a cache miss or a record the decoder rejects.
     staged.write_all(encoded)?;
     staged.close()?;
-    install_staged_entry(path, staged.path(), replace)
+    Ok(staged)
 }
 
 fn install_staged_entry(path: &Path, staged: &Path, replace: bool) -> io::Result<()> {
@@ -729,6 +745,45 @@ mod tests {
 
     fn test_root(name: &str) -> nia_test_support::TestDir {
         nia_test_support::test_dir(&format!("signature-cache-storage-{name}"))
+    }
+
+    #[test]
+    fn racing_history_updates_keep_distinct_versions_and_ignore_stale_retirement() {
+        let root = test_root("concurrent-history");
+        let cache = PersistentSignatureCache::new(root.to_path_buf());
+        let module =
+            StableModuleKey::from_source_identity(nia_source::SourceIdentity::new("main.nia"));
+        let id = |n| {
+            HistoryKey::from(SignatureItemSignaturesIdentity {
+                key: FrontendSignatureItemSignaturesCacheKey::from_parts([n, 0]),
+                namespace: FrontendCacheNamespace::from_parts([1, 2]),
+                module: &module,
+                set: SignatureItemSet::Types,
+                program_sources: FrontendProgramSourceFingerprint::from_parts([n, 1]),
+                source_len: 12,
+            })
+        };
+        let exists = &cache.item_signature_directory_exists;
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for n in 0..4 {
+                let (cache, barrier) = (&cache, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache
+                        .publish_history(id(n), &[n as u8], false, exists)
+                        .unwrap();
+                });
+            }
+        });
+        cache.publish_history(id(1), b"new", true, exists).unwrap();
+        cache.remove_history_version(id(1), Some(&[1])).unwrap();
+        let bytes = fs::read(id(0).path(&root)).unwrap();
+        let history = id(0).decode(&bytes).unwrap();
+        assert_eq!(history.get(id(1)), Some(b"new".as_slice()));
+        for n in [0, 2, 3] {
+            assert_eq!(history.get(id(n)), Some([n as u8].as_slice()));
+        }
     }
 
     fn assert_no_staging_files(root: &Path) {

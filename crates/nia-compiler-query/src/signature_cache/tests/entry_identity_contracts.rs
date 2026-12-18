@@ -1,5 +1,15 @@
 use super::*;
 
+fn encode_history(id: HistoryKey<'_>, payload: &[u8]) -> Vec<u8> {
+    let mut history = History::default();
+    history.insert(id, payload);
+    history.encode(id).unwrap()
+}
+
+fn lookup<'a>(encoded: &'a [u8], id: HistoryKey<'_>) -> Option<&'a [u8]> {
+    id.decode(encoded)?.get(id)
+}
+
 fn stable_module(path: &str) -> StableModuleKey {
     StableModuleKey::from_source_identity(SourceIdentity::new(path))
 }
@@ -25,10 +35,10 @@ fn type_resolution_entry_identity_rejects_each_stale_field() {
         source_version: source_version(),
         source_len: 31,
     };
-    let encoded = encode_entry(identity, b"type-resolution");
+    let encoded = encode_history(identity.into(), b"type-resolution");
 
     assert_eq!(
-        decode_entry(&encoded, identity),
+        lookup(&encoded, identity.into()),
         Some(b"type-resolution".as_slice())
     );
     for stale in [
@@ -57,7 +67,7 @@ fn type_resolution_entry_identity_rejects_each_stale_field() {
             ..identity
         },
     ] {
-        assert_eq!(decode_entry(&encoded, stale), None);
+        assert_eq!(lookup(&encoded, stale.into()), None);
     }
 }
 
@@ -74,10 +84,10 @@ fn type_lowering_entry_identity_rejects_each_stale_field() {
         source_version: source_version(),
         source_len: 31,
     };
-    let encoded = encode_type_lowering_entry(identity, b"type-lowering");
+    let encoded = encode_history(identity.into(), b"type-lowering");
 
     assert_eq!(
-        decode_type_lowering_entry(&encoded, identity),
+        lookup(&encoded, identity.into()),
         Some(b"type-lowering".as_slice())
     );
     for stale in [
@@ -106,7 +116,7 @@ fn type_lowering_entry_identity_rejects_each_stale_field() {
             ..identity
         },
     ] {
-        assert_eq!(decode_type_lowering_entry(&encoded, stale), None);
+        assert_eq!(lookup(&encoded, stale.into()), None);
     }
 }
 
@@ -122,10 +132,10 @@ fn item_signatures_entry_identity_rejects_each_stale_field() {
         program_sources: crate::FrontendProgramSourceFingerprint::from_parts([5, 6]),
         source_len: 31,
     };
-    let encoded = encode_item_signatures_entry(identity, b"item-signatures");
+    let encoded = encode_history(identity.into(), b"item-signatures");
 
     assert_eq!(
-        decode_item_signatures_entry(&encoded, identity),
+        lookup(&encoded, identity.into()),
         Some(b"item-signatures".as_slice())
     );
     for stale in [
@@ -154,7 +164,7 @@ fn item_signatures_entry_identity_rejects_each_stale_field() {
             ..identity
         },
     ] {
-        assert_eq!(decode_item_signatures_entry(&encoded, stale), None);
+        assert_eq!(lookup(&encoded, stale.into()), None);
     }
 }
 

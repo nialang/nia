@@ -256,26 +256,22 @@ fn type_lowering_roundtrip_rehydrates_canonical_type_graph() {
             .expect("encode rehydrated lowering");
     assert_eq!(old_payload, new_payload);
 
-    let path = cache.type_lowering_path(key);
+    let identity = SignatureTypeLoweringIdentity {
+        key,
+        namespace,
+        module: &module,
+        set: SignatureItemSet::Types,
+        program_sources,
+        source_version: new_version,
+        source_len: 512,
+    };
+    let path = HistoryKey::from(identity).path(cache.root());
     let mut corrupt = fs::read(&path).expect("read lowering entry");
     corrupt[0] ^= 0xff;
     fs::write(&path, corrupt).expect("corrupt lowering entry");
     assert_eq!(
         cache
-            .load_type_lowering(
-                SignatureTypeLoweringIdentity {
-                    key,
-                    namespace,
-                    module: &module,
-                    set: SignatureItemSet::Types,
-                    program_sources,
-                    source_version: new_version,
-                    source_len: 512,
-                },
-                &modules,
-                &new_symbols,
-                &new_store,
-            )
+            .load_type_lowering(identity, &modules, &new_symbols, &new_store,)
             .expect("load corrupt lowering"),
         SignatureTypeLoweringLookup::Corrupt
     );

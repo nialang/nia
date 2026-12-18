@@ -458,13 +458,22 @@ pub(super) fn provide_signature_type_resolution(
             && let Some(cache) = &db.context().signature_cache
             && let Some((program_sources, source, namespace, key)) = cache_input.as_ref()
         {
+            let identity = crate::signature_cache::SignatureTypeResolutionIdentity {
+                key: *key,
+                namespace: *namespace,
+                module: &source.module,
+                set,
+                program_sources: source.signature_fingerprint,
+                source_version: source.version,
+                source_len: source.len,
+            };
             let replace = matches!(
                 &cached,
                 Some(crate::signature_cache::SignatureTypeResolutionLookup::Hit(cached))
                     if cached.as_ref() != fresh.semantic.as_ref()
             );
             if replace {
-                cache.remove_type_resolution(*key);
+                cache.remove_type_resolution(identity);
             }
             let deferral = db.context().defer_signature_type_resolution(
                 source,
@@ -482,15 +491,7 @@ pub(super) fn provide_signature_type_resolution(
                     1,
                 );
                 let publication = cache.publish_type_resolution(
-                    crate::signature_cache::SignatureTypeResolutionIdentity {
-                        key: *key,
-                        namespace: *namespace,
-                        module: &source.module,
-                        set,
-                        program_sources: source.signature_fingerprint,
-                        source_version: source.version,
-                        source_len: source.len,
-                    },
+                    identity,
                     &fresh.semantic,
                     &program_sources.path_by_module,
                     &symbols,
@@ -752,13 +753,22 @@ pub(super) fn provide_signature_type_lowering(
     if let Some(cache) = &db.context().signature_cache
         && let Some((program_sources, source, namespace, key)) = cache_input.as_ref()
     {
+        let identity = crate::signature_cache::SignatureTypeLoweringIdentity {
+            key: *key,
+            namespace: *namespace,
+            module: &source.module,
+            set,
+            program_sources: source.signature_fingerprint,
+            source_version: source.version,
+            source_len: source.len,
+        };
         let replace = matches!(
             &cached,
             Some(crate::signature_cache::SignatureTypeLoweringLookup::Hit(cached))
                 if cached.as_ref() != fresh.semantic.as_ref()
         );
         if replace {
-            cache.remove_type_lowering(*key);
+            cache.remove_type_lowering(identity);
         }
         if resolve_diagnostic_bundle(&fresh.diagnostics).is_empty()
             && fresh.semantic.const_exprs.is_empty()
@@ -780,15 +790,7 @@ pub(super) fn provide_signature_type_lowering(
                     1,
                 );
                 let publication = cache.publish_type_lowering(
-                    crate::signature_cache::SignatureTypeLoweringIdentity {
-                        key: *key,
-                        namespace: *namespace,
-                        module: &source.module,
-                        set,
-                        program_sources: source.signature_fingerprint,
-                        source_version: source.version,
-                        source_len: source.len,
-                    },
+                    identity,
                     &fresh.semantic,
                     &program_sources.path_by_module,
                     &symbols,
@@ -998,13 +1000,21 @@ pub(super) fn provide_signature_item_signatures(
     if let Some(cache) = &db.context().signature_cache
         && let Some((program_sources, source, namespace, key)) = cache_input.as_ref()
     {
+        let identity = crate::signature_cache::SignatureItemSignaturesIdentity {
+            key: *key,
+            namespace: *namespace,
+            module: &source.module,
+            set,
+            program_sources: source.signature_fingerprint,
+            source_len: source.len,
+        };
         let replace = matches!(
             &cached,
             Some(crate::signature_cache::SignatureItemSignaturesLookup::Hit(cached))
                 if cached.as_ref() != fresh.semantic.as_ref()
         );
         if replace {
-            cache.remove_item_signatures(*key);
+            cache.remove_item_signatures(identity);
         }
         if fresh.cacheable {
             let deferral = db.context().defer_signature_item_signatures(
@@ -1023,14 +1033,7 @@ pub(super) fn provide_signature_item_signatures(
                     1,
                 );
                 let publication = cache.publish_item_signatures(
-                    crate::signature_cache::SignatureItemSignaturesIdentity {
-                        key: *key,
-                        namespace: *namespace,
-                        module: &source.module,
-                        set,
-                        program_sources: source.signature_fingerprint,
-                        source_len: source.len,
-                    },
+                    identity,
                     &fresh.semantic,
                     &program_sources.path_by_module,
                     &symbols,

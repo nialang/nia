@@ -385,6 +385,19 @@ Larger collections grow as entries decode. Checksums, module path comparisons
 and symbol lookups use slices borrowed from the record buffer.
 Signature readers validate a group's frame boundaries before interning nodes,
 then walk the same buffer without building a table of slices.
+
+Each signature product stores a checksummed history per namespace, module
+and item set. The filename selects a history only. Reuse also requires
+the exact product key, graph fingerprint and source length. Publication
+binds freshly encoded results to their original inputs. Equal bytes in
+the same history share one payload through backward references. A missing
+version is a cache miss and leaves the other versions intact.
+Writers hold one mutation stripe across read, merge and atomic replacement.
+They retain a newest-first prefix of up to eight versions within the 64 MiB
+record budget. An oversized new version leaves the previous file intact.
+Each update rewrites the retained history. Older single-version filenames
+are ignored. Eviction can require recomputation after a revert.
+
 For insert-only products the loader skips staging and locking when a regular record already occupies
 the key. For a vacant key it closes the staged file, then checks the
 destination again under the mutation lock before renaming. A later
