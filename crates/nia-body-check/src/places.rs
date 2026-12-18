@@ -327,6 +327,7 @@ impl<'a> BodyChecker<'a> {
 
     fn deref_addressable_reason(&mut self, expr: &Expr) -> Option<PlaceFailure> {
         let ty = self.expr_runtime_ty(expr);
+        self.record_trait_provider_demand(ty, TraitId::Builtin(BuiltinTrait::Deref), &[]);
         let has_deref = self.current_context_proves_trait_obligation(
             ty,
             TraitId::Builtin(BuiltinTrait::Deref),
@@ -450,6 +451,7 @@ impl<'a> BodyChecker<'a> {
         let Some(ty) = self.expr_ty(expr) else {
             return Some(PlaceFailure::Storage("pointer type is not known"));
         };
+        self.record_trait_provider_demand(ty, TraitId::Builtin(BuiltinTrait::DerefMut), &[]);
         let has_deref = self.current_context_proves_trait_obligation(
             ty,
             TraitId::Builtin(BuiltinTrait::DerefMut),
@@ -614,6 +616,11 @@ impl<'a> BodyChecker<'a> {
             return self.error();
         }
         let trait_args = vec![index_ty];
+        self.record_trait_provider_demand(
+            lhs_ty,
+            TraitId::Builtin(BuiltinTrait::Index),
+            &trait_args,
+        );
         if !self.current_context_proves_trait_obligation(
             lhs_ty,
             TraitId::Builtin(BuiltinTrait::Index),
@@ -773,6 +780,11 @@ impl<'a> BodyChecker<'a> {
         let Some(index_ty) = self.expr_ty(index) else {
             return Some(PlaceFailure::Storage("index type is not known"));
         };
+        self.record_trait_provider_demand(
+            lhs_ty,
+            TraitId::Builtin(BuiltinTrait::IndexMut),
+            &[index_ty],
+        );
         let has_index = self.current_context_proves_trait_obligation(
             lhs_ty,
             TraitId::Builtin(BuiltinTrait::IndexMut),

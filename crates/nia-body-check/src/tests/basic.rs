@@ -628,6 +628,39 @@ fun bad(flag: bool) i32 {
 }
 
 #[test]
+fn successful_builtin_mutable_place_checks_retain_provider_demands() {
+    let checked = pipeline(
+        r#"
+fun main() i32 {
+    let mut values: [i32; 1] = [0];
+    values[0] = 1;
+    let mut value = 0;
+    let pointer = &mut value;
+    pointer.* = 2;
+    _ = &pointer.*;
+    values[0]
+}
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    for trait_name in [
+        nia_symbol::known::INDEX_TRAIT,
+        nia_symbol::known::INDEX_MUT_TRAIT,
+        nia_symbol::known::DEREF_TRAIT,
+        nia_symbol::known::DEREF_MUT_TRAIT,
+    ] {
+        assert!(
+            checked.provider_demands.iter().any(|demand| matches!(
+                demand.request,
+                crate::ProviderRequest::TraitImpl { trait_name: found, .. } if found == trait_name
+            )),
+            "missing mutable place provider demand for {trait_name:?}: {:?}",
+            checked.provider_demands
+        );
+    }
+}
+
+#[test]
 fn checks_optional_and_error_union_construction_and_propagation() {
     let checked = pipeline(
         r#"

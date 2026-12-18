@@ -109,9 +109,20 @@ pub fun get() u8 { payload[0] }
 "#,
     )
     .unwrap();
-    for byte in [11u8, 12] {
+    let mut settled_counts = None;
+    for byte in [11u8, 12, 13, 14, 15, 16] {
         fs::write(root.join("payload.bin"), [byte]).unwrap();
         assert!(!hit(&emit(&root, &[])));
+        let current_counts = signature_counts(&root);
+        if byte >= 13 {
+            if let Some(settled) = settled_counts {
+                assert_eq!(
+                    current_counts, settled,
+                    "repeated embedded-byte edits should reuse the settled signature set"
+                );
+            }
+            settled_counts = Some(current_counts);
+        }
         assert_eq!(run(&root), Some(i32::from(byte)));
     }
 }
