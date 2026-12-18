@@ -400,9 +400,6 @@ fn prune_test_process_roots(root: &Path) {
             continue;
         };
         let process_root = root.join(format!("process-{pid}"));
-        if !process_root.is_dir() {
-            continue;
-        }
         let lease = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(lease) => lease,
             Err(error) => {
@@ -415,12 +412,31 @@ fn prune_test_process_roots(root: &Path) {
         };
         match lease.try_lock() {
             Ok(()) => {
-                if let Err(error) = fs::remove_dir_all(&process_root) {
-                    eprintln!(
-                        "warning: cannot reclaim stale test scratch {}: {error}",
-                        process_root.display()
-                    );
-                    continue;
+                match fs::symlink_metadata(&process_root) {
+                    Ok(metadata) if metadata.file_type().is_dir() => {
+                        if let Err(error) = fs::remove_dir_all(&process_root) {
+                            eprintln!(
+                                "warning: cannot reclaim stale test scratch {}: {error}",
+                                process_root.display()
+                            );
+                            continue;
+                        }
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "warning: stale test scratch path is not a directory: {}",
+                            process_root.display()
+                        );
+                        continue;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        eprintln!(
+                            "warning: cannot inspect stale test scratch {}: {error}",
+                            process_root.display()
+                        );
+                        continue;
+                    }
                 }
                 drop(lease);
                 if let Err(error) = fs::remove_file(&path)
@@ -1554,6 +1570,31 @@ mod tests {
         child.wait().expect("wait for scratch owner");
         prune_test_process_roots(&scratch_root);
         assert!(!child_scratch.exists(), "dead process scratch is reclaimed");
+    }
+
+    #[test]
+    fn orphaned_process_leases_are_reclaimed_only_after_the_lock_is_free() {
+        let root = test_dir("process-orphan-lease-pruning");
+        let scratch_root = root.parent().unwrap().parent().unwrap();
+        let stale = scratch_root.join("process-4294967293.lease");
+        fs::write(&stale, b"stale lease without a root").unwrap();
+
+        let active = scratch_root.join("process-4294967294.lease");
+        let active_lease = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&active)
+            .unwrap();
+        active_lease.lock().unwrap();
+
+        prune_test_process_roots(scratch_root);
+
+        assert!(!stale.exists(), "unlocked orphan lease is removed");
+        assert!(active.exists(), "a live orphan lease is preserved");
+
+        drop(active_lease);
+        prune_test_process_roots(scratch_root);
+        assert!(!active.exists(), "orphan lease is removed after unlock");
     }
 
     #[test]

@@ -154,7 +154,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   lease. A later test process reclaims roots only after acquiring the lease,
   keeping concurrent test runs intact while recovering scratch left by forced
   termination. It also reclaims abandoned process-initialization claims after
-  confirming their OS locks are free. Older flat-format scratch roots remain
+  confirming their OS locks are free, including orphaned leases published
+  before a process root was created. Older flat-format scratch roots remain
   outside this automatic reclamation policy.
 - Use `cargo maintain report storage --age` for a bounded, read-only inventory
   of the immediate children of `target`. It reports direct child counts
