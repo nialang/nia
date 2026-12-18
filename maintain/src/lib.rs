@@ -103,10 +103,18 @@ pub(crate) mod test_support {
         path: PathBuf,
     }
 
+    fn configured_test_root() -> PathBuf {
+        configured_test_root_from(
+            std::env::var_os("NIA_TEST_TEMP_ROOT")
+                .as_deref()
+                .map(Path::new),
+        )
+    }
+
     impl TestDirectory {
         pub fn new(name: &str) -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
+            let path = configured_test_root()
                 .join(format!("nia-maintain-{name}-{}-{id}", std::process::id()));
             fs::create_dir_all(&path).expect("create test directory");
             Self { path }
@@ -128,5 +136,24 @@ pub(crate) mod test_support {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn configured_test_root_uses_absolute_override() {
+        let root = std::env::current_dir()
+            .expect("current directory")
+            .join("maintain-test-root");
+        assert_eq!(
+            configured_test_root_from(Some(&root)),
+            root.join("nia-maintain-tests")
+        );
+    }
+
+    fn configured_test_root_from(configured: Option<&Path>) -> PathBuf {
+        configured
+            .filter(|path| path.is_absolute())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("nia-maintain-tests")
     }
 }
