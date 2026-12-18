@@ -18,5 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+nia-test-support.workspace = true
+
 [lints.rust]
 unsafe_code = "forbid"

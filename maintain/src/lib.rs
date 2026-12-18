@@ -94,66 +94,39 @@ pub fn parse_usize(value: &str, option: &str) -> MaintainResult<usize> {
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    use std::path::Path;
 
     pub struct TestDirectory {
-        path: PathBuf,
-    }
-
-    fn configured_test_root() -> PathBuf {
-        configured_test_root_from(
-            std::env::var_os("NIA_TEST_TEMP_ROOT")
-                .as_deref()
-                .map(Path::new),
-        )
+        owner: nia_test_support::TestDir,
     }
 
     impl TestDirectory {
         pub fn new(name: &str) -> Self {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = configured_test_root()
-                .join(format!("nia-maintain-{name}-{}-{id}", std::process::id()));
-            fs::create_dir_all(&path).expect("create test directory");
-            Self { path }
+            Self {
+                owner: nia_test_support::test_dir(&format!("nia-maintain-{name}")),
+            }
         }
 
         pub fn path(&self) -> &Path {
-            &self.path
+            &self.owner
         }
 
         pub fn write(&self, relative: &str, contents: &str) {
-            let path = self.path.join(relative);
+            let path = self.owner.join(relative);
             fs::create_dir_all(path.parent().expect("test file parent"))
                 .expect("create test file parent");
             fs::write(path, contents).expect("write test file");
         }
     }
 
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
     #[test]
-    fn configured_test_root_uses_absolute_override() {
-        let root = std::env::current_dir()
-            .expect("current directory")
-            .join("maintain-test-root");
-        assert_eq!(
-            configured_test_root_from(Some(&root)),
-            root.join("nia-maintain-tests")
-        );
-    }
-
-    fn configured_test_root_from(configured: Option<&Path>) -> PathBuf {
-        configured
-            .filter(|path| path.is_absolute())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("nia-maintain-tests")
+    fn owned_test_directory_is_removed_when_guard_drops() {
+        let path = {
+            let directory = TestDirectory::new("owner-drop");
+            directory.write("nested/value.txt", "owned");
+            assert!(directory.path().join("nested/value.txt").is_file());
+            directory.path().to_path_buf()
+        };
+        assert!(!path.exists());
     }
 }
