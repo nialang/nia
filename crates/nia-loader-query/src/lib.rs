@@ -5,10 +5,9 @@
 //! frontend products use versioned logical source identities and verify their
 //! source/module-map dependencies before reuse; a cache miss or invalidated
 //! entry falls back to the in-memory query graph.
-//! Provider-demand plans are immutable source snapshots grouped by logical
-//! entry identity. Different trees can share an entry identity, so loading a
-//! nonmatching snapshot never retires it. Only a corrupt record or a candidate
-//! disproved by semantic verification is retired, by its record identity.
+//! Provider-demand plans share bounded history per logical entry. Reading a
+//! nonmatching snapshot never retires it. Publication can evict the oldest
+//! snapshot, so verification rechecks record identity before retirement.
 //!
 //! The loader resolves logical module paths to physical source files, records
 //! module activation, and builds the compiler source-input manifest with

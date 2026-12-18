@@ -43,7 +43,7 @@ fn signature_counts(root: &Path) -> [usize; 3] {
     })
 }
 
-fn provider_plans(root: &Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+fn provider_plans(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     fs::read_dir(root.join("cache/artifacts/frontend/protocol/provider-demand-plans"))
         .unwrap()
         .map(Result::unwrap)
@@ -51,6 +51,10 @@ fn provider_plans(root: &Path) -> std::collections::BTreeSet<std::path::PathBuf>
         .flat_map(|entry| fs::read_dir(entry.path()).unwrap())
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "fpd"))
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
         .collect()
 }
 

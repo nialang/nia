@@ -150,6 +150,116 @@ fn shared_plans_preserve_concurrent_source_snapshots_and_relocation() {
 }
 
 #[test]
+fn plan_history_is_bounded_and_ignores_unowned_files() {
+    let root = temp_dir("provider-plan-history");
+    let main = root.join("main.nia");
+    let load = |value| {
+        write(&main, &format!("fun main() i32 {{ {value} }}"));
+        LoaderDatabase::new_for_test(
+            test_request(main.to_string_lossy()).with_frontend_cache_dir(Some(root.join("cache"))),
+        )
+    };
+    let seed = load(0);
+    seed.load_program().unwrap();
+    settle_cached_plan(&seed);
+    let original = persisted_plan_path(&seed);
+    let directory = original.parent().unwrap().to_owned();
+    let reader = load(0);
+    let context = reader.db.context();
+    let stale = context
+        .provider_demand_plan_candidate
+        .lock()
+        .clone()
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&original)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946684800))
+        .unwrap();
+    let unrelated = directory.join("foreign.fpd");
+    fs::write(&unrelated, b"keep").unwrap();
+    for value in 1..=24 {
+        let next = load(value);
+        next.load_program().unwrap();
+        settle_cached_plan(&next);
+        if value == 8 {
+            let replacement = fs::read(&original).unwrap();
+            context
+                .frontend_cache
+                .as_ref()
+                .unwrap()
+                .remove_provider_demand_plan_record(
+                    context.provider_demand_plan_key.unwrap(),
+                    stale.record,
+                );
+            assert_eq!(fs::read(&original).unwrap(), replacement);
+            assert!(
+                load(0)
+                    .db
+                    .context()
+                    .provider_demand_plan_candidate
+                    .lock()
+                    .is_none()
+            );
+        }
+    }
+    let records = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p != &unrelated && p.extension().is_some_and(|ext| ext == "fpd"))
+        .count();
+    assert_eq!(records, 8);
+    assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+    let warm = load(24);
+    assert!(
+        warm.db
+            .context()
+            .provider_demand_plan_candidate
+            .lock()
+            .is_some()
+    );
+    let cold = load(25);
+    assert!(
+        cold.db
+            .context()
+            .provider_demand_plan_candidate
+            .lock()
+            .is_none()
+    );
+}
+
+#[test]
+fn unavailable_plan_slot_does_not_block_other_snapshots() {
+    let root = temp_dir("blocked-plan-slot");
+    let main = root.join("main.nia");
+    write(&main, "fun main() i32 { 0 }");
+    let load = || {
+        LoaderDatabase::new_for_test(
+            test_request(main.to_string_lossy()).with_frontend_cache_dir(Some(root.join("cache"))),
+        )
+    };
+    let first = load();
+    first.load_program().unwrap();
+    settle_cached_plan(&first);
+    let path = persisted_plan_path(&first);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let second = load();
+    second.load_program().unwrap();
+    settle_cached_plan(&second);
+    assert!(path.is_dir());
+    assert!(
+        load()
+            .db
+            .context()
+            .provider_demand_plan_candidate
+            .lock()
+            .is_some()
+    );
+}
+
+#[test]
 fn provider_demand_plan_remaps_logical_toolchain_paths_after_relocation() {
     let root = temp_dir("provider_demand_plan_remaps_relocated_toolchain");
     let cache_root = root.join("cache");

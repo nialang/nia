@@ -4,6 +4,13 @@ use nia_loader_contract::FrontendModuleMapFingerprint;
 
 const PLAN_RECORD_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.frontend.provider-demand-plan-record");
+const PLAN_SLOTS: usize = 8;
+
+// All slots share the same mutation stripe. Selection, replacement and
+// conditional retirement must use that same lock, including corrupt reads.
+fn slot_path(directory: &Path, slot: usize) -> PathBuf {
+    directory.join(format!("0-plan-{slot}.fpd"))
+}
 
 fn plan_record_fingerprint(encoded: &[u8]) -> QueryFingerprint {
     let mut builder = QueryFingerprintBuilder::new(PLAN_RECORD_DOMAIN);
@@ -11,13 +18,18 @@ fn plan_record_fingerprint(encoded: &[u8]) -> QueryFingerprint {
     builder.finish()
 }
 
-/// One immutable plan selected only after validating its complete source
-/// snapshot in the current tree. The record identity permits semantic
-/// verification to retire this candidate without affecting other snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlanRecord {
+    slot: usize,
+    fingerprint: QueryFingerprint,
+}
+
+/// A verified snapshot. Its slot may have been reused by the time
+/// semantic verification finishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CachedProviderDemandPlan {
     pub(crate) demands: HashSet<ProviderDemand>,
-    pub(crate) record: QueryFingerprint,
+    pub(crate) record: PlanRecord,
 }
 
 impl PersistentFrontendCache {
@@ -36,23 +48,18 @@ impl PersistentFrontendCache {
             }
             Err(error) => return Err(error),
         }
-        let mut paths = fs::read_dir(&directory)?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<Vec<_>>>()?;
-        paths.retain(|path| path.extension().is_some_and(|extension| extension == "fpd"));
-        paths.sort_unstable();
         let mut miss = ProviderDemandPlanCacheLookup::NotFound;
-        for path in paths {
+        for slot in 0..PLAN_SLOTS {
             match self.load_provider_demand_plan_record(
-                &path,
+                slot,
                 identity,
                 source_roots,
                 sources,
                 symbols,
-            )? {
-                hit @ ProviderDemandPlanCacheLookup::Hit(_) => return Ok(hit),
-                ProviderDemandPlanCacheLookup::NotFound => {}
-                other => miss = other,
+            ) {
+                Ok(hit @ ProviderDemandPlanCacheLookup::Hit(_)) => return Ok(hit),
+                Ok(ProviderDemandPlanCacheLookup::NotFound) | Err(_) => {}
+                Ok(other) => miss = other,
             }
         }
         Ok(miss)
@@ -60,12 +67,13 @@ impl PersistentFrontendCache {
 
     fn load_provider_demand_plan_record(
         &self,
-        path: &Path,
+        slot: usize,
         identity: ProviderDemandPlanIdentity<'_>,
         source_roots: &[SourcePath],
         sources: &SourceDatabase,
         symbols: &SymbolTable,
     ) -> io::Result<ProviderDemandPlanCacheLookup> {
+        let path = &slot_path(&self.provider_demand_plan_directory(identity.key), slot);
         let encoded = match read_cache_entry(path)? {
             Some(encoded) if encoded.len() <= MAX_CACHE_ENTRY_BYTES => encoded,
             Some(_) => {
@@ -78,11 +86,7 @@ impl PersistentFrontendCache {
             retire_corrupt(path, &encoded);
             return Ok(ProviderDemandPlanCacheLookup::Corrupt);
         };
-        let record = plan_record_fingerprint(&encoded);
-        if !identity.matches(&decoded)
-            || path != self.provider_demand_plan_path(identity.key, record)
-            || !provider_demand_plan_paths_are_closed(&decoded)
-        {
+        if !identity.matches(&decoded) || !provider_demand_plan_paths_are_closed(&decoded) {
             retire_corrupt(path, &encoded);
             return Ok(ProviderDemandPlanCacheLookup::Corrupt);
         }
@@ -111,6 +115,10 @@ impl PersistentFrontendCache {
         let Some(demands) = remap_provider_demands(decoded.demands, source_roots) else {
             return Ok(ProviderDemandPlanCacheLookup::Invalidated);
         };
+        let record = PlanRecord {
+            slot,
+            fingerprint: plan_record_fingerprint(&encoded),
+        };
         Ok(ProviderDemandPlanCacheLookup::Hit(
             CachedProviderDemandPlan { demands, record },
         ))
@@ -126,18 +134,61 @@ impl PersistentFrontendCache {
     ) -> io::Result<()> {
         let encoded =
             encode_provider_demand_plan(identity, source_paths, demands, sources, symbols)?;
-        let path = self.provider_demand_plan_path(identity.key, plan_record_fingerprint(&encoded));
+        validate_cache_entry_size(encoded.len())?;
         let directory = self.provider_demand_plan_directory(identity.key);
         ensure_cache_directory(&self.root, &directory)?;
-        atomic_publish(&path, &encoded)
+        let _lock = lock_frontend_entry(&slot_path(&directory, 0))?;
+        let mut vacant = None;
+        let mut oldest = None;
+        for slot in 0..PLAN_SLOTS {
+            let path = slot_path(&directory, slot);
+            let file = match open_cache_file(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    vacant.get_or_insert(path);
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let metadata = file.metadata()?;
+            if metadata.len() == encoded.len() as u64 {
+                let mut current = Vec::new();
+                file.take(encoded.len() as u64 + 1)
+                    .read_to_end(&mut current)?;
+                if current == encoded {
+                    return Ok(());
+                }
+            }
+            let modified = metadata.modified()?;
+            if oldest.as_ref().is_none_or(|(time, _)| modified < *time) {
+                oldest = Some((modified, path));
+            }
+        }
+        let destination = vacant
+            .or_else(|| oldest.map(|(_, path)| path))
+            .ok_or_else(|| io::Error::other("no usable provider plan slot"))?;
+        let mut staged = nia_compat::TemporaryFile::create_in(&directory, "nia-plan", "tmp")?;
+        staged.write_all(&encoded)?;
+        staged.close()?;
+        fs::rename(staged.path(), destination)?;
+        staged.persist();
+        Ok(())
     }
 
     pub(crate) fn remove_provider_demand_plan_record(
         &self,
         key: FrontendProviderDemandPlanCacheKey,
-        record: QueryFingerprint,
+        record: PlanRecord,
     ) {
-        remove_cache_entry(&self.root, &self.provider_demand_plan_path(key, record));
+        let directory = self.provider_demand_plan_directory(key);
+        let path = slot_path(&directory, record.slot);
+        if validate_cache_namespace(&self.root, &directory).is_ok()
+            && let Ok(_lock) = lock_frontend_entry(&path)
+            && let Ok(Some(bytes)) = read_cache_entry(&path)
+            && plan_record_fingerprint(&bytes) == record.fingerprint
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 
     pub(crate) fn provider_demand_plan_directory(
@@ -151,16 +202,6 @@ impl PersistentFrontendCache {
             .join(FRONTEND_CACHE.path_component)
             .join("provider-demand-plans")
             .join(format!("{first:016x}{second:016x}"))
-    }
-
-    fn provider_demand_plan_path(
-        &self,
-        key: FrontendProviderDemandPlanCacheKey,
-        record: QueryFingerprint,
-    ) -> PathBuf {
-        let [first, second] = record.parts();
-        self.provider_demand_plan_directory(key)
-            .join(format!("{first:016x}{second:016x}.fpd"))
     }
 }
 
