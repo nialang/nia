@@ -6,62 +6,51 @@ pub mod system;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Result type used by maintenance commands and reports.
 pub type MaintainResult<T> = Result<T, String>;
 
-static NEXT_TEMPORARY_ID: AtomicU64 = AtomicU64::new(0);
-
 /// Unique temporary directory removed on drop unless explicitly persisted.
 pub struct TemporaryDirectory {
-    path: Option<PathBuf>,
+    owner: Option<nia_compat::TemporaryDirectory>,
 }
 
 impl TemporaryDirectory {
-    /// Creates a uniquely named directory below the operating-system temp root.
+    /// Creates a uniquely named directory below the configured temporary root.
     pub fn new(prefix: &str) -> MaintainResult<Self> {
-        let root = std::env::temp_dir();
-        for _ in 0..100 {
-            let sequence = NEXT_TEMPORARY_ID.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| format!("system clock precedes Unix epoch: {error}"))?
-                .as_nanos();
-            let path = root.join(format!("{prefix}{}-{nanos}-{sequence}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path: Some(path) }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(format!(
-                        "failed to create temporary directory {}: {error}",
-                        path.display()
-                    ));
-                }
-            }
-        }
-        Err("failed to allocate a unique temporary directory".to_owned())
+        let root = nia_compat::configured_temporary_root();
+        fs::create_dir_all(&root).map_err(|error| {
+            format!(
+                "failed to create temporary root {}: {error}",
+                root.display()
+            )
+        })?;
+        let owner = nia_compat::TemporaryDirectory::create_in(&root, prefix).map_err(|error| {
+            format!(
+                "failed to create temporary directory below {}: {error}",
+                root.display()
+            )
+        })?;
+        Ok(Self { owner: Some(owner) })
     }
 
     /// Returns the directory path while this owner remains temporary.
     pub fn path(&self) -> &Path {
-        self.path
-            .as_deref()
+        self.owner
+            .as_ref()
+            .map(nia_compat::TemporaryDirectory::path)
             .expect("temporary directory was persisted")
     }
 
     /// Transfers ownership of the directory path and disables cleanup on drop.
     pub fn persist(mut self) -> PathBuf {
-        self.path.take().expect("temporary directory was persisted")
-    }
-}
-
-impl Drop for TemporaryDirectory {
-    fn drop(&mut self) {
-        if let Some(path) = &self.path {
-            let _ = fs::remove_dir_all(path);
-        }
+        let owner = self
+            .owner
+            .take()
+            .expect("temporary directory was persisted");
+        let path = owner.path().to_path_buf();
+        owner.persist();
+        path
     }
 }
 
@@ -128,5 +117,28 @@ pub(crate) mod test_support {
             directory.path().to_path_buf()
         };
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn maintenance_temporary_directory_uses_shared_root_and_cleans_up() {
+        let configured_root = nia_compat::configured_temporary_root();
+        let path = {
+            let directory = crate::TemporaryDirectory::new("nia-maintain-contract-")
+                .expect("create maintenance temporary directory");
+            let path = directory.path().to_path_buf();
+            assert!(path.starts_with(configured_root));
+            assert!(path.is_dir());
+            path
+        };
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn maintenance_temporary_directory_persist_transfers_ownership() {
+        let path = crate::TemporaryDirectory::new("nia-maintain-persist-")
+            .expect("create maintenance temporary directory")
+            .persist();
+        assert!(path.is_dir());
+        fs::remove_dir_all(path).expect("test removes persisted temporary directory");
     }
 }

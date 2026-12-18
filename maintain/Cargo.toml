@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 blake3.workspace = true
+nia-compat.workspace = true
 nia-linker.workspace = true
 nia-mangle.workspace = true
 nia-target.workspace = true

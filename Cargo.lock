@@ -1733,6 +1733,7 @@ name = "nia-maintain"
 version = "0.4.0-dev"
 dependencies = [
  "blake3",
+ "nia-compat",
  "nia-linker",
  "nia-mangle",
  "nia-target",
