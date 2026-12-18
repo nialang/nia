@@ -202,6 +202,76 @@ fn inventory_matches_the_live_test_support_layout() {
 }
 
 #[test]
+fn storage_explains_limits_and_focuses_the_walk_on_one_entry() {
+    let root = test_dir("storage-focused");
+    fs::create_dir(root.join(".fingerprint")).unwrap();
+    fs::write(root.join(".cargo-lock"), []).unwrap();
+    fs::create_dir_all(root.join("build/first")).unwrap();
+    fs::create_dir_all(root.join("build/second")).unwrap();
+    fs::create_dir(root.join("incremental")).unwrap();
+    fs::write(root.join("incremental/data"), b"abc").unwrap();
+
+    let options = ["--measure-bytes", "--max-depth", "1", "--max-entries", "5"];
+    let rows = |extra: &[&str]| {
+        let output = report(&root, &[&options[..], &["--json"], extra].concat());
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Vec<Value>>(&output.stdout).unwrap()
+    };
+    let all = rows(&[]);
+    assert_eq!(all[1]["measurement_status"], "complete");
+    assert_eq!(all[2]["measurement_status"], "depth-and-entry-limit");
+    assert_eq!(all[3]["measurement_status"], "skipped-entry-limit");
+    let focused = rows(&["--entry", "incremental"]);
+    assert_eq!(focused.len(), 1);
+    assert_eq!(focused[0]["kind"], "cargo-incremental");
+    assert_eq!(focused[0]["measurement_status"], "complete");
+    assert_eq!(focused[0]["apparent_bytes"], 3);
+    assert_eq!(focused[0]["measured_entries"], 2);
+    let text = report(&root, &options);
+    let output = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        output
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("\tmeasurement_status")
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.ends_with("\tfalse\tskipped-entry-limit"))
+    );
+}
+
+#[test]
+fn storage_selection_is_an_exact_child_name_and_still_charges_the_root() {
+    let root = test_dir("storage-selection");
+    fs::create_dir(root.join("selected")).unwrap();
+    fs::write(root.join("sibling"), []).unwrap();
+    for args in [
+        &["--entry", "../selected"][..],
+        &["--entry", "selected/"],
+        &["--entry", "."],
+        &["--entry", "missing"],
+        &["--entry", "selected", "--entry", "sibling"],
+        &[
+            "--entry",
+            "selected",
+            "--measure-bytes",
+            "--max-depth",
+            "1",
+            "--max-entries",
+            "1",
+        ],
+    ] {
+        let result = report(&root, args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty());
+    }
+    assert_eq!(kinds(&root, &["--entry", "selected"]).len(), 1);
+}
+
+#[test]
 fn measurement_reserves_the_top_level_before_walking_descendants() {
     let root = test_dir("storage-budget");
     fs::create_dir(root.join("a")).unwrap();
@@ -229,6 +299,7 @@ fn measurement_reserves_the_top_level_before_walking_descendants() {
     assert_eq!(rows[0]["measured_entries"], 2);
     assert_eq!(rows[0]["apparent_bytes"], 4);
     assert_eq!(rows[0]["measurement_complete"], false);
+    assert_eq!(rows[0]["measurement_status"], "entry-limit");
     assert!(rows[0]["direct_children"].is_null());
     assert_eq!(rows[1]["measured_entries"], 1);
     assert_eq!(rows[1]["apparent_bytes"], 4);

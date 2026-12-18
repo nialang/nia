@@ -195,6 +195,11 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   or `-`. Check `measurement_complete` before comparing `apparent_bytes`.
   At the depth or entry limit the walker leaves directories unopened and
   marks their sizes incomplete. Partial sizes are lower bounds.
+  `measurement_status` distinguishes depth and entry limits, including
+  `skipped-entry-limit` when a directory had no budget for its contents.
+  In that case retry with `--entry incremental` or another exact child
+  name. This preserves sibling classification and the shared root budget
+  while skipping all other descendant walks.
   Each regular file path contributes its
   length, including hard links. Symlinks and reparse points are skipped.
   Use these figures to investigate storage, never to infer reclaimable space.

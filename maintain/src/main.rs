@@ -128,6 +128,15 @@ fn storage_options(
         let option = arguments[index].as_str();
         match option {
             "--root" => options.root = PathBuf::from(take_value(arguments, &mut index, option)?),
+            "--entry" => {
+                let name = take_value(arguments, &mut index, option)?;
+                if std::path::Path::new(&name).file_name() != Some(name.as_ref()) {
+                    return Err("--entry requires one immediate child name".to_owned());
+                }
+                if options.entry.replace(name).is_some() {
+                    return Err("--entry may only be given once".to_owned());
+                }
+            }
             "--age" => options.include_age = true,
             "--older-than-days" => {
                 let value = take_value(arguments, &mut index, option)?;

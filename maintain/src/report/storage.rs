@@ -15,6 +15,8 @@ use layout::Layout;
 pub struct Options {
     /// Directory whose immediate children are inspected.
     pub root: PathBuf,
+    /// Focus the descendant budget on this exact immediate child.
+    pub entry: Option<String>,
     /// Include age in days in text and JSON output.
     pub include_age: bool,
     /// Include only entries at least this old. Implies `include_age`.
@@ -39,6 +41,7 @@ impl Options {
     pub fn for_repository(repository: &Path) -> Self {
         Self {
             root: repository.join("target"),
+            entry: None,
             include_age: false,
             older_than_days: None,
             json: false,
@@ -66,6 +69,32 @@ pub struct Measurement {
     pub apparent_bytes: u64,
     pub measured_entries: usize,
     pub measurement_complete: bool,
+    pub measurement_status: &'static str,
+}
+
+#[derive(Default)]
+struct Walk {
+    apparent_bytes: u64,
+    measured_entries: usize,
+    depth_limited: bool,
+    entry_limited: bool,
+}
+
+impl Walk {
+    fn finish(self) -> Measurement {
+        Measurement {
+            apparent_bytes: self.apparent_bytes,
+            measured_entries: self.measured_entries,
+            measurement_complete: !self.depth_limited && !self.entry_limited,
+            measurement_status: match (self.depth_limited, self.entry_limited) {
+                (false, false) => "complete",
+                (true, false) => "depth-limit",
+                (false, true) if self.measured_entries == 1 => "skipped-entry-limit",
+                (false, true) => "entry-limit",
+                (true, true) => "depth-and-entry-limit",
+            },
+        }
+    }
 }
 
 fn unix_seconds(modified: SystemTime) -> Option<u64> {
@@ -141,7 +170,7 @@ fn visit(
     metadata: &fs::Metadata,
     depth: usize,
     remaining: &mut usize,
-    total: &mut Measurement,
+    total: &mut Walk,
 ) -> MaintainResult<Option<usize>> {
     total.measured_entries += 1;
     if nia_compat::is_link_or_reparse_point(metadata) {
@@ -157,7 +186,7 @@ fn visit(
         return Ok(None);
     }
     if depth == 0 {
-        total.measurement_complete = false;
+        total.depth_limited = true;
         return Ok(None);
     }
     let count = count_children(path, remaining, |child, remaining| {
@@ -166,7 +195,7 @@ fn visit(
         Ok(())
     })?;
     if count.is_none() {
-        total.measurement_complete = false;
+        total.entry_limited = true;
     }
     Ok(count)
 }
@@ -202,6 +231,16 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
         paths.push(item.path());
     }
     paths.sort();
+    if let Some(selected) = options.entry.as_deref()
+        && !paths
+            .iter()
+            .any(|path| path.file_name() == Some(selected.as_ref()))
+    {
+        return Err(format!(
+            "--entry {selected:?} not found under {}",
+            root.display()
+        ));
+    }
     let mut entries = Vec::new();
     let mut layout = Layout::new(root);
     let mut pending = Vec::new();
@@ -209,6 +248,11 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
         let metadata = inspect(&path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let kind = layout.observe(&name, &metadata);
+        if let Some(selected) = options.entry.as_deref()
+            && path.file_name() != Some(selected.as_ref())
+        {
+            continue;
+        }
         let modified = metadata.modified().ok();
         let age = modified.and_then(|time| age_days(now, time));
         if let Some(limit) = options.older_than_days
@@ -217,11 +261,7 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             continue;
         }
         let (direct_children, measurement) = if let Some(limits) = options.measure {
-            let mut total = Measurement {
-                apparent_bytes: 0,
-                measured_entries: 0,
-                measurement_complete: true,
-            };
+            let mut total = Walk::default();
             let count = visit(
                 &path,
                 &metadata,
@@ -229,7 +269,7 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
                 &mut remaining,
                 &mut total,
             )?;
-            (count, Some(total))
+            (count, Some(total.finish()))
         } else {
             (shallow_count(&path, &metadata, &mut remaining)?, None)
         };
@@ -272,7 +312,7 @@ pub fn run(options: &Options) -> MaintainResult<()> {
             "path\tkind\tdirect_children\tmodified_unix_seconds{}{}",
             if include_age { "\tage_days" } else { "" },
             if options.measure.is_some() {
-                "\tapparent_bytes\tmeasured_entries\tmeasurement_complete"
+                "\tapparent_bytes\tmeasured_entries\tmeasurement_complete\tmeasurement_status"
             } else {
                 ""
             }
@@ -290,8 +330,11 @@ pub fn run(options: &Options) -> MaintainResult<()> {
             };
             let measured = entry.measurement.map_or_else(String::new, |m| {
                 format!(
-                    "\t{}\t{}\t{}",
-                    m.apparent_bytes, m.measured_entries, m.measurement_complete
+                    "\t{}\t{}\t{}\t{}",
+                    m.apparent_bytes,
+                    m.measured_entries,
+                    m.measurement_complete,
+                    m.measurement_status
                 )
             });
             println!(
@@ -387,17 +430,13 @@ mod tests {
         // reaches it. No I/O is permitted past either limit.
         assert_eq!(shallow_count(&path, &metadata, &mut 0).unwrap(), None);
         for (depth, mut remaining) in [(0, 3), (2, 0)] {
-            let mut total = Measurement {
-                apparent_bytes: 0,
-                measured_entries: 0,
-                measurement_complete: true,
-            };
+            let mut total = Walk::default();
             assert_eq!(
                 visit(&path, &metadata, depth, &mut remaining, &mut total).unwrap(),
                 None
             );
-            assert!(!total.measurement_complete);
             assert_eq!(total.measured_entries, 1);
+            assert!(!total.finish().measurement_complete);
         }
     }
 
@@ -420,7 +459,8 @@ mod tests {
             Some(Measurement {
                 apparent_bytes: 12,
                 measured_entries: 4,
-                measurement_complete: true
+                measurement_complete: true,
+                measurement_status: "complete",
             })
         );
         let partial = measure(1, 10);
@@ -430,7 +470,8 @@ mod tests {
             Some(Measurement {
                 apparent_bytes: 5,
                 measured_entries: 3,
-                measurement_complete: false
+                measurement_complete: false,
+                measurement_status: "depth-limit",
             })
         );
         let top = measure(0, 1);

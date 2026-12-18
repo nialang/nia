@@ -56,6 +56,11 @@ baselines.
   The inventory distinguishes build intermediates, dependencies, incremental
   state, fingerprints, examples and coordination files before filtering by age.
   Layout hints do not establish ownership or whether a build is active.
+- Use `--entry NAME` once to scan only one immediate child. For example,
+  `cargo maintain report storage --root target/debug --entry incremental --measure-bytes --max-depth 4 --max-entries 50000`
+  spends the descendant budget on incremental state. The exact name must
+  exist. Sibling metadata still counts against the top-level budget and
+  supplies layout hints. Age filtering applies to the selected row.
 - Point `--root` at the test storage directory or a directory inside it.
   The report recognizes `test-process-scratch`, `test-artifact-cache`,
   `test-resource-slots` and `test-coordination` under custom roots as well.
@@ -69,6 +74,9 @@ baselines.
   rows. Remaining visits cover descendants in top-level path order. Depth
   starts at zero for each row and can reach 64. The maximum budget is
   1,000,000. A row with `measurement_complete=false` gives a lower bound.
+  `measurement_status` reports `complete`, `depth-limit`, `entry-limit`,
+  or `depth-and-entry-limit`. If no visits remain to start a directory,
+  `skipped-entry-limit` means its contents were never inspected.
   Reaching either limit leaves further directories unopened. Even an empty
   directory has an unknown count until the report can inspect its contents.
   Hard links count per path. Links and reparse points contribute no bytes.
