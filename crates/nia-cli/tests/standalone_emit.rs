@@ -43,6 +43,17 @@ fn signature_counts(root: &Path) -> [usize; 3] {
     })
 }
 
+fn provider_plans(root: &Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    fs::read_dir(root.join("cache/artifacts/frontend/protocol/provider-demand-plans"))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .flat_map(|entry| fs::read_dir(entry.path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "fpd"))
+        .collect()
+}
+
 fn run(root: &Path) -> Option<i32> {
     Command::new(root.join("app.exe"))
         .output_timeout_in_session("run executable")
@@ -92,7 +103,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
     assert_eq!(run(&root), Some(7));
+    let plans = provider_plans(&root);
+    assert!(!plans.is_empty());
     assert!(!hit(&emit(&root, &["--opt-report"])));
+    assert_eq!(provider_plans(&root), plans);
     let settled = signature_counts(&root);
     assert!(!hit(&emit(&root, &["--opt-report"])));
     assert_eq!(signature_counts(&root), settled);
@@ -110,9 +124,12 @@ pub fun get() u8 { payload[0] }
     )
     .unwrap();
     let mut settled_counts = None;
+    let mut embedded_plans = None;
     for byte in [11u8, 12, 13, 14, 15, 16] {
         fs::write(root.join("payload.bin"), [byte]).unwrap();
         assert!(!hit(&emit(&root, &[])));
+        let plans = provider_plans(&root);
+        assert_eq!(&plans, embedded_plans.get_or_insert_with(|| plans.clone()));
         let current_counts = signature_counts(&root);
         if byte >= 13 {
             if let Some(settled) = settled_counts {

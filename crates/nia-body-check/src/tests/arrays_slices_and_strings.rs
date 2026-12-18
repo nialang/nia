@@ -69,6 +69,34 @@ fun invalid() () {
 }
 
 #[test]
+fn invalid_index_arguments_do_not_request_trait_providers() {
+    for index in ["missing", "&missing", "(missing, 1)"] {
+        let checked = pipeline(&format!(
+            "fun write(xs: &mut [u8]) () {{ xs[{index}] = 1; }}"
+        ));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.summary.contains("unknown value `missing`")),
+            "{:?}",
+            checked.diagnostics
+        );
+        assert!(
+            checked.provider_demands.iter().all(|d| !matches!(
+                d.request,
+                crate::ProviderRequest::TraitImpl {
+                    trait_name: nia_symbol::known::INDEX_MUT_TRAIT | nia_symbol::known::INDEX_TRAIT,
+                    ..
+                }
+            )),
+            "{index}: {:?}",
+            checked.provider_demands
+        );
+    }
+}
+
+#[test]
 fn constrained_index_uses_the_trait_index_type() {
     let checked = pipeline(
         r#"

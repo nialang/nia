@@ -542,7 +542,12 @@ impl<'a> BodyChecker<'a> {
         trait_id: TraitId,
         trait_args: &[InternedTyId],
     ) {
-        if self.provider_demand_target_is_error(self_ty) {
+        // During discovery a missing provider can leave an argument in
+        // recovery. Recording it as an anonymous type would outlive the
+        // failed check and broaden the plan even after the argument resolves.
+        if self.provider_demand_target_is_error(self_ty)
+            || trait_args.iter().any(|&arg| self.is_error_recovery_ty(arg))
+        {
             return;
         }
         let target = self.provider_owner_identity(self_ty);

@@ -383,6 +383,11 @@ the lookups it depends on. In particular, error propagation records its
 `IntoError` source and target even when a loaded implementation satisfies the
 conversion. Settlement can then release the replayed demands without removing
 that provider and changing the signature cache inputs on successive runs.
+Indexing and dereferencing retain the providers used by place checks,
+including writable access. If a trait argument still contains an error
+recovery type, discovery waits for a resolved argument before recording
+that request. Otherwise an unresolved index can leave a spurious anonymous
+argument in the persisted plan even after it resolves to `usize`.
 
 Diagnostics. Providers collect diagnostics in phase order and suppress a
 derived report only when a published root has a matching cause identity or
