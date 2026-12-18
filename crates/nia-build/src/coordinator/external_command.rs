@@ -606,7 +606,8 @@ impl DeclaredInputIsolation {
         working_directory: &Path,
         inputs: &[PathBuf],
     ) -> Result<Self, CoordinatorError> {
-        Self::create_in(&std::env::temp_dir(), action, working_directory, inputs)
+        let temporary_parent = nia_compat::configured_temporary_root();
+        Self::create_in(&temporary_parent, action, working_directory, inputs)
     }
 
     fn create_in(

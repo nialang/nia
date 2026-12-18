@@ -426,11 +426,12 @@ impl Driver {
         link_options: LinkOptions,
         timings: TimingMode,
     ) -> DriverOutput<ExecutableArtifact> {
-        let temp = match TemporaryDirectory::create_in(&std::env::temp_dir(), "nia_emit_exe") {
+        let temporary_parent = nia_compat::configured_temporary_root();
+        let temp = match TemporaryDirectory::create_in(&temporary_parent, "nia_emit_exe") {
             Ok(temp) => temp,
             Err(error) => {
                 return DriverOutput::from_error(DriverError::Io {
-                    path: std::env::temp_dir(),
+                    path: temporary_parent,
                     operation: "create temporary executable directory",
                     error,
                 });
@@ -643,11 +644,12 @@ impl Driver {
                 cache_reference: Some(StaticArchiveCacheReference::from(archive_fingerprint)),
             });
         }
-        let temp = match TemporaryDirectory::create_in(&std::env::temp_dir(), "nia_archive") {
+        let temporary_parent = nia_compat::configured_temporary_root();
+        let temp = match TemporaryDirectory::create_in(&temporary_parent, "nia_archive") {
             Ok(temp) => temp,
             Err(error) => {
                 return DriverOutput::from_error(DriverError::Io {
-                    path: std::env::temp_dir(),
+                    path: temporary_parent,
                     operation: "create temporary archive directory",
                     error,
                 });

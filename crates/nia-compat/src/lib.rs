@@ -18,6 +18,23 @@ pub mod build_names;
 pub mod cache_namespace;
 
 const TEMPORARY_FILE_NAME_ATTEMPTS: usize = 128;
+const TEST_TEMP_ROOT_ENV: &str = "NIA_TEST_TEMP_ROOT";
+
+/// Returns the parent used for Nia-owned temporary artifacts.
+///
+/// Test harnesses can set NIA_TEST_TEMP_ROOT to an absolute directory so
+/// compiler staging stays with the rest of the test resources. Ordinary
+/// invocations continue to use the operating-system temporary directory.
+pub fn configured_temporary_root() -> std::path::PathBuf {
+    configured_temporary_root_from(std::env::var_os(TEST_TEMP_ROOT_ENV).as_deref())
+}
+
+fn configured_temporary_root_from(configured: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    configured
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
 
 /// Owns one exclusively created temporary file and removes it when dropped.
 ///
@@ -985,6 +1002,21 @@ mod tests {
     use std::{collections::BTreeSet, fs, path::PathBuf};
 
     use super::{COMPILER_VERSION, PROTOCOL_EPOCH, formats, toolchain_manifest};
+
+    #[test]
+    fn configured_temporary_root_accepts_only_absolute_overrides() {
+        let root = std::env::current_dir()
+            .expect("current directory")
+            .join("compat-test-root");
+        assert_eq!(
+            super::configured_temporary_root_from(Some(root.as_os_str())),
+            root
+        );
+        assert_eq!(
+            super::configured_temporary_root_from(Some(std::ffi::OsStr::new("relative"))),
+            std::env::temp_dir()
+        );
+    }
 
     #[test]
     fn temporary_file_is_exclusive_and_removed_by_its_owner() {

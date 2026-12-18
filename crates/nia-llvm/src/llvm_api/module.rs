@@ -269,7 +269,8 @@ impl<'ctx> Module<'ctx> {
 
     #[cfg(windows)]
     fn ir_string_via_temp_file(&self) -> LlvmResult<String> {
-        self.ir_string_via_temp_file_in(&std::env::temp_dir())
+        let temporary_parent = nia_compat::configured_temporary_root();
+        self.ir_string_via_temp_file_in(&temporary_parent)
     }
 
     #[cfg(windows)]
