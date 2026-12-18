@@ -185,7 +185,7 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   to include logical file sizes within explicit depth and entry limits.
 
   ```sh
-  cargo maintain report storage --root target/scratch --json --measure-bytes --max-depth 2 --max-entries 20000
+  cargo maintain report storage --root target/scratch --json --measure-bytes --max-depth 2 --max-entries 20000 --max-descendants 500
   ```
 
   Each immediate child starts at depth zero and consumes one visit before
@@ -200,6 +200,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   In that case retry with `--entry incremental` or another exact child
   name. This preserves sibling classification and the shared root budget
   while skipping all other descendant walks.
+  For a broad survey, `--max-descendants` limits the budget spent on each
+  immediate child so a single deep tree cannot consume all remaining visits
+  while the shared budget exceeds that cap. Omit it for a focused rescan.
   Each regular file path contributes its
   length, including hard links. Symlinks and reparse points are skipped.
   Use these figures to investigate storage, never to infer reclaimable space.

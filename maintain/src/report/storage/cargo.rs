@@ -5,9 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{
-    Kind, Layout, Options, Walk, inspect, inventory_root, reserve_level, visit_with_children,
-};
+use super::{Kind, Layout, Options, inspect, inventory_root, reserve_level};
 use crate::MaintainResult;
 
 #[derive(Serialize)]
@@ -68,10 +66,10 @@ fn stem<'a>(kind: Kind, name: &'a str, metadata: &Metadata, unit_child: bool) ->
 }
 
 fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
-    let limits = options
+    let mut limits = options
         .measure
         .ok_or("--group-cargo requires --measure-bytes")?;
-    let depth = limits
+    limits.max_depth = limits
         .max_depth
         .checked_sub(1)
         .ok_or("--group-cargo requires --max-depth of at least 1")?;
@@ -109,15 +107,9 @@ fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
     let mut groups = BTreeMap::new();
     for path in reserve_level(&directory, &mut remaining)? {
         let metadata = inspect(&path)?;
-        let mut walk = Walk::default();
         let mut unit_child = false;
-        visit_with_children(
-            &path,
-            &metadata,
-            depth,
-            &mut remaining,
-            &mut walk,
-            |child: &Path, meta| {
+        let (_, measurement) =
+            limits.row(&path, &metadata, &mut remaining, |child: &Path, meta| {
                 unit_child |= kind == Kind::CargoBuildIntermediates
                     && meta.is_dir()
                     && !nia_compat::is_link_or_reparse_point(meta)
@@ -125,8 +117,7 @@ fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
                         .file_name()
                         .and_then(|s| s.to_str())
                         .is_some_and(hex_hash);
-            },
-        )?;
+            })?;
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -140,7 +131,6 @@ fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
             measured_entries: 0,
             measurement_complete: true,
         });
-        let measurement = walk.finish();
         group.members += 1;
         group.measured_entries += measurement.measured_entries;
         group.incomplete_members += usize::from(!measurement.measurement_complete);

@@ -123,6 +123,7 @@ fn storage_options(
     let mut measure = false;
     let mut max_depth = None;
     let mut max_entries = None;
+    let mut max_descendants = None;
     let mut index = 0;
     while index < arguments.len() {
         let option = arguments[index].as_str();
@@ -152,18 +153,26 @@ fn storage_options(
                 let value = take_value(arguments, &mut index, option)?;
                 max_entries = Some(parse_usize(&value, option)?);
             }
+            "--max-descendants" => {
+                let value = take_value(arguments, &mut index, option)?;
+                max_descendants = Some(parse_usize(&value, option)?);
+            }
             "--json" => options.json = true,
             _ => return Err(format!("unknown storage report option: {option}")),
         }
         index += 1;
     }
-    if measure || max_depth.is_some() || max_entries.is_some() {
+    if measure || max_depth.is_some() || max_entries.is_some() || max_descendants.is_some() {
         if !measure {
-            return Err("--max-depth and --max-entries require --measure-bytes".to_owned());
+            return Err("storage traversal limits require --measure-bytes".to_owned());
         }
         let max_depth = max_depth.ok_or("--measure-bytes requires --max-depth")?;
         let max_entries = max_entries.ok_or("--measure-bytes requires --max-entries")?;
-        options.measure = Some(storage::Measure::new(max_depth, max_entries)?);
+        let mut limits = storage::Measure::new(max_depth, max_entries)?;
+        if let Some(cap) = max_descendants {
+            limits = limits.with_descendant_limit(cap)?;
+        }
+        options.measure = Some(limits);
     }
     Ok(options)
 }

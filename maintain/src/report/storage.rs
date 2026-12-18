@@ -37,6 +37,7 @@ pub struct Measure {
     max_depth: usize,
     /// Maximum metadata entries visited across the whole report.
     max_entries: usize,
+    max_descendants: Option<usize>,
 }
 
 impl Options {
@@ -85,7 +86,7 @@ struct Walk {
 }
 
 impl Walk {
-    fn finish(self) -> Measurement {
+    fn finish(self, capped: bool) -> Measurement {
         Measurement {
             apparent_bytes: self.apparent_bytes,
             measured_entries: self.measured_entries,
@@ -93,6 +94,8 @@ impl Walk {
             measurement_status: match (self.depth_limited, self.entry_limited) {
                 (false, false) => "complete",
                 (true, false) => "depth-limit",
+                (true, true) if capped => "depth-and-descendant-limit",
+                (false, true) if capped => "descendant-limit",
                 (false, true) if self.measured_entries == 1 => "skipped-entry-limit",
                 (false, true) => "entry-limit",
                 (true, true) => "depth-and-entry-limit",
@@ -127,7 +130,40 @@ impl Measure {
         Ok(Self {
             max_depth,
             max_entries,
+            max_descendants: None,
         })
+    }
+
+    /// Limit each row separately, within the report's shared budget.
+    pub fn with_descendant_limit(mut self, cap: usize) -> MaintainResult<Self> {
+        if cap == 0 {
+            return Err("--max-descendants must be positive".to_owned());
+        }
+        self.max_descendants = Some(cap);
+        Ok(self)
+    }
+
+    fn row(
+        self,
+        path: &Path,
+        metadata: &fs::Metadata,
+        remaining: &mut usize,
+        observe: impl FnMut(&Path, &fs::Metadata),
+    ) -> MaintainResult<(Option<usize>, Measurement)> {
+        let allowance = self.max_descendants.unwrap_or(*remaining).min(*remaining);
+        let mut left = allowance;
+        let mut total = Walk::default();
+        let count = visit_with_children(
+            path,
+            metadata,
+            self.max_depth,
+            &mut left,
+            &mut total,
+            observe,
+        )?;
+        let capped = allowance < *remaining;
+        *remaining -= allowance - left;
+        Ok((count, total.finish(capped)))
     }
 }
 
@@ -291,15 +327,8 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             continue;
         }
         let (direct_children, measurement) = if let Some(limits) = options.measure {
-            let mut total = Walk::default();
-            let count = visit(
-                &path,
-                &metadata,
-                limits.max_depth,
-                &mut remaining,
-                &mut total,
-            )?;
-            (count, Some(total.finish()))
+            let (count, total) = limits.row(&path, &metadata, &mut remaining, |_, _| {})?;
+            (count, Some(total))
         } else {
             (shallow_count(&path, &metadata, &mut remaining)?, None)
         };
@@ -469,7 +498,7 @@ mod tests {
                 None
             );
             assert_eq!(total.measured_entries, 1);
-            assert!(!total.finish().measurement_complete);
+            assert!(!total.finish(false).measurement_complete);
         }
     }
 

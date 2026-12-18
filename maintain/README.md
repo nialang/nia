@@ -90,6 +90,11 @@ baselines.
   `measurement_status` reports `complete`, `depth-limit`, `entry-limit`,
   or `depth-and-entry-limit`. If no visits remain to start a directory,
   `skipped-entry-limit` means its contents were never inspected.
+  Set `--max-descendants N` to cap each row (or each member before Cargo
+  grouping) at N descendant visits. This positive limit is optional and
+  stays within the shared budget. Rows stopped by this cap report
+  `descendant-limit` or `depth-and-descendant-limit`. When both budgets
+  run out together the report identifies the shared entry limit.
   Reaching either limit leaves further directories unopened. Even an empty
   directory has an unknown count until the report can inspect its contents.
   Hard links count per path. Links and reparse points contribute no bytes.

@@ -549,6 +549,49 @@ fn storage_selection_is_an_exact_child_name_and_still_charges_the_root() {
 }
 
 #[test]
+fn per_entry_cap_preserves_later_measurements_and_respects_global_budget() {
+    let root = test_dir("storage-per-entry");
+    for (directory, count) in [("a", 6), ("b", 2), ("c", 1)] {
+        let dir = root.join(directory);
+        fs::create_dir(&dir).unwrap();
+        for index in 0..count {
+            fs::write(dir.join(index.to_string()), b"one").unwrap();
+        }
+    }
+    let scan = |budget: &str, cap: &str| {
+        report(
+            &root,
+            &[
+                "--json",
+                "--measure-bytes",
+                "--max-entries",
+                budget,
+                "--max-descendants",
+                cap,
+                "--max-depth",
+                "1",
+            ],
+        )
+    };
+    let result = scan("7", "2");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let rows: Vec<Value> = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(rows[0]["measurement_status"], "descendant-limit");
+    assert_eq!(rows[0]["apparent_bytes"], 6);
+    assert_eq!(rows[1]["measurement_status"], "complete");
+    assert_eq!(rows[1]["apparent_bytes"], 6);
+    assert_eq!(rows[2]["measurement_status"], "skipped-entry-limit");
+    let rows: Vec<Value> = serde_json::from_slice(&scan("8", "2").stdout).unwrap();
+    assert_eq!(rows[2]["apparent_bytes"], 3);
+    assert_eq!(rows[2]["measurement_status"], "complete");
+    assert_eq!(scan("8", "0").status.code(), Some(2));
+}
+
+#[test]
 fn measurement_reserves_the_top_level_before_walking_descendants() {
     let root = test_dir("storage-budget");
     fs::create_dir(root.join("a")).unwrap();
