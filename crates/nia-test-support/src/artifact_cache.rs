@@ -189,13 +189,17 @@ mod tests {
         assert_eq!(first, prepare(b"first", stamp + Duration::from_secs(2)));
     }
 
+    // Order registrations explicitly even on coarse timestamp filesystems.
+    fn stamp(lease: &File, image: u8) {
+        lease
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 10 * u64::from(image)))
+            .unwrap();
+    }
+
     fn generation(base: &Path, i: u8) -> PathBuf {
         let root = base.join(blake3::hash(&[i]).to_hex().as_str());
         fs::create_dir(&root).unwrap();
-        File::create_new(root.with_extension("lease"))
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + u64::from(i)))
-            .unwrap();
+        stamp(&File::create_new(root.with_extension("lease")).unwrap(), i);
         root
     }
 
@@ -306,26 +310,38 @@ mod tests {
             assert!(child.0.try_wait().unwrap().is_none());
             thread::sleep(Duration::from_millis(10));
         }
-        let active = TestCompiler::open(&compiler, &base).unwrap().root;
-        let recent = generation(&base, 3);
-        let stale = generation(&base, 2);
+        let active = {
+            let registration = TestCompiler::open(&compiler, &base).unwrap();
+            stamp(&registration._lease, 1);
+            registration.root
+        };
+        fs::write(active.join("product"), [1]).unwrap();
         let other = base.join("other");
-        fs::write(&other, [4]).unwrap();
-        let current = TestCompiler::open(&other, &base).unwrap();
-        assert!(active.exists());
-        assert!(recent.exists());
-        assert!(!stale.exists());
-        assert!(child.0.try_wait().unwrap().is_none());
+        let mut previous: Option<PathBuf> = None;
+        let mut stale: Option<PathBuf> = None;
+        for image in 2..=34 {
+            fs::write(&other, [image]).unwrap();
+            let current = TestCompiler::open(&other, &base).unwrap();
+            assert_eq!(fs::read(active.join("product")).unwrap(), [1]);
+            assert!(child.0.try_wait().unwrap().is_none());
+            assert!(current.root.with_extension("lease").is_file());
+            fs::write(current.root.join("product"), [image]).unwrap();
+            stamp(&current._lease, image);
+            if let Some(root) = stale {
+                assert!(!root.try_exists().unwrap());
+                assert!(!root.with_extension("lease").try_exists().unwrap());
+            }
+            if let Some(root) = &previous {
+                assert_eq!(fs::read(root.join("product")).unwrap(), [image - 1]);
+                assert!(root.with_extension("lease").is_file());
+            }
+            stale = previous.replace(current.root);
+        }
         drop(child); // Forced exit must release the shared OS lease without Drop.
-        File::options()
-            .write(true)
-            .open(active.with_extension("lease"))
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_001))
-            .unwrap();
-        TestCompiler::open(&other, &base).unwrap();
-        assert!(current.root.exists());
-        assert!(recent.exists());
-        assert!(!active.exists());
+        let current = TestCompiler::open(&other, &base).unwrap();
+        assert_eq!(fs::read(current.root.join("product")).unwrap(), [34]);
+        assert_eq!(fs::read(stale.unwrap().join("product")).unwrap(), [33]);
+        assert!(!active.try_exists().unwrap());
+        assert!(!active.with_extension("lease").try_exists().unwrap());
     }
 }
