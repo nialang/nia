@@ -18,6 +18,69 @@ fn kinds(root: &Path, opts: &[&str]) -> std::collections::BTreeMap<String, Strin
 }
 
 #[test]
+fn cargo_profile_roles_require_real_sibling_markers() {
+    let fixture = test_dir("storage-cargo");
+    for profile in [
+        "debug",
+        "x86_64-pc-windows-msvc/debug",
+        "aarch64-apple-darwin/release",
+        "wsl-linux/x86_64-unknown-linux-gnu/custom",
+    ] {
+        let root = fixture.join(profile);
+        for name in ["build", "deps", "incremental", ".fingerprint", "examples"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("incremental-old"), []).unwrap();
+        assert_eq!(kinds(&root, &[])["build"], "other");
+        let marker = root.join(".cargo-build-lock");
+        fs::write(&marker, []).unwrap();
+        let rows = kinds(
+            &root,
+            &["--measure-bytes", "--max-depth", "0", "--max-entries", "7"],
+        );
+        for (name, kind) in [
+            ("build", "cargo-build-intermediates"),
+            ("deps", "cargo-dependencies"),
+            ("incremental", "cargo-incremental"),
+            (".fingerprint", "cargo-fingerprints"),
+            ("examples", "cargo-examples"),
+            (".cargo-build-lock", "cargo-coordination"),
+            ("incremental-old", "other"),
+        ] {
+            assert_eq!(rows[name], kind, "{profile}/{name}");
+        }
+        fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86400))
+            .unwrap();
+        let rows = kinds(&root, &["--older-than-days", "0"]);
+        assert_eq!(rows["deps"], "cargo-dependencies");
+        assert!(!rows.contains_key(".cargo-build-lock"));
+    }
+}
+
+#[test]
+fn cargo_lookalikes_and_links_do_not_establish_a_profile() {
+    let root = test_dir("storage-lookalikes");
+    fs::create_dir(root.join("deps")).unwrap();
+    fs::create_dir(root.join(".cargo-lock")).unwrap();
+    fs::write(root.join(".fingerprint"), []).unwrap();
+    assert_eq!(kinds(&root, &[])["deps"], "other");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    assert_eq!(kinds(&root, &[])["deps"], "other");
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join(".fingerprint")).unwrap();
+        std::os::unix::fs::symlink(root.join("deps"), root.join(".fingerprint")).unwrap();
+        let rows = kinds(&root, &[]);
+        assert_eq!(rows[".fingerprint"], "link");
+        assert_eq!(rows["deps"], "other");
+    }
+}
+
+#[test]
 fn inventory_recognizes_test_layouts_under_arbitrary_roots() {
     let fixture = test_dir("storage-layout");
     for name in ["test-scratch", "alternate location"] {

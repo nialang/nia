@@ -177,6 +177,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   their coordination files. Only directories with a matching regular lease
   receive a process or generation label. The report does not acquire locks,
   determine whether a process is alive or authorize cleanup.
+  For Cargo outputs select a profile directory such as `target/debug` or
+  `target/x86_64-unknown-linux-gnu/debug`. The report recognizes the
+  sibling fingerprint directory and Cargo locks and labels `build`, `deps`
+  and `incremental` separately. Their contents can serve multiple builds.
   The shallow report budgets 100,000 entries. Use the following command
   to include logical file sizes within explicit depth and entry limits.
 

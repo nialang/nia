@@ -9,6 +9,12 @@ use serde::Serialize;
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     CargoBuild,
+    CargoBuildIntermediates,
+    CargoDependencies,
+    CargoIncremental,
+    CargoFingerprints,
+    CargoExamples,
+    CargoCoordination,
     Scratch,
     TestScratch,
     TestProcessScratch,
@@ -25,6 +31,12 @@ impl Kind {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::CargoBuild => "cargo-build",
+            Self::CargoBuildIntermediates => "cargo-build-intermediates",
+            Self::CargoDependencies => "cargo-dependencies",
+            Self::CargoIncremental => "cargo-incremental",
+            Self::CargoFingerprints => "cargo-fingerprints",
+            Self::CargoExamples => "cargo-examples",
+            Self::CargoCoordination => "cargo-coordination",
             Self::Scratch => "scratch",
             Self::TestScratch => "test-scratch",
             Self::TestProcessScratch => "test-process-scratch",
@@ -76,6 +88,15 @@ enum Root {
 pub(super) struct Layout {
     root: Root,
     leases: HashSet<String>,
+    cargo_lock: bool,
+    fingerprints: bool,
+}
+
+fn cargo_lock(name: &str) -> bool {
+    matches!(
+        name,
+        ".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock"
+    )
 }
 
 impl Layout {
@@ -99,6 +120,8 @@ impl Layout {
         Self {
             root,
             leases: HashSet::new(),
+            cargo_lock: false,
+            fingerprints: false,
         }
     }
 
@@ -113,13 +136,16 @@ impl Layout {
         }
     }
 
-    // Observe leases before age filtering. Never open a lock or spend an
+    // Observe profile markers and leases before age filtering. Never open a lock or spend an
     // extra metadata visit on a sibling outside the budget.
     pub(super) fn observe(&mut self, name: &str, metadata: &Metadata) -> Kind {
         if nia_compat::is_link_or_reparse_point(metadata) {
             return Kind::Link;
         }
         if metadata.is_file() {
+            if matches!(self.root, Root::General) && cargo_lock(name) {
+                self.cargo_lock = true;
+            }
             if matches!(self.root, Root::Processes | Root::Generations) {
                 if name == "registry.lock" {
                     return Kind::TestCoordination;
@@ -140,6 +166,9 @@ impl Layout {
             }
         }
         if metadata.is_dir() {
+            if matches!(self.root, Root::General) && name == ".fingerprint" {
+                self.fingerprints = true;
+            }
             match self.root {
                 Root::General | Root::Scratch => match name {
                     CACHES => return Kind::TestArtifactCache,
@@ -160,8 +189,19 @@ impl Layout {
         }
     }
 
-    pub(super) fn paired_kind(&self, name: &str) -> Option<Kind> {
-        if !self.leases.contains(name) {
+    pub(super) fn sibling_kind(&self, name: &str, directory: bool) -> Option<Kind> {
+        if self.cargo_lock && self.fingerprints {
+            return match (directory, name) {
+                (true, "build") => Some(Kind::CargoBuildIntermediates),
+                (true, "deps") => Some(Kind::CargoDependencies),
+                (true, "incremental") => Some(Kind::CargoIncremental),
+                (true, ".fingerprint") => Some(Kind::CargoFingerprints),
+                (true, "examples") => Some(Kind::CargoExamples),
+                (false, name) if cargo_lock(name) => Some(Kind::CargoCoordination),
+                _ => None,
+            };
+        }
+        if !directory || !self.leases.contains(name) {
             return None;
         }
         match self.root {

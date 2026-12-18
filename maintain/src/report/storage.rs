@@ -204,7 +204,7 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
     paths.sort();
     let mut entries = Vec::new();
     let mut layout = Layout::new(root);
-    let mut directories = Vec::new();
+    let mut pending = Vec::new();
     for path in paths {
         let metadata = inspect(&path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -233,8 +233,8 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
         } else {
             (shallow_count(&path, &metadata, &mut remaining)?, None)
         };
-        if metadata.is_dir() && kind == Kind::Other {
-            directories.push(entries.len());
+        if kind == Kind::Other && (metadata.is_dir() || metadata.is_file()) {
+            pending.push((entries.len(), metadata.is_dir()));
         }
         entries.push(Entry {
             name: name.into_owned(),
@@ -250,9 +250,9 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             measurement,
         });
     }
-    for index in directories {
+    for (index, directory) in pending {
         let entry = &mut entries[index];
-        if let Some(kind) = layout.paired_kind(&entry.name) {
+        if let Some(kind) = layout.sibling_kind(&entry.name, directory) {
             entry.kind = kind;
         }
     }

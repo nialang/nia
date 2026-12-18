@@ -49,6 +49,13 @@ baselines.
   produces structured output. The default budget is 100,000 entries across
   the listing and direct counts. An incomplete count appears as `null` in
   JSON or `-` in text. The report never deletes files.
+- Select a Cargo profile with `--root target/x86_64-pc-windows-msvc/debug`
+  or the equivalent host, target or custom profile directory. A real
+  `.fingerprint` directory alongside a regular `.cargo-lock`,
+  `.cargo-build-lock` or `.cargo-artifact-lock` identifies the layout.
+  The inventory distinguishes build intermediates, dependencies, incremental
+  state, fingerprints, examples and coordination files before filtering by age.
+  Layout hints do not establish ownership or whether a build is active.
 - Point `--root` at the test storage directory or a directory inside it.
   The report recognizes `test-process-scratch`, `test-artifact-cache`,
   `test-resource-slots` and `test-coordination` under custom roots as well.
