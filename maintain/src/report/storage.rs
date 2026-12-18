@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::MaintainResult;
 
+mod cargo;
 mod layout;
 pub use layout::Kind;
 use layout::Layout;
@@ -17,6 +18,8 @@ pub struct Options {
     pub root: PathBuf,
     /// Focus the descendant budget on this exact immediate child.
     pub entry: Option<String>,
+    /// Aggregate immediate members under one selected Cargo directory.
+    pub group_cargo: bool,
     /// Include age in days in text and JSON output.
     pub include_age: bool,
     /// Include only entries at least this old. Implies `include_age`.
@@ -42,6 +45,7 @@ impl Options {
         Self {
             root: repository.join("target"),
             entry: None,
+            group_cargo: false,
             include_age: false,
             older_than_days: None,
             json: false,
@@ -172,6 +176,17 @@ fn visit(
     remaining: &mut usize,
     total: &mut Walk,
 ) -> MaintainResult<Option<usize>> {
+    visit_with_children(path, metadata, depth, remaining, total, |_, _| {})
+}
+
+fn visit_with_children(
+    path: &Path,
+    metadata: &fs::Metadata,
+    depth: usize,
+    remaining: &mut usize,
+    total: &mut Walk,
+    mut observe: impl FnMut(&Path, &fs::Metadata),
+) -> MaintainResult<Option<usize>> {
     total.measured_entries += 1;
     if nia_compat::is_link_or_reparse_point(metadata) {
         return Ok(None);
@@ -191,7 +206,9 @@ fn visit(
     }
     let count = count_children(path, remaining, |child, remaining| {
         let child = child.path();
-        visit(&child, &inspect(&child)?, depth - 1, remaining, total)?;
+        let metadata = inspect(&child)?;
+        observe(&child, &metadata);
+        visit(&child, &metadata, depth - 1, remaining, total)?;
         Ok(())
     })?;
     if count.is_none() {
@@ -211,7 +228,23 @@ fn shallow_count(
     count_children(path, remaining, |_, _| Ok(()))
 }
 
-fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> {
+// Reserve a whole level before spending any visits on its descendants.
+fn reserve_level(root: &Path, remaining: &mut usize) -> MaintainResult<Vec<PathBuf>> {
+    if *remaining == 0 {
+        return Err("no budget to list directory, raise --max-entries".to_owned());
+    }
+    let mut paths = Vec::new();
+    for item in children(root)? {
+        let item = item?;
+        *remaining = remaining.checked_sub(1).ok_or_else(||
+            "inventory root exceeds the entry budget, narrow --root or raise --max-entries with --measure-bytes".to_owned())?;
+        paths.push(item.path());
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn inventory_root(options: &Options, remaining: &mut usize) -> MaintainResult<Vec<PathBuf>> {
     let root = &options.root;
     if nia_compat::is_link_or_reparse_point(&inspect(root)?) {
         return Err(format!(
@@ -219,18 +252,7 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             root.display()
         ));
     }
-    // Reserve one visit per top-level entry before spending any on descendants.
-    let mut remaining = options
-        .measure
-        .map_or(SHALLOW_LIMIT, |limits| limits.max_entries);
-    let mut paths = Vec::new();
-    for item in children(root)? {
-        let item = item?;
-        remaining = remaining.checked_sub(1).ok_or_else(||
-            "inventory root exceeds the entry budget, narrow --root or raise --max-entries with --measure-bytes".to_owned())?;
-        paths.push(item.path());
-    }
-    paths.sort();
+    let paths = reserve_level(root, remaining)?;
     if let Some(selected) = options.entry.as_deref()
         && !paths
             .iter()
@@ -241,8 +263,16 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             root.display()
         ));
     }
+    Ok(paths)
+}
+
+fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> {
+    let mut remaining = options
+        .measure
+        .map_or(SHALLOW_LIMIT, |limits| limits.max_entries);
+    let paths = inventory_root(options, &mut remaining)?;
     let mut entries = Vec::new();
-    let mut layout = Layout::new(root);
+    let mut layout = Layout::new(&options.root);
     let mut pending = Vec::new();
     for path in paths {
         let metadata = inspect(&path)?;
@@ -301,6 +331,9 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
 
 /// Prints a bounded first-level storage inventory.
 pub fn run(options: &Options) -> MaintainResult<()> {
+    if options.group_cargo {
+        return cargo::run(options);
+    }
     let entries = collect_at(options, SystemTime::now())?;
     let include_age = options.include_age || options.older_than_days.is_some();
     if options.json {

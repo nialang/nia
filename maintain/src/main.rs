@@ -143,6 +143,7 @@ fn storage_options(
                 options.older_than_days = Some(parse_usize(&value, option)? as u64);
             }
             "--measure-bytes" => measure = true,
+            "--group-cargo" => options.group_cargo = true,
             "--max-depth" => {
                 let value = take_value(arguments, &mut index, option)?;
                 max_depth = Some(parse_usize(&value, option)?);

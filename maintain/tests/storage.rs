@@ -226,6 +226,164 @@ fn report(root: &Path, options: &[&str]) -> std::process::Output {
         .output_timeout_for_runtime("storage inventory")
 }
 
+fn groups(root: &Path, entry: &str, budget: &str) -> Vec<Value> {
+    let output = report(
+        root,
+        &[
+            "--group-cargo",
+            "--entry",
+            entry,
+            "--measure-bytes",
+            "--max-entries",
+            budget,
+            "--max-depth",
+            "5",
+            "--json",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn grouped_storage_matches_exact_stems_and_keeps_unknown_bytes() {
+    let root = test_dir("storage-groups");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    for (name, bytes) in [
+        ("build/nia-query/0123456789abcdef/out/value", 8),
+        ("build/nia-query-0123456789abcdef/out", 4),
+        ("build/nia-query-tools-0123456789abcdef/out", 2),
+        ("build/notes/readme", 1),
+        ("incremental/nia_query-0ecvt29xcfd5q/data", 7),
+        ("incremental/nia_query-0000000000000/data", 5),
+        ("incremental/nia_query_extra-0000000000000/data", 2),
+        ("incremental/nia_query-short/data", 1),
+        ("deps/libnia_query-0123456789abcdef.rlib", 9),
+        ("deps/nia_query-0123456789abcdef.d", 3),
+        ("deps/nia_query_extra-0123456789abcdef.d", 2),
+        ("deps/nia_query-0123456789abcdef.tmp", 1),
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, vec![1; bytes]).unwrap();
+    }
+    for entry in ["build", "incremental", "deps"] {
+        let rows = groups(&root, entry, "50");
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(
+            rows[0]["stem"],
+            if entry == "build" {
+                "nia-query"
+            } else {
+                "nia_query"
+            }
+        );
+        assert_eq!(rows[0]["members"], 2);
+        assert_eq!(rows[0]["apparent_bytes"], 12);
+        assert_eq!(rows[1]["apparent_bytes"], 2);
+        assert!(rows[2]["stem"].is_null());
+        assert_eq!(rows[2]["apparent_bytes"], 1);
+        assert!(rows.iter().all(|row| row["measurement_complete"] == true));
+    }
+}
+
+#[test]
+fn grouped_storage_requires_an_explicit_bounded_profile_walk() {
+    let root = test_dir("storage-groups-invalid");
+    fs::create_dir(root.join("build")).unwrap();
+    let args = [
+        "--group-cargo",
+        "--entry",
+        "build",
+        "--measure-bytes",
+        "--max-depth",
+        "1",
+        "--max-entries",
+        "10",
+    ];
+    assert_eq!(report(&root, &args).status.code(), Some(2));
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    assert_eq!(report(&root, &args[..3]).status.code(), Some(2));
+    assert_eq!(
+        report(&root, &[&args[..], &["--age"]].concat())
+            .status
+            .code(),
+        Some(2)
+    );
+    let text = report(&root, &args);
+    assert!(text.status.success());
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .starts_with("stem\tmembers\t")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn grouped_storage_rejects_a_linked_root_and_skips_linked_members() {
+    let root = test_dir("storage-group-links");
+    fs::create_dir(root.join("build")).unwrap();
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    std::os::unix::fs::symlink(root.join("build"), root.join("incremental")).unwrap();
+    let output = report(
+        &root,
+        &[
+            "--group-cargo",
+            "--entry",
+            "incremental",
+            "--measure-bytes",
+            "--max-depth",
+            "4",
+            "--max-entries",
+            "20",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    std::os::unix::fs::symlink(&root, root.join("build/unit-0123456789abcdef")).unwrap();
+    let rows = groups(&root, "build", "20");
+    assert!(rows[0]["stem"].is_null());
+    assert_eq!(rows[0]["apparent_bytes"], 0);
+    assert_eq!(rows[0]["measured_entries"], 1);
+}
+
+#[test]
+fn grouped_storage_reserves_every_member_and_reports_partial_groups() {
+    let root = test_dir("storage-group-budget");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    fs::create_dir(root.join("build")).unwrap();
+    for name in ["a-0000000000000", "a-1000000000000", "b-0000000000000"] {
+        let dir = root.join("incremental").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("value"), b"abc").unwrap();
+    }
+    let rows = groups(&root, "incremental", "7");
+    assert_eq!(rows[0]["members"], 2);
+    assert_eq!(rows[0]["apparent_bytes"], 3);
+    assert_eq!(rows[0]["incomplete_members"], 1);
+    assert_eq!(rows[0]["measurement_complete"], false);
+    assert_eq!(rows[1]["stem"], "b");
+    assert_eq!(rows[1]["incomplete_members"], 1);
+    assert_eq!(rows[1]["apparent_bytes"], 0);
+    let options = [
+        "--group-cargo",
+        "--entry",
+        "incremental",
+        "--measure-bytes",
+        "--max-entries",
+        "5",
+        "--max-depth",
+        "4",
+    ];
+    let output = report(&root, &options);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn inventory_matches_the_live_test_support_layout() {
     const WORKER: &str = "NIA_STORAGE_LAYOUT_WORKER";

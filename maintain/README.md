@@ -64,6 +64,16 @@ baselines.
   spends the descendant budget on incremental state. The exact name must
   exist. Sibling metadata still counts against the top-level budget and
   supplies layout hints. Age filtering applies to the selected row.
+- Add `--group-cargo` to a measured `--entry build`, `--entry deps` or
+  `--entry incremental` walk in a recognized profile. The report reserves
+  all immediate members under the selection before walking them in path order.
+  Use depth 1 or greater and omit age options. A budget too small for the
+  profile and member listings fails. Groups are sorted by measured bytes.
+  `members` counts paths directly under the selection. Check
+  `incomplete_members` and `measurement_complete` before ranking groups.
+  An unrecognized stem appears as `null` in JSON or `<unknown>` in text.
+  The stem is a filename hint. Several packages can have a target of the
+  same name and one package can produce several targets.
 - Point `--root` at the test storage directory or a directory inside it.
   The report recognizes `test-process-scratch`, `test-artifact-cache`,
   `test-resource-slots` and `test-coordination` under custom roots as well.

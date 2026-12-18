@@ -203,6 +203,15 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   Each regular file path contributes its
   length, including hard links. Symlinks and reparse points are skipped.
   Use these figures to investigate storage, never to infer reclaimable space.
+  To find the largest contributors, group a selected Cargo directory.
+
+  ```sh
+  cargo maintain report storage --root target/debug --entry incremental --group-cargo --measure-bytes --max-depth 6 --max-entries 200000 --json
+  ```
+
+  Use `build` or `deps` to inspect the corresponding artifacts. Grouping
+  preserves unrecognized paths in a separate row. A stem can be shared by
+  unrelated crates. Incomplete groups report lower bounds.
 - Cargo owns its [build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html).
   Cargo 1.100 changed the internal layout. A checkout used by different
   versions can contain artifacts under both `build` and `deps`. Inspect
