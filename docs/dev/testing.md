@@ -179,8 +179,8 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   determine whether a process is alive or authorize cleanup.
   For Cargo outputs select a profile directory such as `target/debug` or
   `target/x86_64-unknown-linux-gnu/debug`. The report recognizes the
-  sibling fingerprint directory and Cargo locks and labels `build`, `deps`
-  and `incremental` separately. Their contents can serve multiple builds.
+  sibling Cargo directories and locks and labels `build`, `deps` and
+  `incremental` separately. Their contents can serve multiple builds.
   The shallow report budgets 100,000 entries. Use the following command
   to include logical file sizes within explicit depth and entry limits.
 
@@ -203,6 +203,22 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   Each regular file path contributes its
   length, including hard links. Symlinks and reparse points are skipped.
   Use these figures to investigate storage, never to infer reclaimable space.
+- Cargo owns its [build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html).
+  Cargo 1.100 changed the internal layout. A checkout used by different
+  versions can contain artifacts under both `build` and `deps`. Inspect
+  the configured build directory separately if `CARGO_BUILD_BUILD_DIR`
+  differs from `CARGO_TARGET_DIR`. Cargo's global cache cleaning schedule
+  covers downloads and Git sources. Local build outputs need separate review.
+  Preview one package from the same environment used to build it.
+
+  ```sh
+  cargo clean --dry-run --offline --locked -p nia-compiler-query --target x86_64-pc-windows-msvc
+  ```
+
+  Substitute the intended target and package. Use `-v` to inspect paths
+  including host artifacts. Even a package-specific clean can invalidate
+  multiple builds. Keep unrelated scratch and evidence under separate
+  ownership and avoid deleting individual hashed directories by age.
 - Production scratch files and directories use `nia_compat::TemporaryFile`
   and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
   and remove owned artifacts when their owners drop. Keep the owner alive for

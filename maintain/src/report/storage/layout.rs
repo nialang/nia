@@ -88,15 +88,40 @@ enum Root {
 pub(super) struct Layout {
     root: Root,
     leases: HashSet<String>,
-    cargo_lock: bool,
-    fingerprints: bool,
+    cargo: CargoMarkers,
 }
 
-fn cargo_lock(name: &str) -> bool {
-    matches!(
-        name,
-        ".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock"
-    )
+// Cargo can separate build intermediates from final artifacts. A new build
+// directory since Cargo 1.100 need not contain a top-level .fingerprint.
+#[derive(Default)]
+struct CargoMarkers {
+    locks: HashSet<&'static str>,
+    directories: HashSet<&'static str>,
+}
+
+impl CargoMarkers {
+    const LOCKS: [&'static str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+    fn observe(&mut self, name: &str, metadata: &Metadata) {
+        if metadata.is_file() {
+            if let Some(lock) = Self::LOCKS.into_iter().find(|lock| *lock == name) {
+                self.locks.insert(lock);
+            }
+        } else if metadata.is_dir()
+            && let Some(directory) = [".fingerprint", "build", "examples"]
+                .into_iter()
+                .find(|dir| *dir == name)
+        {
+            self.directories.insert(directory);
+        }
+    }
+
+    fn recognized(&self) -> bool {
+        (!self.locks.is_empty() && self.directories.contains(".fingerprint"))
+            || (self.locks.contains(".cargo-build-lock") && self.directories.contains("build"))
+            || (self.locks.contains(".cargo-artifact-lock")
+                && self.directories.contains("examples"))
+    }
 }
 
 impl Layout {
@@ -120,8 +145,7 @@ impl Layout {
         Self {
             root,
             leases: HashSet::new(),
-            cargo_lock: false,
-            fingerprints: false,
+            cargo: CargoMarkers::default(),
         }
     }
 
@@ -142,10 +166,10 @@ impl Layout {
         if nia_compat::is_link_or_reparse_point(metadata) {
             return Kind::Link;
         }
+        if matches!(self.root, Root::General) {
+            self.cargo.observe(name, metadata);
+        }
         if metadata.is_file() {
-            if matches!(self.root, Root::General) && cargo_lock(name) {
-                self.cargo_lock = true;
-            }
             if matches!(self.root, Root::Processes | Root::Generations) {
                 if name == "registry.lock" {
                     return Kind::TestCoordination;
@@ -166,9 +190,6 @@ impl Layout {
             }
         }
         if metadata.is_dir() {
-            if matches!(self.root, Root::General) && name == ".fingerprint" {
-                self.fingerprints = true;
-            }
             match self.root {
                 Root::General | Root::Scratch => match name {
                     CACHES => return Kind::TestArtifactCache,
@@ -190,14 +211,14 @@ impl Layout {
     }
 
     pub(super) fn sibling_kind(&self, name: &str, directory: bool) -> Option<Kind> {
-        if self.cargo_lock && self.fingerprints {
+        if self.cargo.recognized() {
             return match (directory, name) {
                 (true, "build") => Some(Kind::CargoBuildIntermediates),
                 (true, "deps") => Some(Kind::CargoDependencies),
                 (true, "incremental") => Some(Kind::CargoIncremental),
                 (true, ".fingerprint") => Some(Kind::CargoFingerprints),
                 (true, "examples") => Some(Kind::CargoExamples),
-                (false, name) if cargo_lock(name) => Some(Kind::CargoCoordination),
+                (false, name) if self.cargo.locks.contains(name) => Some(Kind::CargoCoordination),
                 _ => None,
             };
         }

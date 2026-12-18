@@ -53,6 +53,9 @@ baselines.
   or the equivalent host, target or custom profile directory. A real
   `.fingerprint` directory alongside a regular `.cargo-lock`,
   `.cargo-build-lock` or `.cargo-artifact-lock` identifies the layout.
+  A separate build directory can also have just `build` and
+  `.cargo-build-lock`. The artifact directory can have `examples` and
+  `.cargo-artifact-lock`. These pairs work without `.fingerprint`.
   The inventory distinguishes build intermediates, dependencies, incremental
   state, fingerprints, examples and coordination files before filtering by age.
   Layout hints do not establish ownership or whether a build is active.

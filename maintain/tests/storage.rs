@@ -62,6 +62,73 @@ fn cargo_profile_roles_require_real_sibling_markers() {
 }
 
 #[test]
+fn storage_recognizes_a_fresh_cargo_profile_and_preview_preserves_it() {
+    let fixture = test_dir("storage-live-cargo");
+    fs::create_dir(fixture.join("src")).unwrap();
+    fs::write(fixture.join("src/lib.rs"), "pub fn value() -> u8 { 1 }").unwrap();
+    fs::write(
+        fixture.join("Cargo.toml"),
+        "[workspace]\n[package]\nname = \"storage-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    ).unwrap();
+    let target = fixture.join("artifacts");
+    let build = fixture.join("work");
+    let cargo = |args: &[&str]| {
+        let output = Command::new(env!("CARGO"))
+            .current_dir(&fixture)
+            .args(args)
+            .arg("--offline")
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_BUILD_DIR", &build)
+            .env("CARGO_INCREMENTAL", "1")
+            .env_remove("CARGO_BUILD_TARGET")
+            .output_timeout_for_build("isolated Cargo inventory");
+        assert!(output.status.success(), "{output:?}");
+    };
+    cargo(&["check", "-j", "1"]);
+    let profile = build.join("debug");
+    let rows = kinds(&profile, &[]);
+    assert_eq!(rows["build"], "cargo-build-intermediates");
+    assert_eq!(
+        rows.get("incremental").map(String::as_str),
+        Some("cargo-incremental"),
+        "{rows:?}"
+    );
+    let inspect = || {
+        let output = report(
+            &profile,
+            &[
+                "--entry",
+                "incremental",
+                "--measure-bytes",
+                "--max-depth",
+                "5",
+                "--max-entries",
+                "2000",
+                "--json",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(rows[0]["measurement_status"], "complete");
+        rows[0]["apparent_bytes"].as_u64().unwrap()
+    };
+    let before = inspect();
+    assert!(before > 0);
+    cargo(&["clean", "--dry-run", "-p", "storage-fixture"]);
+    assert_eq!(inspect(), before);
+}
+
+#[test]
+fn split_cargo_roots_require_the_matching_lock() {
+    let root = test_dir("storage-split");
+    fs::create_dir(root.join("examples")).unwrap();
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    assert_eq!(kinds(&root, &[])["examples"], "other");
+    fs::write(root.join(".cargo-artifact-lock"), []).unwrap();
+    assert_eq!(kinds(&root, &[])["examples"], "cargo-examples");
+}
+
+#[test]
 fn cargo_lookalikes_and_links_do_not_establish_a_profile() {
     let root = test_dir("storage-lookalikes");
     fs::create_dir(root.join("deps")).unwrap();
