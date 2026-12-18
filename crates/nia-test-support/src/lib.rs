@@ -1362,10 +1362,21 @@ fn resource_slot_root() -> PathBuf {
 // One temporary directory per checkout, so concurrent checkouts never share
 // permits or caches.
 fn workspace_temp_root(kind: &str) -> PathBuf {
-    let workspace = env!("CARGO_MANIFEST_DIR")
-        .replace(['/', '\\'], "_")
-        .replace(':', "_");
-    test_temp_root().join(kind).join(workspace)
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf());
+    workspace_temp_root_for(&workspace.to_string_lossy(), kind)
+}
+
+fn workspace_temp_root_for(workspace: &str, kind: &str) -> PathBuf {
+    // FNV-1a keeps checkout identity stable across processes and Rust versions.
+    let fingerprint = workspace
+        .bytes()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    test_temp_root()
+        .join(kind)
+        .join(format!("workspace-{fingerprint:016x}"))
 }
 
 /// Root for test scratch directories and shared test caches.
@@ -2029,6 +2040,18 @@ mod tests {
             let output = child.output().unwrap();
             assert!(output.status.success(), "{output:?}");
         }
+    }
+
+    #[test]
+    fn workspace_temp_roots_distinguish_paths_with_same_sanitized_form() {
+        let flat = workspace_temp_root_for("D:\\Projects\\my_repo", "cache");
+        let nested = workspace_temp_root_for("D:\\Projects\\my\\repo", "cache");
+        assert_ne!(flat, nested, "distinct checkout paths never share roots");
+        assert_eq!(
+            flat,
+            workspace_temp_root_for("D:\\Projects\\my_repo", "cache"),
+            "one checkout maps consistently across processes"
+        );
     }
 
     #[test]

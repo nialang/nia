@@ -205,7 +205,10 @@ sampled. A measured zero RSS is reported separately from a missing measurement.
 Sampling only runs when resource tracing is enabled.
 Concurrent and nested durations overlap. Use suite wall time for comparisons.
 
-Each pool locks fixed slot files under the checkout's temporary directory.
+Shared cache and resource roots use a stable fingerprint of the canonical
+checkout path, so distinct paths that sanitize to the same text remain
+isolated. Each pool locks fixed slot files under its checkout's temporary
+directory.
 The OS releases the locks on process exit. Empty files are reusable slots
 and must stay in place while any test process is running.
 Within one test process, queued requests that need more scheduling slots keep
