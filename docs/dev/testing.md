@@ -244,6 +244,20 @@ Measurement does not scan the tree or count files. Test scratch and production
 temporary directories share exclusive creation and bounded removal through
 `nia_compat::TemporaryDirectory`.
 
+To compare standalone signature storage, run the following with the host
+target and `--no-default-features` before the test arguments.
+
+```sh
+cargo test -p nia-cli --test cli --no-default-features --target <host> -- --exact standalone_emit::standalone_restores_only_complete_matching_actions --nocapture
+```
+
+Each `signature` line reports one product directory in the owned fixture.
+The bounded scan counts only its record extension. `bytes` sums file lengths
+and `rounded_4k` rounds each length to a 4096-byte unit for comparison across
+hosts. Actual allocation depends on the filesystem. Publication attempts
+can include skipped writes. The restore phase forces compilation after
+reverting the source and checks reuse separately from executable restoration.
+
 Scratch, shared cache, and resource roots use a stable fingerprint of the
 runtime checkout path. This keeps distinct checkouts isolated even when Cargo
 reuses a test binary built from another checkout, and paths that would collapse

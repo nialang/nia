@@ -27,19 +27,41 @@ fn hit(record: &serde_json::Value) -> bool {
     record["counters"]["build.standalone_emit_hits"] == 1
 }
 
-fn signature_counts(root: &Path) -> [usize; 3] {
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Footprint {
+    files: usize,
+    bytes: u64,
+    rounded_4k: u64,
+}
+
+fn signatures(root: &Path, phase: &str, report: &serde_json::Value) -> [Footprint; 3] {
     let base = root.join("cache/artifacts/frontend/protocol");
     [
-        "signature-item-signatures",
-        "signature-type-lowerings",
-        "signature-type-resolutions",
+        ("signature-item-signatures", "sis", "item_signatures"),
+        ("signature-type-lowerings", "stl", "type_lowering"),
+        ("signature-type-resolutions", "str", "type_resolution"),
     ]
-    .map(|name| {
-        fs::read_dir(base.join(name))
-            .unwrap()
-            .map(Result::unwrap)
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext != "lock"))
-            .count()
+    .map(|(name, extension, counter)| {
+        let mut usage = Footprint::default();
+        for (index, entry) in fs::read_dir(base.join(name)).unwrap().enumerate() {
+            assert!(index < 16_384, "unexpected growth in {name}");
+            let entry = entry.unwrap();
+            if entry.path().extension().is_none_or(|ext| ext != extension) {
+                continue;
+            }
+            let metadata = entry.metadata().unwrap();
+            assert!(metadata.is_file());
+            usage.files += 1;
+            usage.bytes += metadata.len();
+            usage.rounded_4k += metadata.len().div_ceil(4096) * 4096;
+        }
+        let count = |suffix: &str| report["counters"][format!("frontend.signature_{counter}_reuse_{suffix}")]
+            .as_u64().unwrap_or_default();
+        assert!(usage.files > 0);
+        assert_eq!(count("publish_errors"), 0);
+        eprintln!("signature phase={phase} kind={extension} files={} bytes={} rounded_4k={} hits={} publish_attempts={}",
+            usage.files, usage.bytes, usage.rounded_4k, count("hits"), count("publish_attempts"));
+        usage
     })
 }
 
@@ -83,10 +105,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
     )
     .unwrap();
     let dep = root.join("value.nia");
-    fs::write(&dep, "pub fun get() u8 { 7 }").unwrap();
+    let original = "pub fun get() u8 { 7 }";
+    fs::write(&dep, original).unwrap();
     let cold = emit(&root, &[]);
     assert!(!hit(&cold));
     assert_eq!(cold["counters"]["driver.compiler_session.created"], 1);
+    signatures(&root, "cold", &cold);
     let path = root.join("app.exe");
     let bytes = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
@@ -109,11 +133,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert_eq!(run(&root), Some(7));
     let plans = provider_plans(&root);
     assert!(!plans.is_empty());
-    assert!(!hit(&emit(&root, &["--opt-report"])));
+    let replay = emit(&root, &["--opt-report"]);
+    assert!(!hit(&replay));
     assert_eq!(provider_plans(&root), plans);
-    let settled = signature_counts(&root);
-    assert!(!hit(&emit(&root, &["--opt-report"])));
-    assert_eq!(signature_counts(&root), settled);
+    let settled = signatures(&root, "replay", &replay);
+    let repeated = emit(&root, &["--opt-report"]);
+    assert!(!hit(&repeated));
+    assert_eq!(signatures(&root, "repeat", &repeated), settled);
     assert_eq!(run(&root), Some(7));
     assert!(!hit(&emit(&root, &["--release"])));
     fs::write(&dep, "pub fun get() u8 { 9 }").unwrap();
@@ -131,11 +157,12 @@ pub fun get() u8 { payload[0] }
     let mut embedded_plans = None;
     for byte in [11u8, 12, 13, 14, 15, 16] {
         fs::write(root.join("payload.bin"), [byte]).unwrap();
-        assert!(!hit(&emit(&root, &[])));
+        let edited = emit(&root, &[]);
+        assert!(!hit(&edited));
         let plans = provider_plans(&root);
         assert_eq!(&plans, embedded_plans.get_or_insert_with(|| plans.clone()));
-        let current_counts = signature_counts(&root);
-        if byte >= 13 {
+        let current_counts = signatures(&root, &byte.to_string(), &edited);
+        if byte >= 12 {
             if let Some(settled) = settled_counts {
                 assert_eq!(
                     current_counts, settled,
@@ -146,4 +173,27 @@ pub fun get() u8 { payload[0] }
         }
         assert_eq!(run(&root), Some(i32::from(byte)));
     }
+    fs::write(&dep, original).unwrap();
+    let restored = emit(&root, &["--opt-report"]);
+    assert!(!hit(&restored));
+    assert_eq!(
+        signatures(&root, "restore", &restored),
+        settled_counts.unwrap()
+    );
+    for kind in ["item_signatures", "type_lowering", "type_resolution"] {
+        let prefix = format!("frontend.signature_{kind}_reuse");
+        assert!(
+            restored["counters"][format!("{prefix}_hits")]
+                .as_u64()
+                .unwrap_or_default()
+                > 0
+        );
+        assert_eq!(
+            restored["counters"][format!("{prefix}_publish_attempts")]
+                .as_u64()
+                .unwrap_or_default(),
+            0
+        );
+    }
+    assert_eq!(run(&root), Some(7));
 }
