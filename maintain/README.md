@@ -14,6 +14,7 @@ cargo maintain audit std-build-host
 cargo maintain audit system-imports
 cargo maintain report crate-boundaries
 cargo maintain report llvm-ir target/nia-perf/runner.ll --limit 20
+cargo maintain report storage --age
 cargo maintain baseline compiler
 cargo maintain baseline competitive
 cargo maintain baseline compare <baseline.json> <candidate.json>
@@ -41,6 +42,12 @@ baselines.
   demangles canonical `_N...` symbols when possible. Use `--json` for
   machine-readable attribution; the text report lists the top 20 entries
   unless `--limit` selects another count.
+- `report storage` reads only the immediate children of `target` by default.
+  It reports each path, a coarse ownership label, direct child count, and
+  modification time. `--age` adds whole-day ages, `--older-than-days N`
+  filters by that age, `--root PATH` selects another root, and `--json`
+  produces structured output. The command never deletes or recursively scans
+  entries.
 
 ## Repository Audits
 

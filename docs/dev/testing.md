@@ -154,6 +154,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   keeping concurrent test runs intact while recovering scratch left by forced
   termination. Older flat-format scratch roots remain outside this automatic
   reclamation policy.
+- Use `cargo maintain report storage --age` for a bounded, read-only inventory
+  of the immediate children of `target`. It reports direct child counts
+  without walking descendant files and labels likely Cargo build outputs, test
+  scratch, caches, and CI evidence. `--older-than-days N` filters by age and
+  `--json` provides structured output. The report has no deletion mode, so it
+  is safe to run while builds or tests are active.
 - Production scratch files and directories use `nia_compat::TemporaryFile`
   and `TemporaryDirectory`. Both reserve unique paths with exclusive creation
   and remove owned artifacts when their owners drop. Keep the owner alive for

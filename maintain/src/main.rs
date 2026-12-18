@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use nia_maintain::audit::{compatibility, std_build_host, system_imports};
 use nia_maintain::baseline::{build, compare, competitive, compiler};
-use nia_maintain::report::{crate_boundaries, llvm_ir};
+use nia_maintain::report::{crate_boundaries, llvm_ir, storage};
 use nia_maintain::{MaintainResult, parse_usize, repository_root};
 
 const USAGE: &str = "\
@@ -16,6 +16,7 @@ commands:
   audit system-imports     check system import descriptions against the sources
   report crate-boundaries  report workspace crate evidence
   report llvm-ir           rank generated LLVM IR modules and functions
+  report storage            inventory first-level build, test, cache, and CI storage
   baseline compiler        collect compiler performance samples
   baseline competitive     compare Nia, Rust, and Zig toolchains on fixed workloads
   baseline compare         compare compiler performance samples
@@ -106,6 +107,27 @@ fn llvm_ir_command(arguments: &[String]) -> MaintainResult<()> {
         return Err("usage: nia-maintain report llvm-ir <file> [--limit N] [--json]".to_owned());
     };
     llvm_ir::run(&input, limit, json)
+}
+
+fn storage_command(arguments: &[String]) -> MaintainResult<()> {
+    let root = repository_root();
+    let mut options = storage::Options::for_repository(&root);
+    let mut index = 0;
+    while index < arguments.len() {
+        let option = arguments[index].as_str();
+        match option {
+            "--root" => options.root = PathBuf::from(take_value(arguments, &mut index, option)?),
+            "--age" => options.include_age = true,
+            "--older-than-days" => {
+                let value = take_value(arguments, &mut index, option)?;
+                options.older_than_days = Some(parse_usize(&value, option)? as u64);
+            }
+            "--json" => options.json = true,
+            _ => return Err(format!("unknown storage report option: {option}")),
+        }
+        index += 1;
+    }
+    storage::run(&options)
 }
 
 fn parse_f64(value: &str, option: &str) -> MaintainResult<f64> {
@@ -327,6 +349,9 @@ fn dispatch(arguments: &[String]) -> MaintainResult<bool> {
         [first, second, rest @ ..] if first == "report" && second == "llvm-ir" => {
             llvm_ir_command(rest).map(|()| true)
         }
+        [first, second, rest @ ..] if first == "report" && second == "storage" => {
+            storage_command(rest).map(|()| true)
+        }
         [first, second, rest @ ..] if first == "baseline" && second == "compiler" => {
             compiler_baseline_command(rest).map(|()| true)
         }
@@ -368,6 +393,7 @@ mod tests {
         assert!(USAGE.contains("audit compatibility"));
         assert!(USAGE.contains("report crate-boundaries"));
         assert!(USAGE.contains("report llvm-ir"));
+        assert!(USAGE.contains("report storage"));
         assert!(USAGE.contains("baseline competitive"));
         assert!(USAGE.contains("check"));
     }
