@@ -1128,11 +1128,11 @@ fn run_check(
     let Some(request) = entry.request_or_report(&options.settings, runtime.clone(), format) else {
         return ExitCode::FAILURE;
     };
-    let driver = nia_driver::Driver::with_config(nia_driver::DriverConfig {
-        artifact_cache_dir: options.cache_dir,
-        ..nia_driver::DriverConfig::new(toolchain)
+    let driver = nia_driver::Driver::with_config(
+        nia_driver::DriverConfig::new(toolchain)
             .with_cpu(options.settings.cpu.unwrap_or_default())
-    });
+            .with_cache_dir(options.cache_dir),
+    );
     if let Err(message) = options.settings.imports.install(&driver) {
         return library_error(message, format);
     }
@@ -1295,11 +1295,11 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
     let Some(request) = entry.request_or_report(&context.settings, runtime, format) else {
         return ExitCode::FAILURE;
     };
-    let driver = nia_driver::Driver::with_config(nia_driver::DriverConfig {
-        artifact_cache_dir: options.cache_dir,
-        ..nia_driver::DriverConfig::new(context.toolchain)
+    let driver = nia_driver::Driver::with_config(
+        nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default())
-    });
+            .with_cache_dir(options.cache_dir),
+    );
     if let Err(message) = context.settings.imports.install(&driver) {
         return library_error(message, format);
     }
@@ -1371,11 +1371,11 @@ fn run_emit_exe(entry: &SourceEntry, options: EmitExeOptions, context: EmitConte
             context.toolchain.artifact_target().executable_extension(),
         )
     });
-    let driver = nia_driver::Driver::with_config(nia_driver::DriverConfig {
-        artifact_cache_dir: options.cache_dir,
-        ..nia_driver::DriverConfig::new(context.toolchain)
+    let driver = nia_driver::Driver::with_config(
+        nia_driver::DriverConfig::new(context.toolchain)
             .with_cpu(context.settings.cpu.unwrap_or_default())
-    });
+            .with_cache_dir(options.cache_dir),
+    );
     if let Err(message) = context.settings.imports.install(&driver) {
         return library_error(message, format);
     }

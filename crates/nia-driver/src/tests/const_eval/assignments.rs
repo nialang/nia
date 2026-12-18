@@ -1157,10 +1157,10 @@ pub const fun pair[T](first: T, second: T) Pair[T] {
     let all = test_driver().analyze_all_modules(request.clone());
     assert!(all.diagnostics.is_empty(), "{:?}", all.diagnostics);
     let cached_driver = |cache: &str| {
-        crate::Driver::with_config(crate::DriverConfig {
-            artifact_cache_dir: Some(root.join(cache)),
-            ..crate::DriverConfig::new(test_toolchain_layout())
-        })
+        crate::Driver::with_config(
+            crate::DriverConfig::new(test_toolchain_layout())
+                .with_cache_dir(Some(root.join(cache))),
+        )
     };
     for phase in ["cold", "warm"] {
         let checked = cached_driver("check").check(request.clone());

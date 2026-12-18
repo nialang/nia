@@ -41,7 +41,7 @@ use std::{
 };
 
 use nia_driver::{
-    CheckRequest, Driver, DriverConfig, DriverError, EmitObjectRequest, ExecutableCacheRestore,
+    CheckRequest, Driver, DriverError, EmitObjectRequest, ExecutableCacheRestore,
     LinkExecutableRequest, LinkTimeOptimization, ModuleMap, SourceInputContent, SourcePath,
 };
 use nia_linker::{ArchiveOptions, StaticArchiveLinkInput};

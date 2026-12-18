@@ -19,9 +19,8 @@ fn diagnostic_reports_retain_dependency_overlays_across_edits_and_cache() {
     let request = || CheckRequest::new(entry.to_string_lossy().into_owned());
     let make_driver = |verify_frontend_cache| {
         let driver = Driver::with_config(DriverConfig {
-            artifact_cache_dir: Some(root.join("cache")),
             verify_frontend_cache,
-            ..DriverConfig::new(test_toolchain_layout())
+            ..DriverConfig::new(test_toolchain_layout()).with_cache_dir(Some(root.join("cache")))
         });
         driver
             .set_source(api.to_string_lossy(), api_overlay)

@@ -34,9 +34,9 @@ fn run_case(case_root: &Path) {
     let cache = workspace.join("cache");
     let compile = |verify_frontend_cache| {
         let driver = crate::Driver::with_config(crate::DriverConfig {
-            artifact_cache_dir: Some(cache.clone()),
             verify_frontend_cache,
             ..crate::DriverConfig::new(crate::tests::common::test_toolchain_layout())
+                .with_cache_dir(Some(cache.clone()))
         });
         checked_program_from_output(driver.check(crate::CheckRequest::new(
             source.to_string_lossy().into_owned(),

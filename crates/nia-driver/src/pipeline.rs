@@ -251,7 +251,7 @@ impl Driver {
                     .with_declaration_recovery(key.recover_declarations)
                     .with_timings(key.timings)
                     .with_toolchain_layout(std::sync::Arc::clone(&self.config.toolchain))
-                    .with_frontend_cache_dir(self.config.artifact_cache_dir.clone())
+                    .with_frontend_cache_dir(self.config.frontend_cache_dir.clone())
                     .with_frontend_cache_verification(self.config.verify_frontend_cache);
                 let database = LoaderDatabase::new(load_request)?;
                 *loader_guard = Some(SessionLoader {

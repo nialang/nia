@@ -361,9 +361,8 @@ fn const_static_precedence_survives_edits_and_cache() {
     let cache = root.join("cache");
     let cached_driver = |verify_frontend_cache| {
         Driver::with_config(DriverConfig {
-            artifact_cache_dir: Some(cache.clone()),
             verify_frontend_cache,
-            ..DriverConfig::new(test_toolchain_layout())
+            ..DriverConfig::new(test_toolchain_layout()).with_cache_dir(Some(cache.clone()))
         })
     };
     let incremental = cached_driver(false);
@@ -672,9 +671,8 @@ fn nested_const_type_arguments_survive_edits_and_cache() {
     let cache = root.join("cache");
     let cached_driver = |verify_frontend_cache| {
         Driver::with_config(DriverConfig {
-            artifact_cache_dir: Some(cache.clone()),
             verify_frontend_cache,
-            ..DriverConfig::new(test_toolchain_layout())
+            ..DriverConfig::new(test_toolchain_layout()).with_cache_dir(Some(cache.clone()))
         })
     };
     let incremental = cached_driver(false);

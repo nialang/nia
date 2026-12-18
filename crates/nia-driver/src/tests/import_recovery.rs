@@ -183,9 +183,8 @@ fun consume(value: Alias) Alias {
     let cache = root.join("cache");
     let cached_driver = |verify_frontend_cache| {
         Driver::with_config(DriverConfig {
-            artifact_cache_dir: Some(cache.clone()),
             verify_frontend_cache,
-            ..DriverConfig::new(test_toolchain_layout())
+            ..DriverConfig::new(test_toolchain_layout()).with_cache_dir(Some(cache.clone()))
         })
     };
     let incremental = cached_driver(false);

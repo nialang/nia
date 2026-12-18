@@ -363,10 +363,10 @@ fun main() fmt::Error!() {
     );
     let cache = root.join("cache");
     for phase in ["cold", "warm"] {
-        let driver = crate::Driver::with_config(crate::DriverConfig {
-            artifact_cache_dir: Some(cache.clone()),
-            ..crate::DriverConfig::new(common::test_toolchain_layout())
-        });
+        let driver = crate::Driver::with_config(
+            crate::DriverConfig::new(common::test_toolchain_layout())
+                .with_cache_dir(Some(cache.clone())),
+        );
         let output = driver.emit_llvm_ir(crate::EmitLlvmRequest::new(crate::CheckRequest::new(
             source.to_string_lossy().into_owned(),
         )));
@@ -650,10 +650,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     );
     let cache_root = root.join("cache");
-    let driver = crate::Driver::with_config(crate::DriverConfig {
-        artifact_cache_dir: Some(cache_root.clone()),
-        ..crate::DriverConfig::new(common::test_toolchain_layout())
-    });
+    let driver = crate::Driver::with_config(
+        crate::DriverConfig::new(common::test_toolchain_layout())
+            .with_cache_dir(Some(cache_root.clone())),
+    );
     let build = |name: &str| {
         driver
             .link_executable(crate::LinkExecutableRequest::new(
@@ -754,10 +754,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     );
     let cache_root = root.join("cache");
-    let driver = crate::Driver::with_config(crate::DriverConfig {
-        artifact_cache_dir: Some(cache_root.clone()),
-        ..crate::DriverConfig::new(common::test_toolchain_layout())
-    });
+    let driver = crate::Driver::with_config(
+        crate::DriverConfig::new(common::test_toolchain_layout())
+            .with_cache_dir(Some(cache_root.clone())),
+    );
     let build = |name: &str, policy| {
         driver
             .link_executable(
@@ -1061,10 +1061,10 @@ fn static_archive_cache_skips_tool_until_typed_input_changes() {
             invocation_log.display()
         ),
     );
-    let driver = crate::Driver::with_config(crate::DriverConfig {
-        artifact_cache_dir: Some(root.join("cache")),
-        ..crate::DriverConfig::new(common::test_toolchain_layout())
-    });
+    let driver = crate::Driver::with_config(
+        crate::DriverConfig::new(common::test_toolchain_layout())
+            .with_cache_dir(Some(root.join("cache"))),
+    );
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
     let first_objects = static_archive_test_objects([1, 2]);
@@ -1130,10 +1130,10 @@ fn link_result_cache_skips_linker_until_typed_input_changes() {
         .permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&linker, permissions).expect("make mock linker executable");
-    let driver = crate::Driver::with_config(crate::DriverConfig {
-        artifact_cache_dir: Some(root.join("cache")),
-        ..crate::DriverConfig::new(common::test_toolchain_layout())
-    });
+    let driver = crate::Driver::with_config(
+        crate::DriverConfig::new(common::test_toolchain_layout())
+            .with_cache_dir(Some(root.join("cache"))),
+    );
     let archive = root.join("libsupport.a");
     std::fs::write(&archive, b"archive-v1").expect("write static archive input");
     let options = LinkOptions {
@@ -1301,11 +1301,9 @@ fn cache_environment_matches_the_link_it_describes_for_every_object_format() {
     for name in ["x86_64-unknown-linux", "x86_64-pc-windows-msvc"] {
         let target = nia_target::TargetConfig::parse(name).expect("maintained target");
         let driver = crate::Driver::with_config(
-            crate::DriverConfig {
-                artifact_cache_dir: Some(root.join(name).join("cache")),
-                ..crate::DriverConfig::new(common::test_toolchain_layout())
-            }
-            .with_artifact_target(target),
+            crate::DriverConfig::new(common::test_toolchain_layout())
+                .with_cache_dir(Some(root.join(name).join("cache")))
+                .with_artifact_target(target),
         );
         let linked = driver
             .link_executable_from_objects(

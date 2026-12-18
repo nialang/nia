@@ -260,7 +260,9 @@ pub struct DriverConfig {
     /// Oldest processor of `artifact_target` that generated code may run
     /// on. Callers check it against the target before building.
     pub cpu: nia_target::CpuLevel,
-    /// Optional persistent artifact-cache directory.
+    /// Persistent loader and compiler facts scoped to the source workspace.
+    pub frontend_cache_dir: Option<PathBuf>,
+    /// Content-addressed object, archive, LTO and link products.
     pub artifact_cache_dir: Option<PathBuf>,
     /// Whether frontend cache hits receive semantic verification.
     pub verify_frontend_cache: bool,
@@ -274,9 +276,17 @@ impl DriverConfig {
             toolchain,
             artifact_target,
             cpu: nia_target::CpuLevel::Baseline,
+            frontend_cache_dir: None,
             artifact_cache_dir: None,
             verify_frontend_cache: false,
         }
+    }
+
+    /// Places both frontend facts and compiled products under one cache root.
+    pub fn with_cache_dir(mut self, root: Option<PathBuf>) -> Self {
+        self.frontend_cache_dir = root.clone();
+        self.artifact_cache_dir = root;
+        self
     }
 
     /// Overrides the artifact target while retaining the toolchain.

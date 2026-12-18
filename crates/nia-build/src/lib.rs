@@ -419,7 +419,7 @@ pub struct BuildInvocation {
     pub manifest_library: Option<String>,
     /// Invocation-local build output directory.
     pub build_dir: PathBuf,
-    /// Invocation-local persistent action-cache directory.
+    /// Package-local frontend, configuration, action and suite cache directory.
     pub cache_dir: PathBuf,
     /// Root of the content-addressed compiler caches: the build runner and
     /// compiled objects, archives, and links. These records are keyed by
@@ -3525,12 +3525,20 @@ fn focus_program_diagnostics(diagnostics: &mut Vec<ProgramDiagnostic>, runner: &
     }
 }
 
-fn build_runner_driver_config(invocation: &BuildInvocation) -> DriverConfig {
-    DriverConfig {
-        artifact_cache_dir: Some(invocation.artifact_cache_dir.clone()),
-        ..DriverConfig::new(Arc::clone(&invocation.toolchain))
+impl BuildInvocation {
+    fn driver_config(&self) -> DriverConfig {
+        DriverConfig {
+            frontend_cache_dir: Some(self.cache_dir.clone()),
+            artifact_cache_dir: Some(self.artifact_cache_dir.clone()),
+            ..DriverConfig::new(Arc::clone(&self.toolchain))
+        }
     }
-    .with_artifact_target(*invocation.toolchain.host_target())
+}
+
+fn build_runner_driver_config(invocation: &BuildInvocation) -> DriverConfig {
+    invocation
+        .driver_config()
+        .with_artifact_target(*invocation.toolchain.host_target())
 }
 
 #[derive(Debug)]

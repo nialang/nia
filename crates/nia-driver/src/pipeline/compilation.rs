@@ -377,7 +377,7 @@ impl Driver {
         let query_session = loader.query_session();
         let frontend_cache = self
             .config
-            .artifact_cache_dir
+            .frontend_cache_dir
             .clone()
             .filter(|_| !recover_declarations);
         let mut compiler_guard = self.compiler.lock().map_err(|_| {

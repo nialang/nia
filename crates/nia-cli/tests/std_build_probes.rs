@@ -295,6 +295,8 @@ pub fun build(b: &mut build::Build) build::Error!() {
 
     let cold = run();
     assert!(cold["invocation"]["runner_executable_cache"]["status"].is_string());
+    assert!(!root.join("cache/artifacts/frontend").exists());
+    assert!(root.join("build/cache/artifacts/frontend").is_dir());
     let warm = run();
     assert_eq!(
         warm["invocation"]["runner_executable_cache"]["status"],

@@ -397,10 +397,13 @@ link, a reparse point, or not a directory; a link in place of one of the three
 removed directories is removed as a link.
 
 In tests, `NIA_TEST_SHARED_ARTIFACT_CACHE` (set only by `nia-test-support`)
-names an absolute root that replaces the invocation's artifact cache
-directory, so the runner and compiler-product caches are shared across test
-packages; configure, action, and suite caches stay under the package's
-`build/cache/`.
+names an absolute root for the runner and compiled products shared across
+test packages. The driver takes separate roots for frontend records and
+compiled products. Both runner and action compilation keep loader and
+compiler records in the package's `build/cache/artifacts/frontend/`.
+Configuration, action and suite caches also stay under `build/cache/`.
+Ordinary builds and standalone `--cache-dir` invocations use a common root
+for both driver caches.
 
 ## Caches
 

@@ -1613,12 +1613,10 @@ impl DriverActionExecutor {
         // actions cannot replace that session between stages.
         let cpu = action_cpu(&self.plan, &self.invocation, target, configuration);
         Driver::with_config(
-            DriverConfig {
-                artifact_cache_dir: Some(self.invocation.artifact_cache_dir.clone()),
-                ..DriverConfig::new(Arc::clone(&self.invocation.toolchain))
-            }
-            .with_artifact_target(*target)
-            .with_cpu(cpu),
+            self.invocation
+                .driver_config()
+                .with_artifact_target(*target)
+                .with_cpu(cpu),
         )
     }
 

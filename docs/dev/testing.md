@@ -257,9 +257,13 @@ registered inactive one, ordered by lease modification time with digest order
 as the tie breaker. Recovery needs an exclusive lock on the matching regular
 lease. It removes the lease last so interrupted removal can resume. Unowned
 directories and older size/timestamp layouts stay outside automatic cleanup.
-Pruning covers only shared runner and standard-library artifacts. Configure,
-action and suite caches live in each test package or workspace under
-`build/cache/` and are removed with its scratch directory.
+Only the build runner and compiled products (objects, archives, LTO and
+links) use the shared root. Both runner compilation and build actions keep
+loader and compiler facts under the package's `build/cache/artifacts/frontend`.
+Repeated commands within a fixture can reuse those facts. The fixture owner
+removes them with the package, along with configure, action and suite caches.
+This prevents a new temporary source path on every test run from adding
+another set of frontend records to the same compiler generation.
 
 Tests use the same public compiler, build, and LLVM contracts as production;
 the harness bounds resources but does not change production semantics.

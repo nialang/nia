@@ -75,6 +75,10 @@ fn current_package_fields_match_nia_toml() {
     write_package(&root, "nia", "mypkg", "1.2.3");
     let exe_name = format!("mypkg{}", std::env::consts::EXE_SUFFIX);
     assert_identity(&root, &exe_name, "nia:mypkg@1.2.3\nnia:mypkg@1.2.3\n");
+    assert!(
+        root.join("build/cache/artifacts/frontend/protocol/function-facts")
+            .is_dir()
+    );
 }
 
 #[test]
