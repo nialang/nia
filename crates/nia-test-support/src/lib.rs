@@ -2219,6 +2219,27 @@ mod tests {
         waiter.join().expect("process slot waiter");
     }
 
+    #[test]
+    fn failed_process_slot_acquisition_releases_partial_reservations() {
+        let root = test_slot_root("process-slot-acquisition-failure");
+        fs::create_dir(root.join("1.lock")).expect("block the second process slot");
+        let pool = ResourcePool::new(2, root.to_path_buf());
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.acquire(2, 0)));
+        assert!(result.is_err(), "unopenable process slot fails acquisition");
+        {
+            let state = lock_unpoisoned(&pool.state);
+            assert_eq!(state.available, 2, "local reservation is restored");
+            assert_eq!(state.waiting_by_weight[2], 0, "waiter weight is cleared");
+        }
+        assert!(
+            try_slot(&root, 0)
+                .expect("reopen the first process slot")
+                .is_some(),
+            "partial OS reservation is released on failure"
+        );
+    }
+
     // A host whose reading never reaches the gate's minimum must still make
     // progress: memory pressure only waits while another holder can finish.
     #[test]

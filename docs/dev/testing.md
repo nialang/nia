@@ -211,6 +211,10 @@ priority while acquiring their cross-process locks, so a stream of one-slot
 compiler work cannot indefinitely starve a waiting build. OS file-lock
 contention between separate test processes still uses bounded polling rather
 than a globally FIFO queue.
+If opening a slot fails after earlier slots were acquired, the harness releases
+those OS locks and restores the in-process reservation before reporting the
+failure. The failure path is covered by a regression test. Lock files remain
+as reusable coordination entries and are not deleted during pruning.
 
 `nia build` commands from the harness share one compiler-cache root per `nia`
 binary. The active cache root and newest inactive root are retained. OS leases
