@@ -264,6 +264,21 @@ fn performance_workflow_uses_rust_baselines_and_preserves_evidence() {
 }
 
 #[test]
+fn git_fuzz_artifacts_have_bounded_failure_retention() {
+    let workflow = workflow("git-fuzz.yml");
+    let upload = workflow
+        .split("      - name: Upload minimized crash inputs\n")
+        .nth(1)
+        .expect("fuzz artifact upload step")
+        .split("\n      - name:")
+        .next()
+        .expect("fuzz upload body");
+    assert!(upload.contains("if: failure()"));
+    assert!(upload.contains("path: crates/nia-git/fuzz/artifacts/"));
+    assert!(upload.contains("retention-days: 14"));
+}
+
+#[test]
 fn release_workflow_publishes_the_supported_host_matrix() {
     let workflow = workflow("release.yml");
     assert!(workflow.contains("      - \"v*\""));

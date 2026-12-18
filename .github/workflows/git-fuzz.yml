@@ -49,3 +49,4 @@ jobs:
           name: nia-git-fuzz-artifacts
           path: crates/nia-git/fuzz/artifacts/
           if-no-files-found: ignore
+          retention-days: 14
