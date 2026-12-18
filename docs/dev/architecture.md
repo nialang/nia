@@ -377,6 +377,10 @@ Before publication or reuse, every namespace directory is validated component
 by component beneath the invocation cache root, and records and mutation locks
 are opened without following symbolic links or reparse points. A cache miss or
 invalid record falls back to the in-memory query graph.
+The loader skips staging and locking when a regular record already occupies
+the key. For a vacant key it closes the staged file, then checks the
+destination again under the mutation lock before renaming. A later
+retirement can turn either result into a cache miss.
 
 A replayed provider plan seeds discovery. The current body must still record
 the lookups it depends on. In particular, error propagation records its

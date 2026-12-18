@@ -648,8 +648,27 @@ fn remove_cache_entry(root: &Path, path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+fn record_installed(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !nia_compat::is_link_or_reparse_point(&metadata) => {
+            Ok(true)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular frontend cache record",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn atomic_publish(path: &Path, encoded: &[u8]) -> io::Result<()> {
     validate_cache_entry_size(encoded.len())?;
+    // Loader records are insert-only. A concurrent retirement after this
+    // observation is a cache miss, just as it would be after publication.
+    if record_installed(path)? {
+        return Ok(());
+    }
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("invalid frontend cache path"))?;
@@ -658,7 +677,7 @@ fn atomic_publish(path: &Path, encoded: &[u8]) -> io::Result<()> {
     staged.close()?;
 
     let _lock = lock_frontend_entry(path)?;
-    if path.is_file() {
+    if record_installed(path)? {
         return Ok(());
     }
     // Frontend products are validated, disposable cache entries. Closing the
@@ -1810,15 +1829,47 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_publication_keeps_existing_winner() {
+    fn existing_record_skips_mutation_coordination() {
+        let root = test_root("installed-publication");
+        let path = root.join("abc.fpd");
+        fs::write(&path, b"installed").unwrap();
+        atomic_publish(&path, b"second").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"installed");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_rejects_linked_record_even_if_target_exists() {
+        let root = test_root("linked-publication");
+        let path = root.join("abc.fpd");
+        let target = root.join("outside");
+        fs::write(&target, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(atomic_publish(&path, b"record").is_err());
+        assert_eq!(fs::read(target).unwrap(), b"untouched");
+        assert!(path.is_symlink());
+    }
+
+    #[test]
+    fn concurrent_publication_installs_one_complete_record() {
         let root = test_root("publication-winner");
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
-        fs::write(&path, b"winner").expect("write winning entry");
-
-        atomic_publish(&path, b"loser").expect("publish competing entry");
-
-        assert_eq!(fs::read(&path).expect("read winning entry"), b"winner");
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for bytes in [b"first".as_slice(), b"second".as_slice()] {
+                let (ready, path) = (&ready, &path);
+                scope.spawn(move || {
+                    ready.wait();
+                    atomic_publish(path, bytes).unwrap();
+                });
+            }
+        });
+        assert!(matches!(
+            fs::read(&path).unwrap().as_slice(),
+            b"first" | b"second"
+        ));
         assert!(
             fs::read_dir(&root)
                 .expect("list cache directory")
@@ -1835,11 +1886,12 @@ mod tests {
         let root = test_root("failed-publication");
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
-        fs::create_dir(&path).expect("block file publication with a directory");
+        fs::create_dir(root.join("mutation-e.lock")).expect("block coordination after staging");
 
         assert!(atomic_publish(&path, b"cache record").is_err());
 
-        assert!(path.is_dir(), "the existing destination directory survives");
+        assert!(!path.exists());
+        assert!(root.join("mutation-e.lock").is_dir());
         assert!(
             fs::read_dir(&root)
                 .expect("list cache directory")
