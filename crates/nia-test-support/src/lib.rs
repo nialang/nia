@@ -338,10 +338,14 @@ pub fn test_dir(name: &str) -> TestDir {
 }
 
 fn scratch_namespace() -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut key = DefaultHasher::new();
-    env!("CARGO_MANIFEST_DIR").hash(&mut key);
-    format!("nia-{:016x}", key.finish())
+    scratch_namespace_for(workspace_root())
+}
+
+fn scratch_namespace_for(workspace: &Path) -> String {
+    format!(
+        "nia-{:016x}",
+        stable_path_fingerprint(&workspace.to_string_lossy())
+    )
 }
 
 struct ProcessScratch {
@@ -1335,14 +1339,16 @@ fn workspace_temp_root(kind: &str) -> PathBuf {
 
 fn workspace_temp_root_for(workspace: &str, kind: &str) -> PathBuf {
     // FNV-1a keeps checkout identity stable across processes and Rust versions.
-    let fingerprint = workspace
-        .bytes()
-        .fold(0xcbf29ce484222325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        });
+    let fingerprint = stable_path_fingerprint(workspace);
     test_temp_root()
         .join(kind)
         .join(format!("workspace-{fingerprint:016x}"))
+}
+
+fn stable_path_fingerprint(path: &str) -> u64 {
+    path.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// Root for test scratch directories and shared test caches.
@@ -1949,6 +1955,18 @@ mod tests {
             flat,
             workspace_temp_root_for("D:\\Projects\\my_repo", "cache"),
             "one checkout maps consistently across processes"
+        );
+    }
+
+    #[test]
+    fn scratch_namespaces_follow_the_runtime_checkout_identity() {
+        let first = scratch_namespace_for(Path::new("D:\\work\\nia"));
+        let second = scratch_namespace_for(Path::new("D:\\other\\nia"));
+        assert_ne!(first, second, "separate checkouts keep scratch isolated");
+        assert_eq!(
+            first,
+            scratch_namespace_for(Path::new("D:\\work\\nia")),
+            "one checkout maps consistently across reused test binaries"
         );
     }
 
