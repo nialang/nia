@@ -84,7 +84,7 @@ impl PersistentSignatureCache {
         let path = id.path(&self.root);
         ensure_cache_directory(&self.root, path.parent().expect("signature directory"))?;
         let _lock = lock_signature_entry(&path)?;
-        let previous = read_signature_cache_entry(&path)?;
+        let previous = read_history(&path, HistoryRead::Merge)?;
         let mut history = match &previous {
             SignatureCacheEntryRead::Bytes(bytes) => id.decode(bytes).unwrap_or_default(),
             _ => History::default(),
@@ -104,7 +104,8 @@ impl PersistentSignatureCache {
     ) -> io::Result<()> {
         let path = id.path(&self.root);
         let _lock = lock_signature_entry(&path)?;
-        let SignatureCacheEntryRead::Bytes(current) = read_signature_cache_entry(&path)? else {
+        let SignatureCacheEntryRead::Bytes(current) = read_history(&path, HistoryRead::Merge)?
+        else {
             return Ok(());
         };
         let Some(mut history) = id.decode(&current) else {
@@ -143,7 +144,7 @@ impl PersistentSignatureCache {
         }
         let id = HistoryKey::from(identity);
         let path = id.path(&self.root);
-        let encoded = match read_signature_cache_entry(&path)? {
+        let encoded = match read_history(&path, HistoryRead::Lookup)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
                 retire_oversized(&path);
@@ -212,7 +213,7 @@ impl PersistentSignatureCache {
         }
         let id = HistoryKey::from(identity);
         let path = id.path(&self.root);
-        let encoded = match read_signature_cache_entry(&path)? {
+        let encoded = match read_history(&path, HistoryRead::Lookup)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
                 retire_oversized(&path);
@@ -302,7 +303,7 @@ impl PersistentSignatureCache {
         }
         let id = HistoryKey::from(identity);
         let path = id.path(&self.root);
-        let encoded = match read_signature_cache_entry(&path)? {
+        let encoded = match read_history(&path, HistoryRead::Lookup)? {
             SignatureCacheEntryRead::Bytes(encoded) => encoded,
             SignatureCacheEntryRead::Oversized => {
                 retire_oversized(&path);
@@ -564,10 +565,32 @@ impl PersistentSignatureCache {
     }
 }
 
+enum HistoryRead {
+    Lookup,
+    Merge,
+}
+
+fn read_history(path: &Path, reason: HistoryRead) -> io::Result<SignatureCacheEntryRead> {
+    let result = read_signature_cache_entry(path)?;
+    if let SignatureCacheEntryRead::Bytes(bytes) = &result {
+        let name = match reason {
+            HistoryRead::Lookup => "frontend.signature_history_lookup_bytes",
+            HistoryRead::Merge => "frontend.signature_history_merge_bytes",
+        };
+        nia_timing::emit_counter(name, bytes.len() as u64);
+    }
+    Ok(result)
+}
+
 // Caller holds the mutation stripe across read, merge and replacement.
 fn write_history(path: &Path, encoded: &[u8]) -> io::Result<()> {
     let staged = stage_entry(path, encoded)?;
-    fs::rename(staged.path(), path)
+    fs::rename(staged.path(), path)?;
+    nia_timing::emit_counter(
+        "frontend.signature_history_written_bytes",
+        encoded.len() as u64,
+    );
+    Ok(())
 }
 
 fn atomic_publish(path: &Path, encoded: &[u8], replace: bool) -> io::Result<()> {

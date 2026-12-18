@@ -36,6 +36,23 @@ struct Footprint {
 
 fn signatures(root: &Path, phase: &str, report: &serde_json::Value) -> [Footprint; 3] {
     let base = root.join("cache/artifacts/frontend/protocol");
+    let traffic = |name: &str| {
+        report["counters"][format!("frontend.signature_history_{name}_bytes")]
+            .as_u64()
+            .unwrap_or_default()
+    };
+    let lookup = traffic("lookup");
+    let merge = traffic("merge");
+    let written = traffic("written");
+    eprintln!("signature_io phase={phase} lookup={lookup} merge={merge} written={written}");
+    match phase {
+        "cold" => assert!(written > 0),
+        "repeat" | "restore" => {
+            assert!(lookup > 0);
+            assert_eq!((merge, written), (0, 0));
+        }
+        _ => {}
+    }
     [
         ("signature-item-signatures", "sis", "item_signatures"),
         ("signature-type-lowerings", "stl", "type_lowering"),
@@ -110,7 +127,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let cold = emit(&root, &[]);
     assert!(!hit(&cold));
     assert_eq!(cold["counters"]["driver.compiler_session.created"], 1);
-    signatures(&root, "cold", &cold);
+    let initial = signatures(&root, "cold", &cold);
     let path = root.join("app.exe");
     let bytes = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
@@ -137,6 +154,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert!(!hit(&replay));
     assert_eq!(provider_plans(&root), plans);
     let settled = signatures(&root, "replay", &replay);
+    for (before, after) in initial.iter().zip(&settled) {
+        assert_eq!(
+            after.files, before.files,
+            "replay grew the signature file set"
+        );
+    }
     let repeated = emit(&root, &["--opt-report"]);
     assert!(!hit(&repeated));
     assert_eq!(signatures(&root, "repeat", &repeated), settled);
@@ -154,6 +177,7 @@ pub fun get() u8 { payload[0] }
     )
     .unwrap();
     let mut settled_counts = None;
+    let mut embedded_files = None;
     let mut embedded_plans = None;
     for byte in [11u8, 12, 13, 14, 15, 16] {
         fs::write(root.join("payload.bin"), [byte]).unwrap();
@@ -162,6 +186,8 @@ pub fun get() u8 { payload[0] }
         let plans = provider_plans(&root);
         assert_eq!(&plans, embedded_plans.get_or_insert_with(|| plans.clone()));
         let current_counts = signatures(&root, &byte.to_string(), &edited);
+        let files = current_counts.each_ref().map(|usage| usage.files);
+        assert_eq!(files, *embedded_files.get_or_insert(files));
         if byte >= 12 {
             if let Some(settled) = settled_counts {
                 assert_eq!(

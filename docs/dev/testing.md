@@ -257,6 +257,14 @@ and `rounded_4k` rounds each length to a 4096-byte unit for comparison across
 hosts. Actual allocation depends on the filesystem. Publication attempts
 can include skipped writes. The restore phase forces compilation after
 reverting the source and checks reuse separately from executable restoration.
+The `signature_io` line aggregates three detail counters for the command.
+`frontend.signature_history_lookup_bytes` counts complete records read for
+lookup, `frontend.signature_history_merge_bytes` counts records read under
+the writer lock for updates, and `frontend.signature_history_written_bytes`
+counts bytes in successfully installed replacements. These are logical byte
+counts. They exclude filesystem metadata, device caching, failed writes and
+corruption checks during whole-file retirement. The repeat and restore phases
+must read signatures without rewriting them.
 
 Scratch, shared cache, and resource roots use a stable fingerprint of the
 runtime checkout path. This keeps distinct checkouts isolated even when Cargo
