@@ -1637,9 +1637,11 @@ mod tests {
         let recent = base.join("90-90");
         let active = base.join("80-80");
         let stale = base.join("70-70");
+        let unreadable_lease = base.join("60-60");
         for path in [&current, &recent, &active, &stale] {
             fs::create_dir_all(path).unwrap();
         }
+        fs::create_dir_all(unreadable_lease.join("lease.lock")).unwrap();
         let active_lease = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1654,6 +1656,10 @@ mod tests {
         assert!(recent.exists(), "one previous cache root is retained");
         assert!(active.exists(), "a cache root in active use is retained");
         assert!(!stale.exists(), "older inactive cache roots are retired");
+        assert!(
+            unreadable_lease.exists(),
+            "a candidate without an openable lease is kept for a later retry"
+        );
     }
 
     #[test]
