@@ -66,6 +66,14 @@ done
 stage_root="${output_root}/nia-${version}-${platform}"
 archive="${output_root}/nia-${version}-${platform}.tar.gz"
 checksums="${output_root}/SHA256SUMS-${platform}"
+cleanup_failed_release() {
+    local status=$?
+    if ((status != 0)); then
+        rm -rf -- "${stage_root}" "${archive}" "${checksums}"
+    fi
+    exit "${status}"
+}
+trap cleanup_failed_release EXIT
 rm -rf "${stage_root}" "${archive}" "${checksums}"
 mkdir -p "${stage_root}/bin" "${stage_root}/lib" "${stage_root}/libexec"
 
@@ -103,3 +111,4 @@ fi
 
 printf 'release archive: %s\n' "${archive}"
 printf 'checksums: %s\n' "${checksums}"
+trap - EXIT

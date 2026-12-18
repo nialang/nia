@@ -600,3 +600,32 @@ fn platform_evidence_records_suite_outcome_and_run_identity() {
         assert!(workflow.contains(field), "missing evidence field {field}");
     }
 }
+
+#[test]
+fn release_packaging_removes_partial_outputs_after_failure() {
+    let root = repository_root();
+    let unix = fs::read_to_string(root.join("tools/release/package.sh")).unwrap();
+    for contract in [
+        "trap cleanup_failed_release EXIT",
+        r#"rm -rf -- "${stage_root}" "${archive}" "${checksums}""#,
+        "trap - EXIT",
+    ] {
+        assert!(
+            unix.contains(contract),
+            "missing Unix cleanup contract {contract}"
+        );
+    }
+
+    let windows = fs::read_to_string(root.join("tools/release/package.ps1")).unwrap();
+    for contract in [
+        "$releaseCompleted = $false",
+        "} finally {",
+        "Remove-Item -LiteralPath $output -Recurse -Force -ErrorAction SilentlyContinue",
+        "$releaseCompleted = $true",
+    ] {
+        assert!(
+            windows.contains(contract),
+            "missing Windows cleanup contract {contract}"
+        );
+    }
+}

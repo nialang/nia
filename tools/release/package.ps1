@@ -91,6 +91,11 @@ if ($LASTEXITCODE -ne 0) { throw 'failed to determine release Git revision' }
 $llvmVersion = (& $llvmConfig --version).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'failed to determine LLVM version' }
 
+$stageRoot = $null
+$archive = $null
+$checksums = $null
+$releaseCompleted = $false
+try {
 $stageRoot = Join-Path $OutputRoot "nia-$version-$Platform"
 $archive = Join-Path $OutputRoot "nia-$version-$Platform.zip"
 $checksums = Join-Path $OutputRoot "SHA256SUMS-$Platform"
@@ -124,3 +129,13 @@ $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInv
 "$digest  $(Split-Path $archive -Leaf)" | Set-Content -Encoding ascii $checksums
 Write-Host "release archive: $archive"
 Write-Host "checksums: $checksums"
+$releaseCompleted = $true
+} finally {
+    if (-not $releaseCompleted) {
+        foreach ($output in @($stageRoot, $archive, $checksums)) {
+            if ($output -and (Test-Path -LiteralPath $output)) {
+                Remove-Item -LiteralPath $output -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
