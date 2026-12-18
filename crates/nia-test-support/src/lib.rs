@@ -13,12 +13,16 @@ mod usage;
 
 pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
-use nia_compat::TemporaryDirectory;
+use nia_compat::{
+    TemporaryDirectory,
+    cache_namespace::{ensure_cache_directory, open_cache_lock, open_existing_lease},
+    is_link_or_reparse_point,
+};
 
 use std::{
     cell::Cell,
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write as _},
     marker::PhantomData,
     ops::Deref,
@@ -277,13 +281,8 @@ fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
 }
 
 fn lock_registry(root: &Path) -> io::Result<fs::File> {
-    fs::create_dir_all(root)?;
-    let registry = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("registry.lock"))?;
+    ensure_cache_directory(root, root)?;
+    let registry = open_cache_lock(&root.join("registry.lock"))?;
     registry.lock()?;
     Ok(registry)
 }
@@ -320,12 +319,14 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
         };
         // Only the exact spelling produced by registration can own this PID.
         if name != format!("process-{pid}.lease")
-            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            || !entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.is_file() && !is_link_or_reparse_point(&metadata))
         {
             continue;
         }
         let process_root = path.with_extension("");
-        let lease = match OpenOptions::new().read(true).write(true).open(&path) {
+        let lease = match open_existing_lease(&path) {
             Ok(lease) => lease,
             Err(error) => {
                 eprintln!(
@@ -338,7 +339,7 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
         match lease.try_lock() {
             Ok(()) => {
                 match fs::symlink_metadata(&process_root) {
-                    Ok(metadata) if metadata.file_type().is_dir() => {
+                    Ok(metadata) if metadata.is_dir() && !is_link_or_reparse_point(&metadata) => {
                         if let Err(error) = fs::remove_dir_all(&process_root) {
                             eprintln!(
                                 "warning: cannot reclaim stale test scratch {}: {error}",
@@ -1209,9 +1210,13 @@ fn resource_slot_root() -> PathBuf {
 // One temporary directory per checkout, so concurrent checkouts never share
 // permits or caches.
 fn workspace_temp_root(kind: &str) -> PathBuf {
-    test_temp_root()
-        .join(kind)
-        .join(format!("workspace-{:016x}", checkout_fingerprint()))
+    // The configured temporary base may itself be a platform alias. Validate
+    // every component owned by the harness below that boundary.
+    let namespace = test_temp_root().join(kind);
+    let root = namespace.join(format!("workspace-{:016x}", checkout_fingerprint()));
+    ensure_cache_directory(&namespace, &root)
+        .unwrap_or_else(|error| panic!("prepare test storage {}: {error}", root.display()));
+    root
 }
 
 fn checkout_fingerprint() -> u64 {
@@ -1259,12 +1264,7 @@ fn test_temp_root() -> PathBuf {
 // could then lock a different file for the same slot. The OS releases locks
 // when the handles close, including when a test process exits without Drop.
 fn try_slot(root: &Path, index: usize) -> io::Result<Option<fs::File>> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(format!("{index}.lock")))?;
+    let file = open_cache_lock(&root.join(format!("{index}.lock")))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -1278,7 +1278,7 @@ fn acquire_process_slots(
     requested: usize,
     minimum_available_memory: Option<usize>,
 ) -> io::Result<Vec<fs::File>> {
-    fs::create_dir_all(root)?;
+    ensure_cache_directory(root, root)?;
     let start = Instant::now();
     let mut delay = Duration::from_millis(10);
     loop {
@@ -1502,6 +1502,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn coordination_files_do_not_follow_links() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("coordination-links");
+        let outside = test_dir("outside-coordination");
+        for name in ["registry.lock", "0.lock"] {
+            symlink(outside.join(name), root.join(name)).unwrap();
+        }
+        let registry = lock_registry(&root);
+        let slot = try_slot(&root, 0);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(registry.is_err());
+        assert!(slot.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn coordination_directories_do_not_redirect_recovery_or_slots() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("registry-directory-links");
+        let outside = test_dir("outside-registry");
+        let registry = root.join("linked");
+        symlink(&*outside, &registry).unwrap();
+        let orphan = outside.join("process-42.lease");
+        fs::write(&orphan, []).unwrap();
+        let registration = register_process_scratch(&registry);
+        let slots = acquire_process_slots(&registry, 1, 1, None);
+        assert!(orphan.exists());
+        assert!(registration.is_err());
+        assert!(slots.is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scratch_recovery_skips_linked_leases_and_directories() {
         use std::os::unix::fs::symlink;
         let root = test_dir("scratch-links");
@@ -1550,11 +1584,7 @@ mod tests {
         fs::write(&stale, b"stale lease without a root").unwrap();
 
         let active = scratch_root.join("process-4294967294.lease");
-        let active_lease = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&active)
-            .unwrap();
+        let active_lease = File::create_new(&active).unwrap();
         active_lease.lock().unwrap();
 
         prune_test_process_roots(scratch_root);

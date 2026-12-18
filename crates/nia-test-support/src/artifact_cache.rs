@@ -10,6 +10,7 @@ use std::{
 };
 
 use super::{lock_registry, nia_command_with_resource_root, workspace_root, workspace_temp_root};
+use nia_compat::{cache_namespace::open_existing_lease, is_link_or_reparse_point};
 
 /// One immutable compiler image per test suite. Keep this in a static LazyLock
 /// so the image is read once and the lease outlives every returned command.
@@ -36,8 +37,8 @@ impl TestCompiler {
         let lease_path = root.with_extension("lease");
         let exists = directory_exists(&root)?;
         let lease = match fs::symlink_metadata(&lease_path) {
-            Ok(metadata) if metadata.is_file() => {
-                File::options().read(true).write(true).open(&lease_path)?
+            Ok(metadata) if metadata.is_file() && !is_link_or_reparse_point(&metadata) => {
+                open_existing_lease(&lease_path)?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound && exists => {
                 return Err(io::Error::other(format!(
@@ -80,7 +81,7 @@ impl TestCompiler {
 
 fn directory_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(metadata) if metadata.is_dir() && !is_link_or_reparse_point(&metadata) => Ok(true),
         Ok(_) => Err(io::Error::other(format!(
             "invalid cache directory {}",
             path.display()
@@ -116,6 +117,7 @@ fn prune(base: &Path, current: &Path) -> io::Result<()> {
             continue;
         };
         if metadata.is_file()
+            && !is_link_or_reparse_point(&metadata)
             && let Ok(time) = metadata.modified()
         {
             candidates.push((time, root));
@@ -136,7 +138,7 @@ fn prune(base: &Path, current: &Path) -> io::Result<()> {
 
 fn retire(root: &Path, retained: &mut bool) -> io::Result<()> {
     let path = root.with_extension("lease");
-    let lease = File::options().read(true).write(true).open(&path)?;
+    let lease = open_existing_lease(&path)?;
     match lease.try_lock() {
         Err(fs::TryLockError::WouldBlock) => return Ok(()),
         Err(fs::TryLockError::Error(error)) => return Err(error),

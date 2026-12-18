@@ -159,6 +159,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   spelling and a regular lease file. It also removes unlocked orphan leases
   left before directory creation. Directories without a lease and unrelated
   files stay outside automatic reclamation.
+- Treat the configured temporary base as trusted. Below it, the harness
+  checks its registry, cache and pool directories before use. Keep them
+  as real directories. Registry locks, resource slots and existing leases
+  reject symbolic links and Windows reparse points. Opening a lease for
+  recovery never creates it. Keep the base and its directories stable
+  throughout a run, since directory checks and file operations are separate.
 - Use `cargo maintain report storage --age` for a bounded, read-only inventory
   of the immediate children of `target`. It reports direct child counts
   without walking descendant files and labels likely Cargo build outputs, test

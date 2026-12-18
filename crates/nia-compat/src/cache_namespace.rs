@@ -44,17 +44,23 @@ fn walk(root: &Path, directory: &Path, create: bool) -> io::Result<()> {
 /// Opens an existing cache record without following a link at the leaf.
 /// Callers validate the namespace relative to their cache root.
 pub fn open_cache_file(path: &Path) -> io::Result<fs::File> {
-    open_regular(path, false)
+    open_regular(path, fs::OpenOptions::new().read(true))
 }
 
 /// Opens a reusable coordination file without truncating it or following links.
 pub fn open_cache_lock(path: &Path) -> io::Result<fs::File> {
-    open_regular(path, true)
+    open_regular(
+        path,
+        fs::OpenOptions::new().read(true).write(true).create(true),
+    )
 }
 
-fn open_regular(path: &Path, create_lock: bool) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(create_lock).create(create_lock);
+/// Opens an existing lease for locking. Never recreate missing evidence of ownership.
+pub fn open_existing_lease(path: &Path) -> io::Result<fs::File> {
+    open_regular(path, fs::OpenOptions::new().read(true).write(true))
+}
+
+fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -136,13 +142,12 @@ mod tests {
         let path = root.join("a000.bin");
         let guard = lock_frontend_entry(&path).unwrap();
         let collision = stripe_path(&root.join("afff.bin")).unwrap();
-        let contender = open_regular(&collision, true).unwrap();
+        let contender = open_cache_lock(&collision).unwrap();
         assert!(matches!(
             contender.try_lock(),
             Err(fs::TryLockError::WouldBlock)
         ));
-        let independent =
-            open_regular(&stripe_path(&root.join("b000.bin")).unwrap(), true).unwrap();
+        let independent = open_cache_lock(&stripe_path(&root.join("b000.bin")).unwrap()).unwrap();
         independent.try_lock().unwrap();
         drop(guard);
         contender.try_lock().unwrap();
@@ -159,7 +164,24 @@ mod tests {
         symlink(&target, &path).unwrap();
         symlink(&target, stripe_path(&path).unwrap()).unwrap();
         assert!(open_cache_file(&path).is_err());
+        assert!(open_existing_lease(&path).is_err());
         assert!(lock_frontend_entry(&path).is_err());
+    }
+
+    #[test]
+    fn opening_a_lease_preserves_existing_contents_and_never_creates_it() {
+        let root = test_dir("existing-lease");
+        let lease = root.join("owner.lease");
+        assert_eq!(
+            open_existing_lease(&lease).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!lease.exists());
+        fs::write(&lease, b"owner").unwrap();
+        let guard = open_existing_lease(&lease).unwrap();
+        guard.try_lock().unwrap();
+        drop(guard);
+        assert_eq!(fs::read(lease).unwrap(), b"owner");
     }
 
     #[cfg(unix)]
