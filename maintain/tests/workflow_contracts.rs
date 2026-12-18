@@ -13,6 +13,53 @@ fn workflow(name: &str) -> String {
 }
 
 #[test]
+fn every_workflow_artifact_upload_has_explicit_retention() {
+    let workflows = repository_root().join(".github/workflows");
+    let mut upload_count = 0;
+    for entry in fs::read_dir(&workflows).expect("read workflow directory") {
+        let path = entry.expect("workflow entry").path();
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "yml" || extension == "yaml")
+        {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read workflow source");
+        let lines = source.lines().collect::<Vec<_>>();
+        for (index, line) in lines.iter().enumerate() {
+            if !line.trim().starts_with("uses: actions/upload-artifact@") {
+                continue;
+            }
+            upload_count += 1;
+            let end = lines[index + 1..]
+                .iter()
+                .position(|line| line.starts_with("      - name:"))
+                .map_or(lines.len(), |offset| index + 1 + offset);
+            let block = &lines[index..end];
+            let retention = block
+                .iter()
+                .find_map(|line| line.trim().strip_prefix("retention-days:").map(str::trim));
+            let retention = retention
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} upload at line {} has no retention",
+                        path.display(),
+                        index + 1
+                    )
+                })
+                .parse::<u32>()
+                .unwrap_or_else(|_| panic!("{} upload has invalid retention", path.display()));
+            assert!(
+                retention > 0,
+                "{} upload retention must be positive",
+                path.display()
+            );
+        }
+    }
+    assert!(upload_count > 0, "expected workflow artifact upload steps");
+}
+
+#[test]
 fn build_std_workflow_runs_complete_rust_maintenance_and_correctness_gates() {
     let workflow = workflow("build-std.yml");
     for path in [
