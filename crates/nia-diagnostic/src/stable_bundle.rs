@@ -9,6 +9,7 @@
 
 use std::{fmt, io::Cursor};
 
+use nia_compat::decode::{decoded_sequence, read_len, read_str, read_u64};
 use nia_compat::formats::STABLE_DIAGNOSTIC_BUNDLE;
 use nia_span::Span;
 
@@ -20,7 +21,6 @@ use crate::{
 
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SEQUENCE_LEN: usize = 1_000_000;
-const MAX_INITIAL_SEQUENCE_CAPACITY: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Errors raised while encoding a stable diagnostic bundle.
@@ -145,11 +145,11 @@ pub fn decode_stable_diagnostic_bundle(
         return None;
     }
     let mut cursor = Cursor::new(&encoded[STABLE_DIAGNOSTIC_BUNDLE.magic.len()..]);
-    let diagnostics_len = read_len(&mut cursor)?;
-    let mut diagnostics = decode_vec(diagnostics_len);
+    let diagnostics_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+    let mut diagnostics = decoded_sequence(diagnostics_len);
     for _ in 0..diagnostics_len {
-        let code_text = read_string(&mut cursor)?;
-        let code = DiagnosticCode::from_text(&code_text)?;
+        let code_text = read_str(&mut cursor, MAX_SEQUENCE_LEN)?;
+        let code = DiagnosticCode::from_text(code_text)?;
         let summary = read_string(&mut cursor)?;
         let source_path = read_optional_string(&mut cursor)?;
         let owned_source = source_path.is_none();
@@ -160,8 +160,8 @@ pub fn decode_stable_diagnostic_bundle(
                 read_related_span(cursor)
             }
         };
-        let labels_len = read_len(&mut cursor)?;
-        let mut labels = decode_vec(labels_len);
+        let labels_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+        let mut labels = decoded_sequence(labels_len);
         for _ in 0..labels_len {
             let span = read_owned_span(&mut cursor)?;
             let span_source = match read_u8(&mut cursor)? {
@@ -184,19 +184,19 @@ pub fn decode_stable_diagnostic_bundle(
         }
         let notes = read_strings(&mut cursor)?;
         let help = read_strings(&mut cursor)?;
-        let suggestions_len = read_len(&mut cursor)?;
+        let suggestions_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
         if suggestions_len > MAX_DIAGNOSTIC_SUGGESTIONS {
             return None;
         }
-        let mut suggestions = decode_vec(suggestions_len);
+        let mut suggestions = decoded_sequence(suggestions_len);
         for _ in 0..suggestions_len {
             let message = read_string(&mut cursor)?;
             let applicability = suggestion_applicability(read_u8(&mut cursor)?)?;
-            let edits_len = read_len(&mut cursor)?;
+            let edits_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
             if edits_len > MAX_SUGGESTION_EDITS {
                 return None;
             }
-            let mut edits = decode_vec(edits_len);
+            let mut edits = decoded_sequence(edits_len);
             for _ in 0..edits_len {
                 edits.push(SuggestionEdit {
                     span: read_owned_span(&mut cursor)?,
@@ -209,8 +209,8 @@ pub fn decode_stable_diagnostic_bundle(
                 edits: Box::new(edits),
             });
         }
-        let related_len = read_len(&mut cursor)?;
-        let mut related = decode_vec(related_len);
+        let related_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+        let mut related = decoded_sequence(related_len);
         for _ in 0..related_len {
             let span = read_related_span(&mut cursor)?;
             let source_path = read_optional_string(&mut cursor)?;
@@ -232,8 +232,8 @@ pub fn decode_stable_diagnostic_bundle(
             })),
             _ => return None,
         };
-        let debug_len = read_len(&mut cursor)?;
-        let mut debug = decode_vec(debug_len);
+        let debug_len = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+        let mut debug = decoded_sequence(debug_len);
         for _ in 0..debug_len {
             debug.push(DebugField {
                 key: read_string(&mut cursor)?,
@@ -318,8 +318,8 @@ fn write_strings(
 }
 
 fn read_strings(cursor: &mut Cursor<&[u8]>) -> Option<Vec<String>> {
-    let len = read_len(cursor)?;
-    let mut strings = decode_vec(len);
+    let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
+    let mut strings = decoded_sequence(len);
     for _ in 0..len {
         strings.push(read_string(cursor)?);
     }
@@ -372,12 +372,7 @@ fn write_string(encoded: &mut Vec<u8>, value: &str) -> Result<(), StableDiagnost
 }
 
 fn read_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
-    let len = read_len(cursor)?;
-    let start = usize::try_from(cursor.position()).ok()?;
-    let end = start.checked_add(len)?;
-    let value = cursor.get_ref().get(start..end)?;
-    cursor.set_position(u64::try_from(end).ok()?);
-    String::from_utf8(value.to_vec()).ok()
+    read_str(cursor, MAX_SEQUENCE_LEN).map(str::to_owned)
 }
 
 fn write_len(encoded: &mut Vec<u8>, len: usize) -> Result<(), StableDiagnosticBundleError> {
@@ -388,13 +383,6 @@ fn write_len(encoded: &mut Vec<u8>, len: usize) -> Result<(), StableDiagnosticBu
         encoded,
         u64::try_from(len).map_err(|_| StableDiagnosticBundleError::TooLarge)?,
     )
-}
-
-fn read_len(cursor: &mut Cursor<&[u8]>) -> Option<usize> {
-    let len = usize::try_from(read_u64(cursor)?).ok()?;
-    let position = usize::try_from(cursor.position()).ok()?;
-    let remaining = cursor.get_ref().len().checked_sub(position)?;
-    (len <= MAX_SEQUENCE_LEN && len <= remaining).then_some(len)
 }
 
 fn write_u64(encoded: &mut Vec<u8>, value: u64) -> Result<(), StableDiagnosticBundleError> {
@@ -415,21 +403,6 @@ fn ensure_room(current: usize, additional: usize) -> Result<(), StableDiagnostic
         .filter(|&len| len <= MAX_BUNDLE_BYTES)
         .map(|_| ())
         .ok_or(StableDiagnosticBundleError::TooLarge)
-}
-
-fn decode_vec<T>(declared_len: usize) -> Vec<T> {
-    // Successful elements may still grow this vector to the declared length.
-    // The cap only prevents a truncated/corrupt prefix from causing a large
-    // allocation before the first element has been validated.
-    Vec::with_capacity(declared_len.min(MAX_INITIAL_SEQUENCE_CAPACITY))
-}
-
-fn read_u64(cursor: &mut Cursor<&[u8]>) -> Option<u64> {
-    let start = usize::try_from(cursor.position()).ok()?;
-    let end = start.checked_add(8)?;
-    let bytes: [u8; 8] = cursor.get_ref().get(start..end)?.try_into().ok()?;
-    cursor.set_position(u64::try_from(end).ok()?);
-    Some(u64::from_le_bytes(bytes))
 }
 
 fn read_u8(cursor: &mut Cursor<&[u8]>) -> Option<u8> {
@@ -496,7 +469,7 @@ mod tests {
             Err(StableDiagnosticBundleError::TooLarge)
         );
 
-        let diagnostics = decode_vec::<Diagnostic>(MAX_SEQUENCE_LEN);
-        assert!(diagnostics.capacity() <= MAX_INITIAL_SEQUENCE_CAPACITY);
+        let diagnostics = decoded_sequence::<Diagnostic>(MAX_SEQUENCE_LEN);
+        assert!(diagnostics.capacity() * size_of::<Diagnostic>() <= 4096);
     }
 }

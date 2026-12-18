@@ -16,6 +16,7 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod build_names;
 pub mod cache_namespace;
+pub mod decode;
 
 const TEMPORARY_FILE_NAME_ATTEMPTS: usize = 128;
 const TEST_TEMP_ROOT_ENV: &str = "NIA_TEST_TEMP_ROOT";

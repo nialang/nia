@@ -13,6 +13,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use nia_compat::decode::{decoded_sequence, read_bytes, read_len, read_str, read_u64};
 use nia_compat::formats::{
     CHECK_CERTIFICATE, EXECUTABLE_VALUE_REF_EDGES, EXTENSION_VALIDATION_DIAGNOSTICS,
     FRONTEND_CACHE, SIGNATURE_ITEM_SIGNATURES, SIGNATURE_TYPE_LOWERING, SIGNATURE_TYPE_RESOLUTION,
@@ -341,8 +342,8 @@ fn decode_type_resolution(
         let mut entry = Cursor::new(entry);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         let declaration = read_span(&mut entry, source_len)?;
-        let text = read_string(&mut entry, encoded.len())?;
-        let symbol = symbols.intern(&text).ok()?;
+        let text = read_str(&mut entry, encoded.len())?;
+        let symbol = symbols.intern(text).ok()?;
         if usize::try_from(entry.position()).ok()? != entry.get_ref().len()
             || !seen_const_nodes.insert(site.clone())
         {
@@ -425,20 +426,6 @@ fn write_string(encoded: &mut Vec<u8>, value: &str) {
     encoded.extend_from_slice(value.as_bytes());
 }
 
-fn read_string(cursor: &mut Cursor<&[u8]>, limit: usize) -> Option<String> {
-    let len = read_len(cursor, limit)?;
-    let start = usize::try_from(cursor.position()).ok()?;
-    let end = start.checked_add(len)?;
-    let value = std::str::from_utf8(cursor.get_ref().get(start..end)?).ok()?;
-    cursor.set_position(u64::try_from(end).ok()?);
-    Some(value.to_string())
-}
-
-fn read_len(cursor: &mut Cursor<&[u8]>, limit: usize) -> Option<usize> {
-    let len = usize::try_from(read_u64(cursor)?).ok()?;
-    (len <= limit).then_some(len)
-}
-
 fn write_u64(encoded: &mut Vec<u8>, value: u64) {
     encoded.extend_from_slice(&value.to_le_bytes());
 }
@@ -463,12 +450,6 @@ fn read_u128(cursor: &mut Cursor<&[u8]>) -> Option<u128> {
     Some(u128::from_le_bytes(bytes))
 }
 
-fn read_u64(cursor: &mut Cursor<&[u8]>) -> Option<u64> {
-    let mut bytes = [0_u8; 8];
-    cursor.read_exact(&mut bytes).ok()?;
-    Some(u64::from_le_bytes(bytes))
-}
-
 fn read_u8(cursor: &mut Cursor<&[u8]>) -> Option<u8> {
     let mut byte = [0_u8; 1];
     cursor.read_exact(&mut byte).ok()?;
@@ -478,9 +459,20 @@ fn read_u8(cursor: &mut Cursor<&[u8]>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use nia_diagnostic::codes;
     use nia_ids::{ConstExprId, GlobalConstExprId, ModuleIdAllocator};
     use nia_source::{SourceId, SourceIdentity, SourcePath, SourceRevision};
+    #[test]
+    fn signature_sequence_requires_input_for_every_element() {
+        let mut bytes = (MAX_SEQUENCE_LEN as u64).to_le_bytes().to_vec();
+        bytes.push(1);
+        assert_eq!(
+            read_len(&mut Cursor::new(bytes.as_slice()), MAX_SEQUENCE_LEN),
+            None
+        );
+    }
+
     trait TestTypeStoreAppend {
         fn test_intern(&self, kind: TyKind) -> InternedTyId;
     }

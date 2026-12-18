@@ -55,19 +55,19 @@ pub(crate) fn read_global_def_set(
     modules: &HashMap<String, ModuleId>,
 ) -> Option<HashSet<GlobalDefId>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut values = HashSet::with_capacity(len);
-    let mut previous: Option<(String, DefId)> = None;
+    let mut values = HashSet::new();
+    let mut previous: Option<(&str, DefId)> = None;
     for _ in 0..len {
-        let path = read_string(cursor, cursor.get_ref().len())?;
+        let path = read_str(cursor, cursor.get_ref().len())?;
         let def_id = DefId(read_u64(cursor)?);
         if previous
             .as_ref()
-            .is_some_and(|previous| previous >= &(path.clone(), def_id))
+            .is_some_and(|previous| previous >= &(path, def_id))
         {
             return None;
         }
         let value = GlobalDefId {
-            module_id: *modules.get(&path)?,
+            module_id: *modules.get(path)?,
             def_id,
         };
         if !values.insert(value) {

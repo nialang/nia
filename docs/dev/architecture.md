@@ -377,9 +377,12 @@ Before publication or reuse, every namespace directory is validated component
 by component beneath the invocation cache root, and records and mutation locks
 are opened without following symbolic links or reparse points. A cache miss or
 invalid record falls back to the in-memory query graph.
-Loader decoders check lengths against the remaining bytes and verify
-checksums directly on the record buffer. Sequence counts reserve at most
-4 KiB per vector initially. Larger vectors grow as entries decode.
+Loader, signature and diagnostic decoders share `nia_compat::decode`.
+Byte lengths and sequence counts must fit both the format limit and
+the remaining input. Counts of external source bytes are independent.
+Each vector reserves at most 4 KiB from a declared count before decoding.
+Larger collections grow as entries decode. Checksums, module path comparisons
+and symbol lookups use slices borrowed from the record buffer.
 For insert-only products the loader skips staging and locking when a regular record already occupies
 the key. For a vacant key it closes the staged file, then checks the
 destination again under the mutation lock before renaming. A later

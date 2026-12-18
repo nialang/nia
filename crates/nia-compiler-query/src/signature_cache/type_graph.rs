@@ -540,7 +540,7 @@ pub(crate) fn read_ty_kind(cursor: &mut Cursor<&[u8]>, reader: ConstReader<'_>) 
             owner_instance: match read_u8(cursor)? {
                 0 => None,
                 1 => Some(nia_ty::ClosureOwnerInstance {
-                    arg_module_id: *modules.get(&read_string(cursor, cursor.get_ref().len())?)?,
+                    arg_module_id: *modules.get(read_str(cursor, cursor.get_ref().len())?)?,
                     self_arg: read_optional_type(cursor, types)?,
                     args: read_types(cursor, types)?,
                     const_args: reader.args(cursor)?,
@@ -563,8 +563,8 @@ pub(crate) fn read_ty_kind(cursor: &mut Cursor<&[u8]>, reader: ConstReader<'_>) 
         26 => TyKind::FunctionItem {
             def_id: read_global_def(cursor, modules)?,
             arg_module_id: {
-                let path = read_string(cursor, cursor.get_ref().len())?;
-                *modules.get(&path)?
+                let path = read_str(cursor, cursor.get_ref().len())?;
+                *modules.get(path)?
             },
             self_arg: read_optional_type(cursor, types)?,
             args: read_types(cursor, types)?,
@@ -656,7 +656,7 @@ pub(crate) fn read_associated_bindings(
         ..
     } = reader;
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut bindings = Vec::with_capacity(len);
+    let mut bindings = decoded_sequence(len);
     for _ in 0..len {
         let trait_id = match read_u8(cursor)? {
             0 => None,
@@ -707,8 +707,8 @@ pub(crate) fn read_symbol(
     cursor: &mut Cursor<&[u8]>,
     symbols: &SymbolTable,
 ) -> Option<nia_symbol::SymbolId> {
-    let text = read_string(cursor, cursor.get_ref().len())?;
-    symbols.intern(&text).ok()
+    let text = read_str(cursor, cursor.get_ref().len())?;
+    symbols.intern(text).ok()
 }
 
 pub(crate) fn write_type_index(encoded: &mut Vec<u8>, index: u32) {

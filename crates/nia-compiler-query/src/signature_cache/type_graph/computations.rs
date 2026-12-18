@@ -443,7 +443,7 @@ impl ConstReader<'_> {
                 }
                 Kind::Match { scrutinee, arms }
             }
-            9 => Kind::Fail(read_string(c, MAX_ENTRY_BYTES)?.into()),
+            9 => Kind::Fail(read_str(c, MAX_ENTRY_BYTES)?.into()),
             _ => return None,
         };
         Some(Arc::new(ConstComputation {

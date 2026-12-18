@@ -396,14 +396,11 @@ fn module_local(diagnostics: &[Diagnostic]) -> bool {
 }
 
 fn read_diagnostics(c: &mut Cursor<&[u8]>, source_len: usize) -> Option<Vec<Diagnostic>> {
-    let len = read_len(c, MAX_ENTRY_BYTES)?;
-    if len == 0 {
+    let bundle = read_bytes(c, MAX_ENTRY_BYTES)?;
+    if bundle.is_empty() {
         return Some(Vec::new());
     }
-    let start = usize::try_from(c.position()).ok()?;
-    let end = start.checked_add(len)?;
-    let diagnostics = decode_stable_diagnostic_bundle(c.get_ref().get(start..end)?, source_len)?;
-    c.set_position(end as u64);
+    let diagnostics = decode_stable_diagnostic_bundle(bundle, source_len)?;
     module_local(&diagnostics).then_some(diagnostics)
 }
 

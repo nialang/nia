@@ -99,14 +99,9 @@ pub(crate) fn read_entries<'a>(
     encoded_len: usize,
 ) -> Option<Vec<&'a [u8]>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut entries = Vec::with_capacity(len);
+    let mut entries = decoded_sequence(len);
     for _ in 0..len {
-        let entry_len = read_len(cursor, encoded_len)?;
-        let start = usize::try_from(cursor.position()).ok()?;
-        let end = start.checked_add(entry_len)?;
-        let entry = cursor.get_ref().get(start..end)?;
-        cursor.set_position(u64::try_from(end).ok()?);
-        entries.push(entry);
+        entries.push(read_bytes(cursor, encoded_len)?);
     }
     Some(entries)
 }
@@ -180,7 +175,7 @@ pub(crate) fn write_child_path(encoded: &mut Vec<u8>, path: &NodeChildPath) {
 
 pub(crate) fn read_child_path(cursor: &mut Cursor<&[u8]>) -> Option<NodeChildPath> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut steps = Vec::with_capacity(len);
+    let mut steps = decoded_sequence(len);
     for _ in 0..len {
         let mut bytes = [0_u8; 4];
         cursor.read_exact(&mut bytes).ok()?;
@@ -258,9 +253,9 @@ pub(crate) fn read_global_def(
     cursor: &mut Cursor<&[u8]>,
     modules: &HashMap<String, ModuleId>,
 ) -> Option<GlobalDefId> {
-    let path = read_string(cursor, cursor.get_ref().len())?;
+    let path = read_str(cursor, cursor.get_ref().len())?;
     Some(GlobalDefId {
-        module_id: *modules.get(&path)?,
+        module_id: *modules.get(path)?,
         def_id: DefId(read_u64(cursor)?),
     })
 }

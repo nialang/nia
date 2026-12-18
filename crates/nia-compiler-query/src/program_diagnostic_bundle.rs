@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{collections::BTreeMap, fmt, io::Cursor};
 
+use nia_compat::decode::{decoded_sequence, read_bytes, read_len, read_str, read_u64};
 use nia_compat::formats::STABLE_PROGRAM_DIAGNOSTIC_BUNDLE;
 use nia_diagnostic::{
     StableDiagnosticBundleError, decode_stable_diagnostic_bundle, encode_stable_diagnostic_bundle,
@@ -93,36 +94,30 @@ pub(crate) fn decode_stable_program_diagnostic_bundle(
         return None;
     }
     let mut cursor = Cursor::new(&encoded[STABLE_PROGRAM_DIAGNOSTIC_BUNDLE.magic.len()..]);
-    let source_count = read_len(&mut cursor)?;
-    let mut sources = Vec::with_capacity(source_count);
-    let mut previous_path: Option<String> = None;
+    let source_count = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+    let mut sources = decoded_sequence(source_count);
+    let mut previous_path: Option<&str> = None;
     for _ in 0..source_count {
-        let path = read_string(&mut cursor)?;
-        if SourcePath::new(&path).as_str() != path
-            || previous_path
-                .as_ref()
-                .is_some_and(|previous| previous >= &path)
+        let path = read_str(&mut cursor, MAX_SEQUENCE_LEN)?;
+        if SourcePath::new(path).as_str() != path
+            || previous_path.is_some_and(|previous| previous >= path)
         {
             return None;
         }
         let source_len = usize::try_from(read_u64(&mut cursor)?).ok()?;
-        if source_lengths.get(&path).copied() != Some(source_len) {
+        if source_lengths.get(path).copied() != Some(source_len) {
             return None;
         }
-        previous_path = Some(path.clone());
+        previous_path = Some(path);
         sources.push((SourcePath::from_normalized_unchecked(path), source_len));
     }
 
-    let diagnostic_count = read_len(&mut cursor)?;
-    let mut diagnostics = Vec::with_capacity(diagnostic_count);
+    let diagnostic_count = read_len(&mut cursor, MAX_SEQUENCE_LEN)?;
+    let mut diagnostics = decoded_sequence(diagnostic_count);
     for _ in 0..diagnostic_count {
         let source_index = usize::try_from(read_u64(&mut cursor)?).ok()?;
         let (path, source_len) = sources.get(source_index)?;
-        let bundle_len = read_len(&mut cursor)?;
-        let start = usize::try_from(cursor.position()).ok()?;
-        let end = start.checked_add(bundle_len)?;
-        let bundle = cursor.get_ref().get(start..end)?;
-        cursor.set_position(u64::try_from(end).ok()?);
+        let bundle = read_bytes(&mut cursor, MAX_SEQUENCE_LEN)?;
         let mut decoded = decode_stable_diagnostic_bundle(bundle, *source_len)?;
         if decoded.len() != 1 {
             return None;
@@ -147,15 +142,6 @@ fn write_string(
     extend(encoded, value.as_bytes())
 }
 
-fn read_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
-    let len = read_len(cursor)?;
-    let start = usize::try_from(cursor.position()).ok()?;
-    let end = start.checked_add(len)?;
-    let value = cursor.get_ref().get(start..end)?;
-    cursor.set_position(u64::try_from(end).ok()?);
-    String::from_utf8(value.to_vec()).ok()
-}
-
 fn write_len(encoded: &mut Vec<u8>, len: usize) -> Result<(), StableProgramDiagnosticBundleError> {
     if len > MAX_SEQUENCE_LEN {
         return Err(StableProgramDiagnosticBundleError::TooLarge);
@@ -166,23 +152,8 @@ fn write_len(encoded: &mut Vec<u8>, len: usize) -> Result<(), StableProgramDiagn
     )
 }
 
-fn read_len(cursor: &mut Cursor<&[u8]>) -> Option<usize> {
-    let len = usize::try_from(read_u64(cursor)?).ok()?;
-    let position = usize::try_from(cursor.position()).ok()?;
-    let remaining = cursor.get_ref().len().checked_sub(position)?;
-    (len <= MAX_SEQUENCE_LEN && len <= remaining).then_some(len)
-}
-
 fn write_u64(encoded: &mut Vec<u8>, value: u64) -> Result<(), StableProgramDiagnosticBundleError> {
     extend(encoded, &value.to_le_bytes())
-}
-
-fn read_u64(cursor: &mut Cursor<&[u8]>) -> Option<u64> {
-    let start = usize::try_from(cursor.position()).ok()?;
-    let end = start.checked_add(8)?;
-    let bytes: [u8; 8] = cursor.get_ref().get(start..end)?.try_into().ok()?;
-    cursor.set_position(u64::try_from(end).ok()?);
-    Some(u64::from_le_bytes(bytes))
 }
 
 fn extend(encoded: &mut Vec<u8>, bytes: &[u8]) -> Result<(), StableProgramDiagnosticBundleError> {

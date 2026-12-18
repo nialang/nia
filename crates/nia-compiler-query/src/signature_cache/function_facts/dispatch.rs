@@ -281,7 +281,7 @@ impl Context<'_> {
             1 => ResolvedCall::Function(read_global_def(c, self.modules)?),
             2 => ResolvedCall::FunctionInstance {
                 def_id: read_global_def(c, self.modules)?,
-                arg_module_id: *self.modules.get(&read_string(c, c.get_ref().len())?)?,
+                arg_module_id: *self.modules.get(read_str(c, c.get_ref().len())?)?,
                 args: read_types(c, types)?,
                 const_args: reader.args(c)?,
             },
@@ -375,7 +375,7 @@ impl Context<'_> {
         let types = reader.types;
         Some(FunctionReference {
             def_id: read_global_def(c, self.modules)?,
-            arg_module_id: *self.modules.get(&read_string(c, c.get_ref().len())?)?,
+            arg_module_id: *self.modules.get(read_str(c, c.get_ref().len())?)?,
             args: read_types(c, types)?,
             const_args: reader.args(c)?,
         })
@@ -408,7 +408,7 @@ impl Context<'_> {
         reader: ConstReader<'_>,
     ) -> Option<SemanticTraitMethodRef> {
         let types = reader.types;
-        let module_id = *self.modules.get(&read_string(c, c.get_ref().len())?)?;
+        let module_id = *self.modules.get(read_str(c, c.get_ref().len())?)?;
         let trait_id = read_trait_id(c, self.modules)?;
         let method_name = match trait_id {
             TraitId::Builtin(id) => {

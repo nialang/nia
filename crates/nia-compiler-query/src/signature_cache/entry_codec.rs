@@ -58,7 +58,7 @@ pub(crate) fn decode_check_certificate(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.input.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.entry.source_identity().normalized_path()
         || read_u8(&mut cursor)? != identity.scope.tag()
     {
@@ -67,14 +67,10 @@ pub(crate) fn decode_check_certificate(
     let checked_body_count = usize::try_from(read_u64(&mut cursor)?).ok()?;
     let reachable_body_count = usize::try_from(read_u64(&mut cursor)?).ok()?;
     let suppressed_downstream = usize::try_from(read_u64(&mut cursor)?).ok()?;
-    let diagnostics_len = read_len(&mut cursor, encoded.len())?;
-    let diagnostics_start = usize::try_from(cursor.position()).ok()?;
-    let diagnostics_end = diagnostics_start.checked_add(diagnostics_len)?;
     let diagnostics = decode_stable_program_diagnostic_bundle(
-        cursor.get_ref().get(diagnostics_start..diagnostics_end)?,
+        read_bytes(&mut cursor, encoded.len())?,
         identity.source_lengths,
     )?;
-    cursor.set_position(u64::try_from(diagnostics_end).ok()?);
     (usize::try_from(cursor.position()).ok()? == checksum_offset).then_some(
         CachedCheckCertificate {
             checked_body_count,
@@ -127,7 +123,7 @@ pub(crate) fn decode_entry<'a>(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.program_sources.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.module.source_identity().normalized_path()
         || read_u8(&mut cursor)? != signature_set_tag(identity.set)
         || usize::try_from(read_u64(&mut cursor)?).ok()? != identity.source_len
@@ -185,7 +181,7 @@ pub(crate) fn decode_type_lowering_entry<'a>(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.program_sources.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.module.source_identity().normalized_path()
         || read_u8(&mut cursor)? != signature_set_tag(identity.set)
         || usize::try_from(read_u64(&mut cursor)?).ok()? != identity.source_len
@@ -243,7 +239,7 @@ pub(crate) fn decode_item_signatures_entry<'a>(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.program_sources.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.module.source_identity().normalized_path()
         || read_u8(&mut cursor)? != signature_set_tag(identity.set)
         || usize::try_from(read_u64(&mut cursor)?).ok()? != identity.source_len
@@ -300,7 +296,7 @@ pub(crate) fn decode_extension_validation_diagnostics_entry<'a>(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.program_sources.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.module.source_identity().normalized_path()
         || usize::try_from(read_u64(&mut cursor)?).ok()? != identity.source_len
     {
@@ -356,7 +352,7 @@ pub(crate) fn decode_executable_value_ref_edges_entry<'a>(
         || read_parts(&mut cursor)? != identity.key.parts()
         || read_parts(&mut cursor)? != identity.namespace.parts()
         || read_parts(&mut cursor)? != identity.program_sources.parts()
-        || read_string(&mut cursor, encoded.len())?
+        || read_str(&mut cursor, encoded.len())?
             != identity.module.source_identity().normalized_path()
         || DefId(read_u64(&mut cursor)?) != identity.owner
     {

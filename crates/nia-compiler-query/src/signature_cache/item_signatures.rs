@@ -111,7 +111,7 @@ fn decode_item_signatures_body(
         read_trait_signature(cursor, types, symbols, source_len)
     })?;
     let trait_impl_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut trait_impls = Vec::with_capacity(trait_impl_len);
+    let mut trait_impls = decoded_sequence(trait_impl_len);
     let mut trait_impl_ids = HashSet::new();
     for _ in 0..trait_impl_len {
         let signature = read_trait_impl_signature(cursor, types, symbols, source_len)?;
@@ -169,7 +169,7 @@ pub(crate) fn read_def_map<T>(
     mut read_value: impl FnMut(&mut Cursor<&[u8]>) -> Option<T>,
 ) -> Option<HashMap<DefId, T>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut values = HashMap::with_capacity(len);
+    let mut values = HashMap::new();
     let mut previous = None;
     for _ in 0..len {
         let def_id = DefId(read_u64(cursor)?);
@@ -240,7 +240,7 @@ pub(crate) fn read_function_signature(
     let generic_params = read_generic_params(cursor, types, symbols)?;
     let where_predicates = read_where_predicates(cursor, types, symbols, source_len)?;
     let param_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut params = Vec::with_capacity(param_len);
+    let mut params = decoded_sequence(param_len);
     for _ in 0..param_len {
         params.push(item_signatures::ParamSignature {
             name: read_optional_symbol(cursor, symbols)?,
@@ -256,7 +256,7 @@ pub(crate) fn read_function_signature(
     let is_const = read_bool(cursor)?;
     let is_variadic = read_bool(cursor)?;
     let attribute_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut attributes = Vec::with_capacity(attribute_len);
+    let mut attributes = decoded_sequence(attribute_len);
     for _ in 0..attribute_len {
         attributes.push(match read_u8(cursor)? {
             0 => item_signatures::FunctionAttribute::Naked,
@@ -316,7 +316,7 @@ pub(crate) fn read_generic_params(
     symbols: &SymbolTable,
 ) -> Option<Vec<item_signatures::GenericParamSignature>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut params = Vec::with_capacity(len);
+    let mut params = decoded_sequence(len);
     let mut names = HashSet::new();
     for _ in 0..len {
         let name = read_symbol(cursor, symbols)?;
@@ -455,7 +455,7 @@ pub(crate) fn read_trait_signature(
     let generic_params = read_generic_params(cursor, types, symbols)?;
     let where_predicates = read_where_predicates(cursor, types, symbols, source_len)?;
     let supertrait_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut supertraits = Vec::with_capacity(supertrait_len);
+    let mut supertraits = decoded_sequence(supertrait_len);
     for _ in 0..supertrait_len {
         supertraits.push(item_signatures::TraitSupertraitSignature {
             ty: read_type_index(cursor, types)?,
@@ -466,7 +466,7 @@ pub(crate) fn read_trait_signature(
         });
     }
     let associated_type_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut associated_types = Vec::with_capacity(associated_type_len);
+    let mut associated_types = decoded_sequence(associated_type_len);
     let mut associated_type_ids = HashSet::new();
     for _ in 0..associated_type_len {
         let value = item_signatures::TraitAssociatedTypeSignature {
@@ -480,7 +480,7 @@ pub(crate) fn read_trait_signature(
         associated_types.push(value);
     }
     let associated_value_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut associated_values = Vec::with_capacity(associated_value_len);
+    let mut associated_values = decoded_sequence(associated_value_len);
     let mut associated_value_ids = HashSet::new();
     for _ in 0..associated_value_len {
         let value = item_signatures::TraitAssociatedValueSignature {
@@ -495,7 +495,7 @@ pub(crate) fn read_trait_signature(
         associated_values.push(value);
     }
     let method_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut methods = Vec::with_capacity(method_len);
+    let mut methods = decoded_sequence(method_len);
     let mut method_ids = HashSet::new();
     for _ in 0..method_len {
         let method = item_signatures::TraitMethodSignature {
@@ -583,7 +583,7 @@ pub(crate) fn read_trait_impl_signature(
     }
     let where_predicates = read_where_predicates(cursor, types, symbols, source_len)?;
     let associated_type_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut associated_types = Vec::with_capacity(associated_type_len);
+    let mut associated_types = decoded_sequence(associated_type_len);
     for _ in 0..associated_type_len {
         associated_types.push(item_signatures::TraitImplAssociatedTypeSignature {
             name: read_symbol(cursor, symbols)?,
@@ -592,7 +592,7 @@ pub(crate) fn read_trait_impl_signature(
         });
     }
     let associated_value_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut associated_values = Vec::with_capacity(associated_value_len);
+    let mut associated_values = decoded_sequence(associated_value_len);
     let mut associated_value_ids = HashSet::new();
     for _ in 0..associated_value_len {
         let value = item_signatures::TraitImplAssociatedValueSignature {
@@ -607,7 +607,7 @@ pub(crate) fn read_trait_impl_signature(
         associated_values.push(value);
     }
     let method_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut methods = Vec::with_capacity(method_len);
+    let mut methods = decoded_sequence(method_len);
     let mut method_ids = HashSet::new();
     for _ in 0..method_len {
         let method = item_signatures::TraitImplMethodSignature {
@@ -683,7 +683,7 @@ pub(crate) fn read_enum_signature(
     let backing_type = read_type_index(cursor, types)?;
     let is_open = read_bool(cursor)?;
     let variant_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut variants = Vec::with_capacity(variant_len);
+    let mut variants = decoded_sequence(variant_len);
     let mut variant_ids = HashSet::new();
     for _ in 0..variant_len {
         let def_id = DefId(read_u64(cursor)?);
@@ -692,7 +692,7 @@ pub(crate) fn read_enum_signature(
             0 => item_signatures::EnumVariantPayloadSignature::Unit,
             1 => {
                 let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-                let mut fields = Vec::with_capacity(len);
+                let mut fields = decoded_sequence(len);
                 for _ in 0..len {
                     fields.push(read_type_index(cursor, types)?);
                 }
@@ -839,7 +839,7 @@ pub(crate) fn read_fields(
     source_len: usize,
 ) -> Option<Vec<item_signatures::FieldSignature>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut fields = Vec::with_capacity(len);
+    let mut fields = decoded_sequence(len);
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for _ in 0..len {
@@ -884,11 +884,11 @@ pub(crate) fn read_where_predicates(
     source_len: usize,
 ) -> Option<Vec<item_signatures::WherePredicateSignature>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut predicates = Vec::with_capacity(len);
+    let mut predicates = decoded_sequence(len);
     for _ in 0..len {
         let ty = read_type_index(cursor, types)?;
         let bound_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-        let mut bounds = Vec::with_capacity(bound_len);
+        let mut bounds = decoded_sequence(bound_len);
         for _ in 0..bound_len {
             let trait_ty = read_type_index(cursor, types)?;
             let associated_type_bindings =
@@ -931,7 +931,7 @@ fn read_associated_type_bindings(
     source_len: usize,
 ) -> Option<Vec<item_signatures::AssociatedTypeBindingSignature>> {
     let binding_len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut bindings = Vec::with_capacity(binding_len);
+    let mut bindings = decoded_sequence(binding_len);
     for _ in 0..binding_len {
         bindings.push(item_signatures::AssociatedTypeBindingSignature {
             name: read_symbol(cursor, symbols)?,
@@ -1033,7 +1033,7 @@ pub(crate) fn write_optional_string(encoded: &mut Vec<u8>, value: Option<&str>) 
 pub(crate) fn read_optional_string(cursor: &mut Cursor<&[u8]>) -> Option<Option<String>> {
     match read_u8(cursor)? {
         0 => Some(None),
-        1 => Some(Some(read_string(cursor, cursor.get_ref().len())?)),
+        1 => Some(Some(read_str(cursor, cursor.get_ref().len())?.to_owned())),
         _ => None,
     }
 }

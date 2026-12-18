@@ -213,14 +213,14 @@ pub(super) struct ProviderDemandPlanSource {
 }
 
 #[derive(Debug)]
-pub(super) struct DecodedProviderDemandPlan {
+pub(super) struct DecodedProviderDemandPlan<'a> {
     pub(super) key: [u64; 2],
     pub(super) namespace: [u64; 2],
     pub(super) entry: String,
     pub(super) module_map: [u64; 2],
     pub(super) package_root_used_paths: bool,
     pub(super) sources: Vec<ProviderDemandPlanSource>,
-    pub(super) symbols: Vec<(SymbolId, String)>,
+    pub(super) symbols: Vec<(SymbolId, &'a str)>,
     pub(super) demand_symbols: BTreeSet<SymbolId>,
     pub(super) demands: HashSet<ProviderDemand>,
 }
@@ -239,7 +239,7 @@ pub(crate) struct ProviderDemandPlanIdentity<'a> {
 }
 
 impl ProviderDemandPlanIdentity<'_> {
-    pub(super) fn matches(&self, decoded: &DecodedProviderDemandPlan) -> bool {
+    pub(super) fn matches(&self, decoded: &DecodedProviderDemandPlan<'_>) -> bool {
         decoded.key == self.key.parts()
             && decoded.namespace == self.namespace.parts()
             && decoded.entry == self.entry.normalized_path()
@@ -387,7 +387,7 @@ pub(super) fn encode_provider_demand_plan(
     Ok(encoded)
 }
 
-pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProviderDemandPlan> {
+pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProviderDemandPlan<'_>> {
     let mut cursor = Cursor::new(encoded);
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
@@ -524,7 +524,7 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
     })
 }
 
-pub(super) fn provider_demand_plan_paths_are_closed(plan: &DecodedProviderDemandPlan) -> bool {
+pub(super) fn provider_demand_plan_paths_are_closed(plan: &DecodedProviderDemandPlan<'_>) -> bool {
     let manifest = plan
         .sources
         .iter()
@@ -641,8 +641,8 @@ pub(super) fn resolve_cached_source_path(
 }
 
 fn read_canonical_source_path(cursor: &mut Cursor<&[u8]>, limit: usize) -> Option<String> {
-    let path = read_string(cursor, limit)?;
-    (SourcePath::new(&path).as_str() == path).then_some(path)
+    let path = read_str(cursor, limit)?;
+    (SourcePath::new(path).as_str() == path).then(|| path.to_owned())
 }
 
 fn compare_provider_demands(left: &ProviderDemand, right: &ProviderDemand) -> std::cmp::Ordering {
