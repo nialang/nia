@@ -2197,6 +2197,39 @@ pub fun main(init: process::Init) process::ExitCode!() {
 }
 
 #[test]
+fn successful_error_propagation_retains_the_conversion_provider() {
+    let root = temp_dir("propagation-provider");
+    let path = root.join("main.nia");
+    write(
+        &path,
+        r#"
+using std::builtin::IntoError;
+enum Inner { Bad }
+enum Outer { Wrapped }
+extend Inner : IntoError[Outer] {
+    fun intoError(self) Outer { _ = self; Outer::Wrapped }
+}
+fun propagate(value: Inner!i32) Outer!i32 { !(value.?) }
+"#,
+    );
+    let program = check_program(path.to_string_lossy().into_owned());
+    assert_no_error_diagnostics(&program.diagnostics);
+    let entry = program
+        .modules
+        .iter()
+        .find(|module| module.id == program.graph.entry())
+        .unwrap();
+    assert!(entry.provider_demands.iter().any(|demand| matches!(
+        &demand.request,
+        nia_compiler_query::ProviderRequest::TraitImpl {
+            target_type_name: Some(source), trait_name, trait_type_arguments, ..
+        } if *source == sym("Inner")
+            && *trait_name == nia_symbol::known::INTO_ERROR_TRAIT
+            && matches!(trait_type_arguments.as_slice(), [argument] if argument.name == Some(sym("Outer")))
+    )), "{:?}", entry.provider_demands);
+}
+
+#[test]
 fn error_propagation_passes_its_location_to_the_conversion() {
     // `intoError` tracks its caller, so a conversion records the `.?` that
     // propagated the error: in concrete, generic, and constant code.

@@ -378,6 +378,12 @@ by component beneath the invocation cache root, and records and mutation locks
 are opened without following symbolic links or reparse points. A cache miss or
 invalid record falls back to the in-memory query graph.
 
+A replayed provider plan seeds discovery. The current body must still record
+the lookups it depends on. In particular, error propagation records its
+`IntoError` source and target even when a loaded implementation satisfies the
+conversion. Settlement can then release the replayed demands without removing
+that provider and changing the signature cache inputs on successive runs.
+
 Diagnostics. Providers collect diagnostics in phase order and suppress a
 derived report only when a published root has a matching cause identity or
 applicable source-span evidence. Independent errors stay visible.

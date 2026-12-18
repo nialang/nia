@@ -1391,6 +1391,14 @@ impl<'a> BodyChecker<'a> {
             ..
         } = site;
         let trait_args = vec![target_ty];
+        // A replayed provider can already satisfy the conversion. Record the
+        // lookup independently so settlement can release the bootstrap plan
+        // without losing the implementation used by this body.
+        self.record_trait_provider_demand(
+            source_ty,
+            TraitId::Builtin(BuiltinTrait::IntoError),
+            &trait_args,
+        );
         match self.current_context_resolve_trait_obligation(
             source_ty,
             TraitId::Builtin(BuiltinTrait::IntoError),
@@ -1411,11 +1419,6 @@ impl<'a> BodyChecker<'a> {
             }
             nia_trait_solve::TraitResolution::Intrinsic(_) => Ok(None),
             nia_trait_solve::TraitResolution::Unsatisfied => {
-                self.record_trait_provider_demand(
-                    source_ty,
-                    TraitId::Builtin(BuiltinTrait::IntoError),
-                    &trait_args,
-                );
                 if self.has_into_error_chain(source_ty, target_ty) {
                     self.report_error_propagation_failure(
                         site,

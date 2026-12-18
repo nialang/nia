@@ -27,6 +27,22 @@ fn hit(record: &serde_json::Value) -> bool {
     record["counters"]["build.standalone_emit_hits"] == 1
 }
 
+fn signature_counts(root: &Path) -> [usize; 3] {
+    let base = root.join("cache/artifacts/frontend/protocol");
+    [
+        "signature-item-signatures",
+        "signature-type-lowerings",
+        "signature-type-resolutions",
+    ]
+    .map(|name| {
+        fs::read_dir(base.join(name))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext != "lock"))
+            .count()
+    })
+}
+
 fn run(root: &Path) -> Option<i32> {
     Command::new(root.join("app.exe"))
         .output_timeout_in_session("run executable")
@@ -77,6 +93,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
     assert_eq!(run(&root), Some(7));
     assert!(!hit(&emit(&root, &["--opt-report"])));
+    let settled = signature_counts(&root);
+    assert!(!hit(&emit(&root, &["--opt-report"])));
+    assert_eq!(signature_counts(&root), settled);
+    assert_eq!(run(&root), Some(7));
     assert!(!hit(&emit(&root, &["--release"])));
     fs::write(&dep, "pub fun get() u8 { 9 }").unwrap();
     assert!(!hit(&emit(&root, &[])));
