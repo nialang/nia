@@ -183,7 +183,7 @@ impl PersistentFrontendCache {
             retire_corrupt(&path, &encoded);
             return Ok(ProviderSummaryCacheLookup::Corrupt);
         }
-        let Some(summary) = decode_provider_summary_payload(&entry.payload, symbols) else {
+        let Some(summary) = decode_provider_summary_payload(entry.payload, symbols) else {
             retire_corrupt(&path, &encoded);
             return Ok(ProviderSummaryCacheLookup::Corrupt);
         };
@@ -259,7 +259,7 @@ impl PersistentFrontendCache {
             retire_corrupt(&path, &encoded);
             return Ok(FacadeFactsCacheLookup::Corrupt);
         }
-        let Some(facts) = decode_facade_facts_payload(&entry.payload, symbols) else {
+        let Some(facts) = decode_facade_facts_payload(entry.payload, symbols) else {
             retire_corrupt(&path, &encoded);
             return Ok(FacadeFactsCacheLookup::Corrupt);
         };
@@ -348,7 +348,7 @@ impl PersistentFrontendCache {
             return Ok(ModuleDependenciesCacheLookup::Corrupt);
         }
         let Some(declarations) =
-            decode_module_dependencies_payload(&entry.payload, source.len, symbols)
+            decode_module_dependencies_payload(entry.payload, source.len, symbols)
         else {
             retire_corrupt(&path, &encoded);
             return Ok(ModuleDependenciesCacheLookup::Corrupt);
@@ -440,7 +440,7 @@ impl PersistentFrontendCache {
             retire_corrupt(&path, &encoded);
             return Ok(PublicSurfaceFactsCacheLookup::Corrupt);
         }
-        let Some(facts) = decode_public_surface_facts_payload(&entry.payload, source.len, symbols)
+        let Some(facts) = decode_public_surface_facts_payload(entry.payload, source.len, symbols)
         else {
             retire_corrupt(&path, &encoded);
             return Ok(PublicSurfaceFactsCacheLookup::Corrupt);
@@ -735,14 +735,9 @@ fn decode_dependency_manifest(encoded: &[u8]) -> Option<DecodedDependencyManifes
     let namespace = read_parts(&mut cursor)?;
     let module = read_string(&mut cursor, encoded.len())?;
     let source = read_parts(&mut cursor)?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    (payload_len == 16).then_some(())?;
-    let checksum = read_parts(&mut cursor)?;
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (dependency_manifest_checksum(&payload).parts() == checksum).then_some(())?;
-    let mut payload_cursor = Cursor::new(payload.as_slice());
+    let payload = read_payload(cursor, dependency_manifest_checksum)?;
+    (payload.len() == 16).then_some(())?;
+    let mut payload_cursor = Cursor::new(payload);
     let item_signature = read_parts(&mut payload_cursor)?;
     Some(DecodedDependencyManifest {
         key,
@@ -778,16 +773,16 @@ fn encode_facade_facts(
     Ok(encoded)
 }
 
-struct DecodedFacadeFacts {
+struct DecodedFacadeFacts<'a> {
     key: [u64; 2],
     namespace: [u64; 2],
     module: String,
     item_signature: [u64; 2],
     root_names: [u64; 2],
-    payload: Vec<u8>,
+    payload: &'a [u8],
 }
 
-fn decode_facade_facts(encoded: &[u8]) -> Option<DecodedFacadeFacts> {
+fn decode_facade_facts(encoded: &[u8]) -> Option<DecodedFacadeFacts<'_>> {
     let mut cursor = Cursor::new(encoded);
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
@@ -797,12 +792,7 @@ fn decode_facade_facts(encoded: &[u8]) -> Option<DecodedFacadeFacts> {
     let module = read_string(&mut cursor, encoded.len())?;
     let item_signature = read_parts(&mut cursor)?;
     let root_names = read_parts(&mut cursor)?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    let checksum = read_parts(&mut cursor)?;
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (facade_facts_checksum(&payload).parts() == checksum).then_some(())?;
+    let payload = read_payload(cursor, facade_facts_checksum)?;
     Some(DecodedFacadeFacts {
         key,
         namespace,
@@ -841,7 +831,7 @@ fn decode_facade_facts_payload(payload: &[u8], symbols: &SymbolTable) -> Option<
     let public_type_names = read_symbols(&mut cursor)?;
     is_strictly_sorted(&public_type_names).then_some(())?;
     let reexport_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut public_reexports = Vec::with_capacity(reexport_len);
+    let mut public_reexports = decoded_sequence(reexport_len);
     for _ in 0..reexport_len {
         public_reexports.push(PublicReexportSource {
             exposed_name: read_optional_symbol(&mut cursor)?,
@@ -850,7 +840,7 @@ fn decode_facade_facts_payload(payload: &[u8], symbols: &SymbolTable) -> Option<
     }
     is_strictly_sorted(&public_reexports).then_some(())?;
     let provider_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut provider_source_paths = Vec::with_capacity(provider_len);
+    let mut provider_source_paths = decoded_sequence(provider_len);
     for _ in 0..provider_len {
         provider_source_paths.push(ProviderSource {
             path: read_used_module_path(&mut cursor)?,
@@ -898,17 +888,17 @@ fn encode_module_dependencies(
     Ok(encoded)
 }
 
-struct DecodedModuleDependencies {
+struct DecodedModuleDependencies<'a> {
     key: [u64; 2],
     namespace: [u64; 2],
     module: String,
     source: [u64; 2],
     source_len: usize,
     root_names: [u64; 2],
-    payload: Vec<u8>,
+    payload: &'a [u8],
 }
 
-fn decode_module_dependencies(encoded: &[u8]) -> Option<DecodedModuleDependencies> {
+fn decode_module_dependencies(encoded: &[u8]) -> Option<DecodedModuleDependencies<'_>> {
     let mut cursor = Cursor::new(encoded);
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
@@ -919,12 +909,7 @@ fn decode_module_dependencies(encoded: &[u8]) -> Option<DecodedModuleDependencie
     let source = read_parts(&mut cursor)?;
     let source_len = usize::try_from(read_u64(&mut cursor)?).ok()?;
     let root_names = read_parts(&mut cursor)?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    let checksum = read_parts(&mut cursor)?;
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (module_dependencies_checksum(&payload).parts() == checksum).then_some(())?;
+    let payload = read_payload(cursor, module_dependencies_checksum)?;
     Some(DecodedModuleDependencies {
         key,
         namespace,
@@ -975,8 +960,8 @@ fn decode_module_dependencies_payload(
     let mut cursor = Cursor::new(payload);
     let dictionary = read_symbol_dictionary(&mut cursor, payload.len())?;
     let declaration_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut declarations = Vec::with_capacity(declaration_len);
-    let mut declaration_names = HashSet::with_capacity(declaration_len);
+    let mut declarations = decoded_sequence(declaration_len);
+    let mut declaration_names = HashSet::new();
     for _ in 0..declaration_len {
         let name = read_symbol(&mut cursor)?;
         declaration_names.insert(name).then_some(())?;
@@ -989,13 +974,13 @@ fn decode_module_dependencies_payload(
     let package_roots = read_symbols(&mut cursor)?;
     is_strictly_sorted(&package_roots).then_some(())?;
     let used_path_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut used_module_paths = Vec::with_capacity(used_path_len);
+    let mut used_module_paths = decoded_sequence(used_path_len);
     for _ in 0..used_path_len {
         used_module_paths.push(read_used_module_path(&mut cursor)?);
     }
     is_strictly_sorted(&used_module_paths).then_some(())?;
     let import_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut explicit_imports = Vec::with_capacity(import_len);
+    let mut explicit_imports = decoded_sequence(import_len);
     for _ in 0..import_len {
         explicit_imports.push(ExplicitUsingImport {
             name_span: read_span(&mut cursor, source_len)?,
@@ -1045,16 +1030,16 @@ fn encode_public_surface_facts(
     Ok(encoded)
 }
 
-struct DecodedPublicSurfaceFacts {
+struct DecodedPublicSurfaceFacts<'a> {
     key: [u64; 2],
     namespace: [u64; 2],
     module: String,
     source: [u64; 2],
     source_len: usize,
-    payload: Vec<u8>,
+    payload: &'a [u8],
 }
 
-fn decode_public_surface_facts(encoded: &[u8]) -> Option<DecodedPublicSurfaceFacts> {
+fn decode_public_surface_facts(encoded: &[u8]) -> Option<DecodedPublicSurfaceFacts<'_>> {
     let mut cursor = Cursor::new(encoded);
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
@@ -1064,12 +1049,7 @@ fn decode_public_surface_facts(encoded: &[u8]) -> Option<DecodedPublicSurfaceFac
     let module = read_string(&mut cursor, encoded.len())?;
     let source = read_parts(&mut cursor)?;
     let source_len = usize::try_from(read_u64(&mut cursor)?).ok()?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    let checksum = read_parts(&mut cursor)?;
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (public_surface_facts_checksum(&payload).parts() == checksum).then_some(())?;
+    let payload = read_payload(cursor, public_surface_facts_checksum)?;
     Some(DecodedPublicSurfaceFacts {
         key,
         namespace,
@@ -1126,7 +1106,7 @@ fn decode_public_surface_facts_payload(
     let mut cursor = Cursor::new(payload);
     let dictionary = read_symbol_dictionary(&mut cursor, payload.len())?;
     let def_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut defs = Vec::with_capacity(def_len);
+    let mut defs = decoded_sequence(def_len);
     for _ in 0..def_len {
         defs.push(PublicSurfaceDefFact {
             id: read_def_id(&mut cursor)?,
@@ -1143,7 +1123,7 @@ fn decode_public_surface_facts_payload(
         values: read_public_surface_scope_entries(&mut cursor)?,
     };
     let enum_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut enum_scopes = Vec::with_capacity(enum_len);
+    let mut enum_scopes = decoded_sequence(enum_len);
     for _ in 0..enum_len {
         enum_scopes.push(PublicSurfaceEnumScopeFact {
             owner: read_def_id(&mut cursor)?,
@@ -1151,7 +1131,7 @@ fn decode_public_surface_facts_payload(
         });
     }
     let using_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut module_usings = Vec::with_capacity(using_len);
+    let mut module_usings = decoded_sequence(using_len);
     for _ in 0..using_len {
         module_usings.push(read_module_using(&mut cursor, source_len, 0)?);
     }
@@ -1260,7 +1240,7 @@ fn read_public_surface_scope_entries(
     cursor: &mut Cursor<&[u8]>,
 ) -> Option<Vec<(SymbolId, nia_defs::DefId)>> {
     let len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut entries = Vec::with_capacity(len);
+    let mut entries = decoded_sequence(len);
     for _ in 0..len {
         entries.push((read_symbol(cursor)?, read_def_id(cursor)?));
     }
@@ -1389,15 +1369,15 @@ fn encode_provider_summary(
     Ok(encoded)
 }
 
-struct DecodedProviderSummary {
+struct DecodedProviderSummary<'a> {
     key: [u64; 2],
     namespace: [u64; 2],
     module: String,
     item_signature: [u64; 2],
-    payload: Vec<u8>,
+    payload: &'a [u8],
 }
 
-fn decode_provider_summary(encoded: &[u8]) -> Option<DecodedProviderSummary> {
+fn decode_provider_summary(encoded: &[u8]) -> Option<DecodedProviderSummary<'_>> {
     let mut cursor = Cursor::new(encoded);
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
@@ -1406,12 +1386,7 @@ fn decode_provider_summary(encoded: &[u8]) -> Option<DecodedProviderSummary> {
     let namespace = read_parts(&mut cursor)?;
     let module = read_string(&mut cursor, encoded.len())?;
     let item_signature = read_parts(&mut cursor)?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    let checksum = read_parts(&mut cursor)?;
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (payload_checksum(&payload).parts() == checksum).then_some(())?;
+    let payload = read_payload(cursor, payload_checksum)?;
     Some(DecodedProviderSummary {
         key,
         namespace,
@@ -1451,7 +1426,7 @@ fn decode_provider_summary_payload(
     let mut cursor = Cursor::new(payload);
     let dictionary = read_symbol_dictionary(&mut cursor, payload.len())?;
     let provider_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut providers = Vec::with_capacity(provider_len);
+    let mut providers = decoded_sequence(provider_len);
     for _ in 0..provider_len {
         let target = ProviderTarget {
             ty: read_provider_type_ref(&mut cursor)?,
@@ -1504,7 +1479,7 @@ fn read_provider_type_ref(cursor: &mut Cursor<&[u8]>) -> Option<ProviderTypeRef>
         _ => return None,
     };
     let argument_len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut type_argument_names = Vec::with_capacity(argument_len);
+    let mut type_argument_names = decoded_sequence(argument_len);
     for _ in 0..argument_len {
         type_argument_names.push(read_optional_symbol(cursor)?);
     }
@@ -1605,7 +1580,7 @@ fn read_symbol_dictionary(
     payload_len: usize,
 ) -> Option<Vec<(SymbolId, String)>> {
     let len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut dictionary = Vec::with_capacity(len);
+    let mut dictionary = decoded_sequence(len);
     for _ in 0..len {
         let symbol = SymbolId::from_stable_hash(read_u64(cursor)?);
         let text = read_string(cursor, payload_len)?;
@@ -1643,7 +1618,7 @@ fn write_symbols(encoded: &mut Vec<u8>, symbols: &[SymbolId]) {
 
 fn read_symbols(cursor: &mut Cursor<&[u8]>) -> Option<Vec<SymbolId>> {
     let len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut symbols = Vec::with_capacity(len);
+    let mut symbols = decoded_sequence(len);
     for _ in 0..len {
         symbols.push(SymbolId::from_stable_hash(read_u64(cursor)?));
     }
@@ -1734,16 +1709,43 @@ fn write_string(encoded: &mut Vec<u8>, value: &str) {
     encoded.extend_from_slice(value.as_bytes());
 }
 
+/// The checksum covers the entire remaining payload. Borrow it only after
+/// checking that the record contains exactly the declared number of bytes.
+fn read_payload(
+    mut cursor: Cursor<&[u8]>,
+    checksum: fn(&[u8]) -> QueryFingerprint,
+) -> Option<&[u8]> {
+    let len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
+    let expected = read_parts(&mut cursor)?;
+    let tail = cursor
+        .get_ref()
+        .get(usize::try_from(cursor.position()).ok()?..)?;
+    (tail.len() == len && checksum(tail).parts() == expected).then_some(tail)
+}
+
 fn read_string(cursor: &mut Cursor<&[u8]>, encoded_len: usize) -> Option<String> {
     let len = read_len(cursor, encoded_len)?;
-    let mut bytes = vec![0; len];
-    cursor.read_exact(&mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
+    let start = usize::try_from(cursor.position()).ok()?;
+    let end = start.checked_add(len)?;
+    let text = std::str::from_utf8(cursor.get_ref().get(start..end)?).ok()?;
+    cursor.set_position(end as u64);
+    Some(text.to_owned())
+}
+
+// A count alone does not establish how many complete elements follow.
+// Bound speculative reservation and grow only as elements are decoded.
+fn decoded_sequence<T>(count: usize) -> Vec<T> {
+    Vec::with_capacity(count.min(4096 / size_of::<T>().max(1)))
 }
 
 fn read_len(cursor: &mut Cursor<&[u8]>, limit: usize) -> Option<usize> {
     let len = usize::try_from(read_u64(cursor)?).ok()?;
-    (len <= limit).then_some(len)
+    // Even a sequence of single-byte tags must fit in the remaining input.
+    let remaining = cursor
+        .get_ref()
+        .len()
+        .checked_sub(usize::try_from(cursor.position()).ok()?)?;
+    (len <= limit && len <= remaining).then_some(len)
 }
 
 fn read_bool(cursor: &mut Cursor<&[u8]>) -> Option<bool> {
@@ -1772,6 +1774,54 @@ mod tests {
 
     fn test_root(name: &str) -> nia_test_support::TestDir {
         nia_test_support::test_dir(&format!("frontend-cache-{name}"))
+    }
+
+    #[test]
+    fn decoded_sequences_grow_only_as_elements_arrive() {
+        let mut items = decoded_sequence::<[u8; 128]>(MAX_CACHE_SEQUENCE_LEN);
+        assert!(items.capacity() <= 32);
+        items.extend([[0; 128]; 64]);
+        assert_eq!(items.len(), 64);
+    }
+
+    #[test]
+    fn cache_decoding_rejects_lengths_beyond_remaining_input() {
+        let mut bytes = 4u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(b"abc");
+        assert_eq!(
+            read_len(&mut Cursor::new(bytes.as_slice()), MAX_CACHE_SEQUENCE_LEN),
+            None
+        );
+        bytes.push(b'd');
+        assert_eq!(
+            read_len(&mut Cursor::new(bytes.as_slice()), MAX_CACHE_SEQUENCE_LEN),
+            Some(4)
+        );
+        assert_eq!(read_len(&mut Cursor::new(bytes.as_slice()), 3), None);
+    }
+
+    #[test]
+    fn cache_payload_borrows_the_exact_checked_record_tail() {
+        let mut bytes = encode_provider_summary(
+            FrontendProviderSummaryCacheKey::from_parts([1, 2]),
+            FrontendCacheNamespace::from_parts([3, 4]),
+            &StableModuleKey::from_source_identity(SourceIdentity::new("src/main.nia")),
+            ItemSignatureFingerprint::from_parts([5, 6]),
+            &ProviderSummary::default(),
+            &SymbolTable::new(),
+        )
+        .unwrap();
+        let decoded = decode_provider_summary(&bytes).unwrap();
+        assert_eq!(
+            decoded.payload.as_ptr(),
+            bytes[bytes.len() - decoded.payload.len()..].as_ptr()
+        );
+        assert!(decode_provider_summary(&bytes[..bytes.len() - 1]).is_none());
+        bytes.push(0);
+        assert!(decode_provider_summary(&bytes).is_none());
+        bytes.pop();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(decode_provider_summary(&bytes).is_none());
     }
 
     #[test]

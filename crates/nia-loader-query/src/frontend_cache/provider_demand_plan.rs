@@ -392,21 +392,17 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
     let mut magic = [0; 8];
     cursor.read_exact(&mut magic).ok()?;
     (magic == *FRONTEND_PROVIDER_DEMAND_PLAN.magic).then_some(())?;
-    let payload_len = read_len(&mut cursor, MAX_CACHE_PAYLOAD_BYTES)?;
-    let checksum = QueryFingerprint::from_parts(read_parts(&mut cursor)?);
-    let mut payload = vec![0; payload_len];
-    cursor.read_exact(&mut payload).ok()?;
-    (usize::try_from(cursor.position()).ok()? == encoded.len()).then_some(())?;
-    (provider_demand_plan_checksum(&payload) == checksum).then_some(())?;
+    let payload = read_payload(cursor, provider_demand_plan_checksum)?;
 
-    let mut cursor = Cursor::new(payload.as_slice());
+    let payload_len = payload.len();
+    let mut cursor = Cursor::new(payload);
     let key = read_parts(&mut cursor)?;
     let namespace = read_parts(&mut cursor)?;
     let entry = read_canonical_source_path(&mut cursor, payload_len)?;
     let module_map = read_parts(&mut cursor)?;
     let package_root_used_paths = read_bool(&mut cursor)?;
     let source_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut manifest_sources = Vec::with_capacity(source_len);
+    let mut manifest_sources = decoded_sequence(source_len);
     for _ in 0..source_len {
         let path = SourcePath::from_normalized_unchecked(read_canonical_source_path(
             &mut cursor,
@@ -427,7 +423,7 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
 
     let symbols = read_symbol_dictionary(&mut cursor, payload_len)?;
     let demand_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut demands = Vec::with_capacity(demand_len);
+    let mut demands = decoded_sequence(demand_len);
     let mut demand_symbols = BTreeSet::new();
     for _ in 0..demand_len {
         let source_path = SourcePath::from_normalized_unchecked(read_canonical_source_path(
@@ -439,7 +435,7 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
                 let target_type_name = read_optional_symbol(&mut cursor)?;
                 let target_package = read_symbol(&mut cursor)?;
                 let target_module_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-                let mut target_module_segments = Vec::with_capacity(target_module_len);
+                let mut target_module_segments = decoded_sequence(target_module_len);
                 for _ in 0..target_module_len {
                     target_module_segments.push(read_symbol(&mut cursor)?);
                 }
@@ -459,14 +455,14 @@ pub(super) fn decode_provider_demand_plan(encoded: &[u8]) -> Option<DecodedProvi
                 let target_type_name = read_optional_symbol(&mut cursor)?;
                 let target_package = read_optional_symbol(&mut cursor)?;
                 let target_module_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-                let mut target_module_segments = Vec::with_capacity(target_module_len);
+                let mut target_module_segments = decoded_sequence(target_module_len);
                 for _ in 0..target_module_len {
                     target_module_segments.push(read_symbol(&mut cursor)?);
                 }
                 let trait_name = read_symbol(&mut cursor)?;
                 let trait_package = read_optional_symbol(&mut cursor)?;
                 let argument_len = read_len(&mut cursor, MAX_CACHE_SEQUENCE_LEN)?;
-                let mut trait_type_arguments = Vec::with_capacity(argument_len);
+                let mut trait_type_arguments = decoded_sequence(argument_len);
                 for _ in 0..argument_len {
                     trait_type_arguments.push(ProviderTypeArgument {
                         name: read_optional_symbol(&mut cursor)?,

@@ -11,8 +11,8 @@ use nia_defs::{
 use nia_symbol::SymbolId;
 
 use super::{
-    MAX_CACHE_SEQUENCE_LEN, read_len, read_span, read_symbol, read_u8, read_visibility,
-    valid_source_span, write_span, write_visibility,
+    MAX_CACHE_SEQUENCE_LEN, decoded_sequence, read_len, read_span, read_symbol, read_u8,
+    read_visibility, valid_source_span, write_span, write_visibility,
 };
 
 // Bound both trusted encoding and untrusted decoding before recursive descent
@@ -120,7 +120,7 @@ fn read_using_path_segments(
     source_len: usize,
 ) -> Option<Vec<UsingPathSegment>> {
     let len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-    let mut segments = Vec::with_capacity(len);
+    let mut segments = decoded_sequence(len);
     for _ in 0..len {
         let kind = match read_u8(cursor)? {
             0 => PathSegmentKind::Name(read_symbol(cursor)?),
@@ -179,7 +179,7 @@ fn read_using_selector(
         0 => Some(UsingSelector::Single(read_using_name(cursor, source_len)?)),
         1 => {
             let len = read_len(cursor, MAX_CACHE_SEQUENCE_LEN)?;
-            let mut items = Vec::with_capacity(len);
+            let mut items = decoded_sequence(len);
             for _ in 0..len {
                 items.push(read_using_group_item(cursor, source_len, depth + 1)?);
             }
