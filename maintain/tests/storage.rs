@@ -3,12 +3,139 @@ use std::{fs, path::Path, process::Command};
 use nia_test_support::{CommandExt, test_dir};
 use serde_json::Value;
 
+fn kinds(root: &Path, opts: &[&str]) -> std::collections::BTreeMap<String, String> {
+    let output = report(root, &[&["--json"][..], opts].concat());
+    assert!(output.status.success(), "{output:?}");
+    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    rows.into_iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().into(),
+                row["kind"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn inventory_recognizes_test_layouts_under_arbitrary_roots() {
+    let fixture = test_dir("storage-layout");
+    for name in ["test-scratch", "alternate location"] {
+        let root = fixture.join(name);
+        let cache = root.join("nia_test_artifact_caches/workspace-0123456789abcdef");
+        let pool = root.join("nia_test_resource_slots/workspace-0123456789abcdef/compiler");
+        let scratch = root.join("nia-0123456789abcdef");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&pool).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir(root.join("nia-0123456789abcdeG")).unwrap();
+        let rows = kinds(&root, &[]);
+        assert_eq!(rows["nia_test_artifact_caches"], "test-artifact-cache");
+        assert_eq!(rows["nia_test_resource_slots"], "test-resource-slots");
+        assert_eq!(rows["nia-0123456789abcdef"], "test-process-scratch");
+        assert_ne!(rows["nia-0123456789abcdeG"], "test-process-scratch");
+        fs::write(pool.join("0.lock"), []).unwrap();
+        fs::write(pool.join("00.lock"), []).unwrap();
+        let rows = kinds(&pool, &[]);
+        assert_eq!(rows["0.lock"], "test-coordination");
+        assert_eq!(rows["00.lock"], "other");
+        let digest = "a".repeat(64);
+        for (dir, stem, kind) in [
+            (&cache, digest.as_str(), "test-artifact-cache"),
+            (&scratch, "process-42", "test-process-scratch"),
+        ] {
+            let data = dir.join(stem);
+            let lease = data.with_extension("lease");
+            fs::create_dir(&data).unwrap();
+            fs::create_dir(&lease).unwrap();
+            assert_eq!(kinds(dir, &[])[stem], "other");
+            fs::remove_dir(&lease).unwrap();
+            fs::write(&lease, []).unwrap();
+            fs::write(dir.join("registry.lock"), []).unwrap();
+            fs::write(dir.join("process-042.lease"), []).unwrap();
+            let rows = kinds(
+                dir,
+                &["--measure-bytes", "--max-entries", "4", "--max-depth", "0"],
+            );
+            assert_eq!(rows[stem], kind);
+            assert_eq!(rows[&format!("{stem}.lease")], "test-coordination");
+            assert_eq!(rows["registry.lock"], "test-coordination");
+            assert_eq!(rows["process-042.lease"], "other");
+            fs::File::options()
+                .write(true)
+                .open(&lease)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86400))
+                .unwrap();
+            let filtered = kinds(dir, &["--older-than-days", "0"]);
+            assert_eq!(filtered[stem], kind);
+            assert!(!filtered.contains_key(&format!("{stem}.lease")));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_does_not_pair_a_linked_lease() {
+    use std::os::unix::fs::symlink;
+    let fixture = test_dir("storage-linked-lease");
+    let root = fixture.join("nia-0123456789abcdef");
+    fs::create_dir_all(root.join("process-42")).unwrap();
+    fs::write(fixture.join("outside"), []).unwrap();
+    symlink(fixture.join("outside"), root.join("process-42.lease")).unwrap();
+    let rows = kinds(&root, &[]);
+    assert_eq!(rows["process-42"], "other");
+    assert_eq!(rows["process-42.lease"], "link");
+}
+
 fn report(root: &Path, options: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_nia-maintain"))
         .args(["report", "storage", "--root"])
         .arg(root)
         .args(options)
         .output_timeout_for_runtime("storage inventory")
+}
+
+#[test]
+fn inventory_matches_the_live_test_support_layout() {
+    const WORKER: &str = "NIA_STORAGE_LAYOUT_WORKER";
+    if std::env::var_os(WORKER).is_none() {
+        let root = test_dir("isolated-storage");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "inventory_matches_the_live_test_support_layout"])
+            .env(WORKER, "1")
+            .env("NIA_TEST_TEMP_ROOT", &root)
+            // The child acquires its own runtime permit for each report.
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(root.read_dir().unwrap().next().is_some());
+        return;
+    }
+    let fixture = test_dir("storage-live");
+    let process = fixture.parent().unwrap();
+    let namespace = process.parent().unwrap();
+    let name = process.file_name().unwrap().to_str().unwrap();
+    let rows = kinds(namespace, &[]);
+    assert_eq!(rows[name], "test-process-scratch");
+    assert_eq!(rows[&format!("{name}.lease")], "test-coordination");
+    static COMPILER: std::sync::LazyLock<nia_test_support::TestCompiler> =
+        std::sync::LazyLock::new(|| {
+            nia_test_support::TestCompiler::new(std::env::current_exe().unwrap())
+        });
+    let command = COMPILER.command();
+    let cache = command
+        .get_envs()
+        .find(|(name, _)| *name == "NIA_TEST_SHARED_ARTIFACT_CACHE")
+        .unwrap()
+        .1
+        .map(Path::new)
+        .unwrap();
+    assert_eq!(
+        kinds(cache.parent().unwrap(), &[])[cache.file_name().unwrap().to_str().unwrap()],
+        "test-artifact-cache"
+    );
+    assert!(fixture.is_dir());
 }
 
 #[test]

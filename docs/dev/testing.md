@@ -165,6 +165,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   scratch, caches, and CI evidence. `--older-than-days N` filters by age and
   `--json` provides structured output. The report has no deletion mode, so it
   is safe to run while builds or tests are active.
+  Use `--root target/test-scratch` or pass the configured test root to
+  distinguish process scratch, compiler caches and resource slots. Select
+  a process namespace or cache workspace to see individual directories and
+  their coordination files. Only directories with a matching regular lease
+  receive a process or generation label. The report does not acquire locks,
+  determine whether a process is alive or authorize cleanup.
   The shallow report budgets 100,000 entries. Use the following command
   to include logical file sizes within explicit depth and entry limits.
 

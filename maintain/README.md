@@ -43,12 +43,19 @@ baselines.
   machine-readable attribution; the text report lists the top 20 entries
   unless `--limit` selects another count.
 - `report storage` reads only the immediate children of `target` by default.
-  It reports each path, a coarse ownership label, direct child count, and
+  It reports each path, a layout hint, direct child count, and
   modification time. `--age` adds whole-day ages, `--older-than-days N`
   filters by that age, `--root PATH` selects another root, and `--json`
   produces structured output. The default budget is 100,000 entries across
   the listing and direct counts. An incomplete count appears as `null` in
   JSON or `-` in text. The report never deletes files.
+- Point `--root` at the test storage directory or a directory inside it.
+  The report recognizes `test-process-scratch`, `test-artifact-cache`,
+  `test-resource-slots` and `test-coordination` under custom roots as well.
+  In a process or cache registry, a directory needs an exact regular sibling
+  lease to receive its role. The report checks the listing before filtering
+  ages and never opens a lock. A `link` row covers symlinks and reparse points.
+  The mixed `target/scratch` directory has its own `scratch` label.
 - `report storage --root target/scratch --measure-bytes --max-depth 2 --max-entries 20000 --json`
   adds logical file sizes. Each top-level entry costs one visit before age
   filtering. A root too wide for the budget fails without printing partial

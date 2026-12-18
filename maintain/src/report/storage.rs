@@ -6,28 +6,9 @@ use serde::Serialize;
 
 use crate::MaintainResult;
 
-/// A coarse ownership label for one first-level storage entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Kind {
-    CargoBuild,
-    TestScratch,
-    Cache,
-    CiEvidence,
-    Other,
-}
-
-impl Kind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::CargoBuild => "cargo-build",
-            Self::TestScratch => "test-scratch",
-            Self::Cache => "cache",
-            Self::CiEvidence => "ci-evidence",
-            Self::Other => "other",
-        }
-    }
-}
+mod layout;
+pub use layout::Kind;
+use layout::Layout;
 
 /// Options for the bounded storage inventory.
 #[derive(Debug, Clone)]
@@ -85,39 +66,6 @@ pub struct Measurement {
     pub apparent_bytes: u64,
     pub measured_entries: usize,
     pub measurement_complete: bool,
-}
-
-fn classify(name: &str) -> Kind {
-    let lower = name.to_ascii_lowercase();
-    if lower == "debug"
-        || lower == "release"
-        || lower == "doc"
-        || lower.contains("-pc-")
-        || lower.contains("-unknown-")
-        || lower.contains("-apple-")
-    {
-        Kind::CargoBuild
-    } else if lower == "scratch" || lower.contains("scratch") {
-        Kind::TestScratch
-    } else if lower == "cache" || lower.ends_with("-cache") || lower.contains("cache") {
-        Kind::Cache
-    } else if lower.contains("evidence")
-        || lower.contains("governance")
-        || lower.contains("workflow")
-        || lower.starts_with("gh-run-")
-    {
-        Kind::CiEvidence
-    } else {
-        Kind::Other
-    }
-}
-
-fn classify_entry(root: &Path, name: &str) -> Kind {
-    if root.file_name().is_some_and(|part| part == "test-scratch") {
-        Kind::TestScratch
-    } else {
-        classify(name)
-    }
 }
 
 fn unix_seconds(modified: SystemTime) -> Option<u64> {
@@ -243,8 +191,12 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
     }
     paths.sort();
     let mut entries = Vec::new();
+    let mut layout = Layout::new(root);
+    let mut directories = Vec::new();
     for path in paths {
         let metadata = inspect(&path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let kind = layout.observe(&name, &metadata);
         let modified = metadata.modified().ok();
         let age = modified.and_then(|time| age_days(now, time));
         if let Some(limit) = options.older_than_days
@@ -252,11 +204,6 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
         {
             continue;
         }
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
         let (direct_children, measurement) = if let Some(limits) = options.measure {
             let mut total = Measurement {
                 apparent_bytes: 0,
@@ -274,10 +221,13 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
         } else {
             (shallow_count(&path, &metadata, &mut remaining)?, None)
         };
+        if metadata.is_dir() && kind == Kind::Other {
+            directories.push(entries.len());
+        }
         entries.push(Entry {
+            name: name.into_owned(),
             path,
-            kind: classify_entry(root, &name),
-            name,
+            kind,
             direct_children,
             modified_unix_seconds: modified.and_then(unix_seconds),
             age_days: if options.include_age || options.older_than_days.is_some() {
@@ -287,6 +237,12 @@ fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> 
             },
             measurement,
         });
+    }
+    for index in directories {
+        let entry = &mut entries[index];
+        if let Some(kind) = layout.paired_kind(&entry.name) {
+            entry.kind = kind;
+        }
     }
     Ok(entries)
 }
