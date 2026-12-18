@@ -388,6 +388,10 @@ fn prune_test_process_roots(root: &Path) {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
+        if is_process_claim_name(&name) {
+            prune_stale_process_claim(&path);
+            continue;
+        }
         let Some(pid) = name
             .strip_prefix("process-")
             .and_then(|name| name.strip_suffix(".lease"))
@@ -435,6 +439,53 @@ fn prune_test_process_roots(root: &Path) {
                     path.display()
                 );
             }
+        }
+    }
+}
+
+fn is_process_claim_name(name: &str) -> bool {
+    let Some(claim) = name
+        .strip_prefix("process-")
+        .and_then(|name| name.strip_suffix(".claim"))
+    else {
+        return false;
+    };
+    let Some((pid, sequence)) = claim.split_once('-') else {
+        return false;
+    };
+    pid.parse::<u32>().is_ok() && sequence.parse::<u64>().is_ok()
+}
+
+fn prune_stale_process_claim(path: &Path) {
+    let claim = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(claim) => claim,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            eprintln!(
+                "warning: cannot inspect test scratch claim {}: {error}",
+                path.display()
+            );
+            return;
+        }
+    };
+    match claim.try_lock() {
+        Ok(()) => {
+            drop(claim);
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!(
+                    "warning: cannot remove stale test scratch claim {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(error)) => {
+            eprintln!(
+                "warning: cannot lock test scratch claim {}: {error}",
+                path.display()
+            );
         }
     }
 }
@@ -1503,6 +1554,37 @@ mod tests {
         child.wait().expect("wait for scratch owner");
         prune_test_process_roots(&scratch_root);
         assert!(!child_scratch.exists(), "dead process scratch is reclaimed");
+    }
+
+    #[test]
+    fn stale_process_initialization_claims_are_reclaimed_only_when_unlocked() {
+        let root = test_dir("process-claim-pruning");
+        let scratch_root = root.parent().unwrap().parent().unwrap();
+        let stale = scratch_root.join("process-4294967295-7.claim");
+        fs::write(&stale, b"stale initialization claim").unwrap();
+
+        let active = scratch_root.join(format!("process-{}-999.claim", std::process::id()));
+        let active_lease = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&active)
+            .unwrap();
+        active_lease.lock().unwrap();
+        let malformed = scratch_root.join("process-invalid.claim");
+        fs::write(&malformed, b"preserve malformed entry").unwrap();
+
+        prune_test_process_roots(scratch_root);
+
+        assert!(!stale.exists(), "unlocked stale claim is removed");
+        assert!(active.exists(), "a live initialization claim is preserved");
+        assert!(malformed.exists(), "unrecognized names are preserved");
+
+        drop(active_lease);
+        prune_test_process_roots(scratch_root);
+        assert!(
+            !active.exists(),
+            "claim is removed after owner releases lock"
+        );
     }
 
     #[test]
