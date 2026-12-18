@@ -395,7 +395,12 @@ version is a cache miss and leaves the other versions intact.
 Writers hold one mutation stripe across read, merge and atomic replacement.
 They retain a newest-first prefix of up to eight versions within the 64 MiB
 record budget. An oversized new version leaves the previous file intact.
-Each update rewrites the retained history. Older single-version filenames
+Each update rewrites the retained history. For histories of at least 4 KiB
+the writer uses fast zlib compression if it reduces the stored size. A zero
+prefix introduces one complete stream, otherwise the product magic starts
+the plain record. Both the stored and expanded sizes are limited to 64 MiB.
+Readers reject truncation and trailing data before checking the inner
+record. Retirement compares the original stored bytes. Older single-version filenames
 are ignored. Eviction can require recomputation after a revert.
 
 For insert-only products the loader skips staging and locking when a regular record already occupies

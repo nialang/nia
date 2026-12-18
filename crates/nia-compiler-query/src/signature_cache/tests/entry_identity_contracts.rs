@@ -1,7 +1,7 @@
 use super::*;
 
 fn encode_history(id: HistoryKey<'_>, payload: &[u8]) -> Vec<u8> {
-    let mut history = History::default();
+    let mut history = history::History::default();
     history.insert(id, payload);
     history.encode(id).unwrap()
 }

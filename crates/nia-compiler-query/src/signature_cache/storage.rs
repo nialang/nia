@@ -85,10 +85,14 @@ impl PersistentSignatureCache {
         ensure_cache_directory(&self.root, path.parent().expect("signature directory"))?;
         let _lock = lock_signature_entry(&path)?;
         let previous = read_history(&path, HistoryRead::Merge)?;
-        let mut history = match &previous {
-            SignatureCacheEntryRead::Bytes(bytes) => id.decode(bytes).unwrap_or_default(),
-            _ => History::default(),
+        let previous = match &previous {
+            SignatureCacheEntryRead::Bytes(bytes) => history_storage::unpack(bytes),
+            _ => None,
         };
+        let mut history = previous
+            .as_deref()
+            .and_then(|bytes| id.decode(bytes))
+            .unwrap_or_default();
         if replace || history.get(id).is_none() {
             history.insert(id, payload);
             write_history(&path, &history.encode(id)?)?;
@@ -108,7 +112,8 @@ impl PersistentSignatureCache {
         else {
             return Ok(());
         };
-        let Some(mut history) = id.decode(&current) else {
+        let current = history_storage::unpack(&current);
+        let Some(mut history) = current.as_deref().and_then(|bytes| id.decode(bytes)) else {
             return Ok(());
         };
         let Some(payload) = history.get(id) else {
@@ -154,7 +159,8 @@ impl PersistentSignatureCache {
                 return Ok(SignatureTypeResolutionLookup::NotFound);
             }
         };
-        let Some(history) = id.decode(&encoded) else {
+        let unpacked = history_storage::unpack(&encoded);
+        let Some(history) = unpacked.as_deref().and_then(|bytes| id.decode(bytes)) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureTypeResolutionLookup::Corrupt);
         };
@@ -223,7 +229,8 @@ impl PersistentSignatureCache {
                 return Ok(SignatureTypeLoweringLookup::NotFound);
             }
         };
-        let Some(history) = id.decode(&encoded) else {
+        let unpacked = history_storage::unpack(&encoded);
+        let Some(history) = unpacked.as_deref().and_then(|bytes| id.decode(bytes)) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureTypeLoweringLookup::Corrupt);
         };
@@ -313,7 +320,8 @@ impl PersistentSignatureCache {
                 return Ok(SignatureItemSignaturesLookup::NotFound);
             }
         };
-        let Some(history) = id.decode(&encoded) else {
+        let unpacked = history_storage::unpack(&encoded);
+        let Some(history) = unpacked.as_deref().and_then(|bytes| id.decode(bytes)) else {
             retire_corrupt(&path, &encoded);
             return Ok(SignatureItemSignaturesLookup::Corrupt);
         };
@@ -584,7 +592,8 @@ fn read_history(path: &Path, reason: HistoryRead) -> io::Result<SignatureCacheEn
 
 // Caller holds the mutation stripe across read, merge and replacement.
 fn write_history(path: &Path, encoded: &[u8]) -> io::Result<()> {
-    let staged = stage_entry(path, encoded)?;
+    let encoded = history_storage::pack(encoded)?;
+    let staged = stage_entry(path, &encoded)?;
     fs::rename(staged.path(), path)?;
     nia_timing::emit_counter(
         "frontend.signature_history_written_bytes",
@@ -768,6 +777,23 @@ mod tests {
 
     fn test_root(name: &str) -> nia_test_support::TestDir {
         nia_test_support::test_dir(&format!("signature-cache-storage-{name}"))
+    }
+
+    #[test]
+    fn large_repetitive_histories_use_less_storage_and_preserve_exact_bytes() {
+        let root = test_root("compact-history");
+        let path = root.join("history.sis");
+        let bytes = vec![42; 32 * 1024];
+        write_history(&path, &bytes).unwrap();
+        assert!(path.metadata().unwrap().len() < 4096);
+        let SignatureCacheEntryRead::Bytes(decoded) =
+            read_history(&path, HistoryRead::Lookup).unwrap()
+        else {
+            panic!("expected history");
+        };
+        assert_eq!(history_storage::unpack(&decoded).unwrap().as_ref(), bytes);
+        retire_corrupt(&path, &decoded);
+        assert!(!path.exists());
     }
 
     #[test]
