@@ -371,6 +371,7 @@ impl Context<'_> {
     ) -> Option<nia_hash::FastHashMap<VersionedNodeKey, T>> {
         let mut map = nia_hash::FastHashMap::default();
         for bytes in read_entries(cursor, cursor.get_ref().len())? {
+            let bytes = bytes?;
             let mut c = Cursor::new(bytes);
             let site = read_node_site(&mut c, self.version.id, self.len)?;
             let key = VersionedNodeKey {

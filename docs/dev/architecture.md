@@ -383,6 +383,8 @@ the remaining input. Counts of external source bytes are independent.
 Each vector reserves at most 4 KiB from a declared count before decoding.
 Larger collections grow as entries decode. Checksums, module path comparisons
 and symbol lookups use slices borrowed from the record buffer.
+Signature readers validate a group's frame boundaries before interning nodes,
+then walk the same buffer without building a table of slices.
 For insert-only products the loader skips staging and locking when a regular record already occupies
 the key. For a vacant key it closes the staged file, then checks the
 destination again under the mutation lock before renaming. A later

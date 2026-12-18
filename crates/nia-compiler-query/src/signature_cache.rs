@@ -306,7 +306,7 @@ fn decode_type_resolution(
     let mut cursor = Cursor::new(encoded);
     let mut node_type_names = nia_hash::FastHashMap::default();
     for entry in read_entries(&mut cursor, encoded.len())? {
-        let mut entry = Cursor::new(entry);
+        let mut entry = Cursor::new(entry?);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         let value = read_type_name_resolution(&mut entry, modules, source_len)?;
         if usize::try_from(entry.position()).ok()? != entry.get_ref().len()
@@ -317,7 +317,7 @@ fn decode_type_resolution(
     }
     let mut node_qualified_type_names = nia_hash::FastHashMap::default();
     for entry in read_entries(&mut cursor, encoded.len())? {
-        let mut entry = Cursor::new(entry);
+        let mut entry = Cursor::new(entry?);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         let value = read_global_def(&mut entry, modules)?;
         if usize::try_from(entry.position()).ok()? != entry.get_ref().len()
@@ -328,7 +328,7 @@ fn decode_type_resolution(
     }
     let mut unresolved_type_candidates = nia_hash::FastHashSet::default();
     for entry in read_entries(&mut cursor, encoded.len())? {
-        let mut entry = Cursor::new(entry);
+        let mut entry = Cursor::new(entry?);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         if usize::try_from(entry.position()).ok()? != entry.get_ref().len()
             || !unresolved_type_candidates.insert(site)
@@ -339,7 +339,7 @@ fn decode_type_resolution(
     let mut node_const_generic_names = NodeMap::builder(node_store);
     let mut seen_const_nodes = HashSet::new();
     for entry in read_entries(&mut cursor, encoded.len())? {
-        let mut entry = Cursor::new(entry);
+        let mut entry = Cursor::new(entry?);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         let declaration = read_span(&mut entry, source_len)?;
         let text = read_str(&mut entry, encoded.len())?;

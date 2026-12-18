@@ -107,7 +107,7 @@ fn decode_type_lowering_body(
 ) -> Option<TypeLowering> {
     let mut type_uses = HashMap::new();
     for entry in read_entries(cursor, encoded_len)? {
-        let mut entry = Cursor::new(entry);
+        let mut entry = Cursor::new(entry?);
         let site = read_node_site(&mut entry, source_version.id, source_len)?;
         let ty = *types.get(usize::try_from(read_u64(&mut entry)?).ok()?)?;
         if usize::try_from(entry.position()).ok()? != entry.get_ref().len()
@@ -148,8 +148,11 @@ pub(crate) fn read_type_graph(
         return Ok(None);
     };
     let append = type_store.append_for_module(module_id);
-    let mut types = Vec::with_capacity(node_entries.len());
+    let mut types = decoded_sequence(node_entries.len());
     for entry in node_entries {
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
         let mut entry = Cursor::new(entry);
         let Some(kind) = read_ty_kind(
             &mut entry,

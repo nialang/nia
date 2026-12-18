@@ -94,16 +94,21 @@ fn compare_encoded_usize(left: usize, right: usize) -> Ordering {
         .cmp(&(right as u64).to_le_bytes())
 }
 
+/// Validate all frame boundaries before a consumer interns any nodes. A
+/// second cursor then streams the immutable frames without a slice table.
 pub(crate) fn read_entries<'a>(
     cursor: &mut Cursor<&'a [u8]>,
     encoded_len: usize,
-) -> Option<Vec<&'a [u8]>> {
+) -> Option<impl ExactSizeIterator<Item = Option<&'a [u8]>> + use<'a>> {
     let len = read_len(cursor, MAX_SEQUENCE_LEN)?;
-    let mut entries = decoded_sequence(len);
+    let mut entries = cursor.clone();
     for _ in 0..len {
-        entries.push(read_bytes(cursor, encoded_len)?);
+        // Each node has a kind tag or site, even when its value is empty.
+        if read_bytes(cursor, encoded_len)?.is_empty() {
+            return None;
+        }
     }
-    Some(entries)
+    Some((0..len).map(move |_| read_bytes(&mut entries, encoded_len)))
 }
 
 pub(crate) fn write_node_site(
@@ -497,9 +502,9 @@ mod tests {
         records.sort_unstable();
         let mut expected = Vec::new();
         write_u64(&mut expected, records.len() as u64);
-        for record in records {
+        for record in &records {
             write_u64(&mut expected, record.len() as u64);
-            expected.extend_from_slice(&record);
+            expected.extend_from_slice(record);
         }
 
         let mut actual = Vec::new();
@@ -517,8 +522,25 @@ mod tests {
 
         assert_eq!(actual, expected);
         let mut cursor = Cursor::new(actual.as_slice());
-        assert_eq!(read_entries(&mut cursor, actual.len()).unwrap().len(), 5);
+        let entries = read_entries(&mut cursor, actual.len()).unwrap();
+        assert_eq!(entries.len(), 5);
         assert_eq!(cursor.position() as usize, actual.len());
+        assert!(entries.eq(records.iter().map(|record| Some(record.as_slice()))));
+    }
+
+    #[test]
+    fn entry_group_rejects_empty_or_truncated_frames_before_decoding() {
+        let mut encoded = Vec::new();
+        write_u64(&mut encoded, 2);
+        write_u64(&mut encoded, 1);
+        encoded.push(9);
+        let second = encoded.len();
+        write_u64(&mut encoded, 0);
+        assert!(read_entries(&mut Cursor::new(encoded.as_slice()), encoded.len()).is_none());
+        encoded.truncate(second);
+        write_u64(&mut encoded, 2);
+        encoded.push(4);
+        assert!(read_entries(&mut Cursor::new(encoded.as_slice()), encoded.len()).is_none());
     }
 
     #[test]
