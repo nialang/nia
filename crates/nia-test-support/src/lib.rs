@@ -47,8 +47,7 @@ static COMPILER_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static TEST_PROCESS_SCRATCH_ROOT: OnceLock<PathBuf> = OnceLock::new();
-static TEST_PROCESS_SCRATCH_LEASE: OnceLock<File> = OnceLock::new();
+static TEST_PROCESS_SCRATCH: OnceLock<ProcessScratch> = OnceLock::new();
 static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
 
 thread_local! {
@@ -324,12 +323,7 @@ fn prune_artifact_cache_roots(base: &Path, current: &Path) {
 
 /// Creates a process/thread-unique temporary directory for one test.
 pub fn test_dir(name: &str) -> TestDir {
-    // Keep scratch entries out of the (potentially very large) system temp
-    // directory. Use a short checkout key to leave room for linker paths.
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut key = DefaultHasher::new();
-    env!("CARGO_MANIFEST_DIR").hash(&mut key);
-    let root = test_temp_root().join(format!("nia-{:016x}", key.finish()));
+    let root = test_temp_root().join(scratch_namespace());
     let process_root = test_process_scratch_root(&root);
     let name = test_dir_component(name);
     loop {
@@ -343,39 +337,65 @@ pub fn test_dir(name: &str) -> TestDir {
     }
 }
 
+fn scratch_namespace() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut key = DefaultHasher::new();
+    env!("CARGO_MANIFEST_DIR").hash(&mut key);
+    format!("nia-{:016x}", key.finish())
+}
+
+struct ProcessScratch {
+    path: PathBuf,
+    _lease: File,
+}
+
 fn test_process_scratch_root(root: &Path) -> &Path {
-    TEST_PROCESS_SCRATCH_ROOT
+    &TEST_PROCESS_SCRATCH
         .get_or_init(|| {
-            let registry = lock_test_process_scratch_registry(root)
-                .expect("lock test scratch process registry");
-            prune_test_process_roots_under_registry_lock(root);
-            let pid = std::process::id();
-            let claim = loop {
-                let sequence = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let path = root.join(format!("process-{pid}-{sequence}.claim"));
-                match OpenOptions::new().write(true).create_new(true).open(&path) {
-                    Ok(file) => break (path, file),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => panic!("claim test process scratch ownership: {error}"),
-                }
-            };
-            claim.1.lock().expect("lock test process scratch lease");
-            let lease = root.join(format!("process-{pid}.lease"));
-            fs::rename(&claim.0, &lease).expect("publish test process scratch lease");
-            let process_root = root.join(format!("process-{pid}"));
-            fs::create_dir(&process_root).expect("create process test scratch root");
-            TEST_PROCESS_SCRATCH_LEASE
-                .set(claim.1)
-                .expect("initialize test process scratch lease once");
-            drop(registry);
-            process_root
+            register_process_scratch(root).unwrap_or_else(|error| {
+                panic!("register test scratch in {}: {error}", root.display())
+            })
         })
-        .as_path()
+        .path
+}
+
+fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
+    // The registry protects the entire interval from exclusive creation to
+    // locking. A crash anywhere in this interval leaves a recoverable lease.
+    let _registry = lock_test_process_scratch_registry(root)?;
+    prune_test_process_roots_under_registry_lock(root);
+    let path = root.join(format!("process-{}", std::process::id()));
+    // Publishing a lease over an existing unowned directory would authorize
+    // its deletion on the next startup, even if this registration fails.
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                path.display().to_string(),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let lease_path = path.with_extension("lease");
+    let lease = File::create_new(&lease_path)?;
+    if let Err(error) = lease.lock().and_then(|()| fs::create_dir(&path)) {
+        drop(lease);
+        if let Err(cleanup) = fs::remove_file(&lease_path) {
+            eprintln!(
+                "warning: cannot roll back {}: {cleanup}",
+                lease_path.display()
+            );
+        }
+        return Err(error);
+    }
+    Ok(ProcessScratch {
+        path,
+        _lease: lease,
+    })
 }
 
 fn lock_test_process_scratch_registry(root: &Path) -> io::Result<fs::File> {
-    // A claim path exists briefly before its owner can lock it. Serialize that
-    // publication window with stale-claim pruning to prevent false recovery.
     fs::create_dir_all(root)?;
     let registry = OpenOptions::new()
         .read(true)
@@ -389,16 +409,7 @@ fn lock_test_process_scratch_registry(root: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 fn prune_test_process_roots(root: &Path) {
-    let _registry = match lock_test_process_scratch_registry(root) {
-        Ok(registry) => registry,
-        Err(error) => {
-            eprintln!(
-                "warning: cannot lock test scratch registry {}: {error}",
-                root.display()
-            );
-            return;
-        }
-    };
+    let _registry = lock_test_process_scratch_registry(root).unwrap();
     prune_test_process_roots_under_registry_lock(root);
 }
 
@@ -419,18 +430,20 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if is_process_claim_name(&name) {
-            prune_stale_process_claim(&path);
-            continue;
-        }
         let Some(pid) = name
             .strip_prefix("process-")
-            .and_then(|name| name.strip_suffix(".lease"))
-            .and_then(|pid| pid.parse::<u32>().ok())
+            .and_then(|n| n.strip_suffix(".lease"))
+            .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
         else {
             continue;
         };
-        let process_root = root.join(format!("process-{pid}"));
+        // Only the exact spelling produced by registration can own this PID.
+        if name != format!("process-{pid}.lease")
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let process_root = path.with_extension("");
         let lease = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(lease) => lease,
             Err(error) => {
@@ -486,53 +499,6 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
                     path.display()
                 );
             }
-        }
-    }
-}
-
-fn is_process_claim_name(name: &str) -> bool {
-    let Some(claim) = name
-        .strip_prefix("process-")
-        .and_then(|name| name.strip_suffix(".claim"))
-    else {
-        return false;
-    };
-    let Some((pid, sequence)) = claim.split_once('-') else {
-        return false;
-    };
-    pid.parse::<u32>().is_ok() && sequence.parse::<u64>().is_ok()
-}
-
-fn prune_stale_process_claim(path: &Path) {
-    let claim = match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(claim) => claim,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => {
-            eprintln!(
-                "warning: cannot inspect test scratch claim {}: {error}",
-                path.display()
-            );
-            return;
-        }
-    };
-    match claim.try_lock() {
-        Ok(()) => {
-            drop(claim);
-            if let Err(error) = fs::remove_file(path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                eprintln!(
-                    "warning: cannot remove stale test scratch claim {}: {error}",
-                    path.display()
-                );
-            }
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {}
-        Err(std::fs::TryLockError::Error(error)) => {
-            eprintln!(
-                "warning: cannot lock test scratch claim {}: {error}",
-                path.display()
-            );
         }
     }
 }
@@ -1565,9 +1531,14 @@ mod tests {
         else {
             return;
         };
+        fs::write(
+            std::env::var_os("NIA_TEST_PROCESS_SCRATCH_STARTED").unwrap(),
+            [],
+        )
+        .unwrap();
         let directory = test_dir("crash-owned-scratch");
         fs::write(directory.join("payload"), b"still owned").expect("write child scratch");
-        fs::write(ready, directory.to_string_lossy().as_bytes()).expect("publish child path");
+        fs::write(ready, []).expect("publish child readiness");
         let release = PathBuf::from(release);
         let started = Instant::now();
         while !release.exists() {
@@ -1577,157 +1548,115 @@ mod tests {
     }
 
     #[test]
-    fn process_scratch_claim_publication_worker() {
-        const ROOT: &str = "NIA_TEST_PROCESS_CLAIM_ROOT";
-        const READY: &str = "NIA_TEST_PROCESS_CLAIM_READY";
-        const PUBLISH: &str = "NIA_TEST_PROCESS_CLAIM_PUBLISH";
-        const INITIALIZED: &str = "NIA_TEST_PROCESS_CLAIM_INITIALIZED";
-        const RELEASE: &str = "NIA_TEST_PROCESS_CLAIM_RELEASE";
-        let (Some(root), Some(ready), Some(publish), Some(initialized), Some(release)) = (
-            std::env::var_os(ROOT),
-            std::env::var_os(READY),
-            std::env::var_os(PUBLISH),
-            std::env::var_os(INITIALIZED),
-            std::env::var_os(RELEASE),
-        ) else {
-            return;
-        };
-        let root = PathBuf::from(root);
-        let registry = lock_test_process_scratch_registry(&root).expect("lock registry");
-        let pid = std::process::id();
-        let claim_path = root.join(format!("process-{pid}-1.claim"));
-        let claim = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&claim_path)
-            .expect("publish unlocked initialization claim");
-        fs::write(ready, b"ready").expect("signal claim publication");
-        wait_for_marker(&PathBuf::from(publish));
-
-        claim.lock().expect("lock initialization claim");
-        let lease_path = root.join(format!("process-{pid}.lease"));
-        fs::rename(&claim_path, &lease_path).expect("publish process lease");
-        let process_root = root.join(format!("process-{pid}"));
-        fs::create_dir(&process_root).expect("create process scratch root");
-        fs::write(process_root.join("payload"), b"owned").expect("write owned scratch");
-        drop(registry);
-        fs::write(initialized, b"initialized").expect("signal initialized process root");
-        wait_for_marker(&PathBuf::from(release));
-    }
-
-    fn wait_for_marker(path: &Path) {
-        let started = Instant::now();
-        while !path.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn stale_test_scratch_is_reclaimed_only_after_process_exit() {
-        const READY: &str = "NIA_TEST_PROCESS_SCRATCH_READY";
-        const RELEASE: &str = "NIA_TEST_PROCESS_SCRATCH_RELEASE";
-        let root = test_dir("process-scratch-lease-test");
-        let scratch_root = root.parent().unwrap().parent().unwrap().to_path_buf();
-        let ready = root.join("child.ready");
-        let release = root.join("child.release");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "tests::test_process_scratch_worker"])
-            .env(READY, &ready)
-            .env(RELEASE, &release)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start scratch owner process");
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            assert!(child.try_wait().expect("check child").is_none());
-            thread::sleep(Duration::from_millis(10));
-        }
-        let child_scratch =
-            PathBuf::from(fs::read_to_string(&ready).expect("read child scratch path"));
-        assert!(child_scratch.join("payload").exists());
-
-        prune_test_process_roots(&scratch_root);
+    fn registration_never_adopts_an_unowned_process_directory() {
+        let registry = test_dir("scratch-unowned");
+        let path = registry.join(format!("process-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), []).unwrap();
         assert!(
-            child_scratch.exists(),
-            "active process lease prevents cleanup"
+            matches!(register_process_scratch(&registry), Err(err) if err.kind() == io::ErrorKind::AlreadyExists)
         );
-
-        child.kill().expect("terminate scratch owner");
-        child.wait().expect("wait for scratch owner");
-        prune_test_process_roots(&scratch_root);
-        assert!(!child_scratch.exists(), "dead process scratch is reclaimed");
+        assert!(!path.with_extension("lease").exists());
+        prune_test_process_roots(&registry);
+        assert!(path.join("keep").exists());
     }
 
     #[test]
-    fn process_scratch_pruning_waits_for_claim_publication() {
-        const ROOT: &str = "NIA_TEST_PROCESS_CLAIM_ROOT";
-        const READY: &str = "NIA_TEST_PROCESS_CLAIM_READY";
-        const PUBLISH: &str = "NIA_TEST_PROCESS_CLAIM_PUBLISH";
-        const INITIALIZED: &str = "NIA_TEST_PROCESS_CLAIM_INITIALIZED";
-        const RELEASE: &str = "NIA_TEST_PROCESS_CLAIM_RELEASE";
-        let fixture = test_dir("process-scratch-claim-publication");
-        let scratch_root = fixture.parent().unwrap().parent().unwrap().to_path_buf();
+    fn process_registration_waits_for_publication_and_recovers_after_exit() {
+        let fixture = test_dir("scratch-registration");
+        let storage = fixture.join("storage");
+        let registry = storage.join(scratch_namespace());
         let ready = fixture.join("child.ready");
-        let publish = fixture.join("child.publish");
-        let initialized = fixture.join("child.initialized");
-        let release = fixture.join("child.release");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "tests::process_scratch_claim_publication_worker"])
-            .env(ROOT, &scratch_root)
-            .env(READY, &ready)
-            .env(PUBLISH, &publish)
-            .env(INITIALIZED, &initialized)
-            .env(RELEASE, &release)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start scratch initializer");
+        let started = fixture.join("child.started");
+        let guard = lock_test_process_scratch_registry(&registry).unwrap();
+        let pending = registry.join(format!("process-{}.lease", std::process::id()));
+        let lease = File::create_new(&pending).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::test_process_scratch_worker"])
+            .env("NIA_TEST_TEMP_ROOT", &storage)
+            .env("NIA_TEST_PROCESS_SCRATCH_READY", &ready)
+            .env("NIA_TEST_PROCESS_SCRATCH_RELEASE", fixture.join("release"))
+            .env("NIA_TEST_PROCESS_SCRATCH_STARTED", &started)
+            .stdout(Stdio::null());
+        prepare_command(&mut command);
+        let mut child = TestProcess(command.spawn().unwrap());
+        let start = Instant::now();
+        let mut wait = |marker: &Path| {
+            while !marker.exists() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "waiting for {}",
+                    marker.display()
+                );
+                assert!(child.0.try_wait().unwrap().is_none());
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&started);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!ready.exists());
+        assert!(pending.exists());
+        lease.lock().unwrap();
+        drop(guard);
+        wait(&ready);
+        assert!(pending.exists());
+        let child_root = registry.join(format!("process-{}", child.0.id()));
+        prune_test_process_roots(&registry);
+        assert!(child_root.is_dir());
+        drop(child);
+        drop(lease);
+        prune_test_process_roots(&registry);
+        assert!(!child_root.exists());
+        assert!(!pending.exists());
+    }
 
-        wait_for_marker(&ready);
-        let prune_root = scratch_root.clone();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (pruned_tx, pruned_rx) = std::sync::mpsc::channel();
-        let pruner = thread::spawn(move || {
-            started_tx.send(()).expect("signal pruning start");
-            prune_test_process_roots(&prune_root);
-            pruned_tx.send(()).expect("signal pruning completion");
-        });
-        started_rx.recv().expect("pruner started");
+    #[cfg(unix)]
+    #[test]
+    fn scratch_recovery_skips_linked_leases_and_directories() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("scratch-links");
+        let registry = root.join("registry");
+        fs::create_dir_all(registry.join("process-42")).unwrap();
+        fs::write(root.join("outside"), []).unwrap();
+        symlink(root.join("outside"), registry.join("process-42.lease")).unwrap();
+        symlink(&*root, registry.join("process-43")).unwrap();
+        fs::write(registry.join("process-43.lease"), []).unwrap();
+        prune_test_process_roots(&registry);
+        assert!(registry.join("process-42").is_dir());
+        assert!(registry.join("process-42.lease").is_symlink());
+        assert!(registry.join("process-43").is_symlink());
+        assert!(registry.join("process-43.lease").exists());
+    }
+
+    #[test]
+    fn scratch_recovery_requires_the_exact_lease_for_the_owned_directory() {
+        let registry = test_dir("scratch-identity");
+        let active = registry.join("process-42");
+        fs::create_dir(&active).unwrap();
+        let payload = active.join("payload");
+        fs::write(&payload, b"owned").unwrap();
+        let lease = File::create_new(registry.join("process-42.lease")).unwrap();
+        lease.lock().unwrap();
+        for name in ["process-042.lease", "process-+42.lease"] {
+            fs::write(registry.join(name), []).unwrap();
+        }
+        prune_test_process_roots(&registry);
         assert!(
-            pruned_rx.recv_timeout(Duration::from_millis(100)).is_err(),
-            "pruning waits while initialization owns the registry"
+            payload.exists(),
+            "a different lock cannot authorize removal"
         );
-
-        fs::write(&publish, b"publish").expect("allow lease publication");
-        wait_for_marker(&initialized);
-        pruned_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("pruning resumes after publication");
-        pruner.join().expect("pruner thread");
-
-        let child_root = scratch_root.join(format!("process-{}", child.id()));
-        assert!(
-            child_root.join("payload").exists(),
-            "the newly initialized process root remains leased"
-        );
-        fs::write(&release, b"release").expect("release child lease");
-        let status = child.wait().expect("wait for scratch initializer");
-        assert!(status.success(), "scratch initializer failed: {status}");
-
-        prune_test_process_roots(&scratch_root);
-        assert!(
-            !child_root.exists(),
-            "the process root is reclaimed after its owner exits"
-        );
+        drop(lease);
+        prune_test_process_roots(&registry);
+        assert!(!active.exists());
+        assert!(registry.join("process-042.lease").exists());
+        assert!(registry.join("process-+42.lease").exists());
     }
 
     #[test]
     fn orphaned_process_leases_are_reclaimed_only_after_the_lock_is_free() {
         let root = test_dir("process-orphan-lease-pruning");
-        let scratch_root = root.parent().unwrap().parent().unwrap();
+        let scratch_root = &*root;
         let stale = scratch_root.join("process-4294967293.lease");
         fs::write(&stale, b"stale lease without a root").unwrap();
 
@@ -1747,37 +1676,6 @@ mod tests {
         drop(active_lease);
         prune_test_process_roots(scratch_root);
         assert!(!active.exists(), "orphan lease is removed after unlock");
-    }
-
-    #[test]
-    fn stale_process_initialization_claims_are_reclaimed_only_when_unlocked() {
-        let root = test_dir("process-claim-pruning");
-        let scratch_root = root.parent().unwrap().parent().unwrap();
-        let stale = scratch_root.join("process-4294967295-7.claim");
-        fs::write(&stale, b"stale initialization claim").unwrap();
-
-        let active = scratch_root.join(format!("process-{}-999.claim", std::process::id()));
-        let active_lease = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&active)
-            .unwrap();
-        active_lease.lock().unwrap();
-        let malformed = scratch_root.join("process-invalid.claim");
-        fs::write(&malformed, b"preserve malformed entry").unwrap();
-
-        prune_test_process_roots(scratch_root);
-
-        assert!(!stale.exists(), "unlocked stale claim is removed");
-        assert!(active.exists(), "a live initialization claim is preserved");
-        assert!(malformed.exists(), "unrecognized names are preserved");
-
-        drop(active_lease);
-        prune_test_process_roots(scratch_root);
-        assert!(
-            !active.exists(),
-            "claim is removed after owner releases lock"
-        );
     }
 
     #[test]

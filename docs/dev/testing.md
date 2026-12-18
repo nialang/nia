@@ -153,12 +153,12 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - `TestDir` scratch lives under a per-process directory protected by an OS
   lease. A later test process reclaims roots only after acquiring the lease,
   keeping concurrent test runs intact while recovering scratch left by forced
-  termination. It also reclaims abandoned process-initialization claims after
-  confirming their OS locks are free, including orphaned leases published
-  before a process root was created. Claim publication and pruning share a
-  registry lock, closing the interval between creating a claim file and
-  acquiring its OS lock. Older flat-format scratch roots remain outside this
-  automatic reclamation policy.
+  termination. Registration and recovery share a registry lock. Registration
+  exclusively creates and locks `process-<pid>.lease` before creating the
+  corresponding directory. Recovery accepts only the exact decimal PID
+  spelling and a regular lease file. It also removes unlocked orphan leases
+  left before directory creation. Directories without a lease and unrelated
+  files stay outside automatic reclamation.
 - Use `cargo maintain report storage --age` for a bounded, read-only inventory
   of the immediate children of `target`. It reports direct child counts
   without walking descendant files and labels likely Cargo build outputs, test
