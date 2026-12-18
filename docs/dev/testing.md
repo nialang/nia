@@ -228,6 +228,16 @@ sampled. A measured zero RSS is reported separately from a missing measurement.
 Sampling only runs when resource tracing is enabled.
 Concurrent and nested durations overlap. Use suite wall time for comparisons.
 
+Each traced `TestDir` also emits one `scratch` line when its guard drops.
+`directory` identifies the fixture by its generated name. `cleanup_us` includes
+all removal attempts and retry delays. `attempts` counts calls to remove the
+tree, with a maximum of five. `status=ok` includes an already absent directory.
+A final failure emits `status=failed` and a warning with the full path even
+if the test itself succeeded. With tracing off, only the warning remains.
+Measurement does not scan the tree or count files. Test scratch and production
+temporary directories share exclusive creation and bounded removal through
+`nia_compat::TemporaryDirectory`.
+
 Scratch, shared cache, and resource roots use a stable fingerprint of the
 runtime checkout path. This keeps distinct checkouts isolated even when Cargo
 reuses a test binary built from another checkout, and paths that would collapse

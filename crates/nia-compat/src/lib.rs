@@ -193,6 +193,15 @@ pub struct TemporaryDirectory {
     remove_on_drop: bool,
 }
 
+/// Outcome of releasing a temporary directory, including any retry attempts.
+#[derive(Debug)]
+#[must_use]
+pub struct DirectoryCleanup {
+    pub path: std::path::PathBuf,
+    pub attempts: u32,
+    pub result: std::io::Result<()>,
+}
+
 impl TemporaryDirectory {
     /// Creates a unique child directory under `parent` using a validated name prefix.
     pub fn create_in(parent: &std::path::Path, prefix: &str) -> std::io::Result<Self> {
@@ -249,6 +258,13 @@ impl TemporaryDirectory {
     pub fn persist(mut self) {
         self.remove_on_drop = false;
     }
+
+    /// Removes the owned tree and hands any final error to the caller.
+    /// The path may have been removed earlier by the owner.
+    pub fn close(mut self) -> DirectoryCleanup {
+        self.remove_on_drop = false;
+        remove_temporary_directory(std::mem::take(&mut self.path))
+    }
 }
 
 impl std::ops::Deref for TemporaryDirectory {
@@ -270,26 +286,36 @@ impl Drop for TemporaryDirectory {
         if !self.remove_on_drop {
             return;
         }
-        let mut delay = std::time::Duration::from_millis(10);
-        for attempt in 0..5 {
-            match std::fs::remove_dir_all(&self.path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) if attempt < 4 => {
-                    std::thread::sleep(delay);
-                    delay *= 2;
-                }
-                Err(error) => {
-                    use std::io::Write as _;
-
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "warning: could not remove Nia temporary directory {}: {error}",
-                        self.path.display()
-                    );
-                }
-            }
+        let cleanup = remove_temporary_directory(std::mem::take(&mut self.path));
+        if let Err(error) = cleanup.result {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "warning: could not remove Nia temporary directory {}: {error}",
+                cleanup.path.display()
+            );
         }
+    }
+}
+
+fn remove_temporary_directory(path: std::path::PathBuf) -> DirectoryCleanup {
+    let mut delay = std::time::Duration::from_millis(10);
+    let mut attempts = 0;
+    let result = loop {
+        attempts += 1;
+        match std::fs::remove_dir_all(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break Ok(()),
+            Err(_) if attempts < 5 => {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            result => break result,
+        }
+    };
+    DirectoryCleanup {
+        path,
+        attempts,
+        result,
     }
 }
 

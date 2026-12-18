@@ -13,12 +13,13 @@ mod usage;
 
 pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
+use nia_compat::TemporaryDirectory;
 
 use std::{
     cell::Cell,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write as _},
     marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
@@ -47,7 +48,6 @@ const RESOURCE_TRACE_ENV: &str = "NIA_TEST_RESOURCE_TRACE";
 static COMPILER_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
-static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_PROCESS_SCRATCH: OnceLock<ProcessScratch> = OnceLock::new();
 
 thread_local! {
@@ -63,47 +63,60 @@ thread_local! {
 
 /// Temporary test directory removed recursively when its guard is dropped.
 pub struct TestDir {
-    path: PathBuf,
+    owner: Option<TemporaryDirectory>,
 }
 
 impl Deref for TestDir {
     type Target = Path;
 
     fn deref(&self) -> &Self::Target {
-        &self.path
+        self.owner.as_ref().expect("live test directory").path()
     }
 }
 
 impl AsRef<Path> for TestDir {
     fn as_ref(&self) -> &Path {
-        &self.path
+        self
     }
 }
 
 impl AsRef<OsStr> for TestDir {
     fn as_ref(&self) -> &OsStr {
-        self.path.as_os_str()
+        self.as_os_str()
     }
 }
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let mut delay = Duration::from_millis(10);
-        for attempt in 0..5 {
-            match fs::remove_dir_all(&self.path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-                Err(_) if attempt < 4 => {
-                    thread::sleep(delay);
-                    delay *= 2;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "warning: could not remove Nia test directory {}: {error}",
-                        self.path.display()
-                    );
-                }
-            }
+        let Some(owner) = self.owner.take() else {
+            return;
+        };
+        let start = resource_trace_enabled().then(Instant::now);
+        let cleanup = owner.close();
+        if let Some(start) = start {
+            trace_resource(format_args!(
+                "scratch test={} directory={} status={} attempts={} cleanup_us={}",
+                thread::current().name().unwrap_or("unnamed"),
+                cleanup
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+                if cleanup.result.is_ok() {
+                    "ok"
+                } else {
+                    "failed"
+                },
+                cleanup.attempts,
+                start.elapsed().as_micros()
+            ));
+        }
+        if let Err(error) = cleanup.result {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "warning: could not remove Nia test directory {}: {error}",
+                cleanup.path.display()
+            );
         }
     }
 }
@@ -199,15 +212,13 @@ pub fn test_dir(name: &str) -> TestDir {
     let root = test_temp_root().join(scratch_namespace());
     let process_root = test_process_scratch_root(&root);
     let name = test_dir_component(name);
-    loop {
-        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = process_root.join(format!("{name}-{}-{id}", std::process::id()));
-        match fs::create_dir(&path) {
-            Ok(()) => return TestDir { path },
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create test directory {}: {error}", path.display()),
-        }
-    }
+    let owner = TemporaryDirectory::create_in(process_root, &name).unwrap_or_else(|error| {
+        panic!(
+            "create test directory {name} in {}: {error}",
+            process_root.display()
+        )
+    });
+    TestDir { owner: Some(owner) }
 }
 
 fn scratch_namespace() -> String {
@@ -797,7 +808,7 @@ fn resource_trace_enabled() -> bool {
 }
 
 fn trace_resource(message: std::fmt::Arguments<'_>) {
-    eprintln!("[nia-test-resources] {message}");
+    let _ = writeln!(io::stderr().lock(), "[nia-test-resources] {message}");
 }
 
 fn bytes_to_mib(bytes: usize) -> f64 {
@@ -1744,6 +1755,77 @@ mod tests {
                 stable_path_fingerprint(path(b"a\xff")),
                 stable_path_fingerprint(path(b"a\xfe"))
             );
+        }
+    }
+
+    #[test]
+    fn scratch_cleanup_trace_reports_one_outcome_per_directory() {
+        const WORKER: &str = "NIA_TEST_SCRATCH_TRACE_WORKER";
+        if std::env::var_os(WORKER).is_some() {
+            let directory = test_dir("traced-cleanup");
+            let path = directory.to_path_buf();
+            fs::write(path.join("payload"), b"scratch").unwrap();
+            drop(directory);
+            assert!(!path.exists());
+
+            // A file replacing the directory must be preserved and reported
+            // after the last retry, even if resource tracing is disabled.
+            let directory = test_dir("failed-cleanup");
+            let path = directory.to_path_buf();
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, b"replacement").unwrap();
+            drop(directory);
+            assert_eq!(fs::read(&path).unwrap(), b"replacement");
+            fs::remove_file(&path).unwrap();
+            return;
+        }
+
+        let root = test_dir("scratch-trace-child");
+        for enabled in [false, true] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::scratch_cleanup_trace_reports_one_outcome_per_directory",
+                    "--nocapture",
+                ])
+                .env(WORKER, "1")
+                .env("NIA_TEST_TEMP_ROOT", root.as_os_str())
+                .env(RESOURCE_TRACE_ENV, if enabled { "1" } else { "0" })
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                stderr.matches("warning: could not remove").count(),
+                1,
+                "{stderr}"
+            );
+            let traces = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("[nia-test-resources] scratch "))
+                .collect::<Vec<_>>();
+            if !enabled {
+                assert!(traces.is_empty(), "{stderr}");
+                continue;
+            }
+            assert_eq!(traces.len(), 2, "{stderr}");
+            for (line, fixture, status) in [
+                (traces[0], "traced-cleanup-", "ok"),
+                (traces[1], "failed-cleanup-", "failed"),
+            ] {
+                assert!(line.contains(fixture), "{line}");
+                let fields = line
+                    .split_ascii_whitespace()
+                    .filter_map(|field| field.split_once('='))
+                    .collect::<std::collections::HashMap<_, _>>();
+                assert_eq!(fields["status"], status);
+                fields["cleanup_us"].parse::<u128>().unwrap();
+                let attempts = fields["attempts"].parse::<usize>().unwrap();
+                assert!((1..=5).contains(&attempts));
+                if status == "failed" {
+                    assert_eq!(attempts, 5);
+                }
+            }
         }
     }
 
