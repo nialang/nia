@@ -338,14 +338,7 @@ pub fn test_dir(name: &str) -> TestDir {
 }
 
 fn scratch_namespace() -> String {
-    scratch_namespace_for(workspace_root())
-}
-
-fn scratch_namespace_for(workspace: &Path) -> String {
-    format!(
-        "nia-{:016x}",
-        stable_path_fingerprint(&workspace.to_string_lossy())
-    )
+    format!("nia-{:016x}", checkout_fingerprint())
 }
 
 struct ProcessScratch {
@@ -1332,21 +1325,27 @@ fn resource_slot_root() -> PathBuf {
 // One temporary directory per checkout, so concurrent checkouts never share
 // permits or caches.
 fn workspace_temp_root(kind: &str) -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace = fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf());
-    workspace_temp_root_for(&workspace.to_string_lossy(), kind)
-}
-
-fn workspace_temp_root_for(workspace: &str, kind: &str) -> PathBuf {
-    // FNV-1a keeps checkout identity stable across processes and Rust versions.
-    let fingerprint = stable_path_fingerprint(workspace);
     test_temp_root()
         .join(kind)
-        .join(format!("workspace-{fingerprint:016x}"))
+        .join(format!("workspace-{:016x}", checkout_fingerprint()))
 }
 
-fn stable_path_fingerprint(path: &str) -> u64 {
-    path.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+fn checkout_fingerprint() -> u64 {
+    static FINGERPRINT: OnceLock<u64> = OnceLock::new();
+    *FINGERPRINT.get_or_init(|| stable_path_fingerprint(workspace_root()))
+}
+
+fn stable_path_fingerprint(path: &Path) -> u64 {
+    // Hash native path units without replacing non-Unicode names.
+    #[cfg(windows)]
+    let bytes = {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes)
+    };
+    #[cfg(not(windows))]
+    let bytes = path.as_os_str().as_encoded_bytes().iter().copied();
+    // FNV-1a keeps checkout identity independent of Rust's default hasher.
+    bytes.fold(0xcbf29ce484222325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
     })
 }
@@ -1908,11 +1907,23 @@ mod tests {
         if let Some(expected) = std::env::var_os(EXPECTED) {
             let expected = PathBuf::from(expected);
             assert_eq!(test_temp_root(), expected);
+            if std::env::var_os("NIA_TEST_TEMP_ROOT").is_none() {
+                return;
+            }
             let dir = test_dir("storage-location");
             let path = dir.to_path_buf();
             assert!(path.starts_with(&expected));
-            assert!(resource_slot_root().starts_with(&expected));
-            assert!(workspace_temp_root("nia_test_artifact_caches").starts_with(&expected));
+            let slots = resource_slot_root();
+            let cache = shared_artifact_cache_root(std::env::current_exe().unwrap().as_os_str());
+            let namespace = scratch_namespace();
+            assert!(path.starts_with(expected.join(&namespace)));
+            let namespace = namespace.strip_prefix("nia-").unwrap();
+            let key = format!("workspace-{namespace}");
+            assert_eq!(slots, expected.join("nia_test_resource_slots").join(&key));
+            assert_eq!(
+                cache.parent().unwrap(),
+                expected.join("nia_test_artifact_caches").join(key)
+            );
             drop(dir);
             assert!(!path.exists());
             return;
@@ -1927,15 +1938,22 @@ mod tests {
         } else {
             std::env::temp_dir()
         };
+        let other = checkout.join("second");
+        fs::create_dir_all(other.join("lib")).unwrap();
+        fs::write(other.join("lib/toolchain.meta"), []).unwrap();
         let custom = checkout.join("custom scratch");
-        for configured in [None, Some(custom.as_path())] {
+        for (cwd, configured) in [
+            (&*checkout, None),
+            (&*checkout, Some(custom.as_path())),
+            (&other, Some(custom.as_path())),
+        ] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child
                 .args([
                     "--exact",
                     "tests::test_storage_follows_the_checkout_or_explicit_override",
                 ])
-                .current_dir(&checkout)
+                .current_dir(cwd)
                 .env(EXPECTED, configured.unwrap_or(&default))
                 .env_remove("NIA_TEST_TEMP_ROOT");
             if let Some(root) = configured {
@@ -1944,30 +1962,29 @@ mod tests {
             let output = child.output().unwrap();
             assert!(output.status.success(), "{output:?}");
         }
-    }
-
-    #[test]
-    fn workspace_temp_roots_distinguish_paths_with_same_sanitized_form() {
-        let flat = workspace_temp_root_for("D:\\Projects\\my_repo", "cache");
-        let nested = workspace_temp_root_for("D:\\Projects\\my\\repo", "cache");
-        assert_ne!(flat, nested, "distinct checkout paths never share roots");
         assert_eq!(
-            flat,
-            workspace_temp_root_for("D:\\Projects\\my_repo", "cache"),
-            "one checkout maps consistently across processes"
+            fs::read_dir(custom.join("nia_test_artifact_caches"))
+                .unwrap()
+                .count(),
+            2
         );
     }
 
     #[test]
-    fn scratch_namespaces_follow_the_runtime_checkout_identity() {
-        let first = scratch_namespace_for(Path::new("D:\\work\\nia"));
-        let second = scratch_namespace_for(Path::new("D:\\other\\nia"));
-        assert_ne!(first, second, "separate checkouts keep scratch isolated");
-        assert_eq!(
-            first,
-            scratch_namespace_for(Path::new("D:\\work\\nia")),
-            "one checkout maps consistently across reused test binaries"
+    fn checkout_keys_preserve_native_paths() {
+        assert_ne!(
+            stable_path_fingerprint(Path::new(r"D:\Projects\my_repo")),
+            stable_path_fingerprint(Path::new(r"D:\Projects\my\repo"))
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = |bytes| Path::new(OsStr::from_bytes(bytes));
+            assert_ne!(
+                stable_path_fingerprint(path(b"a\xff")),
+                stable_path_fingerprint(path(b"a\xfe"))
+            );
+        }
     }
 
     #[test]
