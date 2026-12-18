@@ -7,14 +7,11 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-
-#[cfg(windows)]
-use std::os::windows::fs::MetadataExt as _;
 
 use nia_compat::formats::{
     CHECK_CERTIFICATE, EXECUTABLE_VALUE_REF_EDGES, EXTENSION_VALIDATION_DIAGNOSTICS,
@@ -80,69 +77,9 @@ const EXTENSION_VALIDATION_DIAGNOSTICS_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.extension-validation-diagnostics.entry");
 const EXECUTABLE_VALUE_REF_EDGES_ENTRY_DOMAIN: FingerprintDomain =
     FingerprintDomain::new("nia.executable-value-ref-edges.entry");
-pub(crate) use nia_compat::cache_namespace::{ensure_cache_directory, validate_cache_namespace};
-
-pub(crate) fn open_signature_cache_file(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt as _;
-    #[cfg(windows)]
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    #[cfg(windows)]
-    {
-        options.share_mode(1 | 2 | 4);
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    #[cfg(windows)]
-    let reparse = metadata.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0;
-    #[cfg(not(windows))]
-    let reparse = false;
-    if !metadata.is_file() || reparse {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "signature cache entry is not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-pub(crate) fn open_signature_cache_lock(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt as _;
-    #[cfg(windows)]
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    #[cfg(windows)]
-    {
-        options.share_mode(1 | 2 | 4);
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    #[cfg(windows)]
-    let reparse = metadata.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0;
-    #[cfg(not(windows))]
-    let reparse = false;
-    if !metadata.is_file() || reparse {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "signature cache lock is not a regular file",
-        ));
-    }
-    Ok(file)
-}
+use nia_compat::cache_namespace::{
+    ensure_cache_directory, lock_frontend_entry, open_cache_file, validate_cache_namespace,
+};
 
 #[derive(Debug)]
 pub(crate) struct PersistentSignatureCache {

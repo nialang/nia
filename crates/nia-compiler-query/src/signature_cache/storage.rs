@@ -132,7 +132,7 @@ impl PersistentSignatureCache {
             return Ok(());
         }
         let path = self.type_resolution_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             self.type_resolution_directory_exists
                 .store(true, Ordering::Release);
             return Ok(());
@@ -221,7 +221,7 @@ impl PersistentSignatureCache {
             return Ok(());
         }
         let path = self.type_lowering_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             self.type_lowering_directory_exists
                 .store(true, Ordering::Release);
             return Ok(());
@@ -314,7 +314,7 @@ impl PersistentSignatureCache {
             return Ok(());
         }
         let path = self.item_signatures_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             self.item_signature_directory_exists
                 .store(true, Ordering::Release);
             return Ok(());
@@ -372,7 +372,7 @@ impl PersistentSignatureCache {
         replace: bool,
     ) -> io::Result<()> {
         let path = self.extension_validation_diagnostics_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             return Ok(());
         }
         let payload = encode_stable_diagnostic_bundle(diagnostics, identity.source_len)
@@ -427,7 +427,7 @@ impl PersistentSignatureCache {
         replace: bool,
     ) -> io::Result<()> {
         let path = self.executable_value_ref_edges_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             return Ok(());
         }
         let payload = encode_executable_value_ref_edges(edges, module_paths)?;
@@ -475,7 +475,7 @@ impl PersistentSignatureCache {
         replace: bool,
     ) -> io::Result<()> {
         let path = self.check_certificate_path(identity.key);
-        if !replace && open_signature_cache_file(&path).is_ok() {
+        if !replace && open_cache_file(&path).is_ok() {
             return Ok(());
         }
         let encoded = match encode_check_certificate(identity, &certificate) {
@@ -578,7 +578,7 @@ fn install_staged_entry(path: &Path, staged: &Path, replace: bool) -> io::Result
         match fs::hard_link(staged, path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if open_signature_cache_file(path).is_ok() {
+                if open_cache_file(path).is_ok() {
                     return Ok(());
                 }
             }
@@ -587,14 +587,14 @@ fn install_staged_entry(path: &Path, staged: &Path, replace: bool) -> io::Result
         }
     }
 
-    let _lock = SignatureCacheMutationLock::acquire(path)?;
+    let _lock = lock_signature_entry(path)?;
     if !replace {
         // A file may have been retired before we acquired the lock. Retry
         // atomic insertion before using rename on a filesystem without links.
         match fs::hard_link(staged, path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if open_signature_cache_file(path).is_ok() {
+                if open_cache_file(path).is_ok() {
                     return Ok(());
                 }
                 // A vacant destination can receive a concurrent hard link
@@ -602,7 +602,7 @@ fn install_staged_entry(path: &Path, staged: &Path, replace: bool) -> io::Result
                 fs::symlink_metadata(path)?;
             }
             Err(error) if hard_links_unsupported(&error) => {
-                if open_signature_cache_file(path).is_ok() {
+                if open_cache_file(path).is_ok() {
                     return Ok(());
                 }
             }
@@ -626,18 +626,9 @@ fn hard_links_unsupported(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-struct SignatureCacheMutationLock {
-    _file: File,
-}
-
-impl SignatureCacheMutationLock {
-    fn acquire(path: &Path) -> io::Result<Self> {
-        validate_signature_cache_parent(path)?;
-        let lock_path = path.with_extension("lock");
-        let file = open_signature_cache_lock(&lock_path)?;
-        file.lock()?;
-        Ok(Self { _file: file })
-    }
+fn lock_signature_entry(path: &Path) -> io::Result<fs::File> {
+    validate_signature_cache_parent(path)?;
+    lock_frontend_entry(path)
 }
 
 enum SignatureCacheEntryRead {
@@ -651,7 +642,7 @@ enum SignatureCacheEntryRead {
 /// file that grows after metadata was observed without an unbounded allocation.
 fn read_signature_cache_entry(path: &Path) -> io::Result<SignatureCacheEntryRead> {
     validate_signature_cache_parent(path)?;
-    let file = match open_signature_cache_file(path) {
+    let file = match open_cache_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(SignatureCacheEntryRead::NotFound);
@@ -695,11 +686,11 @@ fn validate_entry_size(len: usize) -> io::Result<()> {
 }
 
 /// Deletes a corrupt observation only if the same bytes are still installed
-/// after waiting for the per-key mutation lock. Replacement takes the same
+/// after waiting for the mutation stripe lock. Replacement takes the same
 /// lock. Atomic insertion can only fill a vacant key, which protects a newly
 /// installed entry from retirement based on a stale read of corrupt bytes.
 fn retire_corrupt(path: &Path, observed: &[u8]) {
-    let Ok(_lock) = SignatureCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_signature_entry(path) else {
         return;
     };
     if matches!(
@@ -711,7 +702,7 @@ fn retire_corrupt(path: &Path, observed: &[u8]) {
 }
 
 fn retire_oversized(path: &Path) {
-    let Ok(_lock) = SignatureCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_signature_entry(path) else {
         return;
     };
     if matches!(
@@ -723,7 +714,7 @@ fn retire_oversized(path: &Path) {
 }
 
 fn remove_cache_entry(path: &Path) {
-    let Ok(_lock) = SignatureCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_signature_entry(path) else {
         return;
     };
     let _ = fs::remove_file(path);
@@ -753,6 +744,19 @@ mod tests {
                     !name.starts_with("nia-signature-cache-") && !name.contains(".tmp-")
                 })
         );
+    }
+
+    #[test]
+    fn mutation_locks_are_bounded_per_product_directory() {
+        let root = test_root("bounded-locks");
+        for index in 0..64 {
+            let path = root.join(format!("{index:02x}000000000000000000000000000000.bin"));
+            atomic_publish(&path, b"record", true).unwrap();
+            retire_corrupt(&path, b"record");
+            assert!(!path.exists());
+        }
+        let count = fs::read_dir(&root).unwrap().count();
+        assert!((1..=16).contains(&count), "left {count} coordination files");
     }
 
     #[test]
@@ -787,7 +791,7 @@ mod tests {
         fs::write(&target, b"cache record").expect("write cache record");
         symlink(&target, &link).expect("create cache symlink");
 
-        assert!(open_signature_cache_file(&link).is_err());
+        assert!(open_cache_file(&link).is_err());
     }
 
     #[test]
@@ -795,7 +799,7 @@ mod tests {
         let root = test_root("oversized");
         let path = root.join("entry.bin");
         {
-            let file = File::create(&path).expect("create sparse cache entry");
+            let file = fs::File::create(&path).expect("create sparse cache entry");
             file.set_len((MAX_ENTRY_BYTES + 1) as u64)
                 .expect("extend sparse cache entry");
         }
@@ -832,7 +836,7 @@ mod tests {
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
         {
-            let file = File::create(&path).expect("create oversized entry");
+            let file = fs::File::create(&path).expect("create oversized entry");
             file.set_len((MAX_ENTRY_BYTES + 1) as u64)
                 .expect("extend oversized entry");
         }

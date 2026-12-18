@@ -265,6 +265,14 @@ removes them with the package, along with configure, action and suite caches.
 This prevents a new temporary source path on every test run from adding
 another set of frontend records to the same compiler generation.
 
+Frontend cache writers coordinate publication and retirement using at most
+16 reusable `mutation-<hex>.lock` files per product directory. The first
+hex digit of a record key selects its lock. Concurrent keys can share a lock
+without sharing their records. Atomic hard-link insertion can skip the lock
+when the key is vacant. Leave lock files in place while the cache is active.
+Use separate cache roots for concurrent development builds with different
+locking protocols. Old per-key locks expire with their owning cache directory.
+
 Tests use the same public compiler, build, and LLVM contracts as production;
 the harness bounds resources but does not change production semantics.
 

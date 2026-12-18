@@ -1099,6 +1099,7 @@ dependencies = [
 name = "nia-compat"
 version = "0.4.0-dev"
 dependencies = [
+ "libc",
  "nia-test-support",
  "windows-sys 0.61.2",
 ]
@@ -1634,7 +1635,6 @@ dependencies = [
 name = "nia-loader-query"
 version = "0.4.0-dev"
 dependencies = [
- "libc",
  "nia-alloc",
  "nia-ast",
  "nia-ast-walk",
@@ -1664,7 +1664,6 @@ dependencies = [
  "nia-timing",
  "nia-toolchain",
  "parking_lot",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

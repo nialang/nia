@@ -28,7 +28,6 @@
 //! session can reuse immutable syntax and source-local discovery facts from
 //! another session after checking the source text and the facts' configuration.
 
-mod cache_fs;
 mod facade_facts;
 mod frontend_cache;
 mod frontend_snapshot;

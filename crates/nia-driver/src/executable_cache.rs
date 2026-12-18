@@ -5,11 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::cache_fs::{
+use crate::pipeline::ensure_output_directory;
+use nia_compat::cache_namespace::{
     ensure_cache_directory, open_cache_file as open_cache_entry, open_cache_lock,
     validate_cache_namespace,
 };
-use crate::pipeline::ensure_output_directory;
 
 use nia_compat::formats::{LINK_RESULT, LINK_RESULT_CACHE};
 use nia_linker::{

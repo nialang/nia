@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Directory boundaries for persistent cache namespaces.
+//! Filesystem boundaries and coordination for persistent cache namespaces.
 
 use std::{
     fs, io,
@@ -41,6 +41,64 @@ fn walk(root: &Path, directory: &Path, create: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens an existing cache record without following a link at the leaf.
+/// Callers validate the namespace relative to their cache root.
+pub fn open_cache_file(path: &Path) -> io::Result<fs::File> {
+    open_regular(path, false)
+}
+
+/// Opens a reusable coordination file without truncating it or following links.
+pub fn open_cache_lock(path: &Path) -> io::Result<fs::File> {
+    open_regular(path, true)
+}
+
+fn open_regular(path: &Path, create_lock: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(create_lock).create(create_lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        options
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || crate::is_link_or_reparse_point(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cache entry must be a regular, non-link file",
+        ));
+    }
+    Ok(file)
+}
+
+/// Serializes mutations of a frontend record within a validated product directory.
+/// The first hexadecimal digit of the key selects one of 16 stable lock files.
+/// Hold one stripe at a time. Never remove a stripe while the cache is in use.
+pub fn lock_frontend_entry(path: &Path) -> io::Result<fs::File> {
+    let file = open_cache_lock(&stripe_path(path)?)?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn stripe_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    let first = path
+        .file_name()
+        .and_then(|name| name.as_encoded_bytes().first())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing cache filename"))?;
+    // Record keys are lowercase hex. Keep non-key filenames in the first
+    // stripe so even unexpected names cannot allocate unbounded lock files.
+    let stripe = char::from(*first).to_digit(16).unwrap_or(0);
+    Ok(path.with_file_name(format!("mutation-{stripe:x}.lock")))
+}
+
 fn ensure_component(
     path: &Path,
     create: bool,
@@ -65,4 +123,54 @@ fn ensure_component(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nia_test_support::test_dir;
+
+    #[test]
+    fn cache_locks_serialize_colliding_keys_and_release_on_drop() {
+        let root = test_dir("cache-stripes");
+        let path = root.join("a000.bin");
+        let guard = lock_frontend_entry(&path).unwrap();
+        let collision = stripe_path(&root.join("afff.bin")).unwrap();
+        let contender = open_regular(&collision, true).unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let independent =
+            open_regular(&stripe_path(&root.join("b000.bin")).unwrap(), true).unwrap();
+        independent.try_lock().unwrap();
+        drop(guard);
+        contender.try_lock().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_files_and_mutation_locks_reject_links() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("cache-links");
+        let path = root.join("a000.bin");
+        let target = root.join("target");
+        fs::write(&target, b"record").unwrap();
+        symlink(&target, &path).unwrap();
+        symlink(&target, stripe_path(&path).unwrap()).unwrap();
+        assert!(open_cache_file(&path).is_err());
+        assert!(lock_frontend_entry(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn namespace_rejects_intermediate_symlink() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("cache-namespace");
+        let outside = test_dir("cache-namespace-outside");
+        symlink(&outside, root.join("artifacts")).unwrap();
+        let error = ensure_cache_directory(&root, &root.join("artifacts/frontend")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!outside.join("frontend").exists());
+    }
 }

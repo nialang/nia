@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    fs::{self, File},
+    fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
 };
@@ -30,11 +30,11 @@ use nia_source::{SourceDatabase, SourceIdentity, SourcePath};
 use nia_symbol::{SymbolId, stable_hash};
 use nia_symbol_table::SymbolTable;
 
-use crate::cache_fs::{
-    ensure_cache_directory, open_cache_file, open_cache_lock, validate_cache_namespace,
-};
 use crate::facade_facts::{ModuleFacadeFacts, ProviderSource, PublicReexportSource};
 use crate::used_paths::{ExplicitUsingImport, ModuleDeclarations};
+use nia_compat::cache_namespace::{
+    ensure_cache_directory, lock_frontend_entry, open_cache_file, validate_cache_namespace,
+};
 
 mod provider_demand_plan;
 mod public_surface_using;
@@ -611,24 +611,11 @@ fn read_cache_entry(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(encoded))
 }
 
-struct FrontendCacheMutationLock {
-    _file: File,
-}
-
-impl FrontendCacheMutationLock {
-    fn acquire(path: &Path) -> io::Result<Self> {
-        let lock_path = path.with_extension("lock");
-        let file = open_cache_lock(&lock_path)?;
-        file.lock()?;
-        Ok(Self { _file: file })
-    }
-}
-
-/// Rechecks the bounded observation under the same per-key lock used by
+/// Rechecks the bounded observation under the same stripe lock used by
 /// publishers. A reader that decoded an old corrupt record cannot remove a
 /// valid record installed while it was doing semantic rehydration.
 fn retire_corrupt(path: &Path, observed: &[u8]) {
-    let Ok(_lock) = FrontendCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_frontend_entry(path) else {
         return;
     };
     if matches!(read_cache_entry(path), Ok(Some(current)) if current == observed) {
@@ -637,7 +624,7 @@ fn retire_corrupt(path: &Path, observed: &[u8]) {
 }
 
 fn retire_oversized(path: &Path) {
-    let Ok(_lock) = FrontendCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_frontend_entry(path) else {
         return;
     };
     if matches!(
@@ -655,7 +642,7 @@ fn remove_cache_entry(root: &Path, path: &Path) {
     {
         return;
     }
-    let Ok(_lock) = FrontendCacheMutationLock::acquire(path) else {
+    let Ok(_lock) = lock_frontend_entry(path) else {
         return;
     };
     let _ = fs::remove_file(path);
@@ -670,7 +657,7 @@ fn atomic_publish(path: &Path, encoded: &[u8]) -> io::Result<()> {
     staged.write_all(encoded)?;
     staged.close()?;
 
-    let _lock = FrontendCacheMutationLock::acquire(path)?;
+    let _lock = lock_frontend_entry(path)?;
     if path.is_file() {
         return Ok(());
     }
@@ -1798,7 +1785,7 @@ mod tests {
         fs::create_dir_all(&root).expect("create cache root");
         let path = root.join("entry.bin");
         {
-            let file = File::create(&path).expect("create oversized entry");
+            let file = fs::File::create(&path).expect("create oversized entry");
             file.set_len((MAX_CACHE_ENTRY_BYTES + 1) as u64)
                 .expect("extend oversized entry");
         }
@@ -1807,6 +1794,19 @@ mod tests {
         retire_oversized(&path);
 
         assert_eq!(fs::read(&path).expect("read replacement"), b"replacement");
+    }
+
+    #[test]
+    fn mutation_locks_are_bounded_per_product_directory() {
+        let root = test_root("bounded-locks");
+        for index in 0..64 {
+            let path = root.join(format!("{index:02x}000000000000000000000000000000.bin"));
+            atomic_publish(&path, b"record").unwrap();
+            retire_corrupt(&path, b"record");
+            assert!(!path.exists());
+        }
+        let count = fs::read_dir(&root).unwrap().count();
+        assert!((1..=16).contains(&count), "left {count} coordination files");
     }
 
     #[test]
