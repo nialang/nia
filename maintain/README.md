@@ -62,6 +62,8 @@ baselines.
   rows. Remaining visits cover descendants in top-level path order. Depth
   starts at zero for each row and can reach 64. The maximum budget is
   1,000,000. A row with `measurement_complete=false` gives a lower bound.
+  Reaching either limit leaves further directories unopened. Even an empty
+  directory has an unknown count until the report can inspect its contents.
   Hard links count per path. Links and reparse points contribute no bytes.
 
 ## Repository Audits

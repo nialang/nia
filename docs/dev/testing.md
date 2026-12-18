@@ -183,7 +183,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   visits cover descendants in top-level path order. Maximum depth is 64 and
   maximum budget is one million entries. Incomplete counts appear as `null`
   or `-`. Check `measurement_complete` before comparing `apparent_bytes`.
-  Partial sizes are lower bounds. Each regular file path contributes its
+  At the depth or entry limit the walker leaves directories unopened and
+  marks their sizes incomplete. Partial sizes are lower bounds.
+  Each regular file path contributes its
   length, including hard links. Symlinks and reparse points are skipped.
   Use these figures to investigate storage, never to infer reclaimable space.
 - Production scratch files and directories use `nia_compat::TemporaryFile`

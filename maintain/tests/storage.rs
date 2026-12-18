@@ -175,6 +175,15 @@ fn measurement_reserves_the_top_level_before_walking_descendants() {
     assert!(too_small.stdout.is_empty());
     assert!(String::from_utf8_lossy(&too_small.stderr).contains("--max-entries"));
 
+    fs::create_dir(root.join("empty")).unwrap();
+    let exhausted: Vec<Value> = serde_json::from_slice(&measure("3").stdout).unwrap();
+    assert_eq!(exhausted[1]["name"], "empty");
+    assert!(exhausted[1]["direct_children"].is_null());
+    assert_eq!(exhausted[1]["measurement_complete"], false);
+    let complete: Vec<Value> = serde_json::from_slice(&measure("12").stdout).unwrap();
+    assert_eq!(complete[1]["direct_children"], 0);
+    assert_eq!(complete[1]["measurement_complete"], true);
+
     let shallow = report(&root, &["--json"]);
     let rows: Vec<Value> = serde_json::from_slice(&shallow.stdout).unwrap();
     assert_eq!(rows[0]["direct_children"], 8);

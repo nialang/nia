@@ -113,7 +113,28 @@ fn children(
     }))
 }
 
-// Return an exact direct count only when the entire listing was consumed.
+// The top-level listing has already been reserved. Never start a new
+// directory listing without a visit left to spend on its first child.
+fn count_children(
+    path: &Path,
+    remaining: &mut usize,
+    mut on_child: impl FnMut(fs::DirEntry, &mut usize) -> MaintainResult<()>,
+) -> MaintainResult<Option<usize>> {
+    if *remaining == 0 {
+        return Ok(None);
+    }
+    let mut count = 0;
+    for child in children(path)? {
+        if *remaining == 0 {
+            return Ok(None);
+        }
+        *remaining -= 1;
+        count += 1;
+        on_child(child?, remaining)?;
+    }
+    Ok(Some(count))
+}
+
 // The caller has already charged this node against the shared budget.
 fn visit(
     path: &Path,
@@ -135,19 +156,19 @@ fn visit(
     if !metadata.is_dir() {
         return Ok(None);
     }
-    let mut count = 0;
-    for child in children(path)? {
-        let child = child?;
-        if depth == 0 || *remaining == 0 {
-            total.measurement_complete = false;
-            return Ok(None);
-        }
-        *remaining -= 1;
-        count += 1;
+    if depth == 0 {
+        total.measurement_complete = false;
+        return Ok(None);
+    }
+    let count = count_children(path, remaining, |child, remaining| {
         let child = child.path();
         visit(&child, &inspect(&child)?, depth - 1, remaining, total)?;
+        Ok(())
+    })?;
+    if count.is_none() {
+        total.measurement_complete = false;
     }
-    Ok(Some(count))
+    Ok(count)
 }
 
 fn shallow_count(
@@ -158,16 +179,7 @@ fn shallow_count(
     if !metadata.is_dir() || nia_compat::is_link_or_reparse_point(metadata) {
         return Ok(None);
     }
-    let mut count = 0;
-    for child in children(path)? {
-        child?;
-        if *remaining == 0 {
-            return Ok(None);
-        }
-        *remaining -= 1;
-        count += 1;
-    }
-    Ok(Some(count))
+    count_children(path, remaining, |_, _| Ok(()))
 }
 
 fn collect_at(options: &Options, now: SystemTime) -> MaintainResult<Vec<Entry>> {
@@ -362,6 +374,31 @@ mod tests {
         fs::create_dir_all(scratch.join("old-flat-root")).unwrap();
         let entries = collect_at(&options(&scratch), SystemTime::now()).unwrap();
         assert_eq!(entries[0].kind, Kind::TestScratch);
+    }
+
+    #[test]
+    fn exhausted_walk_never_opens_an_unvisited_directory() {
+        let fixture = TestDirectory::new("storage-limit");
+        let path = fixture.path().join("gone");
+        fs::create_dir(&path).unwrap();
+        let metadata = inspect(&path).unwrap();
+        fs::remove_dir(&path).unwrap();
+        // A directory could be gone or inaccessible by the time traversal
+        // reaches it. No I/O is permitted past either limit.
+        assert_eq!(shallow_count(&path, &metadata, &mut 0).unwrap(), None);
+        for (depth, mut remaining) in [(0, 3), (2, 0)] {
+            let mut total = Measurement {
+                apparent_bytes: 0,
+                measured_entries: 0,
+                measurement_complete: true,
+            };
+            assert_eq!(
+                visit(&path, &metadata, depth, &mut remaining, &mut total).unwrap(),
+                None
+            );
+            assert!(!total.measurement_complete);
+            assert_eq!(total.measured_entries, 1);
+        }
     }
 
     #[test]
