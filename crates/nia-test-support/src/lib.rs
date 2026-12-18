@@ -7,14 +7,15 @@
 //! distinct CPU/process pressure, while a shared memory-token pool bounds their
 //! combined resident-memory estimate. File locks extend the same
 //! contract across concurrently running Cargo test processes.
+mod artifact_cache;
 mod cases;
 mod usage;
 
+pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
 
 use std::{
     cell::Cell,
-    collections::HashMap,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -48,7 +49,6 @@ static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_PROCESS_SCRATCH: OnceLock<ProcessScratch> = OnceLock::new();
-static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
 
 thread_local! {
     // Explicit test-wide sessions already reserve the process budget for all
@@ -194,133 +194,6 @@ pub fn nia_command_with_resource_root(
     command
 }
 
-/// A `nia` invocation using this checkout's resources.
-///
-/// Builds share one compiler-cache root, so the build runner and the standard
-/// library are compiled once per compiler binary rather than once per test
-/// package. Each package keeps its own configure, action, and suite caches.
-pub fn nia_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = nia_command_with_resource_root(&program, workspace_root().join("lib"));
-    command.env(
-        SHARED_ARTIFACT_CACHE_ENV,
-        shared_artifact_cache_root(program.as_ref()),
-    );
-    command
-}
-
-// Mirrors `nia_build::TEST_SHARED_ARTIFACT_CACHE_ENV`; the compiler under test
-// is a binary dependency, so its constant is not importable here.
-const SHARED_ARTIFACT_CACHE_ENV: &str = "NIA_TEST_SHARED_ARTIFACT_CACHE";
-
-// Cache records name the compiler version, not its build, so the root is keyed
-// by the executable's size and modification time: rebuilding `nia` starts a
-// fresh root instead of reusing objects an older build produced.
-fn shared_artifact_cache_root(program: &OsStr) -> PathBuf {
-    let program = Path::new(program);
-    let stamp = fs::metadata(program)
-        .ok()
-        .and_then(|metadata| {
-            let modified = metadata
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
-            Some(format!("{}-{}", metadata.len(), modified.as_nanos()))
-        })
-        .unwrap_or_else(|| "unknown".to_owned());
-    let base = workspace_temp_root("nia_test_artifact_caches");
-    fs::create_dir_all(&base).expect("create shared test artifact cache root");
-    let registry = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(base.join("registry.lock"))
-        .expect("open test artifact cache registry lock");
-    registry.lock().expect("lock test artifact cache registry");
-
-    let root = base.join(stamp);
-    fs::create_dir_all(&root).expect("create shared test artifact cache");
-    let leases = ARTIFACT_CACHE_LEASES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut leases = leases.lock().unwrap_or_else(|error| error.into_inner());
-    if !leases.contains_key(&root) {
-        let lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("lease.lock"))
-            .expect("open shared test artifact cache lease");
-        lease
-            .lock_shared()
-            .expect("hold shared test artifact cache lease");
-        leases.insert(root.clone(), lease);
-    }
-    prune_artifact_cache_roots(&base, &root);
-    drop(leases);
-    drop(registry);
-    root
-}
-
-const RETAINED_ARTIFACT_CACHE_ROOTS: usize = 2;
-
-fn prune_artifact_cache_roots(base: &Path, current: &Path) {
-    let mut candidates = fs::read_dir(base)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path == current || !entry.file_type().ok()?.is_dir() {
-                return None;
-            }
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            let (size, modified) = name.split_once('-')?;
-            if size.is_empty()
-                || modified.is_empty()
-                || !size.bytes().all(|byte| byte.is_ascii_digit())
-                || !modified.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-            let modified = modified.parse::<u128>().ok()?;
-            Some((modified, path))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
-
-    let mut retained = 0;
-    for (_, path) in candidates {
-        if retained < RETAINED_ARTIFACT_CACHE_ROOTS - 1 {
-            retained += 1;
-            continue;
-        }
-        let lease = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.join("lease.lock"))
-        {
-            Ok(lease) => lease,
-            Err(_) => continue,
-        };
-        match lease.try_lock() {
-            Ok(()) => {
-                if let Err(error) = fs::remove_dir_all(&path) {
-                    eprintln!(
-                        "warning: could not remove stale Nia test artifact cache {}: {error}",
-                        path.display()
-                    );
-                }
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(_)) => {}
-        }
-    }
-}
-
 /// Creates a process/thread-unique temporary directory for one test.
 pub fn test_dir(name: &str) -> TestDir {
     let root = test_temp_root().join(scratch_namespace());
@@ -359,7 +232,7 @@ fn test_process_scratch_root(root: &Path) -> &Path {
 fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
     // The registry protects the entire interval from exclusive creation to
     // locking. A crash anywhere in this interval leaves a recoverable lease.
-    let _registry = lock_test_process_scratch_registry(root)?;
+    let _registry = lock_registry(root)?;
     prune_test_process_roots_under_registry_lock(root);
     let path = root.join(format!("process-{}", std::process::id()));
     // Publishing a lease over an existing unowned directory would authorize
@@ -392,7 +265,7 @@ fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
     })
 }
 
-fn lock_test_process_scratch_registry(root: &Path) -> io::Result<fs::File> {
+fn lock_registry(root: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(root)?;
     let registry = OpenOptions::new()
         .read(true)
@@ -406,7 +279,7 @@ fn lock_test_process_scratch_registry(root: &Path) -> io::Result<fs::File> {
 
 #[cfg(test)]
 fn prune_test_process_roots(root: &Path) {
-    let _registry = lock_test_process_scratch_registry(root).unwrap();
+    let _registry = lock_registry(root).unwrap();
     prune_test_process_roots_under_registry_lock(root);
 }
 
@@ -1573,7 +1446,7 @@ mod tests {
         let registry = storage.join(scratch_namespace());
         let ready = fixture.join("child.ready");
         let started = fixture.join("child.started");
-        let guard = lock_test_process_scratch_registry(&registry).unwrap();
+        let guard = lock_registry(&registry).unwrap();
         let pending = registry.join(format!("process-{}.lease", std::process::id()));
         let lease = File::create_new(&pending).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -1681,128 +1554,6 @@ mod tests {
         drop(active_lease);
         prune_test_process_roots(scratch_root);
         assert!(!active.exists(), "orphan lease is removed after unlock");
-    }
-
-    #[test]
-    fn artifact_cache_pruning_is_bounded_and_preserves_active_roots() {
-        let root = test_dir("artifact-cache-pruning");
-        let base = root.join("caches");
-        fs::create_dir_all(&base).unwrap();
-        let current = base.join("100-100");
-        let recent = base.join("90-90");
-        let active = base.join("80-80");
-        let stale = base.join("70-70");
-        let unreadable_lease = base.join("60-60");
-        for path in [&current, &recent, &active, &stale] {
-            fs::create_dir_all(path).unwrap();
-        }
-        fs::create_dir_all(unreadable_lease.join("lease.lock")).unwrap();
-        let active_lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(active.join("lease.lock"))
-            .unwrap();
-        active_lease.lock_shared().unwrap();
-
-        prune_artifact_cache_roots(&base, &current);
-
-        assert!(recent.exists(), "one previous cache root is retained");
-        assert!(active.exists(), "a cache root in active use is retained");
-        assert!(!stale.exists(), "older inactive cache roots are retired");
-        assert!(
-            unreadable_lease.exists(),
-            "a candidate without an openable lease is kept for a later retry"
-        );
-    }
-
-    #[test]
-    fn artifact_cache_pruning_respects_cross_process_leases() {
-        const CHILD_CACHE_ROOT: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_ROOT";
-        const CHILD_READY: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_READY";
-        const CHILD_RELEASE: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_RELEASE";
-
-        if let Some(cache_root) = std::env::var_os(CHILD_CACHE_ROOT) {
-            let cache_root = PathBuf::from(cache_root);
-            let lease_path = cache_root.join("80-80/lease.lock");
-            let lease = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(lease_path)
-                .expect("open child cache lease");
-            lease.lock_shared().expect("hold child cache lease");
-            fs::write(
-                std::env::var_os(CHILD_READY).expect("child ready marker path"),
-                b"ready",
-            )
-            .expect("publish child lease readiness");
-            let release =
-                PathBuf::from(std::env::var_os(CHILD_RELEASE).expect("child release marker path"));
-            let started = Instant::now();
-            while !release.exists() {
-                assert!(
-                    started.elapsed() < Duration::from_secs(10),
-                    "parent did not release child cache lease"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-            return;
-        }
-
-        let root = test_dir("artifact-cache-cross-process-pruning");
-        let base = root.join("caches");
-        fs::create_dir_all(&base).expect("create cache root");
-        let current = base.join("100-100");
-        let recent = base.join("90-90");
-        let active = base.join("80-80");
-        let stale = base.join("70-70");
-        for path in [&current, &recent, &active, &stale] {
-            fs::create_dir_all(path).expect("create cache generation");
-        }
-        let ready = root.join("child.ready");
-        let release = root.join("child.release");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "tests::artifact_cache_pruning_respects_cross_process_leases",
-            ])
-            .env(CHILD_CACHE_ROOT, &base)
-            .env(CHILD_READY, &ready)
-            .env(CHILD_RELEASE, &release)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start cache lease process");
-
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "child did not acquire cache lease"
-            );
-            assert!(
-                child
-                    .try_wait()
-                    .expect("check cache lease process")
-                    .is_none()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        prune_artifact_cache_roots(&base, &current);
-        assert!(recent.exists(), "one previous cache root is retained");
-        assert!(active.exists(), "cross-process lease prevents pruning");
-        assert!(!stale.exists(), "older inactive cache roots are retired");
-
-        fs::write(&release, b"release").expect("release cache lease process");
-        let status = child.wait().expect("wait for cache lease process");
-        assert!(status.success(), "cache lease child failed: {status}");
-
-        prune_artifact_cache_roots(&base, &current);
-        assert!(!active.exists(), "released cache lease permits pruning");
     }
 
     fn large_memory_limit() -> usize {
@@ -1914,7 +1665,16 @@ mod tests {
             let path = dir.to_path_buf();
             assert!(path.starts_with(&expected));
             let slots = resource_slot_root();
-            let cache = shared_artifact_cache_root(std::env::current_exe().unwrap().as_os_str());
+            static COMPILER: std::sync::LazyLock<TestCompiler> =
+                std::sync::LazyLock::new(|| TestCompiler::new(std::env::current_exe().unwrap()));
+            let command = COMPILER.command();
+            let cache = command
+                .get_envs()
+                .find(|(name, _)| *name == "NIA_TEST_SHARED_ARTIFACT_CACHE")
+                .unwrap()
+                .1
+                .map(Path::new)
+                .unwrap();
             let namespace = scratch_namespace();
             assert!(path.starts_with(expected.join(&namespace)));
             let namespace = namespace.strip_prefix("nia-").unwrap();

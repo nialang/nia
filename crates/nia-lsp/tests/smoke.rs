@@ -356,7 +356,11 @@ fn nia_command() -> Command {
                 "{} is missing; run `cargo build --profile test -p nia-cli` first",
                 compiler.display(),
             );
-            nia_test_support::nia_command(compiler)
+            static COMPILER: std::sync::OnceLock<nia_test_support::TestCompiler> =
+                std::sync::OnceLock::new();
+            COMPILER
+                .get_or_init(|| nia_test_support::TestCompiler::new(compiler))
+                .command()
         }
     }
 }

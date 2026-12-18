@@ -237,10 +237,18 @@ those OS locks and restores the in-process reservation before reporting the
 failure. The failure path is covered by a regression test. Lock files remain
 as reusable coordination entries and are not deleted during pruning.
 
-`nia build` commands from the harness share one compiler-cache root per `nia`
-binary. The active cache root and newest inactive root are retained. OS leases
-protect roots used by other test processes while stale inactive roots are
-removed, avoiding one full compiler cache per historical executable build.
+`nia_test_support::TestCompiler` reads the compiler image once per test
+binary and keys its shared cache by the BLAKE3 digest. The CLI and LSP suites
+keep this fixture in static storage. Keep the compiler unchanged during the
+suite. Use separate Cargo target directories for concurrent rebuilds.
+Identical copies reuse a generation even if their timestamps differ.
+
+Registration locks a sibling `<digest>.lease` before creating the generation.
+Each registration keeps every active generation and the most recently
+registered inactive one, ordered by lease modification time with digest order
+as the tie breaker. Recovery needs an exclusive lock on the matching regular
+lease. It removes the lease last so interrupted removal can resume. Unowned
+directories and older size/timestamp layouts stay outside automatic cleanup.
 Pruning covers only shared runner and standard-library artifacts. Configure,
 action and suite caches live in each test package or workspace under
 `build/cache/` and are removed with its scratch directory.

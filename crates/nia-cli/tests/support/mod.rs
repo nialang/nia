@@ -5,5 +5,7 @@ use std::process::Command;
 
 /// The compiler under test, using this checkout's toolchain resources.
 pub(crate) fn nia_command() -> Command {
-    nia_test_support::nia_command(env!("CARGO_BIN_EXE_nia"))
+    static COMPILER: std::sync::LazyLock<nia_test_support::TestCompiler> =
+        std::sync::LazyLock::new(|| nia_test_support::TestCompiler::new(env!("CARGO_BIN_EXE_nia")));
+    COMPILER.command()
 }
