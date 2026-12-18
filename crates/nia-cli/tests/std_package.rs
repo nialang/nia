@@ -40,7 +40,16 @@ pub fun main(init: process::Init) process::ExitCode!() {
 /// Builds the package, runs the executable, and asserts the program printed
 /// its `nia.toml` identity as `namespace:name@version`.
 fn assert_identity(root: &std::path::Path, exe_name: &str, expected: &str) {
-    let build_out = support::nia_command()
+    build_and_check_identity(support::nia_command(), root, exe_name, expected);
+}
+
+fn build_and_check_identity(
+    mut command: Command,
+    root: &std::path::Path,
+    exe_name: &str,
+    expected: &str,
+) {
+    let build_out = command
         .args(["build", "--root"])
         .arg(root)
         .output_timeout_for_build("build currentPackage test");
@@ -66,6 +75,57 @@ fn assert_identity(root: &std::path::Path, exe_name: &str, expected: &str) {
         expected,
         "printed identity differs from nia.toml"
     );
+}
+
+#[test]
+#[ignore = "rebuilds and runs a package in multiple fresh directories"]
+fn shared_products_stabilize_across_fresh_package_roots() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let shared = test_dir("shared_products");
+    let exe = format!("mypkg{}", std::env::consts::EXE_SUFFIX);
+    let mut seen = BTreeSet::new();
+    let mut previous = BTreeMap::new();
+    for version in ["1.2.3", "1.2.3", "1.2.4", "1.2.3", "1.2.4", "1.2.3"] {
+        let root = test_dir("fresh_package");
+        write_package(&root, "nia", "mypkg", version);
+        let mut command = support::nia_command();
+        command.env(nia_build::TEST_SHARED_ARTIFACT_CACHE_ENV, &shared);
+        let expected = format!("nia:mypkg@{version}\n").repeat(2);
+        build_and_check_identity(command, &root, &exe, &expected);
+        assert!(root.join("build/cache/artifacts/frontend").is_dir());
+        assert!(!shared.join("artifacts/frontend").exists());
+        let path = root.to_path_buf();
+        drop(root);
+        assert!(!path.try_exists().unwrap());
+
+        let mut entries = BTreeMap::new();
+        let mut pending = vec![shared.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let metadata = entry.metadata().unwrap();
+                assert!(!nia_compat::is_link_or_reparse_point(&metadata));
+                if metadata.is_dir() {
+                    pending.push(entry.path());
+                }
+                entries.insert(entry.path(), metadata.is_file().then_some(metadata.len()));
+            }
+        }
+        let bytes = entries.values().flatten().sum::<u64>();
+        assert!(bytes > 0);
+        eprintln!("{version} shared entries={} bytes={bytes}", entries.len());
+        // First sight of a package identity can add products. Replaying
+        // either identity in a fresh directory must leave the inventory stable.
+        if !seen.insert(version) {
+            assert_eq!(entries.len(), previous.len());
+            for (path, length) in &entries {
+                assert_eq!(previous.get(path), Some(length), "{}", path.display());
+            }
+        }
+        previous = entries;
+    }
 }
 
 #[test]

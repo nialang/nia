@@ -346,6 +346,17 @@ removes them with the package, along with configure, action and suite caches.
 This prevents a new temporary source path on every test run from adding
 another set of frontend records to the same compiler generation.
 
+Run the opt-in retention check after changing how build products are keyed
+or shared. It builds and executes six packages in fresh directories against
+one isolated cache. Two manifest versions exercise invalidation and reuse.
+Replaying either version must preserve the shared paths and file lengths,
+including the absence of frontend records. Each package directory must
+disappear before the next build. The printed sizes are logical bytes.
+
+```sh
+cargo test -p nia-cli --test cli -- --ignored --exact std_package::shared_products_stabilize_across_fresh_package_roots --nocapture
+```
+
 Frontend cache writers coordinate publication and retirement using at most
 16 reusable `mutation-<hex>.lock` files per product directory. The first
 hex digit of a record key selects its lock. Concurrent keys can share a lock
