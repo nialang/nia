@@ -9,7 +9,10 @@ records. They do not load a binary package.
 The implementation is an experimental library pipeline. It can publish
 closed Nia exports, source-free templates, static/shared artifacts and an
 explicit plugin query binding. Library indexes are target- and epoch-bound
-and currently require the exact producing compiler executable. A client can
+and currently require the exact producing compiler executable. Library
+records and standalone emit actions share one BLAKE3 digest of the running
+compiler per process. Each new process computes its own digest. External
+indexes and native files are checked again when read. A client can
 record the closed export roots it actually consumed and a replacement can
 check those roots without considering unrelated new exports. The recorded
 contract currently compares identity, target, structural closed signatures and

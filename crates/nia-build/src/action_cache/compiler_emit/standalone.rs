@@ -111,13 +111,11 @@ pub fn emit_executable(
 }
 
 fn standalone_action(request: &LinkExecutableRequest) -> Option<Vec<u8>> {
-    let mut compiler = fs::File::open(std::env::current_exe().ok()?).ok()?;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(&mut compiler).ok()?;
+    let compiler = nia_package_metadata::compiler_image_digest().ok()?;
     // Plan actions use ACTION_IDENTITY. Standalone actions are scoped to
     // the existing executable binding format and its compiler image.
     let mut action = COMPILER_EMIT_ENTRY.magic.to_vec();
-    action.extend_from_slice(hasher.finalize().as_bytes());
+    action.extend_from_slice(compiler.as_bytes());
     write_text(
         &mut action,
         request.check.entry_path.identity_ref().normalized_path(),

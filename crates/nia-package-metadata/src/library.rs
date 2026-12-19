@@ -2210,7 +2210,7 @@ impl Library {
         // Template calls use table indices. The producer orders roots before assigning slots.
         // Export selection order must not affect binding source or slot numbering.
         interface.exports.sort_by(|a, b| a.name.cmp(&b.name));
-        let compiler = digest(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+        let compiler = crate::compiler_image_digest()?.to_hex().to_string();
         Ok(Self {
             interface,
             target,
@@ -2924,8 +2924,50 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
             },
             target: TargetConfig::host().unwrap(),
             linkage: Linkage::Shared,
-            compiler: digest(&std::env::current_exe().unwrap()).unwrap(),
+            compiler: crate::compiler_image_digest().unwrap().to_hex().to_string(),
         }
+    }
+
+    #[test]
+    fn repeated_opens_share_only_the_running_compiler_digest() {
+        let root = nia_test_support::test_dir("library-image-digest");
+        let index = root.join("interface.nialib");
+        let mut library = requirements_library();
+        let target = library.target;
+        library.linkage = Linkage::Static;
+        let ArtifactPaths::Static { archive } = library.artifact_paths(&root) else {
+            unreachable!()
+        };
+        fs::write(&archive, b"archive").unwrap();
+        library.clone().seal(&root).unwrap();
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..16 {
+                        Library::open(&index, target).unwrap();
+                    }
+                });
+            }
+        });
+        let reads = crate::compiler::IMAGE_READS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(reads, 1);
+        assert_eq!(
+            library.compiler,
+            digest(&std::env::current_exe().unwrap()).unwrap()
+        );
+
+        let original = Library::open(&index, target).unwrap();
+        original.verified_link_input(&root).unwrap();
+        fs::write(&archive, b"changed").unwrap();
+        assert!(original.verified_link_input(&root).is_err());
+
+        library.compiler = "0".repeat(64);
+        library.seal(&root).unwrap();
+        assert!(matches!(
+            Library::open(&index, target),
+            Err(error) if error.contains("producing compiler build")
+        ));
     }
 
     #[test]

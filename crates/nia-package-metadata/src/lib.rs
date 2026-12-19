@@ -20,6 +20,8 @@
 //! The version, registry, lockfile, and source-identity contract is specified
 //! in this crate's `README.md`.
 
+mod compiler;
 pub mod library;
 mod package;
+pub use compiler::compiler_image_digest;
 pub use package::*;
