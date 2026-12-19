@@ -128,57 +128,29 @@ fn production_source(path: &Path) -> MaintainResult<String> {
 }
 
 fn contains_release_version(source: &str, version: &str) -> bool {
-    let bytes = source.as_bytes();
-    let version = version.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-            continue;
-        }
-        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
-            index += 2;
-            let mut depth = 1usize;
-            while index < bytes.len() && depth != 0 {
-                if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
-                    depth += 1;
-                    index += 2;
-                } else if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
-                    depth -= 1;
-                    index += 2;
-                } else {
-                    index += 1;
-                }
-            }
-            continue;
-        }
-        if bytes[index] == b'"' || bytes[index] == b'\'' {
-            let quote = bytes[index];
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index..].starts_with(version) {
-                    return true;
-                }
-                if bytes[index] == b'\\' {
-                    index = index.saturating_add(2);
-                } else if bytes[index] == quote {
-                    index += 1;
-                    break;
-                } else {
-                    index += 1;
-                }
-            }
-            continue;
-        }
-        if bytes[index..].starts_with(version) {
-            return true;
-        }
-        index += 1;
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+
+    if !source.contains(version) {
+        return false;
     }
-    false
+    // A version in a macro argument can span multiple tokens. Only comments
+    // interrupt the search, including doc comments and nested block comments.
+    let mut start = 0;
+    let mut offset = 0;
+    for token in tokenize(source, FrontmatterAllowed::No) {
+        let end = offset + token.len as usize;
+        if matches!(
+            token.kind,
+            TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        ) {
+            if source[start..offset].contains(version) {
+                return true;
+            }
+            start = end;
+        }
+        offset = end;
+    }
+    source[start..].contains(version)
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -630,6 +602,25 @@ const RAW: &str = "nia.owner.product";
             release_version_errors(directory.path()).unwrap(),
             vec!["crates/owner/src/lib.rs: workspace version `1.2.3` is duplicated"]
         );
+    }
+
+    #[test]
+    fn release_version_audit_respects_rust_token_boundaries() {
+        for source in [
+            r#"let prefix = r"\\?\"; // 1.2.3"#,
+            r##"let prefix = r#"\\?\"#; // 1.2.3"##,
+            "fn borrow<'a>() {} /* 1.2.3 */",
+            r##"let raw = br#"text " // "#; // 1.2.3"##,
+        ] {
+            assert!(!contains_release_version(source, "1.2.3"), "{source}");
+        }
+        for source in [
+            r##"let raw = r#"text " // 1.2.3"#;"##,
+            r#"let value = "/* 1.2.3 */";"#,
+            "version!(1.2.3)",
+        ] {
+            assert!(contains_release_version(source, "1.2.3"), "{source}");
+        }
     }
 
     #[test]

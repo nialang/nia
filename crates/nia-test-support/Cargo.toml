@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+blake3.workspace = true
+nia-compat.workspace = true
 nia-query.workspace = true
 
 [target.'cfg(unix)'.dependencies]

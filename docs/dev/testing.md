@@ -38,8 +38,10 @@ Clippy, and tests. CI does more than the gates:
   the portable semantic crates for `wasm32-unknown-unknown`, cross-links probe
   programs for Windows and Darwin on Linux and for Linux and Darwin on Windows,
   and runs each probe on a runner of its target system.
-- On both Darwin architectures, `platform.yml` checks host memory reporting
-  and the test harness before packaging the language server. Each evidence
+- On both Darwin architectures, `platform.yml` checks host memory reporting,
+  temporary file and directory ownership, cache coordination and the test
+  harness before packaging the language server. The native checks run the
+  library tests for `nia-compat`, `nia-query` and `nia-test-support`. Each evidence
   artifact includes `resources_status` and the test output in `resources.log`
   alongside the packaged LSP smoke and package, CLI and standard-library results.
   For a quick native check from a published branch, run

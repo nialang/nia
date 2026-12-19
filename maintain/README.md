@@ -47,7 +47,8 @@ baselines.
 - `audit compatibility` keeps persisted identities in one owner: fingerprint
   domains are owner-local typed constants without numeric version suffixes and
   are declared once, registered format magic is defined only in `nia-compat`,
-  and only `nia-compat` reads the release version.
+  and only `nia-compat` reads the release version. The version audit uses
+  Rust tokens to skip comments while checking literals and macro arguments.
 - `audit system-imports` requires `lib/imports/windows/*.def` to list exactly
   the Win32 `extern fun` declarations in the Windows sources, because the linker
   builds their import libraries from those files.

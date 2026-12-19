@@ -7,17 +7,25 @@
 //! distinct CPU/process pressure, while a shared memory-token pool bounds their
 //! combined resident-memory estimate. File locks extend the same
 //! contract across concurrently running Cargo test processes.
+mod artifact_cache;
 mod cases;
+mod interactive;
 mod usage;
 
+pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
+pub use interactive::InteractiveChild;
+use nia_compat::{
+    TemporaryDirectory,
+    cache_namespace::{ensure_cache_directory, open_cache_lock, open_existing_lease},
+    is_link_or_reparse_point,
+};
 
 use std::{
     cell::Cell,
-    collections::HashMap,
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
-    io::{self, Read},
+    fs::{self, File},
+    io::{self, Read, Write as _},
     marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
@@ -46,10 +54,7 @@ const RESOURCE_TRACE_ENV: &str = "NIA_TEST_RESOURCE_TRACE";
 static COMPILER_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static RUNTIME_POOL: OnceLock<ResourcePool> = OnceLock::new();
 static MEMORY_POOL: OnceLock<ResourcePool> = OnceLock::new();
-static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static TEST_PROCESS_SCRATCH_ROOT: OnceLock<PathBuf> = OnceLock::new();
-static TEST_PROCESS_SCRATCH_LEASE: OnceLock<File> = OnceLock::new();
-static ARTIFACT_CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
+static TEST_PROCESS_SCRATCH: OnceLock<ProcessScratch> = OnceLock::new();
 
 thread_local! {
     // Explicit test-wide sessions already reserve the process budget for all
@@ -64,47 +69,60 @@ thread_local! {
 
 /// Temporary test directory removed recursively when its guard is dropped.
 pub struct TestDir {
-    path: PathBuf,
+    owner: Option<TemporaryDirectory>,
 }
 
 impl Deref for TestDir {
     type Target = Path;
 
     fn deref(&self) -> &Self::Target {
-        &self.path
+        self.owner.as_ref().expect("live test directory").path()
     }
 }
 
 impl AsRef<Path> for TestDir {
     fn as_ref(&self) -> &Path {
-        &self.path
+        self
     }
 }
 
 impl AsRef<OsStr> for TestDir {
     fn as_ref(&self) -> &OsStr {
-        self.path.as_os_str()
+        self.as_os_str()
     }
 }
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let mut delay = Duration::from_millis(10);
-        for attempt in 0..5 {
-            match fs::remove_dir_all(&self.path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-                Err(_) if attempt < 4 => {
-                    thread::sleep(delay);
-                    delay *= 2;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "warning: could not remove Nia test directory {}: {error}",
-                        self.path.display()
-                    );
-                }
-            }
+        let Some(owner) = self.owner.take() else {
+            return;
+        };
+        let start = resource_trace_enabled().then(Instant::now);
+        let cleanup = owner.close();
+        if let Some(start) = start {
+            trace_resource(format_args!(
+                "scratch test={} directory={} status={} attempts={} cleanup_us={}",
+                thread::current().name().unwrap_or("unnamed"),
+                cleanup
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+                if cleanup.result.is_ok() {
+                    "ok"
+                } else {
+                    "failed"
+                },
+                cleanup.attempts,
+                start.elapsed().as_micros()
+            ));
+        }
+        if let Err(error) = cleanup.result {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "warning: could not remove Nia test directory {}: {error}",
+                cleanup.path.display()
+            );
         }
     }
 }
@@ -195,183 +213,89 @@ pub fn nia_command_with_resource_root(
     command
 }
 
-/// A `nia` invocation using this checkout's resources.
-///
-/// Builds share one compiler-cache root, so the build runner and the standard
-/// library are compiled once per compiler binary rather than once per test
-/// package. Each package keeps its own configure, action, and suite caches.
-pub fn nia_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = nia_command_with_resource_root(&program, workspace_root().join("lib"));
-    command.env(
-        SHARED_ARTIFACT_CACHE_ENV,
-        shared_artifact_cache_root(program.as_ref()),
-    );
-    command
-}
-
-// Mirrors `nia_build::TEST_SHARED_ARTIFACT_CACHE_ENV`; the compiler under test
-// is a binary dependency, so its constant is not importable here.
-const SHARED_ARTIFACT_CACHE_ENV: &str = "NIA_TEST_SHARED_ARTIFACT_CACHE";
-
-// Cache records name the compiler version, not its build, so the root is keyed
-// by the executable's size and modification time: rebuilding `nia` starts a
-// fresh root instead of reusing objects an older build produced.
-fn shared_artifact_cache_root(program: &OsStr) -> PathBuf {
-    let program = Path::new(program);
-    let stamp = fs::metadata(program)
-        .ok()
-        .and_then(|metadata| {
-            let modified = metadata
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
-            Some(format!("{}-{}", metadata.len(), modified.as_nanos()))
-        })
-        .unwrap_or_else(|| "unknown".to_owned());
-    let base = workspace_temp_root("nia_test_artifact_caches");
-    fs::create_dir_all(&base).expect("create shared test artifact cache root");
-    let registry = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(base.join("registry.lock"))
-        .expect("open test artifact cache registry lock");
-    registry.lock().expect("lock test artifact cache registry");
-
-    let root = base.join(stamp);
-    fs::create_dir_all(&root).expect("create shared test artifact cache");
-    let leases = ARTIFACT_CACHE_LEASES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut leases = leases.lock().unwrap_or_else(|error| error.into_inner());
-    if !leases.contains_key(&root) {
-        let lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("lease.lock"))
-            .expect("open shared test artifact cache lease");
-        lease
-            .lock_shared()
-            .expect("hold shared test artifact cache lease");
-        leases.insert(root.clone(), lease);
-    }
-    prune_artifact_cache_roots(&base, &root);
-    drop(leases);
-    drop(registry);
-    root
-}
-
-const RETAINED_ARTIFACT_CACHE_ROOTS: usize = 2;
-
-fn prune_artifact_cache_roots(base: &Path, current: &Path) {
-    let mut candidates = fs::read_dir(base)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path == current || !entry.file_type().ok()?.is_dir() {
-                return None;
-            }
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            let (size, modified) = name.split_once('-')?;
-            if size.is_empty()
-                || modified.is_empty()
-                || !size.bytes().all(|byte| byte.is_ascii_digit())
-                || !modified.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-            let modified = modified.parse::<u128>().ok()?;
-            Some((modified, path))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
-
-    let mut retained = 0;
-    for (_, path) in candidates {
-        if retained < RETAINED_ARTIFACT_CACHE_ROOTS - 1 {
-            retained += 1;
-            continue;
-        }
-        let lease = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.join("lease.lock"))
-        {
-            Ok(lease) => lease,
-            Err(_) => continue,
-        };
-        match lease.try_lock() {
-            Ok(()) => {
-                if let Err(error) = fs::remove_dir_all(&path) {
-                    eprintln!(
-                        "warning: could not remove stale Nia test artifact cache {}: {error}",
-                        path.display()
-                    );
-                }
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(_)) => {}
-        }
-    }
-}
-
 /// Creates a process/thread-unique temporary directory for one test.
 pub fn test_dir(name: &str) -> TestDir {
-    // Keep scratch entries out of the (potentially very large) system temp
-    // directory. Use a short checkout key to leave room for linker paths.
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut key = DefaultHasher::new();
-    env!("CARGO_MANIFEST_DIR").hash(&mut key);
-    let root = test_temp_root().join(format!("nia-{:016x}", key.finish()));
+    let root = test_temp_root().join(scratch_namespace());
     let process_root = test_process_scratch_root(&root);
     let name = test_dir_component(name);
-    loop {
-        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = process_root.join(format!("{name}-{}-{id}", std::process::id()));
-        match fs::create_dir(&path) {
-            Ok(()) => return TestDir { path },
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create test directory {}: {error}", path.display()),
-        }
-    }
+    let owner = TemporaryDirectory::create_in(process_root, &name).unwrap_or_else(|error| {
+        panic!(
+            "create test directory {name} in {}: {error}",
+            process_root.display()
+        )
+    });
+    TestDir { owner: Some(owner) }
+}
+
+fn scratch_namespace() -> String {
+    format!("nia-{:016x}", checkout_fingerprint())
+}
+
+struct ProcessScratch {
+    path: PathBuf,
+    _lease: File,
 }
 
 fn test_process_scratch_root(root: &Path) -> &Path {
-    TEST_PROCESS_SCRATCH_ROOT
+    &TEST_PROCESS_SCRATCH
         .get_or_init(|| {
-            fs::create_dir_all(root).expect("create test scratch root");
-            prune_test_process_roots(root);
-            let pid = std::process::id();
-            let claim = loop {
-                let sequence = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let path = root.join(format!("process-{pid}-{sequence}.claim"));
-                match OpenOptions::new().write(true).create_new(true).open(&path) {
-                    Ok(file) => break (path, file),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => panic!("claim test process scratch ownership: {error}"),
-                }
-            };
-            claim.1.lock().expect("lock test process scratch lease");
-            let lease = root.join(format!("process-{pid}.lease"));
-            fs::rename(&claim.0, &lease).expect("publish test process scratch lease");
-            let process_root = root.join(format!("process-{pid}"));
-            fs::create_dir(&process_root).expect("create process test scratch root");
-            TEST_PROCESS_SCRATCH_LEASE
-                .set(claim.1)
-                .expect("initialize test process scratch lease once");
-            process_root
+            register_process_scratch(root).unwrap_or_else(|error| {
+                panic!("register test scratch in {}: {error}", root.display())
+            })
         })
-        .as_path()
+        .path
 }
 
+fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
+    // The registry protects the entire interval from exclusive creation to
+    // locking. A crash anywhere in this interval leaves a recoverable lease.
+    let _registry = lock_registry(root)?;
+    prune_test_process_roots_under_registry_lock(root);
+    let path = root.join(format!("process-{}", std::process::id()));
+    // Publishing a lease over an existing unowned directory would authorize
+    // its deletion on the next startup, even if this registration fails.
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                path.display().to_string(),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let lease_path = path.with_extension("lease");
+    let lease = File::create_new(&lease_path)?;
+    if let Err(error) = lease.lock().and_then(|()| fs::create_dir(&path)) {
+        drop(lease);
+        if let Err(cleanup) = fs::remove_file(&lease_path) {
+            eprintln!(
+                "warning: cannot roll back {}: {cleanup}",
+                lease_path.display()
+            );
+        }
+        return Err(error);
+    }
+    Ok(ProcessScratch {
+        path,
+        _lease: lease,
+    })
+}
+
+fn lock_registry(root: &Path) -> io::Result<fs::File> {
+    ensure_cache_directory(root, root)?;
+    let registry = open_cache_lock(&root.join("registry.lock"))?;
+    registry.lock()?;
+    Ok(registry)
+}
+
+#[cfg(test)]
 fn prune_test_process_roots(root: &Path) {
+    let _registry = lock_registry(root).unwrap();
+    prune_test_process_roots_under_registry_lock(root);
+}
+
+fn prune_test_process_roots_under_registry_lock(root: &Path) {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -390,16 +314,21 @@ fn prune_test_process_roots(root: &Path) {
         };
         let Some(pid) = name
             .strip_prefix("process-")
-            .and_then(|name| name.strip_suffix(".lease"))
-            .and_then(|pid| pid.parse::<u32>().ok())
+            .and_then(|n| n.strip_suffix(".lease"))
+            .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
         else {
             continue;
         };
-        let process_root = root.join(format!("process-{pid}"));
-        if !process_root.is_dir() {
+        // Only the exact spelling produced by registration can own this PID.
+        if name != format!("process-{pid}.lease")
+            || !entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.is_file() && !is_link_or_reparse_point(&metadata))
+        {
             continue;
         }
-        let lease = match OpenOptions::new().read(true).write(true).open(&path) {
+        let process_root = path.with_extension("");
+        let lease = match open_existing_lease(&path) {
             Ok(lease) => lease,
             Err(error) => {
                 eprintln!(
@@ -411,12 +340,31 @@ fn prune_test_process_roots(root: &Path) {
         };
         match lease.try_lock() {
             Ok(()) => {
-                if let Err(error) = fs::remove_dir_all(&process_root) {
-                    eprintln!(
-                        "warning: cannot reclaim stale test scratch {}: {error}",
-                        process_root.display()
-                    );
-                    continue;
+                match fs::symlink_metadata(&process_root) {
+                    Ok(metadata) if metadata.is_dir() && !is_link_or_reparse_point(&metadata) => {
+                        if let Err(error) = fs::remove_dir_all(&process_root) {
+                            eprintln!(
+                                "warning: cannot reclaim stale test scratch {}: {error}",
+                                process_root.display()
+                            );
+                            continue;
+                        }
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "warning: stale test scratch path is not a directory: {}",
+                            process_root.display()
+                        );
+                        continue;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        eprintln!(
+                            "warning: cannot inspect stale test scratch {}: {error}",
+                            process_root.display()
+                        );
+                        continue;
+                    }
                 }
                 drop(lease);
                 if let Err(error) = fs::remove_file(&path)
@@ -579,10 +527,12 @@ pub trait CommandExt {
     fn output_timeout_in_session(&mut self, context: &str) -> Output;
 }
 
-/// Timeout helper for commands whose output is inherited rather than captured.
+/// Timeout helpers for commands whose output is not captured by the harness.
 pub trait CommandStatusExt {
-    /// Runs a command to completion or panics with `context` after the timeout.
+    /// Runs a runtime command with discarded output.
     fn status_timeout(&mut self, context: &str) -> ExitStatus;
+    /// Runs a compiler command with caller-configured streams, such as a terminal.
+    fn status_timeout_for_compiler(&mut self, context: &str) -> ExitStatus;
 }
 
 impl CommandExt for Command {
@@ -626,27 +576,30 @@ fn output_timeout_inner(command: &mut Command, context: &str) -> Output {
         .stderr
         .take()
         .expect("stderr pipe was configured before spawn");
-    let stdout_reader = thread::spawn(move || read_pipe(stdout));
-    let stderr_reader = thread::spawn(move || read_pipe(stderr));
-
     let started = Instant::now();
+    let stdout_reader = capture_pipe(stdout);
+    let stderr_reader = capture_pipe(stderr);
     let wait = wait_child_timeout(&mut child, timeout, context);
     let run_time = started.elapsed();
-    let stdout = join_reader(stdout_reader, context, "stdout");
-    let stderr = join_reader(stderr_reader, context, "stderr");
-    let status = match wait {
-        Ok(status) => status,
-        Err(()) => panic!(
+    // A descendant may still hold either pipe after its parent exits.
+    let stdout = finish_capture(stdout_reader, timeout.saturating_sub(started.elapsed()));
+    let stderr = finish_capture(stderr_reader, timeout.saturating_sub(started.elapsed()));
+    let status = wait.unwrap_or_else(|()| {
+        let diagnostic = |stream: &io::Result<Vec<u8>>| match stream {
+            Ok(bytes) => output_tail(bytes),
+            Err(error) => error.to_string(),
+        };
+        panic!(
             "{context}: command timed out after {timeout:?}; run_time={run_time:?}\nstdout tail:\n{}\nstderr tail:\n{}",
-            output_tail(&stdout),
-            output_tail(&stderr),
-        ),
-    };
+            diagnostic(&stdout),
+            diagnostic(&stderr),
+        )
+    });
 
     Output {
         status,
-        stdout,
-        stderr,
+        stdout: stdout.unwrap_or_else(|error| panic!("{context}: stdout: {error}")),
+        stderr: stderr.unwrap_or_else(|error| panic!("{context}: stderr: {error}")),
     }
 }
 
@@ -654,110 +607,31 @@ impl CommandStatusExt for Command {
     fn status_timeout(&mut self, context: &str) -> ExitStatus {
         let _resources = acquire_runtime_resources();
         self.stdout(Stdio::null()).stderr(Stdio::null());
-        prepare_command(self);
+        status_timeout_inner(self, context)
+    }
 
-        let mut child = self
-            .spawn()
-            .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
-        wait_child_timeout(&mut child, DEFAULT_COMMAND_TIMEOUT, context).unwrap_or_else(|()| {
-            panic!("{context}: command timed out after {DEFAULT_COMMAND_TIMEOUT:?}");
-        })
+    fn status_timeout_for_compiler(&mut self, context: &str) -> ExitStatus {
+        let _resources = acquire_command_resources(TestWorkload::Compiler);
+        status_timeout_inner(self, context)
     }
 }
 
-/// A long-running child that a test drives over its standard streams, such as
-/// a language server.
-///
-/// The child does compiler work for as long as it lives, so it runs inside the
-/// test's compiler/build session rather than charging a permit of its own.
-/// Standard input and output are piped for the test; standard error is
-/// collected in the background so failures can show its tail. Dropping the
-/// handle ends the child's process tree if it is still running, including
-/// during unwinding.
-pub struct InteractiveChild {
-    child: std::process::Child,
-    stderr: std::sync::Arc<Mutex<Vec<u8>>>,
-    context: String,
+fn status_timeout_inner(command: &mut Command, context: &str) -> ExitStatus {
+    prepare_command(command);
+    let mut child = command
+        .spawn()
+        .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
+    wait_child_timeout(&mut child, DEFAULT_COMMAND_TIMEOUT, context).unwrap_or_else(|()| {
+        panic!("{context}: command timed out after {DEFAULT_COMMAND_TIMEOUT:?}")
+    })
 }
 
-impl InteractiveChild {
-    /// Starts `command` with piped standard streams within the active
-    /// compiler/build session.
-    pub fn spawn_in_session(command: &mut Command, context: &str) -> Self {
-        assert!(
-            ACTIVE_TEST_RESOURCE_SESSIONS.with(Cell::get) != 0,
-            "{context}: command requires an active test resource session"
-        );
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        prepare_command(command);
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
-        let mut pipe = child
-            .stderr
-            .take()
-            .expect("stderr pipe was configured before spawn");
-        let stderr = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let collected = std::sync::Arc::clone(&stderr);
-        thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
-                lock_unpoisoned(&collected).extend_from_slice(&chunk[..count]);
-            }
-        });
-        Self {
-            child,
-            stderr,
-            context: context.to_owned(),
-        }
-    }
-
-    /// The child's standard input; `None` once taken.
-    pub fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
-        self.child.stdin.take()
-    }
-
-    /// The child's standard output; `None` once taken.
-    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    /// The last few kilobytes the child wrote to standard error so far.
-    pub fn stderr_tail(&self) -> String {
-        output_tail(&lock_unpoisoned(&self.stderr))
-    }
-
-    /// Waits for the child to exit, ending its process tree and panicking
-    /// when it is still running after `timeout`.
-    pub fn wait_timeout(&mut self, timeout: Duration) -> ExitStatus {
-        wait_child_timeout(&mut self.child, timeout, &self.context).unwrap_or_else(|()| {
-            panic!(
-                "{}: command timed out after {timeout:?}\nstderr tail:\n{}",
-                self.context,
-                self.stderr_tail(),
-            )
-        })
-    }
-}
-
-impl Drop for InteractiveChild {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            terminate_child(&mut self.child);
-            let _ = self.child.wait();
-        }
-    }
-}
-
-fn acquire_runtime_resources() -> Option<TestResourceSession<'static>> {
+fn acquire_runtime_resources() -> TestResourceSession<'static> {
     let compiler_memory_reserved = ACTIVE_COMPILER_SLOTS.with(Cell::get) != 0;
-    Some(acquire_resources(
+    acquire_resources(
         runtime_pool(),
         runtime_resource_request(compiler_memory_reserved),
-    ))
+    )
 }
 
 fn runtime_resource_request(compiler_memory_reserved: bool) -> ResourceRequest {
@@ -796,20 +670,50 @@ fn acquire_command_resources(workload: TestWorkload) -> Option<TestResourceSessi
     })
 }
 
-fn read_pipe<R: Read>(mut pipe: R) -> io::Result<Vec<u8>> {
+const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_pipe<R: Read>(mut pipe: R, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes).map(|_| bytes)
+    pipe.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+    if bytes.len() == limit {
+        // Keep draining a verbose child so it can finish. Never hand a
+        // truncated diagnostic, IR dump or JSON message to an assertion.
+        let extra = io::copy(&mut pipe, &mut io::sink())?;
+        if extra != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("exceeded {limit} byte capture limit by {extra} bytes"),
+            ));
+        }
+    }
+    Ok(bytes)
 }
 
-fn join_reader(
-    reader: thread::JoinHandle<io::Result<Vec<u8>>>,
-    context: &str,
-    stream: &str,
-) -> Vec<u8> {
+fn capture_pipe(
+    pipe: impl Read + Send + 'static,
+) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(read_pipe(pipe, MAX_CAPTURE_BYTES));
+    });
+    rx
+}
+
+fn finish_capture(
+    reader: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    remaining: Duration,
+) -> io::Result<Vec<u8>> {
     reader
-        .join()
-        .unwrap_or_else(|_| panic!("{context}: {stream} reader panicked"))
-        .unwrap_or_else(|error| panic!("{context}: failed to read {stream}: {error}"))
+        .recv_timeout(remaining)
+        .map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pipe remained open past the command deadline",
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                io::Error::other("pipe reader stopped")
+            }
+        })?
 }
 
 #[cfg(unix)]
@@ -863,16 +767,17 @@ fn resource_trace_enabled() -> bool {
 }
 
 fn trace_resource(message: std::fmt::Arguments<'_>) {
-    eprintln!("[nia-test-resources] {message}");
+    let _ = writeln!(io::stderr().lock(), "[nia-test-resources] {message}");
 }
 
 fn bytes_to_mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
+const OUTPUT_TAIL_BYTES: usize = 4096;
+
 fn output_tail(bytes: &[u8]) -> String {
-    const MAX_TAIL: usize = 4096;
-    let start = bytes.len().saturating_sub(MAX_TAIL);
+    let start = bytes.len().saturating_sub(OUTPUT_TAIL_BYTES);
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
@@ -1264,10 +1169,33 @@ fn resource_slot_root() -> PathBuf {
 // One temporary directory per checkout, so concurrent checkouts never share
 // permits or caches.
 fn workspace_temp_root(kind: &str) -> PathBuf {
-    let workspace = env!("CARGO_MANIFEST_DIR")
-        .replace(['/', '\\'], "_")
-        .replace(':', "_");
-    test_temp_root().join(kind).join(workspace)
+    // The configured temporary base may itself be a platform alias. Validate
+    // every component owned by the harness below that boundary.
+    let namespace = test_temp_root().join(kind);
+    let root = namespace.join(format!("workspace-{:016x}", checkout_fingerprint()));
+    ensure_cache_directory(&namespace, &root)
+        .unwrap_or_else(|error| panic!("prepare test storage {}: {error}", root.display()));
+    root
+}
+
+fn checkout_fingerprint() -> u64 {
+    static FINGERPRINT: OnceLock<u64> = OnceLock::new();
+    *FINGERPRINT.get_or_init(|| stable_path_fingerprint(workspace_root()))
+}
+
+fn stable_path_fingerprint(path: &Path) -> u64 {
+    // Hash native path units without replacing non-Unicode names.
+    #[cfg(windows)]
+    let bytes = {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes)
+    };
+    #[cfg(not(windows))]
+    let bytes = path.as_os_str().as_encoded_bytes().iter().copied();
+    // FNV-1a keeps checkout identity independent of Rust's default hasher.
+    bytes.fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// Root for test scratch directories and shared test caches.
@@ -1295,12 +1223,7 @@ fn test_temp_root() -> PathBuf {
 // could then lock a different file for the same slot. The OS releases locks
 // when the handles close, including when a test process exits without Drop.
 fn try_slot(root: &Path, index: usize) -> io::Result<Option<fs::File>> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(format!("{index}.lock")))?;
+    let file = open_cache_lock(&root.join(format!("{index}.lock")))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -1314,7 +1237,7 @@ fn acquire_process_slots(
     requested: usize,
     minimum_available_memory: Option<usize>,
 ) -> io::Result<Vec<fs::File>> {
-    fs::create_dir_all(root)?;
+    ensure_cache_directory(root, root)?;
     let start = Instant::now();
     let mut delay = Duration::from_millis(10);
     loop {
@@ -1437,6 +1360,34 @@ mod tests {
     }
 
     #[test]
+    fn capture_deadline_accepts_ready_bytes_without_waiting_for_an_open_pipe() {
+        let (sender, pending) = std::sync::mpsc::channel();
+        let error = finish_capture(pending, Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(sender);
+        let (sender, ready) = std::sync::mpsc::channel();
+        sender.send(Ok(vec![42])).unwrap();
+        assert_eq!(finish_capture(ready, Duration::ZERO).unwrap(), [42]);
+    }
+
+    #[test]
+    fn capture_rejects_overflow_and_drains_the_writer() {
+        for len in [0, 8191, 8192, 8193, 32768] {
+            let bytes = vec![0x81; len];
+            let mut source = bytes.as_slice();
+            let result = read_pipe(&mut source, 8192);
+            assert!(source.is_empty(), "left the writer blocked at {len}");
+            if len <= 8192 {
+                assert_eq!(result.unwrap(), bytes);
+            } else {
+                assert!(
+                    matches!(result, Err(error) if error.kind() == io::ErrorKind::FileTooLarge)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn terminating_a_timed_out_command_reaps_its_descendants() {
         let root = test_dir("timeout-process-tree");
         let marker = root.join("descendant-survived");
@@ -1456,9 +1407,14 @@ mod tests {
         else {
             return;
         };
+        fs::write(
+            std::env::var_os("NIA_TEST_PROCESS_SCRATCH_STARTED").unwrap(),
+            [],
+        )
+        .unwrap();
         let directory = test_dir("crash-owned-scratch");
         fs::write(directory.join("payload"), b"still owned").expect("write child scratch");
-        fs::write(ready, directory.to_string_lossy().as_bytes()).expect("publish child path");
+        fs::write(ready, []).expect("publish child readiness");
         let release = PathBuf::from(release);
         let started = Instant::now();
         while !release.exists() {
@@ -1468,157 +1424,164 @@ mod tests {
     }
 
     #[test]
-    fn stale_test_scratch_is_reclaimed_only_after_process_exit() {
-        const READY: &str = "NIA_TEST_PROCESS_SCRATCH_READY";
-        const RELEASE: &str = "NIA_TEST_PROCESS_SCRATCH_RELEASE";
-        let root = test_dir("process-scratch-lease-test");
-        let scratch_root = root.parent().unwrap().parent().unwrap().to_path_buf();
-        let ready = root.join("child.ready");
-        let release = root.join("child.release");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "tests::test_process_scratch_worker"])
-            .env(READY, &ready)
-            .env(RELEASE, &release)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start scratch owner process");
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            assert!(child.try_wait().expect("check child").is_none());
-            thread::sleep(Duration::from_millis(10));
-        }
-        let child_scratch =
-            PathBuf::from(fs::read_to_string(&ready).expect("read child scratch path"));
-        assert!(child_scratch.join("payload").exists());
-
-        prune_test_process_roots(&scratch_root);
+    fn registration_never_adopts_an_unowned_process_directory() {
+        let registry = test_dir("scratch-unowned");
+        let path = registry.join(format!("process-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), []).unwrap();
         assert!(
-            child_scratch.exists(),
-            "active process lease prevents cleanup"
+            matches!(register_process_scratch(&registry), Err(err) if err.kind() == io::ErrorKind::AlreadyExists)
         );
-
-        child.kill().expect("terminate scratch owner");
-        child.wait().expect("wait for scratch owner");
-        prune_test_process_roots(&scratch_root);
-        assert!(!child_scratch.exists(), "dead process scratch is reclaimed");
+        assert!(!path.with_extension("lease").exists());
+        prune_test_process_roots(&registry);
+        assert!(path.join("keep").exists());
     }
 
     #[test]
-    fn artifact_cache_pruning_is_bounded_and_preserves_active_roots() {
-        let root = test_dir("artifact-cache-pruning");
-        let base = root.join("caches");
-        fs::create_dir_all(&base).unwrap();
-        let current = base.join("100-100");
-        let recent = base.join("90-90");
-        let active = base.join("80-80");
-        let stale = base.join("70-70");
-        for path in [&current, &recent, &active, &stale] {
-            fs::create_dir_all(path).unwrap();
-        }
-        let active_lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(active.join("lease.lock"))
-            .unwrap();
-        active_lease.lock_shared().unwrap();
-
-        prune_artifact_cache_roots(&base, &current);
-
-        assert!(recent.exists(), "one previous cache root is retained");
-        assert!(active.exists(), "a cache root in active use is retained");
-        assert!(!stale.exists(), "older inactive cache roots are retired");
-    }
-
-    #[test]
-    fn artifact_cache_pruning_respects_cross_process_leases() {
-        const CHILD_CACHE_ROOT: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_ROOT";
-        const CHILD_READY: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_READY";
-        const CHILD_RELEASE: &str = "NIA_TEST_ARTIFACT_CACHE_CHILD_RELEASE";
-
-        if let Some(cache_root) = std::env::var_os(CHILD_CACHE_ROOT) {
-            let cache_root = PathBuf::from(cache_root);
-            let lease_path = cache_root.join("80-80/lease.lock");
-            let lease = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(lease_path)
-                .expect("open child cache lease");
-            lease.lock_shared().expect("hold child cache lease");
-            fs::write(
-                std::env::var_os(CHILD_READY).expect("child ready marker path"),
-                b"ready",
-            )
-            .expect("publish child lease readiness");
-            let release =
-                PathBuf::from(std::env::var_os(CHILD_RELEASE).expect("child release marker path"));
-            let started = Instant::now();
-            while !release.exists() {
+    fn process_registration_waits_for_publication_and_recovers_after_exit() {
+        let fixture = test_dir("scratch-registration");
+        let storage = fixture.join("storage");
+        let registry = storage.join(scratch_namespace());
+        let ready = fixture.join("child.ready");
+        let started = fixture.join("child.started");
+        let guard = lock_registry(&registry).unwrap();
+        let pending = registry.join(format!("process-{}.lease", std::process::id()));
+        let lease = File::create_new(&pending).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::test_process_scratch_worker"])
+            .env("NIA_TEST_TEMP_ROOT", &storage)
+            .env("NIA_TEST_PROCESS_SCRATCH_READY", &ready)
+            .env("NIA_TEST_PROCESS_SCRATCH_RELEASE", fixture.join("release"))
+            .env("NIA_TEST_PROCESS_SCRATCH_STARTED", &started)
+            .stdout(Stdio::null());
+        prepare_command(&mut command);
+        let mut child = TestProcess(command.spawn().unwrap());
+        let start = Instant::now();
+        let mut wait = |marker: &Path| {
+            while !marker.exists() {
                 assert!(
-                    started.elapsed() < Duration::from_secs(10),
-                    "parent did not release child cache lease"
+                    start.elapsed() < Duration::from_secs(10),
+                    "waiting for {}",
+                    marker.display()
                 );
+                assert!(child.0.try_wait().unwrap().is_none());
                 thread::sleep(Duration::from_millis(10));
             }
-            return;
+        };
+        wait(&started);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!ready.exists());
+        assert!(pending.exists());
+        lease.lock().unwrap();
+        drop(guard);
+        wait(&ready);
+        assert!(pending.exists());
+        let child_root = registry.join(format!("process-{}", child.0.id()));
+        prune_test_process_roots(&registry);
+        assert!(child_root.is_dir());
+        drop(child);
+        drop(lease);
+        prune_test_process_roots(&registry);
+        assert!(!child_root.exists());
+        assert!(!pending.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn coordination_files_do_not_follow_links() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("coordination-links");
+        let outside = test_dir("outside-coordination");
+        for name in ["registry.lock", "0.lock"] {
+            symlink(outside.join(name), root.join(name)).unwrap();
         }
+        let registry = lock_registry(&root);
+        let slot = try_slot(&root, 0);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(registry.is_err());
+        assert!(slot.is_err());
+    }
 
-        let root = test_dir("artifact-cache-cross-process-pruning");
-        let base = root.join("caches");
-        fs::create_dir_all(&base).expect("create cache root");
-        let current = base.join("100-100");
-        let recent = base.join("90-90");
-        let active = base.join("80-80");
-        let stale = base.join("70-70");
-        for path in [&current, &recent, &active, &stale] {
-            fs::create_dir_all(path).expect("create cache generation");
+    #[cfg(unix)]
+    #[test]
+    fn coordination_directories_do_not_redirect_recovery_or_slots() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("registry-directory-links");
+        let outside = test_dir("outside-registry");
+        let registry = root.join("linked");
+        symlink(&*outside, &registry).unwrap();
+        let orphan = outside.join("process-42.lease");
+        fs::write(&orphan, []).unwrap();
+        let registration = register_process_scratch(&registry);
+        let slots = acquire_process_slots(&registry, 1, 1, None);
+        assert!(orphan.exists());
+        assert!(registration.is_err());
+        assert!(slots.is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_recovery_skips_linked_leases_and_directories() {
+        use std::os::unix::fs::symlink;
+        let root = test_dir("scratch-links");
+        let registry = root.join("registry");
+        fs::create_dir_all(registry.join("process-42")).unwrap();
+        fs::write(root.join("outside"), []).unwrap();
+        symlink(root.join("outside"), registry.join("process-42.lease")).unwrap();
+        symlink(&*root, registry.join("process-43")).unwrap();
+        fs::write(registry.join("process-43.lease"), []).unwrap();
+        prune_test_process_roots(&registry);
+        assert!(registry.join("process-42").is_dir());
+        assert!(registry.join("process-42.lease").is_symlink());
+        assert!(registry.join("process-43").is_symlink());
+        assert!(registry.join("process-43.lease").exists());
+    }
+
+    #[test]
+    fn scratch_recovery_requires_the_exact_lease_for_the_owned_directory() {
+        let registry = test_dir("scratch-identity");
+        let active = registry.join("process-42");
+        fs::create_dir(&active).unwrap();
+        let payload = active.join("payload");
+        fs::write(&payload, b"owned").unwrap();
+        let lease = File::create_new(registry.join("process-42.lease")).unwrap();
+        lease.lock().unwrap();
+        for name in ["process-042.lease", "process-+42.lease"] {
+            fs::write(registry.join(name), []).unwrap();
         }
-        let ready = root.join("child.ready");
-        let release = root.join("child.release");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "tests::artifact_cache_pruning_respects_cross_process_leases",
-            ])
-            .env(CHILD_CACHE_ROOT, &base)
-            .env(CHILD_READY, &ready)
-            .env(CHILD_RELEASE, &release)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start cache lease process");
+        prune_test_process_roots(&registry);
+        assert!(
+            payload.exists(),
+            "a different lock cannot authorize removal"
+        );
+        drop(lease);
+        prune_test_process_roots(&registry);
+        assert!(!active.exists());
+        assert!(registry.join("process-042.lease").exists());
+        assert!(registry.join("process-+42.lease").exists());
+    }
 
-        let started = Instant::now();
-        while !ready.exists() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "child did not acquire cache lease"
-            );
-            assert!(
-                child
-                    .try_wait()
-                    .expect("check cache lease process")
-                    .is_none()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+    #[test]
+    fn orphaned_process_leases_are_reclaimed_only_after_the_lock_is_free() {
+        let root = test_dir("process-orphan-lease-pruning");
+        let scratch_root = &*root;
+        let stale = scratch_root.join("process-4294967293.lease");
+        fs::write(&stale, b"stale lease without a root").unwrap();
 
-        prune_artifact_cache_roots(&base, &current);
-        assert!(recent.exists(), "one previous cache root is retained");
-        assert!(active.exists(), "cross-process lease prevents pruning");
-        assert!(!stale.exists(), "older inactive cache roots are retired");
+        let active = scratch_root.join("process-4294967294.lease");
+        let active_lease = File::create_new(&active).unwrap();
+        active_lease.lock().unwrap();
 
-        fs::write(&release, b"release").expect("release cache lease process");
-        let status = child.wait().expect("wait for cache lease process");
-        assert!(status.success(), "cache lease child failed: {status}");
+        prune_test_process_roots(scratch_root);
 
-        prune_artifact_cache_roots(&base, &current);
-        assert!(!active.exists(), "released cache lease permits pruning");
+        assert!(!stale.exists(), "unlocked orphan lease is removed");
+        assert!(active.exists(), "a live orphan lease is preserved");
+
+        drop(active_lease);
+        prune_test_process_roots(scratch_root);
+        assert!(!active.exists(), "orphan lease is removed after unlock");
     }
 
     fn large_memory_limit() -> usize {
@@ -1723,11 +1686,32 @@ mod tests {
         if let Some(expected) = std::env::var_os(EXPECTED) {
             let expected = PathBuf::from(expected);
             assert_eq!(test_temp_root(), expected);
+            if std::env::var_os("NIA_TEST_TEMP_ROOT").is_none() {
+                return;
+            }
             let dir = test_dir("storage-location");
             let path = dir.to_path_buf();
             assert!(path.starts_with(&expected));
-            assert!(resource_slot_root().starts_with(&expected));
-            assert!(workspace_temp_root("nia_test_artifact_caches").starts_with(&expected));
+            let slots = resource_slot_root();
+            static COMPILER: std::sync::LazyLock<TestCompiler> =
+                std::sync::LazyLock::new(|| TestCompiler::new(std::env::current_exe().unwrap()));
+            let command = COMPILER.command();
+            let cache = command
+                .get_envs()
+                .find(|(name, _)| *name == "NIA_TEST_SHARED_ARTIFACT_CACHE")
+                .unwrap()
+                .1
+                .map(Path::new)
+                .unwrap();
+            let namespace = scratch_namespace();
+            assert!(path.starts_with(expected.join(&namespace)));
+            let namespace = namespace.strip_prefix("nia-").unwrap();
+            let key = format!("workspace-{namespace}");
+            assert_eq!(slots, expected.join("nia_test_resource_slots").join(&key));
+            assert_eq!(
+                cache.parent().unwrap(),
+                expected.join("nia_test_artifact_caches").join(key)
+            );
             drop(dir);
             assert!(!path.exists());
             return;
@@ -1742,15 +1726,22 @@ mod tests {
         } else {
             std::env::temp_dir()
         };
+        let other = checkout.join("second");
+        fs::create_dir_all(other.join("lib")).unwrap();
+        fs::write(other.join("lib/toolchain.meta"), []).unwrap();
         let custom = checkout.join("custom scratch");
-        for configured in [None, Some(custom.as_path())] {
+        for (cwd, configured) in [
+            (&*checkout, None),
+            (&*checkout, Some(custom.as_path())),
+            (&other, Some(custom.as_path())),
+        ] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child
                 .args([
                     "--exact",
                     "tests::test_storage_follows_the_checkout_or_explicit_override",
                 ])
-                .current_dir(&checkout)
+                .current_dir(cwd)
                 .env(EXPECTED, configured.unwrap_or(&default))
                 .env_remove("NIA_TEST_TEMP_ROOT");
             if let Some(root) = configured {
@@ -1758,6 +1749,100 @@ mod tests {
             }
             let output = child.output().unwrap();
             assert!(output.status.success(), "{output:?}");
+        }
+        assert_eq!(
+            fs::read_dir(custom.join("nia_test_artifact_caches"))
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn checkout_keys_preserve_native_paths() {
+        assert_ne!(
+            stable_path_fingerprint(Path::new(r"D:\Projects\my_repo")),
+            stable_path_fingerprint(Path::new(r"D:\Projects\my\repo"))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = |bytes| Path::new(OsStr::from_bytes(bytes));
+            assert_ne!(
+                stable_path_fingerprint(path(b"a\xff")),
+                stable_path_fingerprint(path(b"a\xfe"))
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_cleanup_trace_reports_one_outcome_per_directory() {
+        const WORKER: &str = "NIA_TEST_SCRATCH_TRACE_WORKER";
+        if std::env::var_os(WORKER).is_some() {
+            let directory = test_dir("traced-cleanup");
+            let path = directory.to_path_buf();
+            fs::write(path.join("payload"), b"scratch").unwrap();
+            drop(directory);
+            assert!(!path.exists());
+
+            // A file replacing the directory must be preserved and reported
+            // after the last retry, even if resource tracing is disabled.
+            let directory = test_dir("failed-cleanup");
+            let path = directory.to_path_buf();
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, b"replacement").unwrap();
+            drop(directory);
+            assert_eq!(fs::read(&path).unwrap(), b"replacement");
+            fs::remove_file(&path).unwrap();
+            return;
+        }
+
+        let root = test_dir("scratch-trace-child");
+        for enabled in [false, true] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::scratch_cleanup_trace_reports_one_outcome_per_directory",
+                    "--nocapture",
+                ])
+                .env(WORKER, "1")
+                .env("NIA_TEST_TEMP_ROOT", root.as_os_str())
+                .env(RESOURCE_TRACE_ENV, if enabled { "1" } else { "0" })
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                stderr.matches("warning: could not remove").count(),
+                1,
+                "{stderr}"
+            );
+            let traces = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("[nia-test-resources] scratch "))
+                .collect::<Vec<_>>();
+            if !enabled {
+                assert!(traces.is_empty(), "{stderr}");
+                continue;
+            }
+            assert_eq!(traces.len(), 2, "{stderr}");
+            for (line, fixture, status) in [
+                (traces[0], "traced-cleanup-", "ok"),
+                (traces[1], "failed-cleanup-", "failed"),
+            ] {
+                assert!(line.contains(fixture), "{line}");
+                let fields = line
+                    .split_ascii_whitespace()
+                    .filter_map(|field| field.split_once('='))
+                    .collect::<std::collections::HashMap<_, _>>();
+                assert_eq!(fields["status"], status);
+                fields["cleanup_us"].parse::<u128>().unwrap();
+                let attempts = fields["attempts"].parse::<usize>().unwrap();
+                assert!((1..=5).contains(&attempts));
+                if status == "failed" {
+                    assert_eq!(attempts, 5);
+                }
+            }
         }
     }
 
@@ -1857,7 +1942,7 @@ mod tests {
         // Runtime commands retain an independent permit because generated
         // programs may spawn children while the compiler session is held.
         let runtime = acquire_runtime_resources();
-        assert!(runtime.is_some());
+        assert_eq!(runtime.reservations.last().unwrap().reserved_slots, 1);
         drop(runtime);
         assert!(acquire_command_resources(TestWorkload::Compiler).is_none());
         // A one-slot compiler session does not falsely cover a two-slot build;
@@ -2094,6 +2179,27 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("independent pool should acquire the released process slot");
         waiter.join().expect("process slot waiter");
+    }
+
+    #[test]
+    fn failed_process_slot_acquisition_releases_partial_reservations() {
+        let root = test_slot_root("process-slot-acquisition-failure");
+        fs::create_dir(root.join("1.lock")).expect("block the second process slot");
+        let pool = ResourcePool::new(2, root.to_path_buf());
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.acquire(2, 0)));
+        assert!(result.is_err(), "unopenable process slot fails acquisition");
+        {
+            let state = lock_unpoisoned(&pool.state);
+            assert_eq!(state.available, 2, "local reservation is restored");
+            assert_eq!(state.waiting_by_weight[2], 0, "waiter weight is cleared");
+        }
+        assert!(
+            try_slot(&root, 0)
+                .expect("reopen the first process slot")
+                .is_some(),
+            "partial OS reservation is released on failure"
+        );
     }
 
     // A host whose reading never reaches the gate's minimum must still make

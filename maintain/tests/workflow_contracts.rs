@@ -491,8 +491,8 @@ fn darwin_resource_tests_run_before_packaging_and_preserve_evidence() {
     let step = resources.split("\n      - name:").next().unwrap();
     for required in [
         "shell: bash",
-        "cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings",
-        "cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast",
+        "cargo clippy --locked -p nia-compat -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings",
+        "cargo test --locked -p nia-compat -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast",
         "-- --show-output 2>&1 | tee -a target/platform-evidence/resources.log",
     ] {
         assert!(step.contains(required), "missing resource check {required}");

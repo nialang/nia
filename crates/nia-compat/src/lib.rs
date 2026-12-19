@@ -16,8 +16,26 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod build_names;
 pub mod cache_namespace;
+pub mod decode;
 
 const TEMPORARY_FILE_NAME_ATTEMPTS: usize = 128;
+const TEST_TEMP_ROOT_ENV: &str = "NIA_TEST_TEMP_ROOT";
+
+/// Returns the parent used for Nia-owned temporary artifacts.
+///
+/// Test harnesses can set NIA_TEST_TEMP_ROOT to an absolute directory so
+/// compiler staging stays with the rest of the test resources. Ordinary
+/// invocations continue to use the operating-system temporary directory.
+pub fn configured_temporary_root() -> std::path::PathBuf {
+    configured_temporary_root_from(std::env::var_os(TEST_TEMP_ROOT_ENV).as_deref())
+}
+
+fn configured_temporary_root_from(configured: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    configured
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
 
 /// Owns one exclusively created temporary file and removes it when dropped.
 ///
@@ -71,7 +89,12 @@ impl TemporaryFile {
         ))
     }
 
-    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+    /// Exclusively creates and owns the file at `path`.
+    ///
+    /// Existing files, directories, and links are never adopted or replaced.
+    /// The owner removes the created file on drop unless [`persist`](Self::persist)
+    /// transfers responsibility after publication.
+    pub fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -171,6 +194,15 @@ pub struct TemporaryDirectory {
     remove_on_drop: bool,
 }
 
+/// Outcome of releasing a temporary directory, including any retry attempts.
+#[derive(Debug)]
+#[must_use]
+pub struct DirectoryCleanup {
+    pub path: std::path::PathBuf,
+    pub attempts: u32,
+    pub result: std::io::Result<()>,
+}
+
 impl TemporaryDirectory {
     /// Creates a unique child directory under `parent` using a validated name prefix.
     pub fn create_in(parent: &std::path::Path, prefix: &str) -> std::io::Result<Self> {
@@ -206,7 +238,11 @@ impl TemporaryDirectory {
         ))
     }
 
-    fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
+    /// Exclusively creates and owns the directory at `path`.
+    ///
+    /// This is intended for callers that must encode protocol-specific
+    /// ownership data into the directory name. Existing paths are preserved.
+    pub fn create_at(path: std::path::PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir(&path)?;
         Ok(Self {
             path,
@@ -222,6 +258,13 @@ impl TemporaryDirectory {
     /// Keeps the directory in place after publication to its final path.
     pub fn persist(mut self) {
         self.remove_on_drop = false;
+    }
+
+    /// Removes the owned tree and hands any final error to the caller.
+    /// The path may have been removed earlier by the owner.
+    pub fn close(mut self) -> DirectoryCleanup {
+        self.remove_on_drop = false;
+        remove_temporary_directory(std::mem::take(&mut self.path))
     }
 }
 
@@ -244,33 +287,76 @@ impl Drop for TemporaryDirectory {
         if !self.remove_on_drop {
             return;
         }
-        let mut delay = std::time::Duration::from_millis(10);
-        for attempt in 0..5 {
-            match std::fs::remove_dir_all(&self.path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) if attempt < 4 => {
-                    std::thread::sleep(delay);
-                    delay *= 2;
-                }
-                Err(error) => {
-                    use std::io::Write as _;
-
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "warning: could not remove Nia temporary directory {}: {error}",
-                        self.path.display()
-                    );
-                }
-            }
+        let cleanup = remove_temporary_directory(std::mem::take(&mut self.path));
+        if let Err(error) = cleanup.result {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "warning: could not remove Nia temporary directory {}: {error}",
+                cleanup.path.display()
+            );
         }
     }
 }
 
+fn remove_temporary_directory(path: std::path::PathBuf) -> DirectoryCleanup {
+    let mut delay = std::time::Duration::from_millis(10);
+    let mut attempts = 0;
+    let result = loop {
+        attempts += 1;
+        match std::fs::remove_dir_all(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break Ok(()),
+            Err(_) if attempts < 5 => {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            result => break result,
+        }
+    };
+    DirectoryCleanup {
+        path,
+        attempts,
+        result,
+    }
+}
+
+#[cfg(windows)]
+fn publication_path(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        path::{Component, Prefix},
+    };
+
+    // Resolve relative components before enabling verbatim Win32 syntax.
+    // The destination may not exist yet, so do not canonicalize either path.
+    let absolute = std::path::absolute(path)?;
+    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NUL in publication path",
+        ));
+    }
+    // MAX_PATH includes the terminating NUL, which is appended below.
+    if wide.len() >= windows_sys::Win32::Foundation::MAX_PATH as usize
+        && let Some(Component::Prefix(prefix)) = absolute.components().next()
+    {
+        match prefix.kind() {
+            Prefix::Disk(_) => {
+                wide.splice(..0, r"\\?\".encode_utf16());
+            }
+            Prefix::UNC(..) => {
+                wide.splice(..2, r"\\?\UNC\".encode_utf16());
+            }
+            _ => {} // Already verbatim or in a device namespace.
+        }
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Replaces a filesystem destination with a fully written sibling path.
-/// Windows' `rename` does not replace an existing destination, so all cache
-/// and publication owners use this boundary instead of relying on host
-/// rename behavior.
+/// Windows uses native replacement with a write-through move fallback.
 pub fn replace_path(
     source: impl AsRef<std::path::Path>,
     destination: impl AsRef<std::path::Path>,
@@ -283,17 +369,8 @@ pub fn replace_path(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        let source = source
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
-        let destination = destination
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
+        let source = publication_path(source)?;
+        let destination = publication_path(destination)?;
         let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
                 destination.as_ptr(),
@@ -954,6 +1031,21 @@ mod tests {
     use super::{COMPILER_VERSION, PROTOCOL_EPOCH, formats, toolchain_manifest};
 
     #[test]
+    fn configured_temporary_root_accepts_only_absolute_overrides() {
+        let root = std::env::current_dir()
+            .expect("current directory")
+            .join("compat-test-root");
+        assert_eq!(
+            super::configured_temporary_root_from(Some(root.as_os_str())),
+            root
+        );
+        assert_eq!(
+            super::configured_temporary_root_from(Some(std::ffi::OsStr::new("relative"))),
+            std::env::temp_dir()
+        );
+    }
+
+    #[test]
     fn temporary_file_is_exclusive_and_removed_by_its_owner() {
         let root = nia_test_support::test_dir("compat-temporary-file");
         let mut first = super::TemporaryFile::create_in(&root, "artifact", "tmp")
@@ -1103,6 +1195,60 @@ mod tests {
             PROTOCOL_EPOCH
         );
         assert_eq!(PROTOCOL_EPOCH, 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_paths_preserve_unc_and_verbatim_names() {
+        use std::path::Path;
+        let suffix = "component\\".repeat(30);
+        let expected = format!(r"\\?\UNC\server\share\{suffix}file");
+        for path in [format!(r"\\server\share\{suffix}file"), expected.clone()] {
+            let wide = super::publication_path(Path::new(&path)).unwrap();
+            assert_eq!(String::from_utf16(&wide).unwrap(), format!("{expected}\0"));
+        }
+        assert_eq!(
+            super::publication_path(Path::new("\\\\?\\C:\\invalid\0name"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+
+        let unc_prefix = r"\\server\share\";
+        let below_limit = format!(
+            "{unc_prefix}{}",
+            "x".repeat(259 - unc_prefix.encode_utf16().count())
+        );
+        let at_limit = format!(
+            "{unc_prefix}{}",
+            "x".repeat(260 - unc_prefix.encode_utf16().count())
+        );
+        assert!(
+            !String::from_utf16(&super::publication_path(Path::new(&below_limit)).unwrap())
+                .unwrap()
+                .starts_with(r"\\?\")
+        );
+        assert!(
+            String::from_utf16(&super::publication_path(Path::new(&at_limit)).unwrap())
+                .unwrap()
+                .starts_with(r"\\?\UNC\")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_path_publishes_and_replaces_beyond_max_path() {
+        let root = nia_test_support::test_dir("long-publication");
+        let directory = root.join("nested".repeat(20)).join("output".repeat(20));
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("stage");
+        let destination = directory.join("published");
+        for bytes in [b"first", b"again"] {
+            fs::write(&source, bytes).unwrap();
+            super::replace_path(&source, &destination).unwrap();
+            assert!(!source.exists());
+            assert_eq!(fs::read(&destination).unwrap(), bytes);
+        }
     }
 
     #[test]

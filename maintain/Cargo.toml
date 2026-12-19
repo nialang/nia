@@ -12,6 +12,7 @@ nia-linker.workspace = true
 nia-mangle.workspace = true
 nia-target.workspace = true
 nia-toolchain.workspace = true
+ra-ap-rustc_lexer.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
