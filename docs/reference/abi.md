@@ -446,7 +446,10 @@ executable keeps only the sections that its entry symbol and its
 `--gc-sections` on ELF, `/OPT:REF` on COFF, and `-dead_strip` on Mach-O.
 Code and data that the program compiles but never reaches, such as a function
 whose only call the optimizer removed, are not in the executable. The link
-does not fold identical functions into one.
+does not fold identical functions into one. The Windows DLL linker follows
+the same rule. Two distinct provider functions retain distinct addresses
+in a query table even when their machine code is identical. The addresses
+are local to the loaded image and can change across loads.
 
 ### Compiler Support Routines
 

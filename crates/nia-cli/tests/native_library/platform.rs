@@ -80,24 +80,41 @@ fn windows_shared_image_resolves_large_stack_probes_locally() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("windows-shared-probe");
     for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
-        let package = super::shared::publish_for(
-            &root,
-            target.split('-').next().unwrap(),
-            LARGE_FRAME,
-            None,
-            "shared",
-            Some(target),
-        );
+        let publish = || {
+            super::shared::publish_for(
+                &root,
+                target.split('-').next().unwrap(),
+                LARGE_FRAME,
+                None,
+                "shared",
+                Some(target),
+            )
+        };
+        let package = publish();
         let index = PublishedIndex::read(&package.join("interface.nialib"));
+        let image = super::shared_image(&package);
+        support::assert_zero_pe_timestamp(&fs::read(&image).unwrap());
         let table = Command::new("llvm-readobj")
             .args(["--coff-exports", "--coff-imports"])
-            .arg(super::shared_image(&package))
+            .arg(&image)
             .output_timeout_in_session("inspect shared stack probe ownership");
         assert!(table.status.success(), "{table:?}");
         let text = String::from_utf8(table.stdout).unwrap();
         assert!(!text.contains("Import {"), "{text}");
         assert_eq!(text.matches("Export {").count(), 1, "{text}");
         assert!(text.contains(&index.symbol()), "{text}");
+        let previous = root.join(target);
+        fs::rename(&package, &previous).unwrap();
+        let rebuilt = publish();
+        for file in [
+            image.clone(),
+            image.with_extension("lib"),
+            package.join("interface.nialib"),
+        ] {
+            let name = file.file_name().unwrap();
+            let digest = |dir: &Path| blake3::hash(&fs::read(dir.join(name)).unwrap());
+            assert_eq!(digest(&previous), digest(&rebuilt), "{target}: {name:?}");
+        }
     }
 }
 

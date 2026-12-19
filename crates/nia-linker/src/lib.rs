@@ -394,6 +394,11 @@ pub enum ImageDependency {
     Shared(PathBuf),
 }
 
+// PE timestamps must not depend on wall time. Discard unreachable sections,
+// but keep distinct function addresses even for identical machine code.
+// lld-link would otherwise fold them in images linked without /DEBUG.
+const COFF_IMAGE_OPTIONS: [&str; 3] = ["/TIMESTAMP:0", "/OPT:REF", "/OPT:NOICF"];
+
 impl ExecutableLinker {
     /// Plans a freestanding Nia image with a single public bootstrap symbol.
     pub fn shared_plan(
@@ -411,14 +416,17 @@ impl ExecutableLinker {
         let name = output.file_name().unwrap_or_default().to_string_lossy();
         let path = output.to_string_lossy();
         match target.os() {
-            Os::Windows => args.extend([
-                "/dll".into(),
-                "/noentry".into(),
-                "/nodefaultlib".into(),
-                format!("/export:{query}"),
-                format!("/out:{path}"),
-                format!("/implib:{}", output.with_extension("lib").display()),
-            ]),
+            Os::Windows => {
+                args.extend(COFF_IMAGE_OPTIONS.map(str::to_owned));
+                args.extend([
+                    "/dll".into(),
+                    "/noentry".into(),
+                    "/nodefaultlib".into(),
+                    format!("/export:{query}"),
+                    format!("/out:{path}"),
+                    format!("/implib:{}", output.with_extension("lib").display()),
+                ]);
+            }
             Os::Linux => {
                 let script = scratch.join("exports.map");
                 args.extend([
@@ -1388,15 +1396,9 @@ impl LinkOptions {
         output: PathBuf,
     ) -> LinkerInvocation {
         let mut args = vec!["/NOLOGO".to_string()];
-        // Wall-clock timestamps must not distinguish clean and reused artifacts.
-        args.push("/TIMESTAMP:0".to_string());
+        args.extend(COFF_IMAGE_OPTIONS.map(str::to_owned));
         args.push(format!("/ENTRY:{}", self.effective_entry(target)));
         args.push("/SUBSYSTEM:CONSOLE".to_string());
-        // Keep only the sections the entry and the retained definitions reach.
-        // lld-link would also fold identical functions without `/DEBUG`; Nia
-        // keeps distinct functions at distinct addresses on every format.
-        args.push("/OPT:REF".to_string());
-        args.push("/OPT:NOICF".to_string());
         args.extend(
             inputs
                 .as_slice()

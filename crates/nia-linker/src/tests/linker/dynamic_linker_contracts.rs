@@ -47,6 +47,11 @@ fn shared_dependencies_follow_objects_and_use_image_relative_search() {
         };
         let archive = ImageDependency::Archive("private.a".into());
         let plain = invocation(std::slice::from_ref(&archive));
+        if triple.ends_with("msvc") {
+            for option in ["/TIMESTAMP:0", "/OPT:REF", "/OPT:NOICF"] {
+                assert!(plain.iter().any(|arg| arg == option), "{plain:?}");
+            }
+        }
         assert!(!plain.iter().any(|arg| arg == "-rpath"));
         let args = invocation(&[archive, ImageDependency::Shared(dependency.into())]);
         let tail = &args[args.len() - 3..];

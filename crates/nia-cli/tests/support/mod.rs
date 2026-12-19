@@ -10,6 +10,13 @@ pub(crate) fn nia_command() -> Command {
     COMPILER.command()
 }
 
+#[cfg(windows)]
+pub(crate) fn assert_zero_pe_timestamp(bytes: &[u8]) {
+    let header = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[header..header + 4], b"PE\0\0");
+    assert_eq!(&bytes[header + 8..header + 12], &[0; 4]);
+}
+
 pub(crate) fn inventory(
     root: &std::path::Path,
 ) -> std::collections::BTreeMap<std::path::PathBuf, Option<u64>> {

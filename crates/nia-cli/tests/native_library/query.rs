@@ -210,6 +210,64 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
 }
 
 #[test]
+fn identical_bodies_keep_distinct_query_slots() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-library-identical-entries");
+    let provider = root.join("provider.nia");
+    let spec = root.join("exports.toml");
+    let dist = root.join("dist");
+    fs::write(
+        &provider,
+        "pub fun first() i32 { 42 } pub fun second() i32 { 42 }",
+    )
+    .unwrap();
+    fs::write(&spec, "publisher='example'\nname='identical'\nseries='stable'\nlinkage='shared'\nexports=['first','second']\n").unwrap();
+    let result = support::nia_command()
+        .args(["emit", "--obj"])
+        .arg(&provider)
+        .args(["--release", "--publish-library"])
+        .arg(&spec)
+        .arg("--out-dir")
+        .arg(&dist)
+        .output_timeout_in_session("publish identical native functions");
+    assert!(result.status.success(), "{result:?}");
+    fs::remove_file(provider).unwrap();
+    let index = PublishedIndex::read(&dist.join("interface.nialib"));
+    let image = NativeImage::open(&shared_image(&dist));
+    let query = image.query(&CString::new(index.symbol()).unwrap());
+    let domain = domain_record(&index, &index.execution);
+    let entries = index
+        .interface
+        .exports
+        .iter()
+        .map(|export| {
+            record_payload(
+                2,
+                &nia_package_metadata::library::query::callable(export).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let bytes = request(&[&domain, &entries[0], &entries[1]]);
+    let slots = bytes.len().div_ceil(size_of::<usize>());
+    let mut reply = vec![0usize; slots + 2];
+    let capacity = reply.len() * size_of::<usize>();
+    let mut written = 0;
+    // SAFETY: The image stays loaded and all three buffers are live and disjoint.
+    let status = unsafe {
+        query(
+            bytes.as_ptr(),
+            bytes.len(),
+            reply.as_mut_ptr().cast(),
+            capacity,
+            &mut written,
+        )
+    };
+    assert_eq!((status, written), (0, capacity));
+    assert!(reply[slots..].iter().all(|address| *address != 0));
+    assert_ne!(reply[slots], reply[slots + 1]);
+}
+
+#[test]
 fn loaded_image_returns_a_complete_validated_table() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("native-library-wire");

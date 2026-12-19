@@ -679,6 +679,14 @@ large COFF command lines keep LLD driver selection outside the response
 file. Failed links preserve the linker's diagnostic and discard the private
 publication stage.
 
+Nia uses the same COFF image options for executables and DLLs. A zero
+timestamp keeps the build clock out of the PE header. Section collection
+removes unused sections and identical code folding is disabled to preserve
+the addresses of distinct functions. The Windows cross-build test compares
+the DLL, import library and sealed index from two publications with the
+same inputs for each architecture. This check covers repeated publication
+in one checkout. It implies no address stability across processes.
+
 Each index and client requirements record, including a requirement embedded
 in a dependency, has a mandatory `execution` table. Its `cpu` is the target's
 baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit
