@@ -121,6 +121,81 @@ fn request(records: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
+fn dependency_validation_has_bounded_work_and_never_returns_slots() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-dependency-wire");
+    let child = super::shared::publish_for(
+        &root,
+        "child",
+        "pub fun answer() i32 { 42 }",
+        None,
+        "static",
+        None,
+    );
+    let dist = super::shared::publish_for(
+        &root,
+        "dist",
+        "using child; pub fun answer() i32 { child::answer() }",
+        Some(&child),
+        "shared",
+        None,
+    );
+    let index = PublishedIndex::read(&dist.join("interface.nialib"));
+    let image = NativeImage::open(&shared_image(&dist));
+    let query = image.query(&CString::new(index.symbol()).unwrap());
+    let domain = record(1, &[&index.identity(), &index.target, &index.compiler]);
+    let callable =
+        nia_package_metadata::library::query::callable(&index.interface.exports[0]).unwrap();
+    let mut check = request(&[&domain, &record_payload(2, &callable)]);
+    check[12..16].copy_from_slice(&2u32.to_le_bytes());
+    let run = |request: &[u8], depth: u32, budget: u32, capacity: usize, status: u32| {
+        let mut scratch = [u64::MAX; 2];
+        let initial = u64::from(depth) | (u64::from(budget) << 32);
+        scratch[0] = initial.to_le();
+        let mut written = usize::MAX;
+        // SAFETY: the image lives through each call. The three buffers are
+        // disjoint, initialized and large enough for the supplied lengths.
+        let actual = unsafe {
+            query(
+                request.as_ptr(),
+                request.len(),
+                scratch.as_mut_ptr().cast(),
+                capacity,
+                &mut written,
+            )
+        };
+        assert_eq!(
+            actual, status,
+            "depth {depth}, budget {budget}, capacity {capacity}"
+        );
+        assert_eq!(scratch[1], u64::MAX);
+        if status == 0 {
+            assert_eq!(written, 8);
+            assert_eq!(u64::from_le(scratch[0]), u64::from(budget - 2) << 32);
+        } else {
+            assert_eq!(written, 0);
+            assert_eq!(u64::from_le(scratch[0]), initial);
+        }
+    };
+    run(&check, 1, 2, 8, 0);
+    run(&check, 31, 65536, 8, 0);
+    run(&check, 32, 2, 8, 3);
+    run(&check, 1, 1, 8, 3);
+    for (depth, budget, capacity) in [
+        (0, 1, 8),
+        (33, 1, 8),
+        (1, 0, 8),
+        (1, 65537, 8),
+        (1, 1, 7),
+        (1, 1, 16),
+    ] {
+        run(&check, depth, budget, capacity, 4);
+    }
+    check[60] ^= 1;
+    run(&check, 1, 1, 8, 2);
+}
+
+#[test]
 fn loaded_image_returns_a_complete_validated_table() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("native-library-wire");

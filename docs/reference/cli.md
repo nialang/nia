@@ -296,6 +296,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
 Authenticate the file and its dependencies before calling `load`. Opening a
 native image can run constructors before Nia checks its contract. Use a
 drive-absolute UTF-8 path on Windows or a path starting with `/` on Unix.
+Install the plugin's required shared images beside the plugin, keeping their
+published names. The plugin directory may be separate from the executable
+and working directories. Loader settings and already loaded images may
+affect dependency selection. Nia checks the required native exports in the
+resolved dependency chain before marking the plugin ready. Keep the graph
+acyclic and within 32 dependency levels and 65,536 visits per query, counting
+each path to a shared dependency.
 Linux clients require a dynamic executable and glibc. The compiler adds
 `-ldl` and `-lc`. For cross builds, supply the target library paths with `-L`.
 
@@ -304,7 +311,7 @@ Linux clients require a dynamic executable and glibc. The compiler adds
 | `InvalidPath` | Empty, relative, too long, contains NUL or fails Windows path conversion |
 | `OpenFailed` | The OS could not load the image or its dependencies |
 | `MissingQuery` | The selected image lacks the expected query entry |
-| `Incompatible` | The complete set of requested entries failed validation |
+| `Incompatible` | The plugin or a required dependency failed contract validation, or the dependency traversal exceeded its limits |
 | `Busy` | A concurrent or reentrant load is in progress |
 | `AlreadyLoaded` | This binding already has a compatible image |
 

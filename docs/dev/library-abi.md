@@ -630,20 +630,22 @@ uint32_t query(const uint8_t *request, size_t request_len,
 ```
 
 Keep the same image pinned across sizing and retrieval. Buffers are disjoint.
-A null response with zero capacity probes the size. The provider retains no
+A null response with zero capacity probes the size of an ordinary table. The provider retains no
 addresses and performs no user initialization. Status 0 succeeds, 1 requests
-more space via written, 2 rejects identity, 3 reports a missing capability or
-entry and 4 rejects malformed input. Never expose partial slots.
+more space via written, 2 rejects identity, 3 reports a missing capability,
+entry or incompatible dependency and 4 rejects malformed input. Never expose
+partial slots.
 
 The 40-byte header contains eight ASCII bytes `NIAQUERY`, epoch and kind
-(u32 each, request 0 or response 1), total bytes (u64), record and slot counts
+(u32 each, table request 0, table response 1 or dependency check 2), total
+bytes (u64), record and slot counts
 (u32 each) and slot offset (u64). Offsets start at the header. Each record
 has a u32 kind, u32 required flags and u64 payload length. The first binds
 library and target. Follow with ordered requirements or corresponding
 responses and sorted auxiliary records referenced by full key. Use
 length-prefixed UTF-8 keys and reject duplicates, unknown mandatory records,
 missing references, overflow, overlap and trailing bytes. Requests and empty
-tables use zero count and offset. Align response base and native slot area for
+tables use zero slot count and offset. Align response base and native slot area for
 function pointers. Permit only zero alignment padding before the slots.
 The table ends exactly at written. Only validated callable records may select
 typed slots. Never persist process addresses. Unsupported pointer representations
@@ -666,6 +668,32 @@ record list, response size, slot offset/count, padding and every address before
 using any slot. Static and shared
 libraries use the same format, including runtime plugin bindings.
 
+### Provider dependency checks
+
+After validating the request, each generated provider checks the native
+contracts it compiled against through the query symbols resolved by the
+linker and loader. This happens before sizing or writing an ordinary table.
+Each direct check includes the exact requested exports and effect bounds.
+The child repeats the check for its own imports. A missing or incompatible
+contract at any level fails the parent with status 3, zero bytes written and
+an untouched response. No user entry runs during this traversal.
+
+Kind 2 is an internal provider operation using the same domain and at least
+one callable record. It never returns slots. The caller supplies an
+**initialized**, word-aligned, disjoint eight-byte buffer in the response
+argument with capacity exactly eight. The input consists of two little-endian
+u32 values, the current depth (1 through 32) and remaining visits (1 through
+65,536). On success the provider writes zero and the remaining visits after
+the subtree, then reports eight bytes written. The parent checks the status,
+length, zero marker and strict decrease before proceeding to the next sibling.
+Failure leaves the budget buffer unchanged. This operation has no sizing
+mode. The bounded traversal counts repeated paths in a diamond and rejects
+exhaustion, including cycles formed by mixing independently published images.
+The limits bound validation work without allocating a full reply for each
+level. They do not authenticate native code.
+
+### Runtime plugins
+
 With `--plugin`, the compiler generates the same typed wrappers from the
 shared index but takes the query address from the selected image. The
 binding requests all indexed exports at once. Each binding owns a single
@@ -684,6 +712,11 @@ eager binding. Linux compares the glibc link maps for the handle and the
 resolved query because `dlsym` also searches dependencies. These checks
 establish the supplying image and its ABI. The host remains responsible for
 trust in the deployment, including native initialization and dependencies.
+The shared-library deployment regression builds an index-only plugin client
+with a separate working directory. On Windows x64 and Linux x86-64 it
+rejects missing siblings, a changed required export and a cross-release
+cycle. It also rejects querying the leaf through the parent handle. The
+same process then retries successfully with a changed unrelated export.
 The Windows x64 plugin integration suite also builds a PE forwarder whose
 query resolves into a sibling dependency. It verifies that loading reports
 `MissingQuery` when the address does not belong to the selected image.

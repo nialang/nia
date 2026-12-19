@@ -14,6 +14,10 @@ pub const EFFECT_MASK_COUNT: usize = 6;
 pub const EFFECT_MASK_BYTES: usize = EFFECT_MASK_COUNT * std::mem::size_of::<u64>();
 pub const MAX_SLOTS: usize = super::MAX_EXPORTS;
 pub const MAX_REQUEST_SIZE: usize = super::MAX_RECORD;
+/// Provider-to-provider check. The bounded traversal returns no native slots.
+pub const CHECK_DEPENDENCY: u32 = 2;
+pub const MAX_DEPENDENCY_DEPTH: usize = 32;
+pub const MAX_DEPENDENCY_VISITS: usize = 65_536;
 
 pub struct Query {
     request: Vec<u8>,
@@ -24,23 +28,8 @@ pub struct Query {
 impl Query {
     /// Builds the request for a sorted subset of the library's exports.
     pub fn new(library: &Library, exports: &[Export]) -> Result<Self, String> {
-        if exports.len() > MAX_SLOTS || !exports.windows(2).all(|pair| pair[0].name < pair[1].name)
-        {
-            return Err("native library query requires unique exports in name order".into());
-        }
-        let mut request = vec![0; HEADER_SIZE];
-        request[..MAGIC.len()].copy_from_slice(MAGIC);
-        request[8..12].copy_from_slice(&PROTOCOL_EPOCH.to_le_bytes());
-        request[24..28].copy_from_slice(&(exports.len() as u32 + 1).to_le_bytes());
-        append_record(&mut request, DOMAIN, &domain(library));
-        for export in exports {
-            append_record(&mut request, CALLABLE, &callable(export)?);
-        }
-        if request.len() > MAX_REQUEST_SIZE {
-            return Err("native library query exceeds its size limit".into());
-        }
+        let request = encode_request(library, exports, 0)?;
         let request_size = request.len();
-        request[16..24].copy_from_slice(&(request_size as u64).to_le_bytes());
         let slot_width = (library.target.pointer_width() / 8) as usize;
         let slot_offset = if exports.is_empty() {
             0
@@ -66,6 +55,13 @@ impl Query {
         })
     }
 
+    pub fn dependency_request(library: &Library, exports: &[Export]) -> Result<Vec<u8>, String> {
+        if exports.is_empty() {
+            return Err("a dependency query requires at least one native export".into());
+        }
+        encode_request(library, exports, CHECK_DEPENDENCY)
+    }
+
     pub fn request(&self) -> &[u8] {
         &self.request
     }
@@ -77,6 +73,27 @@ impl Query {
     pub fn reply_size(&self) -> usize {
         self.reply_size
     }
+}
+
+fn encode_request(library: &Library, exports: &[Export], kind: u32) -> Result<Vec<u8>, String> {
+    if exports.len() > MAX_SLOTS || !exports.windows(2).all(|pair| pair[0].name < pair[1].name) {
+        return Err("native library query requires unique exports in name order".into());
+    }
+    let mut request = vec![0; HEADER_SIZE];
+    request[..MAGIC.len()].copy_from_slice(MAGIC);
+    request[8..12].copy_from_slice(&PROTOCOL_EPOCH.to_le_bytes());
+    request[12..16].copy_from_slice(&kind.to_le_bytes());
+    request[24..28].copy_from_slice(&(exports.len() as u32 + 1).to_le_bytes());
+    append_record(&mut request, DOMAIN, &domain(library));
+    for export in exports {
+        append_record(&mut request, CALLABLE, &callable(export)?);
+    }
+    if request.len() > MAX_REQUEST_SIZE {
+        return Err("native library query exceeds its size limit".into());
+    }
+    let request_size = request.len();
+    request[16..24].copy_from_slice(&(request_size as u64).to_le_bytes());
+    Ok(request)
 }
 
 pub fn domain(library: &Library) -> Vec<u8> {

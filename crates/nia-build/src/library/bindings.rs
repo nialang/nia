@@ -30,7 +30,10 @@ fn literal(bytes: &[u8]) -> String {
     result
 }
 
-pub(super) fn provider(library: &Library) -> Result<String, String> {
+pub(super) fn provider(
+    library: &Library,
+    dependencies: &[DependencyCheck],
+) -> Result<String, String> {
     let mut code = String::from("using niaProvider;\n");
     for name in library.interface.records()?.keys() {
         writeln!(code, "using niaProvider::{{{name}}};").unwrap();
@@ -47,6 +50,9 @@ const nia_query_header_size: usize = {};
 const nia_query_record_header_size: usize = {};
 const nia_query_max_slots: usize = {};
 const nia_query_max_request_size: usize = {};
+const nia_query_check_dependency: u64 = {};
+const nia_query_max_depth: u64 = {};
+const nia_query_max_visits: u64 = {};
 "#,
         literal(query::MAGIC),
         literal(&query::domain(library)),
@@ -57,10 +63,14 @@ const nia_query_max_request_size: usize = {};
         query::RECORD_HEADER_SIZE,
         query::MAX_SLOTS,
         query::MAX_REQUEST_SIZE,
+        query::CHECK_DEPENDENCY,
+        query::MAX_DEPENDENCY_DEPTH,
+        query::MAX_DEPENDENCY_VISITS,
     )
     .unwrap();
     code.push_str(COMMON);
     code.push_str(&PROVIDER.replace("nia_query_symbol", &library.symbol()));
+    dependency_checks(&mut code, dependencies);
     code.push_str(
         "\nfun nia_query_find_entry(payload: usize, size: usize) (u32, usize, usize) {\n",
     );
@@ -100,6 +110,35 @@ const nia_query_max_request_size: usize = {};
     }
     code.push_str("    (nia_query_entry_missing, 0, 0)\n}\n");
     Ok(code)
+}
+
+pub(super) struct DependencyCheck {
+    pub symbol: String,
+    pub request: Vec<u8>,
+}
+
+fn dependency_checks(code: &mut String, dependencies: &[DependencyCheck]) {
+    for dependency in dependencies {
+        writeln!(code, "extern fun {}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;", dependency.symbol).unwrap();
+    }
+    code.push_str("\nfun nia_query_check_children(depth: u64, visits: u64) u64 {\n");
+    if dependencies.is_empty() {
+        code.push_str("    _ = depth;\n    visits\n}\n");
+        return;
+    }
+    code.push_str("    let mut remaining = visits;\n");
+    for dependency in dependencies {
+        writeln!(
+            code,
+            r#"    remaining = nia_query_check_child(&{}, &{}[0], {}, depth, remaining);
+    if remaining == u64::MAX {{ return u64::MAX; }}"#,
+            dependency.symbol,
+            literal(&dependency.request),
+            dependency.request.len()
+        )
+        .unwrap();
+    }
+    code.push_str("    remaining\n}\n");
 }
 
 fn reply(

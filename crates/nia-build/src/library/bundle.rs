@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stage the resolved dependency graph without reopening it for resolution.
-use super::{Binding, Dependency, Imports, bundled_dependency_index};
+use super::{Binding, Dependency, Imports, bindings::DependencyCheck, bundled_dependency_index};
 use nia_package_metadata::library::{
-    ArtifactPaths, Import, Interface, NativeDependency, NativeLinkInput,
+    ArtifactPaths, Import, Interface, NativeDependency, NativeLinkInput, query,
 };
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
 pub(super) struct Bundle<'a> {
     pub(super) edges: Vec<NativeDependency>,
+    pub(super) checks: Vec<DependencyCheck>,
     resolved: BTreeMap<String, &'a Import>,
     inputs: BTreeMap<String, NativeLinkInput>,
 }
@@ -23,6 +24,7 @@ impl Imports {
         let template_calls = interface.template_native_library_calls();
         let mut bundle = Bundle {
             edges: Vec::new(),
+            checks: Vec::new(),
             resolved: self
                 .0
                 .iter()
@@ -39,6 +41,20 @@ impl Imports {
             }
             let identity = dependency.import.library.identity();
             let mut required_exports = dependency.native_exports(roots);
+            // Only calls made by this provider belong in its bootstrap.
+            // Template-only requirements apply at client instantiation.
+            if !required_exports.is_empty() {
+                let library = &dependency.import.library;
+                let names = required_exports
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                let contract = library.requirements(&names)?;
+                bundle.checks.push(DependencyCheck {
+                    symbol: library.symbol(),
+                    request: query::Query::dependency_request(library, &contract.exports)?,
+                });
+            }
             required_exports.extend(
                 template_calls
                     .iter()
@@ -111,7 +127,7 @@ impl Bundle<'_> {
         destination_root: &Path,
         depth: usize,
     ) -> Result<(), String> {
-        if depth >= 32 {
+        if depth >= query::MAX_DEPENDENCY_DEPTH {
             return Err("native library dependency closure exceeds the nesting limit".into());
         }
         let import = *self

@@ -764,7 +764,15 @@ pub fn publish(
         } else {
             Vec::new()
         };
-        publish_native(driver, request, &library, &stage, &output, &inputs)?;
+        publish_native(
+            driver,
+            request,
+            &library,
+            &stage,
+            &output,
+            &inputs,
+            &bundle.checks,
+        )?;
     }
     library.seal_with_dependencies(&output, bundle.edges)?;
     fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
@@ -782,6 +790,7 @@ fn publish_native(
     stage: &Path,
     output: &Path,
     inputs: &[ImageDependency],
+    checks: &[bindings::DependencyCheck],
 ) -> Result<(), String> {
     request
         .module_map
@@ -791,7 +800,7 @@ fn publish_native(
         format!("@nialib/{}/query.nia", library.identity()),
     );
     driver
-        .set_source_path(request.entry_path.clone(), provider(library)?)
+        .set_source_path(request.entry_path.clone(), provider(library, checks)?)
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
     let render = |error| nia_driver::render_driver_error(&error, None, None);

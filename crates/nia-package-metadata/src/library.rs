@@ -2929,6 +2929,23 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     }
 
     #[test]
+    fn dependency_checks_preserve_the_exact_callable_records() {
+        let library = requirements_library();
+        let exports = &library.interface.exports;
+        let table = query::Query::new(&library, &exports[..1]).unwrap();
+        let mut expected = table.request().to_vec();
+        expected[12..16].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            query::Query::dependency_request(&library, &exports[..1]).unwrap(),
+            expected
+        );
+        assert!(query::Query::dependency_request(&library, &[]).is_err());
+        let mut reversed = exports.clone();
+        reversed.reverse();
+        assert!(query::Query::dependency_request(&library, &reversed).is_err());
+    }
+
+    #[test]
     fn static_archives_and_shared_import_libraries_use_distinct_target_paths() {
         let mut library = requirements_library();
         let root = Path::new("dist");

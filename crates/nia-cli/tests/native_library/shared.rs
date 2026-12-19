@@ -285,3 +285,114 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .output_timeout_for_runtime("run relocated shared client");
     assert_eq!(result.status.code(), Some(42), "{result:?}");
 }
+
+fn install_plugin(original: &Path, path: &Path, dependency: Option<&Path>) -> PathBuf {
+    fs::create_dir(path).unwrap();
+    let plugin = path.join(original.file_name().unwrap());
+    fs::copy(original, &plugin).unwrap();
+    if let Some(dep) = dependency {
+        let image = shared_image(dep);
+        fs::copy(&image, path.join(image.file_name().unwrap())).unwrap();
+    }
+    plugin
+}
+
+#[test]
+fn plugin_checks_its_deployed_dependency_before_publishing_slots() {
+    let _resources = acquire_test_resources(TestWorkload::Build);
+    let root = test_dir("plugin-deployment");
+    super::requirements::publish(&root, "leaf", "i32", "i32");
+    let leaf = root.join("leaf");
+    let wrapper = publish(
+        &root,
+        "wrapper",
+        "using leaf; pub fun answer() i32 { leaf::answer() + 3 }",
+        Some(&leaf),
+    );
+    let index = root.join("plugin.nialib");
+    fs::rename(wrapper.join("interface.nialib"), &index).unwrap();
+    let original = shared_image(&wrapper);
+    let leaf_index = root.join("leaf.nialib");
+    fs::rename(leaf.join("interface.nialib"), &leaf_index).unwrap();
+    let missing = install_plugin(&original, &root.join("missing"), None);
+    fs::remove_dir_all(&leaf).unwrap();
+    // The wrapper queried only answer. Changing the other export is safe.
+    super::requirements::publish(&root, "leaf", "i32", "u32");
+    let valid = install_plugin(&original, &root.join("complete distribution"), Some(&leaf));
+    fs::remove_dir_all(&leaf).unwrap();
+    super::requirements::publish(&root, "leaf", "u32", "i32");
+    let incompatible = install_plugin(&original, &root.join("incompatible"), Some(&leaf));
+    fs::remove_dir_all(leaf).unwrap();
+    fs::remove_dir_all(wrapper).unwrap();
+
+    // Neither release has a cycle by itself. Combining the newer wrapper
+    // with a leaf compiled against the older wrapper creates one at load.
+    let old = publish(&root, "wrapper", "pub fun answer() i32 { 40 }", None);
+    let recursive = publish(
+        &root,
+        "requirements",
+        "using wrapper; pub fun answer() i32 { wrapper::answer() }",
+        Some(&old),
+    );
+    let cycle = install_plugin(&missing, &root.join("cycle"), Some(&recursive));
+    fs::remove_dir_all(recursive).unwrap();
+    fs::remove_dir_all(old).unwrap();
+
+    let source = root.join("client.nia");
+    fs::write(&source, r#"using frames;
+using leaf;
+using std::plugin::LoadError;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    let missing = match init.args().get(1) { ?value => value, null => return process::ExitCode(1)!, };
+    let wrong = match init.args().get(2) { ?value => value, null => return process::ExitCode(2)!, };
+    let valid = match init.args().get(3) { ?value => value, null => return process::ExitCode(3)!, };
+    match frames::load(missing.bytes()) {
+        LoadError::OpenFailed! => {},
+        _ => return process::ExitCode(4)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(5)!; }
+    match frames::load(wrong.bytes()) {
+        LoadError::Incompatible! => {},
+        !_ => return process::ExitCode(6)!,
+        _ => return process::ExitCode(7)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(8)!; }
+    match leaf::load(valid.bytes()) {
+        LoadError::MissingQuery! => {},
+        _ => return process::ExitCode(11)!,
+    }
+    if leaf::isCompatible() { return process::ExitCode(12)!; }
+    match frames::load(valid.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(9)!,
+    }
+    if not frames::isCompatible() { return process::ExitCode(10)!; }
+    process::ExitCode(frames::answer())!
+}"#).unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let result = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .arg("--plugin")
+        .arg(format!("frames={}", index.display()))
+        .arg("--plugin")
+        .arg(format!("leaf={}", leaf_index.display()))
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_in_session("link an index-only plugin client");
+    assert!(result.status.success(), "{result:?}");
+    let cwd = root.join("elsewhere");
+    fs::create_dir(&cwd).unwrap();
+    for wrong in [incompatible, cycle] {
+        let run = Command::new(&exe)
+            .current_dir(&cwd)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("DYLD_LIBRARY_PATH")
+            .arg(&missing)
+            .arg(&wrong)
+            .arg(&valid)
+            .output_timeout_for_runtime("reject incomplete plugin deployments and retry");
+        assert_eq!(run.status.code(), Some(42), "{}: {run:?}", wrong.display());
+    }
+}

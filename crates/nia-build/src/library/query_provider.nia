@@ -64,6 +64,24 @@ fun nia_query_overlaps(first: usize, firstLength: usize, second: usize, secondLe
         first < second + secondLength and second < first + firstLength
 }
 
+// Each child consumes at least one visit. A failed call or malformed
+// acknowledgement must never increase the remaining budget.
+fun nia_query_check_child(query: &extern fun(usize, usize, usize, usize, usize) u32,
+    request: &u8, length: usize, depth: u64, visits: u64) u64 {
+    if visits == 0 or depth >= nia_query_max_depth { return u64::MAX; }
+    let mut scratch: u64 = 0;
+    let address = &mut scratch as usize;
+    let mut written: usize = 0;
+    nia_query_write_little(address, 8, (visits << 32) | (depth + 1));
+    if query(request as usize, length, address, 8, &mut written as usize) != 0 or
+        written != 8 or nia_query_read_little(address, 4) != 0 {
+        return u64::MAX;
+    }
+    let remaining = nia_query_read_little(address + 4, 4);
+    if remaining >= visits { return u64::MAX; }
+    remaining
+}
+
 extern fun nia_query_symbol(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32 {
     let word = std::builtin::size[usize]();
     if request == 0 or length < nia_query_header_size or length > nia_query_max_request_size or
@@ -77,7 +95,9 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
     }
     let outLength = written as &mut usize;
     outLength.* = 0;
-    if not nia_query_matches(request, &nia_query_magic[0], 8) or nia_query_read_little(request + 12, 4) != 0 or
+    let operation = nia_query_read_little(request + 12, 4);
+    if not nia_query_matches(request, &nia_query_magic[0], 8) or
+        (operation != 0 and operation != nia_query_check_dependency) or
         nia_query_read_little(request + 16, 8) != length as u64 or
         nia_query_read_little(request + 28, 4) != 0 or nia_query_read_little(request + 32, 8) != 0 {
         return 4;
@@ -116,6 +136,24 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
         record += 1;
     }
     if cursor != length { return 4; }
+
+    // A provider checks its direct native contracts before handing out any
+    // slots. Nested checks exchange an initialized, fixed-size work budget
+    // instead of allocating a reply table at each step.
+    if operation == nia_query_check_dependency {
+        if count < 2 or capacity != 8 { return 4; }
+        let depth = nia_query_read_little(response, 4);
+        let visits = nia_query_read_little(response + 4, 4);
+        if depth == 0 or depth > nia_query_max_depth or visits == 0 or visits > nia_query_max_visits {
+            return 4;
+        }
+        let remaining = nia_query_check_children(depth, visits - 1);
+        if remaining > visits - 1 { return 3; }
+        nia_query_write_little(response, 8, remaining << 32);
+        outLength.* = 8;
+        return 0;
+    }
+    if nia_query_check_children(0, nia_query_max_visits) > nia_query_max_visits { return 3; }
 
     let slotCount = count - 1;
     let slotOffset = if slotCount == 0 { 0 } else { (length + word - 1) / word * word };

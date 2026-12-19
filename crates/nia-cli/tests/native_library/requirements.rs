@@ -3,7 +3,7 @@ use super::{copy_image_to_client, support};
 use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
-fn publish(root: &Path, directory: &str, answer_type: &str, unused_type: &str) {
+pub(super) fn publish(root: &Path, directory: &str, answer_type: &str, unused_type: &str) {
     publish_release(root, directory, answer_type, unused_type, "39", false);
 }
 
