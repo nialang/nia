@@ -632,6 +632,12 @@ handles and trusted deployment paths. Bare environments need a static or host
 adapter. Libraries supply no process startup and declare required system,
 runtime, trap and stack services.
 
+The publication API checks the driver's CPU level and the request's startup
+mode before gathering roots or reading the declaration. Only the target
+baseline and bare runtime are accepted, including for template packages.
+Bare disables executable startup injection. It does not rule out references
+to external services from the provider.
+
 Artifact roles come from the checked index. ELF and Mach-O static archives
 use `.a`. A COFF static archive uses `lib<query-symbol>.lib`, while the
 Windows shared image uses `<query-symbol>.dll` with the distinct

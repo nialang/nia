@@ -407,7 +407,50 @@ fn archive_link_input(library: &Library, path: PathBuf) -> Result<StaticArchiveL
     read().map_err(|error| format!("cannot read library archive {}: {error}", path.display()))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PublicationError {
+    Cpu(nia_target::CpuLevel),
+    StartupRuntime,
+    Library(String),
+}
+
+impl std::fmt::Display for PublicationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cpu(cpu) => write!(
+                f,
+                "native library publication requires baseline CPU, got {}",
+                cpu.name()
+            ),
+            Self::StartupRuntime => f.write_str("native library publication requires bare runtime"),
+            Self::Library(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for PublicationError {}
+
+/// Publish a library with the target's baseline instruction set and no
+/// executable startup. Check the actual codegen and source-selection inputs.
 pub fn publish(
+    driver: &Driver,
+    request: CheckRequest,
+    imports: &Imports,
+    declaration: &Path,
+    destination: &Path,
+) -> Result<(), PublicationError> {
+    let cpu = driver.config().cpu;
+    if cpu != nia_target::CpuLevel::Baseline {
+        return Err(PublicationError::Cpu(cpu));
+    }
+    if request.runtime != nia_driver::RuntimeSpec::Bare {
+        return Err(PublicationError::StartupRuntime);
+    }
+    publish_package(driver, request, imports, declaration, destination)
+        .map_err(PublicationError::Library)
+}
+
+fn publish_package(
     driver: &Driver,
     request: CheckRequest,
     imports: &Imports,
@@ -557,7 +600,47 @@ fn link_shared(
 
 #[cfg(test)]
 mod tests {
-    use super::create_library_stage;
+    use super::{Imports, PublicationError, create_library_stage, publish};
+    use nia_driver::{CheckRequest, Driver, DriverConfig, RuntimeSpec};
+    use nia_target::{CpuLevel, TargetConfig};
+
+    #[test]
+    fn publication_rejects_incompatible_driver_inputs_before_reading_the_declaration() {
+        let target = TargetConfig::host().unwrap();
+        let toolchain = crate::tests::test_toolchain_layout_for(target);
+        let startup = RuntimeSpec::freestanding(&toolchain, &target).unwrap();
+        let root = nia_test_support::test_dir("library-publication-inputs");
+        for (cpu, runtime, reason) in [
+            (
+                CpuLevel::Native,
+                RuntimeSpec::Bare,
+                PublicationError::Cpu(CpuLevel::Native),
+            ),
+            (
+                CpuLevel::X86_64V3,
+                RuntimeSpec::Bare,
+                PublicationError::Cpu(CpuLevel::X86_64V3),
+            ),
+            (
+                CpuLevel::Baseline,
+                startup,
+                PublicationError::StartupRuntime,
+            ),
+        ] {
+            let driver = Driver::with_config(DriverConfig::new(toolchain.clone()).with_cpu(cpu));
+            let request =
+                CheckRequest::new(root.join("absent.nia").to_string_lossy()).with_runtime(runtime);
+            let result = publish(
+                &driver,
+                request,
+                &Imports(Vec::new()),
+                &root.join("absent.toml"),
+                &root.join("output/dist"),
+            );
+            assert_eq!(result.unwrap_err(), reason);
+            assert!(!root.join("output").exists());
+        }
+    }
 
     #[test]
     fn concurrent_library_stages_have_independent_owned_roots() {

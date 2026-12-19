@@ -211,8 +211,10 @@ nia check client.nia -M math=dist/interface.nialib
 nia emit --exe client.nia -M math=dist/interface.nialib -o app
 ```
 
-Choose a new output directory. Publish with the bare runtime and baseline
-CPU. Checking a client requires only the index. Linking with `-M` requires
+Choose a new output directory. Publication requires `--runtime bare` and
+`--cpu baseline`, the defaults for `emit --obj`. It rejects `--cpu native`
+even on the build host. Omit `--opt-report` when publishing.
+Checking a client requires only the index. Linking with `-M` requires
 the native files alongside the index.
 
 * With `linkage = "static"`, publication writes a native archive. The linker

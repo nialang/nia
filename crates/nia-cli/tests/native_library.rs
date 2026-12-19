@@ -135,6 +135,56 @@ exports=["answer","swap"]
 }
 
 #[test]
+fn publication_reports_the_incompatible_option_and_accepts_explicit_defaults() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-publication-options");
+    let source = root.join("provider.nia");
+    let spec = root.join("exports.toml");
+    let output = root.join("dist");
+    fs::write(&source, "pub fun answer() i32 { 42 }").unwrap();
+    fs::write(&spec, "publisher='example'\nname='frames'\nseries='stable'\nlinkage='static'\nexports=['answer']\n").unwrap();
+    let run = |args: &[&str]| {
+        support::nia_command()
+            .args(["--diagnostics-format=json", "emit", "--obj"])
+            .arg(&source)
+            .arg("--publish-library")
+            .arg(&spec)
+            .arg("--out-dir")
+            .arg(&output)
+            .args(args)
+            .output_timeout_in_session("check publication options")
+    };
+    for (arg, code, reason) in [
+        (
+            "--cpu=native",
+            "E0103",
+            "native library publication requires baseline CPU, got native",
+        ),
+        (
+            "--runtime=freestanding",
+            "E0103",
+            "native library publication requires bare runtime",
+        ),
+        (
+            "--opt-report",
+            "E0105",
+            "--opt-report cannot be used with --publish-library",
+        ),
+    ] {
+        let result = run(&[arg]);
+        assert!(!result.status.success(), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], code, "{report}");
+        assert_eq!(diagnostic["summary"], reason, "{report}");
+        assert!(!output.exists());
+    }
+    let result = run(&["--cpu=baseline", "--runtime=bare"]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(output.join("interface.nialib").is_file());
+}
+
+#[test]
 fn publication_rejects_unavailable_or_open_exports_without_installing_files() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("native-library-invalid");

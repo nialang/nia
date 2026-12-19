@@ -1304,15 +1304,14 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
         return library_error(message, format);
     }
     if let Some(path) = options.publish_library {
-        if options.runtime != RuntimeMode::Bare
-            || context.settings.cpu.unwrap_or_default() != nia_target::CpuLevel::Baseline
-            || context.opt_report
-        {
-            return library_error(
-                "native libraries require bare runtime, baseline CPU and no optimization report"
-                    .into(),
+        use nia_build::library::PublicationError;
+        if context.opt_report {
+            report_boundary_error(
+                nia_diagnostic::codes::CLI_USAGE,
+                "--opt-report cannot be used with --publish-library",
                 format,
             );
+            return ExitCode::FAILURE;
         }
         return match nia_build::library::publish(
             &driver,
@@ -1322,7 +1321,15 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
             &options.out_dir,
         ) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(message) => library_error(message, format),
+            Err(PublicationError::Library(message)) => library_error(message, format),
+            Err(error @ (PublicationError::Cpu(_) | PublicationError::StartupRuntime)) => {
+                report_boundary_error(
+                    nia_diagnostic::codes::TARGET_CONFIG,
+                    &error.to_string(),
+                    format,
+                );
+                ExitCode::FAILURE
+            }
         };
     }
     let output = time_summary_stage(context.settings.timings, "emit_native_objects", || {
