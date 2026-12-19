@@ -69,7 +69,11 @@ baselines.
   all immediate members under the selection before walking them in path order.
   Use depth 1 or greater and omit age options. A budget too small for the
   profile and member listings fails. Groups are sorted by measured bytes.
-  `members` counts paths directly under the selection. Check
+  `members` counts paths directly under the selection. `distinct_hashes`
+  counts different observed filename hashes per stem, including immediate
+  unit directories inside named build parents. Repeated extensions and
+  codegen objects for one hash count once. The unknown group has no hash
+  count (`null` in JSON, `-` in text). Partial counts are lower bounds. Check
   `incomplete_members` and `measurement_complete` before ranking groups.
   An unrecognized stem appears as `null` in JSON or `<unknown>` in text.
   The stem is a filename hint. Several packages can have a target of the

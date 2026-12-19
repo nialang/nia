@@ -156,6 +156,7 @@ fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
         let group = &grouped[0];
         assert_eq!(group["stem"], "storage_fixture");
         assert_eq!(group["members"], members);
+        assert_eq!(group["distinct_hashes"], members);
         assert_eq!(group["measurement_complete"], true);
         assert_eq!(group["apparent_bytes"], rows[0]["apparent_bytes"]);
         assert_eq!(
@@ -344,12 +345,89 @@ fn grouped_storage_matches_exact_stems_and_keeps_unknown_bytes() {
             }
         );
         assert_eq!(rows[0]["members"], 2);
+        assert_eq!(
+            rows[0]["distinct_hashes"],
+            if entry == "incremental" { 2 } else { 1 }
+        );
         assert_eq!(rows[0]["apparent_bytes"], 12);
         assert_eq!(rows[1]["apparent_bytes"], 2);
         assert!(rows[2]["stem"].is_null());
+        assert_eq!(rows[2].get("distinct_hashes"), Some(&Value::Null));
         assert_eq!(rows[2]["apparent_bytes"], 1);
         assert!(rows.iter().all(|row| row["measurement_complete"] == true));
     }
+}
+
+#[test]
+fn cargo_hash_counts_distinguish_units_from_paths_in_mixed_profiles() {
+    let root = test_dir("storage-unit-count");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    for name in [
+        "build/pkg/0123456789abcdef/out/libpkg.rlib",
+        "build/pkg/fedcba9876543210/fingerprint/dep",
+        "build/pkg/notes",
+        "build/pkg-0123456789abcdef/out/script",
+        "deps/libpkg-0123456789abcdef.rlib",
+        "deps/pkg-0123456789abcdef.d",
+        "deps/pkg-fedcba9876543210.pkg.b006a4b0a18ec952-cgu.01.rcgu.o",
+        "deps/pkg-fedcba9876543210.pkg.b006a4b0a18ec952-cgu.02.rcgu.o",
+        "deps/pkg-fedcba9876543210.other.b006a4b0a18ec952-cgu.01.rcgu.o",
+        "deps/pkg-fedcba9876543210.pkg.invalid-cgu.01.rcgu.o",
+        "deps/pkg-fedcba9876543210.pkg.b006a4b0a18ec952-cgu.xx.rcgu.o",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, [1]).unwrap();
+    }
+    let build = groups(&root, "build", "40");
+    assert_eq!(build.len(), 1);
+    assert_eq!(build[0]["members"], 2);
+    assert_eq!(build[0]["distinct_hashes"], 2);
+    let deps = groups(&root, "deps", "40");
+    assert_eq!(deps[0]["stem"], "pkg");
+    assert_eq!(deps[0]["distinct_hashes"], 2);
+    assert_eq!(deps[0]["apparent_bytes"], 4);
+    assert_eq!(deps[1]["stem"], Value::Null);
+    assert_eq!(deps[1]["apparent_bytes"], 3);
+    let text = report(
+        &root,
+        &[
+            "--entry",
+            "build",
+            "--group-cargo",
+            "--measure-bytes",
+            "--max-depth",
+            "5",
+            "--max-entries",
+            "40",
+        ],
+    );
+    assert!(text.status.success());
+    let table = String::from_utf8(text.stdout).unwrap();
+    assert!(table.starts_with("stem\tmembers\tdistinct_hashes\t"));
+    assert!(table.lines().nth(1).unwrap().starts_with("pkg\t2\t2\t"));
+}
+
+#[test]
+fn grouped_storage_counts_only_hashes_seen_within_the_walk_budget() {
+    let root = test_dir("storage-unit-budget");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    for hash in ["0123456789abcdef", "fedcba9876543210"] {
+        fs::create_dir_all(root.join("build/pkg").join(hash)).unwrap();
+    }
+    // Two profile entries and one member leave one visit for a nested unit.
+    let partial = groups(&root, "build", "4");
+    assert_eq!(partial[0]["distinct_hashes"], 1);
+    assert_eq!(partial[0]["measured_entries"], 2);
+    assert_eq!(partial[0]["incomplete_members"], 1);
+    assert_eq!(partial[0]["measurement_complete"], false);
+    // With no visits left the walker cannot inspect the last directory.
+    let exhausted = groups(&root, "build", "5");
+    assert_eq!(exhausted[0]["distinct_hashes"], 2);
+    assert_eq!(exhausted[0]["measurement_complete"], false);
+    let full = groups(&root, "build", "6");
+    assert_eq!(full[0]["distinct_hashes"], 2);
+    assert_eq!(full[0]["measurement_complete"], true);
 }
 
 #[test]

@@ -228,7 +228,11 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 
   Use `build` or `deps` to inspect the corresponding artifacts. Grouping
   preserves unrecognized paths in a separate row. A stem can be shared by
-  unrelated crates. Incomplete groups report lower bounds.
+  unrelated crates. Compare `members` (immediate paths) with
+  `distinct_hashes` (observed hashes per stem, including nested build units).
+  Several codegen objects can belong to one hash. The unknown row has a
+  null hash count. Incomplete groups report lower bounds. Neither value
+  establishes package ownership or how much disk space can be reclaimed.
 - Cargo owns its [build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html).
   Cargo 1.100 changed the internal layout. A checkout used by different
   versions can contain artifacts under both `build` and `deps`. Inspect
@@ -243,7 +247,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 
   Substitute the intended target and package. Use `-v` to inspect paths
   including host artifacts. Even a package-specific clean can invalidate
-  multiple builds. Keep unrelated scratch and evidence under separate
+  multiple builds. A zero-file preview can coexist with older artifacts in
+  `deps` that the current Cargo does not select. Check the profile inventory
+  separately. Keep unrelated scratch and evidence under separate
   ownership and avoid deleting individual hashed directories by age.
   To check growth after edits, run the isolated Cargo fixture with
   `cargo test -p nia-maintain --test storage storage_tracks_cargo_edits_reuse_and_cleanup_preview -- --nocapture`.
