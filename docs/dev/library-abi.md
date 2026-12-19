@@ -131,7 +131,9 @@ native artifact. Executable emission now collects called and referenced public
 functions from checked semantic facts and resolves them against the opened
 library interface. A linked `isCompatible()` queries every native export, so
 the client sidecar and any published dependency edge record the full table.
-The plugin probe only reads the binding's loaded state. Client-instantiated
+For a plugin, `load()` requests the whole table and records all its exports
+in the executable's requirements. The plugin's `isCompatible()` only reads
+the binding's loaded state and adds no requirements. Client-instantiated
 templates have no runtime ABI root of their own, while their calls to native
 wrappers remain visible in the semantic root set. The CLI stores each
 non-empty requirement beside the executable in a hashed, alias-specific

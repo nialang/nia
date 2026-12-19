@@ -45,10 +45,13 @@ impl Dependency {
         let Some(names) = roots.get(&library.identity()) else {
             return BTreeSet::new();
         };
-        // The linked probe queries the entire table. The plugin probe only
-        // reads the binding's loaded state.
-        let all =
-            self.binding == Binding::Linked && names.iter().any(|name| name == "isCompatible");
+        // Persist the same set the generated binding queries. A plugin's
+        // isCompatible only reads the state published by load.
+        let table_query = match self.binding {
+            Binding::Linked => "isCompatible",
+            Binding::Plugin => "load",
+        };
+        let all = names.iter().any(|name| name == table_query);
         library
             .interface
             .exports

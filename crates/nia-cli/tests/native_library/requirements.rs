@@ -143,6 +143,62 @@ fn build_client(source: &Path, index: &Path, executable: &Path) -> std::process:
 }
 
 #[test]
+fn plugin_load_records_all_queried_exports_but_a_state_probe_records_none() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-query-requirements");
+    publish(&root, "first", "i32", "i32");
+    publish(&root, "changed", "i32", "u32");
+    let source = root.join("client.nia");
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let build = |release: &str| {
+        support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(&source)
+            .arg("--plugin")
+            .arg(format!(
+                "frames={}",
+                root.join(release).join("interface.nialib").display()
+            ))
+            .arg("-o")
+            .arg(&executable)
+            .output_timeout_in_session("check persisted plugin query requirements")
+    };
+    let write_client = |body: &str| {
+        fs::write(
+            &source,
+            format!(
+                r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {{
+    _ = init;
+    {body}
+    process::ExitCode(0)!
+}}"#
+            ),
+        )
+        .unwrap();
+    };
+    write_client("if frames::isCompatible() { return process::ExitCode(1)!; }");
+    for release in ["first", "changed"] {
+        let probe = build(release);
+        assert!(probe.status.success(), "{probe:?}");
+    }
+    write_client(
+        r#"match frames::load(b"/test") { !_ => {}, _ => return process::ExitCode(2)!, }"#,
+    );
+    let loaded = build("first");
+    assert!(loaded.status.success(), "{loaded:?}");
+    let changed = build("changed");
+    let error = String::from_utf8_lossy(&changed.stderr);
+    assert!(
+        !changed.status.success()
+            && error.contains("unused")
+            && error.contains("existing client requirements"),
+        "{changed:?}"
+    );
+}
+
+#[test]
 fn linked_compatibility_probe_requires_the_whole_query() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("compatibility-probe");

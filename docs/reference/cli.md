@@ -308,6 +308,11 @@ Linux clients require a dynamic executable and glibc. The compiler adds
 | `Busy` | A concurrent or reentrant load is in progress |
 | `AlreadyLoaded` | This binding already has a compatible image |
 
+Calling or referencing `math::load` records every native export in the index
+as a client requirement, including entries the client never calls directly.
+The loader requests all of them together. A state check alone adds no
+requirements.
+
 After a failed attempt the binding can retry. `math::isCompatible()` stays
 false until the full table is ready. Calling an export before then traps.
 Success pins the image until process exit. To change images, restart the
