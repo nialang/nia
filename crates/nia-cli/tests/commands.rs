@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{
-    io::Read,
-    process::{Command, Stdio},
-};
+use std::{process::Command, time::Duration};
 
 #[cfg(target_os = "linux")]
-use std::{os::fd::FromRawFd, thread};
+use std::{io::Read, os::fd::FromRawFd, process::Stdio, thread};
 
 use crate::support;
 
@@ -652,29 +649,18 @@ fun main() i32 {
     )
     .expect("write source");
 
-    let mut child = support::nia_command()
-        .arg("emit")
-        .arg("--checked")
-        .arg(&main)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn nia emit --checked");
-    let mut stdout = child.stdout.take().expect("capture nia stdout");
-    let mut first_byte = [0_u8; 1];
-    stdout
-        .read_exact(&mut first_byte)
-        .expect("checked output should produce bytes");
-    drop(stdout);
-
-    let output = child.wait_with_output().expect("wait for nia");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let _session =
+        nia_test_support::acquire_test_resources(nia_test_support::TestWorkload::Compiler);
+    let mut child = nia_test_support::InteractiveChild::spawn_in_session(
+        support::nia_command()
+            .args(["emit", "--checked"])
+            .arg(&main),
+        "nia emit --checked",
     );
-    assert_eq!(output.status.code(), Some(0));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    child.read_byte_and_close_stdout(Duration::from_secs(60));
+    let status = child.wait_timeout(Duration::from_secs(60));
+    let stderr = child.stderr_tail();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
     assert!(!stderr.contains("This is a compiler bug"), "{stderr}");
     assert!(!stderr.contains("Broken pipe"), "{stderr}");
 }
@@ -759,10 +745,8 @@ fn run_with_terminal_stderr(mut command: Command) -> (std::process::ExitStatus, 
 
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     command.stderr(Stdio::from(slave));
-    let mut child = command.spawn().expect("spawn nia with terminal stderr");
-    drop(command);
+    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
     let reader = thread::spawn(move || {
-        let mut master = unsafe { std::fs::File::from_raw_fd(master) };
         let mut stderr = Vec::new();
         let mut buffer = [0_u8; 4096];
         loop {
@@ -775,7 +759,8 @@ fn run_with_terminal_stderr(mut command: Command) -> (std::process::ExitStatus, 
         }
         stderr
     });
-    let status = child.wait().expect("wait for nia");
+    let status = command.status_timeout_for_compiler("nia with terminal stderr");
+    drop(command);
     let stderr = reader.join().expect("join terminal stderr reader");
     (status, stderr)
 }

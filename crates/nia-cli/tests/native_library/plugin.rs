@@ -4,13 +4,25 @@ use nia_test_support::{CommandExt, TestWorkload};
 use std::{fs, path::Path, process::Command};
 
 #[cfg(any(all(windows, target_arch = "x86_64"), all(unix, target_os = "linux")))]
-use std::{
-    io::{Read, Write},
-    process::Stdio,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io::Write, time::Duration};
+
+#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
+fn run_lifecycle_client(executable: &Path, image: &Path, check: impl FnOnce()) {
+    let mut child = nia_test_support::InteractiveChild::spawn_for_runtime(
+        Command::new(executable).arg(image),
+        "plugin lifecycle client",
+    );
+    let timeout = Duration::from_secs(10);
+    assert_eq!(child.read_byte_and_close_stdout(timeout), b'R');
+    check();
+    child.take_stdin().unwrap().write_all(&[1]).unwrap();
+    assert_eq!(
+        child.wait_timeout(timeout).code(),
+        Some(0),
+        "{}",
+        child.stderr_tail()
+    );
+}
 
 fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: bool) {
     let source = root.join(format!("{directory}.nia"));
@@ -622,6 +634,7 @@ fn plugin_releases_a_failed_linux_image_before_publishing_or_retrying() {
         r#"using frames;
 using std::io;
 using std::io::Reader;
+using std::io::Writer;
 using std::plugin::LoadError;
 using std::process;
 
@@ -638,6 +651,10 @@ pub fun main(init: process::Init) process::ExitCode!() {
         LoadError::Incompatible! => {},
         _ => return process::ExitCode(12)!,
     }
+    let mut buffer: [u8; 8] = [0; 8];
+    let mut stdout = io::FileWriter::stdout(&mut buffer[..]);
+    stdout.writeByte(b'R').?;
+    stdout.flush().?;
     let mut byte: [u8; 1] = [0];
     let mut input = io::FileReader::stdin(&mut byte[..]);
     _ = input.read(&mut byte[..]);
@@ -660,42 +677,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let mut child = Command::new(&executable)
-        .arg(&image)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut unloaded = false;
-    while Instant::now() < deadline {
-        if fs::read_to_string(&marker)
-            .map(|contents| contents.matches("unloaded\n").count() >= 2)
-            .unwrap_or(false)
-        {
-            unloaded = true;
-            break;
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("failed-image lifecycle client exited early with {status}");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    if !unloaded {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!(
-            "failed plugin image was not unloaded before the binding remained retryable: {}",
-            fs::read_to_string(&marker).unwrap_or_default()
+    run_lifecycle_client(&executable, &image, || {
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "loaded\nunloaded\nloaded\nunloaded\n",
+            "each failed binding must unload its image before returning"
         );
-    }
-
-    child
-        .stdin
-        .take()
-        .expect("lifecycle client stdin")
-        .write_all(&[1])
-        .unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    });
 }
 
 #[cfg(all(unix, target_os = "linux"))]
@@ -781,52 +769,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let mut child = Command::new(&executable)
-        .arg(&image)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().expect("pin lifecycle client stdout");
-    let (ready_tx, ready_rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut stdout = stdout;
-        let mut ready = [0; 1];
-        let result = stdout.read_exact(&mut ready).map(|()| ready[0]);
-        let _ = ready_tx.send(result);
+    run_lifecycle_client(&executable, &image, || {
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "loaded\n",
+            "successful binding must keep the image mapped while its slots are live"
+        );
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match ready_rx.try_recv() {
-            Ok(Ok(b'R')) => break,
-            Ok(Ok(byte)) => panic!("unexpected plugin readiness byte {byte}"),
-            Ok(Err(error)) => panic!("cannot read plugin readiness: {error}"),
-            Err(mpsc::TryRecvError::Disconnected) => panic!("readiness observer stopped"),
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("successfully loaded plugin client exited early with {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("plugin client did not report successful binding");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-
-    assert_eq!(
-        fs::read_to_string(&marker).unwrap_or_default(),
-        "loaded\n",
-        "successful binding must keep the image mapped while its slots are live"
-    );
-    child
-        .stdin
-        .take()
-        .expect("pin lifecycle client stdin")
-        .write_all(&[1])
-        .unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -888,47 +837,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let mut child = Command::new(&executable)
-        .arg(&image)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().expect("pin lifecycle client stdout");
-    let (ready_tx, ready_rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut stdout = stdout;
-        let mut ready = [0; 1];
-        let result = stdout.read_exact(&mut ready).map(|()| ready[0]);
-        let _ = ready_tx.send(result);
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match ready_rx.try_recv() {
-            Ok(Ok(b'R')) => break,
-            Ok(Ok(byte)) => panic!("unexpected plugin readiness byte {byte}"),
-            Ok(Err(error)) => panic!("cannot read plugin readiness: {error}"),
-            Err(mpsc::TryRecvError::Disconnected) => panic!("readiness observer stopped"),
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("successfully loaded plugin client exited early with {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("plugin client did not report successful binding");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-
-    child
-        .stdin
-        .take()
-        .expect("pin lifecycle client stdin")
-        .write_all(&[1])
-        .unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    run_lifecycle_client(&executable, &image, || {});
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

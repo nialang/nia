@@ -9,10 +9,12 @@
 //! contract across concurrently running Cargo test processes.
 mod artifact_cache;
 mod cases;
+mod interactive;
 mod usage;
 
 pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
+pub use interactive::InteractiveChild;
 use nia_compat::{
     TemporaryDirectory,
     cache_namespace::{ensure_cache_directory, open_cache_lock, open_existing_lease},
@@ -525,10 +527,12 @@ pub trait CommandExt {
     fn output_timeout_in_session(&mut self, context: &str) -> Output;
 }
 
-/// Timeout helper for commands whose output is inherited rather than captured.
+/// Timeout helpers for commands whose output is not captured by the harness.
 pub trait CommandStatusExt {
-    /// Runs a command to completion or panics with `context` after the timeout.
+    /// Runs a runtime command with discarded output.
     fn status_timeout(&mut self, context: &str) -> ExitStatus;
+    /// Runs a compiler command with caller-configured streams, such as a terminal.
+    fn status_timeout_for_compiler(&mut self, context: &str) -> ExitStatus;
 }
 
 impl CommandExt for Command {
@@ -600,110 +604,31 @@ impl CommandStatusExt for Command {
     fn status_timeout(&mut self, context: &str) -> ExitStatus {
         let _resources = acquire_runtime_resources();
         self.stdout(Stdio::null()).stderr(Stdio::null());
-        prepare_command(self);
+        status_timeout_inner(self, context)
+    }
 
-        let mut child = self
-            .spawn()
-            .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
-        wait_child_timeout(&mut child, DEFAULT_COMMAND_TIMEOUT, context).unwrap_or_else(|()| {
-            panic!("{context}: command timed out after {DEFAULT_COMMAND_TIMEOUT:?}");
-        })
+    fn status_timeout_for_compiler(&mut self, context: &str) -> ExitStatus {
+        let _resources = acquire_command_resources(TestWorkload::Compiler);
+        status_timeout_inner(self, context)
     }
 }
 
-/// A long-running child that a test drives over its standard streams, such as
-/// a language server.
-///
-/// The child does compiler work for as long as it lives, so it runs inside the
-/// test's compiler/build session rather than charging a permit of its own.
-/// Standard input and output are piped for the test; standard error is
-/// collected in the background so failures can show its tail. Dropping the
-/// handle ends the child's process tree if it is still running, including
-/// during unwinding.
-pub struct InteractiveChild {
-    child: std::process::Child,
-    stderr: std::sync::Arc<Mutex<Vec<u8>>>,
-    context: String,
+fn status_timeout_inner(command: &mut Command, context: &str) -> ExitStatus {
+    prepare_command(command);
+    let mut child = command
+        .spawn()
+        .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
+    wait_child_timeout(&mut child, DEFAULT_COMMAND_TIMEOUT, context).unwrap_or_else(|()| {
+        panic!("{context}: command timed out after {DEFAULT_COMMAND_TIMEOUT:?}")
+    })
 }
 
-impl InteractiveChild {
-    /// Starts `command` with piped standard streams within the active
-    /// compiler/build session.
-    pub fn spawn_in_session(command: &mut Command, context: &str) -> Self {
-        assert!(
-            ACTIVE_TEST_RESOURCE_SESSIONS.with(Cell::get) != 0,
-            "{context}: command requires an active test resource session"
-        );
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        prepare_command(command);
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("{context}: failed to spawn command: {error}"));
-        let mut pipe = child
-            .stderr
-            .take()
-            .expect("stderr pipe was configured before spawn");
-        let stderr = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let collected = std::sync::Arc::clone(&stderr);
-        thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
-                lock_unpoisoned(&collected).extend_from_slice(&chunk[..count]);
-            }
-        });
-        Self {
-            child,
-            stderr,
-            context: context.to_owned(),
-        }
-    }
-
-    /// The child's standard input; `None` once taken.
-    pub fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
-        self.child.stdin.take()
-    }
-
-    /// The child's standard output; `None` once taken.
-    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    /// The last few kilobytes the child wrote to standard error so far.
-    pub fn stderr_tail(&self) -> String {
-        output_tail(&lock_unpoisoned(&self.stderr))
-    }
-
-    /// Waits for the child to exit, ending its process tree and panicking
-    /// when it is still running after `timeout`.
-    pub fn wait_timeout(&mut self, timeout: Duration) -> ExitStatus {
-        wait_child_timeout(&mut self.child, timeout, &self.context).unwrap_or_else(|()| {
-            panic!(
-                "{}: command timed out after {timeout:?}\nstderr tail:\n{}",
-                self.context,
-                self.stderr_tail(),
-            )
-        })
-    }
-}
-
-impl Drop for InteractiveChild {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            terminate_child(&mut self.child);
-            let _ = self.child.wait();
-        }
-    }
-}
-
-fn acquire_runtime_resources() -> Option<TestResourceSession<'static>> {
+fn acquire_runtime_resources() -> TestResourceSession<'static> {
     let compiler_memory_reserved = ACTIVE_COMPILER_SLOTS.with(Cell::get) != 0;
-    Some(acquire_resources(
+    acquire_resources(
         runtime_pool(),
         runtime_resource_request(compiler_memory_reserved),
-    ))
+    )
 }
 
 fn runtime_resource_request(compiler_memory_reserved: bool) -> ResourceRequest {
@@ -816,9 +741,10 @@ fn bytes_to_mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
+const OUTPUT_TAIL_BYTES: usize = 4096;
+
 fn output_tail(bytes: &[u8]) -> String {
-    const MAX_TAIL: usize = 4096;
-    let start = bytes.len().saturating_sub(MAX_TAIL);
+    let start = bytes.len().saturating_sub(OUTPUT_TAIL_BYTES);
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
@@ -1955,7 +1881,7 @@ mod tests {
         // Runtime commands retain an independent permit because generated
         // programs may spawn children while the compiler session is held.
         let runtime = acquire_runtime_resources();
-        assert!(runtime.is_some());
+        assert_eq!(runtime.reservations.last().unwrap().reserved_slots, 1);
         drop(runtime);
         assert!(acquire_command_resources(TestWorkload::Compiler).is_none());
         // A one-slot compiler session does not falsely cover a two-slot build;

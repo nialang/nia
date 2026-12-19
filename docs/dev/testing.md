@@ -121,6 +121,14 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   dedicated process group that receives TERM followed by KILL. Windows
   commands get a new process group and timeout cleanup uses `taskkill /T /F`
   so descendants cannot keep captured output pipes open.
+- For interactive tests, use `InteractiveChild::spawn_in_session` for a
+  compiler service and `spawn_for_runtime` for a generated program.
+  The latter owns a runtime slot until the child is reaped. Use
+  `read_byte_and_close_stdout` for a one-byte handshake and `wait_timeout`
+  for shutdown. The stderr reader retains the last 4 KiB and drains the
+  final bytes within the shutdown deadline. Dropping a running child
+  terminates its process tree. For a compiler with custom streams such as
+  a pseudo-terminal, use `CommandStatusExt::status_timeout_for_compiler`.
 - A test that issues several compiler or build commands holds one session from
   `acquire_test_resources(TestWorkload::Compiler | TestWorkload::Build)`.
   Nested helpers reuse it rather than charging twice. Unit tests that construct
