@@ -7,7 +7,7 @@ use nia_linker::{
     StaticArchiveLinkInput,
 };
 use nia_package_metadata::library::{
-    ArtifactPaths, Import, Library, Linkage, NativeDependency, NativeLinkInput,
+    ArtifactPaths, Import, Library, Linkage, NativeDependency, NativeLinkInput, query,
 };
 use nia_target::Os;
 use std::{
@@ -89,6 +89,17 @@ impl Dependency {
 }
 
 pub struct Imports(Vec<Dependency>);
+
+fn visit_dependency(visits: &mut usize, depth: usize) -> Result<(), &'static str> {
+    if depth > query::MAX_DEPENDENCY_DEPTH {
+        return Err("native library dependency closure exceeds the nesting limit");
+    }
+    if *visits >= query::MAX_DEPENDENCY_VISITS {
+        return Err("native library dependency closure exceeds the visit limit");
+    }
+    *visits += 1;
+    Ok(())
+}
 
 impl Imports {
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
@@ -429,7 +440,7 @@ pub fn publish(
             library.identity()
         ));
     }
-    let mut bundle = imports.bundle_dependencies(&output, &roots, &library.interface)?;
+    let mut bundle = imports.bundle_dependencies(&output, &roots, &library)?;
     if library.linkage() != Linkage::Interface {
         let inputs = if library.linkage() == Linkage::Shared {
             imports

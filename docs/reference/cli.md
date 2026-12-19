@@ -228,6 +228,9 @@ the native files alongside the index.
   once. Keep every bundled copy intact, even if you map the same dependency
   directly. Nia checks each index and verifies all required artifact copies
   before linking. Conflicting releases of one library identity are rejected.
+  A package may have up to 256 direct dependencies. Keep paths within
+  32 dependency edges and the total traversal within 65,536 edge visits,
+  counting repeated branches. Publishing a wrapper adds a level.
 * With `linkage = "shared"`, publication writes a shared image and, on
   Windows, a separate import library. Its `.lib` file has no `lib` prefix,
   while the static archive does. The index records which role applies. Use

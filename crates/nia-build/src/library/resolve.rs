@@ -4,7 +4,7 @@ use super::{
     Binding, Dependency, Imports, Location, bundled_dependency_index, validate_dependency_edge,
 };
 use nia_driver::{ModuleMap, SourcePath};
-use nia_package_metadata::library::{Import, Library, Linkage, library_binding_module_name, query};
+use nia_package_metadata::library::{Import, Library, Linkage, library_binding_module_name};
 use nia_target::TargetConfig;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
@@ -117,12 +117,6 @@ impl Resolver {
                         previous.module_name
                     ));
                 }
-                if previous.import.index_fingerprint() != import.index_fingerprint() {
-                    return Err(format!(
-                        "conflicting native library {identity} is supplied through routes `{}` and `{route}`",
-                        previous.primary.route
-                    ));
-                }
                 if previous.binding != binding {
                     return Err(format!(
                         "native library {identity} is mapped as both a linked dependency and a plugin"
@@ -156,20 +150,23 @@ impl Resolver {
                     "cyclic native library dependency closure at `{child_route}`"
                 ));
             }
-            if self.active.len() > query::MAX_DEPENDENCY_DEPTH {
-                return Err(format!(
-                    "native library dependency closure exceeds the nesting limit at `{child_route}`"
-                ));
-            }
-            if self.visits >= query::MAX_DEPENDENCY_VISITS {
-                return Err(format!(
-                    "native library dependency closure exceeds the visit limit at `{child_route}`"
-                ));
-            }
-            self.visits += 1;
+            super::visit_dependency(&mut self.visits, self.active.len())
+                .map_err(|error| format!("{error} at `{child_route}`"))?;
             let context = |error: String| format!("dependency `{child_route}`: {error}");
             let path = bundled_dependency_index(root, &edge.index_path).map_err(context)?;
-            let child = open(&path, import.library.target).map_err(context)?;
+            // The fingerprint covers the complete, validated index. Reuse
+            // decoded metadata only after reading this particular copy.
+            let child = if let Some(owner) = self.nodes.get(&edge.identity) {
+                owner.import.verified_index(&path).map_err(|error| {
+                    format!(
+                        "conflicting native library {} through routes `{}` and `{child_route}`: {error}",
+                        edge.identity, owner.primary.route
+                    )
+                })?;
+                Arc::clone(&owner.import)
+            } else {
+                open(&path, import.library.target).map_err(context)?
+            };
             validate_dependency_edge(edge, &child.library).map_err(context)?;
             self.register(
                 &edge.alias,

@@ -15,7 +15,7 @@ const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
 const MAX_LIBRARY_DEPENDENCIES: usize = 256;
 /// Maximum encoded `.nialib` index size, including its fixed 40-byte header.
-pub const MAX_LIBRARY_INDEX_BYTES: usize = MAX_RECORD + 40;
+const MAX_LIBRARY_INDEX_BYTES: usize = MAX_RECORD + 40;
 
 pub mod query;
 pub mod template;
@@ -1858,9 +1858,18 @@ impl Import {
         &self.dependencies
     }
 
-    /// Digest of the exact index bytes used to construct this import.
-    pub fn index_fingerprint(&self) -> [u8; 32] {
-        self.index_fingerprint
+    /// Read the exact index accepted during resolution, even when the
+    /// mapping used a filename other than the published default.
+    pub fn verified_index(&self, path: &Path) -> Result<Vec<u8>, String> {
+        let bytes = read_index(path)?;
+        if blake3::hash(&bytes).as_bytes() != &self.index_fingerprint {
+            return Err(format!(
+                "library index changed after resolution: {} at {}",
+                self.library.identity(),
+                path.display()
+            ));
+        }
+        Ok(bytes)
     }
 
     /// Open a replacement and validate it against an already-built client's
@@ -1922,6 +1931,23 @@ impl Import {
             }
         })
     }
+}
+
+fn read_index(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_LIBRARY_INDEX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| format!("cannot read library index {}: {error}", path.display()))?;
+    if bytes.len() > MAX_LIBRARY_INDEX_BYTES {
+        return Err(format!(
+            "library index exceeds size limit: {}",
+            path.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -2391,6 +2417,12 @@ impl Library {
         }
     }
 
+    /// Check the direct records before staging any dependency artifacts.
+    pub fn validate_dependencies(&self, dependencies: &[NativeDependency]) -> Result<(), String> {
+        validate_native_dependencies(dependencies, self.target)?;
+        validate_template_dependency_calls(&self.interface, dependencies)
+    }
+
     /// Write the index last in an unpublished staging directory.
     pub fn seal(self, root: &Path) -> Result<(), String> {
         self.seal_with_dependencies(root, Vec::new())
@@ -2402,8 +2434,7 @@ impl Library {
         root: &Path,
         dependencies: Vec<NativeDependency>,
     ) -> Result<(), String> {
-        validate_native_dependencies(&dependencies, self.target)?;
-        validate_template_dependency_calls(&self.interface, &dependencies)?;
+        self.validate_dependencies(&dependencies)?;
         let artifacts = self.artifact_paths(root).digests()?;
         let manifest = Manifest {
             epoch: nia_compat::PROTOCOL_EPOCH,
@@ -2424,18 +2455,11 @@ impl Library {
     }
 
     pub fn open(path: &Path, target: TargetConfig) -> Result<Import, String> {
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|file| {
-                file.take(MAX_LIBRARY_INDEX_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(|e| e.to_string())?;
+        let bytes = read_index(path)?;
         let (header, payload) = bytes
             .split_at_checked(40)
             .ok_or("truncated library index")?;
-        if payload.len() > MAX_RECORD
-            || &header[..8] != LIBRARY_INTERFACE.magic
+        if &header[..8] != LIBRARY_INTERFACE.magic
             || &header[8..] != blake3::hash(payload).as_bytes()
         {
             return Err("library index integrity check failed".into());
@@ -2449,9 +2473,8 @@ impl Library {
             ));
         }
         m.artifacts.validate(target)?;
-        validate_native_dependencies(&m.dependencies, target)?;
-        validate_template_dependency_calls(&m.interface, &m.dependencies)?;
         let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
+        lib.validate_dependencies(&m.dependencies)?;
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
         }
@@ -2468,10 +2491,14 @@ fn validate_native_dependencies(
     dependencies: &[NativeDependency],
     target: TargetConfig,
 ) -> Result<(), String> {
-    if dependencies.len() > MAX_LIBRARY_DEPENDENCIES
-        || dependencies
-            .windows(2)
-            .any(|pair| pair[0].alias >= pair[1].alias)
+    if dependencies.len() > MAX_LIBRARY_DEPENDENCIES {
+        return Err(format!(
+            "native library exceeds the direct dependency limit of {MAX_LIBRARY_DEPENDENCIES}"
+        ));
+    }
+    if dependencies
+        .windows(2)
+        .any(|pair| pair[0].alias >= pair[1].alias)
     {
         return Err("invalid or duplicate native library dependency aliases".into());
     }

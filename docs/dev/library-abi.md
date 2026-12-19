@@ -254,6 +254,14 @@ and orders the bindings with dependents before dependencies for archive
 linkers. Interface checks need only the indexes. Before linking, every
 physical copy of a required native artifact must match its digest.
 
+An index can name up to 256 direct dependencies. Resolution allows up to
+32 edges on a path and 65,536 edge visits across the mapped roots. Each
+route counts, even when it reaches an existing binding. Before copying any
+files the publisher applies the same limits to the new package, including
+the new top-level edges and any roots promoted by template instantiation.
+It rechecks the exact mapped index against the digest from resolution,
+then writes that index under the canonical name in the bundled package.
+
 The CLI E2E `static_library_publication_carries_source_free_library_dependencies`
 publishes `A -> {B, C} -> D`, removes all provider source from the consumer
 path, links and runs with only A mapped, and checks that incompatible
