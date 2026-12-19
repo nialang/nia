@@ -60,9 +60,7 @@ fn build_and_check_identity(
     );
 
     let exe = root.join("build").join("out").join(exe_name);
-    let run = Command::new(&exe)
-        .output()
-        .expect("run currentPackage executable");
+    let run = Command::new(&exe).output_timeout_for_runtime("run currentPackage executable");
     assert!(
         run.status.success(),
         "currentPackage executable exited {:?}\nstdout: {}\nstderr: {}",
@@ -100,19 +98,7 @@ fn shared_products_stabilize_across_fresh_package_roots() {
         drop(root);
         assert!(!path.try_exists().unwrap());
 
-        let mut entries = BTreeMap::new();
-        let mut pending = vec![shared.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                let metadata = entry.metadata().unwrap();
-                assert!(!nia_compat::is_link_or_reparse_point(&metadata));
-                if metadata.is_dir() {
-                    pending.push(entry.path());
-                }
-                entries.insert(entry.path(), metadata.is_file().then_some(metadata.len()));
-            }
-        }
+        let entries = support::inventory(&shared);
         let bytes = entries.values().flatten().sum::<u64>();
         assert!(bytes > 0);
         eprintln!("{version} shared entries={} bytes={bytes}", entries.len());

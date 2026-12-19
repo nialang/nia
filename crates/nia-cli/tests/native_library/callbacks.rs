@@ -157,6 +157,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert!(!provider.exists(), "the provider source must remain absent");
 
     let output =
-        Command::new(executable).output_timeout_in_session("run source-free callback client");
+        Command::new(executable).output_timeout_for_runtime("run source-free callback client");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }

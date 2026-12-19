@@ -32,6 +32,7 @@ mod linker_cases;
 mod native_library;
 mod optimization_cases;
 mod project_commands;
+mod resource_lifetime;
 mod standalone_emit;
 mod std_ascii;
 mod std_build_command_cache;

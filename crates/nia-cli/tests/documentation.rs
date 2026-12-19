@@ -243,7 +243,7 @@ fn cli_reference_plugin_example_runs() {
         .expect("published shared library");
     let result = Command::new(exe)
         .arg(image)
-        .output_timeout_in_session("run CLI reference plugin client");
+        .output_timeout_for_runtime("run CLI reference plugin client");
     assert_eq!(result.status.code(), Some(3), "{result:?}");
 }
 

@@ -530,13 +530,16 @@ pub fun build(b: &mut build::Build) build::Error!() {
     .expect("write Git probe build script");
 
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let output = std::process::Command::new("git")
             .current_dir(&root)
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("run git");
-        assert!(status.success(), "git command failed: {args:?}");
+            .output_timeout_for_runtime("prepare Git state probe");
+        assert!(
+            output.status.success(),
+            "git command failed: {args:?}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     git(&["init"]);
     git(&["config", "user.email", "nia-tests@example.invalid"]);

@@ -232,7 +232,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "replacement should be rejected by the previous executable's contract even though the new source has no calls: {log}"
     );
     let still_old = Command::new(&executable)
-        .output_timeout_in_session("verify rejected replacement leaves executable intact");
+        .output_timeout_for_runtime("verify rejected replacement leaves executable intact");
     assert_eq!(still_old.status.code(), Some(39), "{still_old:?}");
 
     let rebuilt_without_library_calls = build_client(
@@ -326,13 +326,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     copy_image_to_client(&client_project, &old_provider_project.join("release"));
     let old_result = Command::new(&executable)
-        .output_timeout_in_session("run client against independent v1 provider");
+        .output_timeout_for_runtime("run client against independent v1 provider");
     assert_eq!(old_result.status.code(), Some(39), "{old_result:?}");
 
     let new_index = new_provider_project.join("release/interface.nialib");
     copy_image_to_client(&client_project, &new_provider_project.join("release"));
     let unrecompiled_result = Command::new(&executable)
-        .output_timeout_in_session("run old client against independent v2 provider");
+        .output_timeout_for_runtime("run old client against independent v2 provider");
     assert_eq!(
         unrecompiled_result.status.code(),
         Some(42),
@@ -377,7 +377,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         ["added", "answer"]
     );
     let new_client_result =
-        Command::new(&executable).output_timeout_in_session("run v2 client against v2 provider");
+        Command::new(&executable).output_timeout_for_runtime("run v2 client against v2 provider");
     assert_eq!(
         new_client_result.status.code(),
         Some(47),
@@ -402,7 +402,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "the persisted v2 requirements must reject v1 after source edits remove every call: {log}"
     );
     let preserved_v2_client = Command::new(&executable)
-        .output_timeout_in_session("verify rejected downgrade preserves v2 executable");
+        .output_timeout_for_runtime("verify rejected downgrade preserves v2 executable");
     assert_eq!(
         preserved_v2_client.status.code(),
         Some(47),
@@ -473,7 +473,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     copy_image_to_client(&root, &root.join("old"));
     let old_output = Command::new(&executable)
-        .output_timeout_in_session("run client with old callback provider");
+        .output_timeout_for_runtime("run client with old callback provider");
     assert_eq!(old_output.status.code(), Some(0), "{old_output:?}");
 
     let replacement = build_client(&source, &new_index, &executable);
@@ -484,7 +484,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "replacement adding a retained callback context must be rejected: {log}"
     );
     let still_old = Command::new(&executable)
-        .output_timeout_in_session("verify effect rejection preserves executable");
+        .output_timeout_for_runtime("verify effect rejection preserves executable");
     assert_eq!(still_old.status.code(), Some(0), "{still_old:?}");
 }
 
@@ -559,7 +559,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     copy_image_to_client(&root, &root.join("old"));
     let old_output = Command::new(&executable)
-        .output_timeout_in_session("run client with old pointer-integer provider");
+        .output_timeout_for_runtime("run client with old pointer-integer provider");
     assert_eq!(old_output.status.code(), Some(0), "{old_output:?}");
 
     for (directory, effect) in [
@@ -578,7 +578,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
             "{effect} through a helper must make replacement incompatible: {log}"
         );
     }
-    let still_old = Command::new(&executable).output_timeout_in_session(
+    let still_old = Command::new(&executable).output_timeout_for_runtime(
         "verify rejected pointer-integer replacements preserve executable",
     );
     assert_eq!(still_old.status.code(), Some(0), "{still_old:?}");

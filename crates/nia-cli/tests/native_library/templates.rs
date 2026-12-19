@@ -64,7 +64,7 @@ fn run(root: &Path, expected: i32) {
             .arg(&exe)
             .output_timeout_in_session("instantiate imported template"),
     );
-    let out = Command::new(exe).output_timeout_in_session("execute template client");
+    let out = Command::new(exe).output_timeout_for_runtime("execute template client");
     assert_eq!(out.status.code(), Some(expected), "{out:?}");
 }
 
@@ -204,7 +204,7 @@ fn source_free_template_instances_canonicalize_const_arguments() {
             .as_u64()
             .expect("monomorphized instance count");
         let result = Command::new(executable)
-            .output_timeout_in_session("run source-free generic template client");
+            .output_timeout_for_runtime("run source-free generic template client");
         (result.status.code().unwrap(), instances)
     };
 
@@ -311,7 +311,7 @@ pub fun choose[T, Output](value: T) Output where T: Select[Output] {
             .as_u64()
             .expect("monomorphized instance count");
         let result = Command::new(executable)
-            .output_timeout_in_session("run source-free generic witness client");
+            .output_timeout_for_runtime("run source-free generic witness client");
         (result.status.code().unwrap(), instances)
     };
 
@@ -395,7 +395,8 @@ fn source_free_template_instances_canonicalize_on_i686_target() {
         let instances = record["counters"]["compiler.monomorphized_instances"]
             .as_u64()
             .expect("monomorphized instance count");
-        let result = Command::new(executable).output_timeout_in_session("run i686 template client");
+        let result =
+            Command::new(executable).output_timeout_for_runtime("run i686 template client");
         (result.status.code().unwrap(), instances)
     };
 

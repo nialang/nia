@@ -99,7 +99,7 @@ fn provider_plans(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf,
 
 fn run(root: &Path) -> Option<i32> {
     Command::new(root.join("app.exe"))
-        .output_timeout_in_session("run executable")
+        .output_timeout_for_runtime("run executable")
         .status
         .code()
 }

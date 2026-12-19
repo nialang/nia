@@ -91,6 +91,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
     assert!(!provider.exists(), "provider source must stay absent");
 
-    let output = Command::new(executable).output_timeout_in_session("run enum client");
+    let output = Command::new(executable).output_timeout_for_runtime("run enum client");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }

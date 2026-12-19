@@ -244,7 +244,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     publish(&root, "broken", "u32", 4);
     for (dir, expected) in [("relocated", 42), ("fixed", 43), ("broken", 90)] {
         let image = copy_image_to_client(&root, &root.join(dir));
-        let result = Command::new(&exe).output_timeout_in_session("execute native client");
+        let result = Command::new(&exe).output_timeout_for_runtime("execute native client");
         assert_eq!(result.status.code(), Some(expected), "{result:?}");
         if dir == "relocated" {
             fs::write(image, b"corrupt").unwrap();
@@ -361,7 +361,7 @@ pub fun main(init: process::Init) process::ExitCode!() {{
         let log = String::from_utf8(out.stderr).unwrap();
         assert!(out.status.success(), "{log}");
         let status = Command::new(&exe)
-            .output_timeout_in_session("run client using generic trait calls")
+            .output_timeout_for_runtime("run client using generic trait calls")
             .status;
         assert_eq!(status.code(), Some(n + 2));
         if n == 41 {
@@ -737,7 +737,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         );
     };
     let run =
-        || Command::new(&executable).output_timeout_in_session("run statically linked client");
+        || Command::new(&executable).output_timeout_for_runtime("run statically linked client");
     let missing = link();
     assert!(!missing.status.success());
     assert!(!executable.exists());
@@ -804,7 +804,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let run = Command::new(exe).output_timeout_in_session("run both static implementations");
+    let run = Command::new(exe).output_timeout_for_runtime("run both static implementations");
     assert_eq!(run.status.code(), Some(85), "{run:?}");
 }
 
@@ -923,6 +923,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let output = Command::new(&exe).output_timeout_in_session("run native value client");
+    let output = Command::new(&exe).output_timeout_for_runtime("run native value client");
     assert_eq!(output.status.code(), Some(42), "{output:?}");
 }

@@ -108,7 +108,9 @@ fn copied_installed_toolchain_reuses_caches() {
             "missing {counter:?} in {timings}"
         );
     }
-    assert_success(Command::new(&second_exe).output_timeout_in_session("run relocated executable"));
+    assert_success(
+        Command::new(&second_exe).output_timeout_for_runtime("run relocated executable"),
+    );
 }
 
 #[test]
@@ -152,7 +154,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         .join("build/out")
         .join(format!("custom-app{}", std::env::consts::EXE_SUFFIX));
     let result =
-        Command::new(app).output_timeout_in_session("run relocated toolchain build output");
+        Command::new(app).output_timeout_for_runtime("run relocated toolchain build output");
     assert_eq!(result.status.code(), Some(37), "{result:?}");
 }
 

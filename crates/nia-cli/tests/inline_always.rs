@@ -247,7 +247,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
                 String::from_utf8_lossy(&build.stderr)
             );
             let run = Command::new(workspace.join("build/out/app"))
-                .output_timeout_in_session("run the inline-always package");
+                .output_timeout_for_runtime("run the inline-always package");
             assert_eq!(run.status.code(), Some(expected), "{options:?}");
         }
     };

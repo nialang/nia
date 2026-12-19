@@ -377,7 +377,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
     let run = Command::new(&executable)
         .arg(&forwarded_image)
-        .output_timeout_in_session("reject query address forwarded from another image");
+        .output_timeout_for_runtime("reject query address forwarded from another image");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
@@ -431,7 +431,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let run = Command::new(&executable)
         .current_dir(&elsewhere)
         .arg(&image)
-        .output_timeout_in_session("load dependency beside selected image");
+        .output_timeout_for_runtime("load dependency beside selected image");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
@@ -538,7 +538,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let run = Command::new(&executable)
         .current_dir(&elsewhere)
         .arg(&wrapper)
-        .output_timeout_in_session("reject Linux dependency query owner");
+        .output_timeout_for_runtime("reject Linux dependency query owner");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
@@ -982,7 +982,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
     let run = Command::new(&executable)
         .arg(&image)
-        .output_timeout_in_session("verify failed Windows image is released before retry");
+        .output_timeout_for_runtime("verify failed Windows image is released before retry");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
@@ -1090,7 +1090,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
             .arg(shared_image(&root.join("other")))
             .arg(shared_image(&root.join("broken")))
             .arg(shared_image(&root.join(dir)))
-            .output_timeout_in_session("load selected plugin");
+            .output_timeout_for_runtime("load selected plugin");
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
     }
 }
@@ -1147,7 +1147,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let output = Command::new(&executable)
         .arg(shared_image(&root.join("retaining")))
         .arg(shared_image(&root.join("old")))
-        .output_timeout_in_session("reject a runtime plugin adding pointer retention");
+        .output_timeout_for_runtime("reject a runtime plugin adding pointer retention");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
@@ -1196,7 +1196,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     let output = Command::new(&executable)
         .arg(shared_image(&root.join("refined")))
-        .output_timeout_in_session("accept a runtime plugin removing pointer retention");
+        .output_timeout_for_runtime("accept a runtime plugin removing pointer retention");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 

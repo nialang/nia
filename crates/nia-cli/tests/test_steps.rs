@@ -544,7 +544,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&app.stderr)
     );
     let app = Command::new(workspace.join("build/out/app"))
-        .output_timeout_in_session("run the ordinary executable");
+        .output_timeout_for_runtime("run the ordinary executable");
     assert_eq!(app.status.code(), Some(3));
     let unit = build("unit");
     assert!(
@@ -614,7 +614,7 @@ fn manifest_artifacts_build_without_a_build_script() {
         String::from_utf8_lossy(&all.stderr)
     );
     let app = Command::new(workspace.join("build/out/app"))
-        .output_timeout_in_session("run the manifest executable");
+        .output_timeout_for_runtime("run the manifest executable");
     assert_eq!(app.status.code(), Some(4));
 
     let run = build_command(&workspace)

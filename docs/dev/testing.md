@@ -277,6 +277,11 @@ sampled. A measured zero RSS is reported separately from a missing measurement.
 Sampling only runs when resource tracing is enabled.
 Concurrent and nested durations overlap. Use suite wall time for comparisons.
 
+Use `CommandExt::output_timeout_for_runtime` for generated programs, even
+inside a build session. It acquires a runtime slot and reuses the session's
+memory reservation. Keep `output_timeout_in_session` for compiler and build
+work already covered by the session.
+
 Each traced `TestDir` also emits one `scratch` line when its guard drops.
 `directory` identifies the fixture by its generated name. `cleanup_us` includes
 all removal attempts and retry delays. `attempts` counts calls to remove the
@@ -355,6 +360,18 @@ disappear before the next build. The printed sizes are logical bytes.
 
 ```sh
 cargo test -p nia-cli --test cli -- --ignored --exact std_package::shared_products_stabilize_across_fresh_package_roots --nocapture
+```
+
+To check recovery between test processes, run the following opt-in test
+alone. It creates a private test root with its own slot files. One worker
+exits with live guards. Three subsequent workers each run package, runner
+cache and standalone compilation tests together. The parent verifies the
+scratch registry, successful cleanup traces, runtime reservations and a
+stable shared cache inventory after every round. It prints cleanup times
+and logical sizes, which vary by host.
+
+```sh
+cargo test -p nia-cli --test cli -- --ignored --exact resource_lifetime::mixed_workloads_recover_and_stabilize --nocapture
 ```
 
 Frontend cache writers coordinate publication and retirement using at most

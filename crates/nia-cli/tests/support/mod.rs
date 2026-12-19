@@ -9,3 +9,25 @@ pub(crate) fn nia_command() -> Command {
         std::sync::LazyLock::new(|| nia_test_support::TestCompiler::new(env!("CARGO_BIN_EXE_nia")));
     COMPILER.command()
 }
+
+pub(crate) fn inventory(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<u64>> {
+    use std::{collections::BTreeMap, fs};
+    let mut entries = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            assert!(!nia_compat::is_link_or_reparse_point(&metadata));
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            }
+            assert!(entries.len() < 16_384, "unexpected shared cache growth");
+            entries.insert(entry.path(), metadata.is_file().then_some(metadata.len()));
+        }
+    }
+
+    entries
+}

@@ -377,7 +377,7 @@ pub fun main(init: process::Init) process::ExitCode!() {{
         String::from_utf8_lossy(&build.stderr)
     );
     let output = std::process::Command::new(&executable)
-        .output_timeout_in_session("run malformed query response client");
+        .output_timeout_for_runtime("run malformed query response client");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
@@ -540,7 +540,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&completed.stderr)
     );
     let output = std::process::Command::new(&executable)
-        .output_timeout_in_session("run source-free static extern closure");
+        .output_timeout_for_runtime("run source-free static extern closure");
     assert_eq!(output.status.code(), Some(42), "{output:?}");
 
     let second_project = root.join("client-apply");
@@ -566,7 +566,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&second_link.stderr)
     );
     let second_output = std::process::Command::new(second_executable)
-        .output_timeout_in_session("run second source-free static consumer");
+        .output_timeout_for_runtime("run second source-free static consumer");
     assert_eq!(second_output.status.code(), Some(42), "{second_output:?}");
 }
 
@@ -683,7 +683,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&build.stderr)
     );
     let output = std::process::Command::new(&executable)
-        .output_timeout_in_session("run the source-free template dependency client");
+        .output_timeout_for_runtime("run the source-free template dependency client");
     assert_eq!(output.status.code(), Some(42), "{output:?}");
 }
 
@@ -838,7 +838,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&build.stderr)
     );
     let output = std::process::Command::new(&executable)
-        .output_timeout_in_session("run source-free static dependency consumer");
+        .output_timeout_for_runtime("run source-free static dependency consumer");
     assert_eq!(output.status.code(), Some(87), "{output:?}");
 
     let child_identity = format!("example.dependency.stable.{}", nia_compat::PROTOCOL_EPOCH);
