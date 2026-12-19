@@ -27,18 +27,18 @@ pub fun main(init: process::Init) process::ExitCode!() {
         if tree::isCompatible() or journal::take() != 0 { return process::ExitCode(14)!; }
     }
     match tree::load(treePath.bytes()) {
-        LoadError::Incompatible! => {},
+        LoadError::InitializationFailed! => {},
         _ => return process::ExitCode(15)!,
     }
     if tree::isCompatible() or journal::take() != 125 { return process::ExitCode(16)!; }
     match tree::load(treePath.bytes()) {
-        LoadError::Incompatible! => {},
+        LoadError::InitializationFailed! => {},
         _ => return process::ExitCode(5)!,
     }
     if tree::isCompatible() or journal::take() != 1234765 { return process::ExitCode(6)!; }
     match leaf::load(base.bytes()) { !_ => {}, _ => return process::ExitCode(7)!, }
     match tree::load(treePath.bytes()) {
-        LoadError::Incompatible! => {},
+        LoadError::InitializationFailed! => {},
         _ => return process::ExitCode(8)!,
     }
     if tree::isCompatible() or journal::take() != 123476 { return process::ExitCode(9)!; }

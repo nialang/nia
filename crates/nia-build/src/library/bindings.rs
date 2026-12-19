@@ -241,16 +241,22 @@ fn activation(
             literal(&request)
         )
         .unwrap();
-        let failure = match binding {
+        let activate =
+            "std::plugin::lifecycle::activate((&collector as &std::plugin::lifecycle::Collect).*)";
+        match binding {
             Binding::Plugin => {
-                code.push_str(
-                    "    if not std::plugin::ownsSlots(query, &[collector]) { return false; }\n",
-                );
-                "false"
+                code.push_str("    if not std::plugin::ownsSlots(query, &[collector]) { return .Incompatible!; }\n");
+                writeln!(code, "    {activate}.?;").unwrap();
             }
-            Binding::Linked => "0",
-        };
-        writeln!(code, "    if collector == 0 or not std::plugin::lifecycle::activate((&collector as &std::plugin::lifecycle::Collect).*) {{ return {failure}; }}").unwrap();
+            Binding::Linked => {
+                code.push_str("    if collector == 0 { return 0; }\n");
+                writeln!(
+                    code,
+                    "    match {activate} {{ !_ => {{}}, _ => return 0, }}"
+                )
+                .unwrap();
+            }
+        }
     }
     Ok(())
 }
@@ -382,15 +388,15 @@ pub fun isCompatible() bool {{
 pub fun load(path: &[u8]) std::plugin::LoadError!() {{
     nia_query_binding.load(path, b"{symbol}\x00", &nia_query_install)
 }}
-fun nia_query_install(query: std::plugin::Query) bool {{
+fun nia_query_install(query: std::plugin::Query) std::plugin::LoadError!() {{
 "#
     )
     .unwrap();
     let (call, first) = reply(code, library, exports, "query")?;
     writeln!(
         code,
-        r#"    if not {call} {{ return false; }}
-    if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return false; }}"#
+        r#"    if not {call} {{ return .Incompatible!; }}
+    if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return .Incompatible!; }}"#
     )
     .unwrap();
     activation(code, library, Binding::Plugin, "query")?;
@@ -401,7 +407,7 @@ fun nia_query_install(query: std::plugin::Query) bool {{
         nia_query_slots[index] = response[{first} + index];
         index += 1;
     }}
-    true
+    !()
 }}"#
     )
     .unwrap();

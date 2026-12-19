@@ -813,8 +813,10 @@ of the slots and collector before collecting the graph. Linked clients
 activate on first use of a slot. Their `isCompatible()` probe has no hook
 effects. Provider bindings join the outer transaction, so a hook can call
 its already initialized dependencies. Siblings are visited by module name.
-A failed plugin attempt returns `Incompatible` without publishing slots and
-can be retried. Reentering the same loading binding returns `Busy`. Linked
+The installer returns `Incompatible` for an invalid table, collector or plan.
+Reentering a loading binding or encountering a reserved dependency returns
+`Busy`. A hook returning false yields `InitializationFailed` after rollback.
+These failures leave slots unpublished and permit a fresh attempt. Linked
 calls trap on unsuccessful binding, including contended first activation.
 Initialize such linked entry points before sharing them across threads.
 

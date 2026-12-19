@@ -10,9 +10,9 @@ static mut observedBusy: bool = false;
 static mut observer: usize = 0;
 const symbol = b"QUERY_SYMBOL\x00";
 
-fun reject(query: plugin::Query) bool {
+fun reject(query: plugin::Query) LoadError!() {
     _ = query;
-    false
+    .Incompatible!
 }
 
 fun busy() bool {
@@ -125,19 +125,19 @@ fun concurrentBusy() bool {
     thread != 0 and joinThread(thread)
 }
 
-fun failFirst(query: plugin::Query) bool {
+fun failFirst(query: plugin::Query) LoadError!() {
     _ = query;
     observedBusy = busy() and concurrentBusy();
-    false
+    .InitializationFailed!
 }
 
-fun commit(query: plugin::Query) bool {
+fun commit(query: plugin::Query) LoadError!() {
     _ = query;
-    if not busy() or not concurrentBusy() { return false; }
+    if not busy() or not concurrentBusy() { return .Busy!; }
     observer = startThread(1);
-    if observer == 0 { return false; }
+    if observer == 0 { return .InitializationFailed!; }
     installed = frames::answer() as usize;
-    true
+    !()
 }
 
 pub fun main(init: process::Init) process::ExitCode!() {
@@ -146,7 +146,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         null => return process::ExitCode(1)!,
     };
     match binding.load(path.bytes(), symbol, &failFirst) {
-        LoadError::Incompatible! => {},
+        LoadError::InitializationFailed! => {},
         _ => return process::ExitCode(2)!,
     }
     if not observedBusy or binding.isLoaded() { return process::ExitCode(3)!; }

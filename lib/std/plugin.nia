@@ -10,6 +10,7 @@ pub enum LoadError {
     OpenFailed,
     MissingQuery,
     Incompatible,
+    InitializationFailed,
     Busy,
     AlreadyLoaded,
 }
@@ -18,6 +19,7 @@ const empty: usize = 0;
 const loading: usize = 1;
 const ready: usize = 2;
 
+pub type Installer = &fun(Query) LoadError!();
 pub type Query = &extern fun(usize, usize, usize, usize, usize) u32;
 
 /// Check the complete table against the resolved bootstrap's image while
@@ -45,7 +47,7 @@ extend Binding {
 
     /// Only the winning caller may populate the table. Publish all writes
     /// together, after validation and before any reader can use a slot.
-    pub fun load(&mut self, path: &[u8], nameZ: &[u8], bind: &fun(Query) bool) LoadError!() {
+    pub fun load(&mut self, path: &[u8], nameZ: &[u8], bind: Installer) LoadError!() {
         match builtin::cmpxchgStrong[usize](self.state, empty, loading, atomic::AcqRel, atomic::Acquire) {
             ?current => {
                 if current == ready { return .AlreadyLoaded!; }
@@ -64,7 +66,7 @@ extend Binding {
     }
 }
 
-fun install(path: &[u8], nameZ: &[u8], bind: &fun(Query) bool) LoadError!() {
+fun install(path: &[u8], nameZ: &[u8], bind: Installer) LoadError!() {
     if nameZ.len() < 2 or nameZ[nameZ.len() - 1] != 0 { return .MissingQuery!; }
     let mut pos: usize = 0;
     while pos + 1 < nameZ.len() {
@@ -84,7 +86,7 @@ fun install(path: &[u8], nameZ: &[u8], bind: &fun(Query) bool) LoadError!() {
     defer { if not committed { image::release(handle); } };
     let symbol = image::lookup(handle, nameZ.ptr());
     if symbol == 0 { return .MissingQuery!; }
-    if not bind((&symbol as &Query).*) { return .Incompatible!; }
+    bind((&symbol as &Query).*).?;
     committed = true;
     !()
 }

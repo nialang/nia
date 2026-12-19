@@ -1,6 +1,7 @@
 // Runtime support for compiler-generated library activation.
 using root::atomic;
 using root::builtin;
+using super::{LoadError, Query};
 
 const empty: usize = 0;
 const reserved: usize = 1;
@@ -18,7 +19,7 @@ pub type Collect = &fun(&mut Plan) bool;
 
 /// Resolve the same-compiler collector only after validating the table.
 /// An invalid reply is never interpreted as a function pointer.
-pub fun lookup(query: &extern fun(usize, usize, usize, usize, usize) u32, request: &[u8]) usize {
+pub fun lookup(query: Query, request: &[u8]) usize {
     let mut address: usize = 0;
     let mut written: usize = 0;
     let word = builtin::size[usize]();
@@ -70,7 +71,7 @@ extend Plan {
 
     // Compact the entries we actually acquired into the front of the plan.
     // Keep them reserved through rollback so a retry cannot observe cleanup.
-    fun run(&mut self) bool {
+    fun run(&mut self) LoadError!() {
         let mut owned: usize = 0;
         let mut completed: usize = 0;
         let mut committed = false;
@@ -90,7 +91,10 @@ extend Plan {
         for index in 0..self.count {
             let node = self.entry(index);
             match builtin::cmpxchgStrong[usize](node.phase.*, empty, reserved, atomic::AcqRel, atomic::Acquire) {
-                ?current => { if current != ready { return false; } },
+                ?current => {
+                    if current == reserved { return .Busy!; }
+                    if current != ready { return .Incompatible!; }
+                },
                 null => {
                     self.nodes[owned] = ?node;
                     owned += 1;
@@ -99,16 +103,17 @@ extend Plan {
         }
         while completed < owned {
             let node = self.entry(completed);
-            if not node.init() { return false; }
+            if not node.init() { return .InitializationFailed!; }
             completed += 1;
         }
         committed = true;
-        true
+        !()
     }
 }
 
 /// Collect in dependency order before executing any user code.
-pub fun activate(collect: Collect) bool {
+pub fun activate(collect: Collect) LoadError!() {
     let mut plan: Plan = .{ nodes: [null; limit], count: 0, depth: 0, visits: 0 };
-    plan.visit(collect) and plan.run()
+    if not plan.visit(collect) { return .Incompatible!; }
+    plan.run()
 }

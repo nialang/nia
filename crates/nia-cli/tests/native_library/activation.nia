@@ -1,3 +1,4 @@
+using std::plugin::LoadError;
 using std::plugin::lifecycle;
 using std::plugin::lifecycle::Plan;
 using std::process;
@@ -11,7 +12,13 @@ static mut many: [usize; 257] = [0; 257];
 
 fun record(n: u64) () { events = events * 10 + n; }
 fun startFirst() bool { record(1); true }
-fun startSecond() bool { record(2); not lifecycle::activate(&tree) }
+fun startSecond() bool {
+    record(2);
+    match lifecycle::activate(&tree) {
+        LoadError::Busy! => true,
+        _ => false,
+    }
+}
 fun startLast() bool { record(3); not fail }
 fun stopFirst() () { record(4); }
 fun stopSecond() () { record(5); }
@@ -33,17 +40,38 @@ fun oversized(plan: &mut Plan) bool {
     true
 }
 
+fun invalid(collect: lifecycle::Collect) bool {
+    match lifecycle::activate(collect) {
+        LoadError::Incompatible! => true,
+        _ => false,
+    }
+}
+
+fun failed() bool {
+    match lifecycle::activate(&tree) {
+        LoadError::InitializationFailed! => true,
+        _ => false,
+    }
+}
+
+fun succeeds(collect: lifecycle::Collect) bool {
+    match lifecycle::activate(collect) {
+        !_ => true,
+        _ => false,
+    }
+}
+
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
-    if lifecycle::activate(&cycle) or events != 0 { return process::ExitCode(1)!; }
-    if lifecycle::activate(&conflict) or events != 0 { return process::ExitCode(7)!; }
-    if lifecycle::activate(&oversized) or events != 0 { return process::ExitCode(8)!; }
-    if lifecycle::activate(&tree) or events != 12354 { return process::ExitCode(2)!; }
+    if not invalid(&cycle) or events != 0 { return process::ExitCode(1)!; }
+    if not invalid(&conflict) or events != 0 { return process::ExitCode(7)!; }
+    if not invalid(&oversized) or events != 0 { return process::ExitCode(8)!; }
+    if not failed() or events != 12354 { return process::ExitCode(2)!; }
     events = 0;
-    if not lifecycle::activate(&leaf) or events != 1 { return process::ExitCode(3)!; }
-    if lifecycle::activate(&tree) or events != 1235 { return process::ExitCode(4)!; }
+    if not succeeds(&leaf) or events != 1 { return process::ExitCode(3)!; }
+    if not failed() or events != 1235 { return process::ExitCode(4)!; }
     fail = false;
-    if not lifecycle::activate(&tree) or events != 123523 { return process::ExitCode(5)!; }
-    if not lifecycle::activate(&tree) or events != 123523 { return process::ExitCode(6)!; }
+    if not succeeds(&tree) or events != 123523 { return process::ExitCode(5)!; }
+    if not succeeds(&tree) or events != 123523 { return process::ExitCode(6)!; }
     process::ExitCode(0)!
 }
