@@ -460,16 +460,65 @@ mod tests {
     fn inventory_reports_age_without_descending_into_children() {
         let root = TestDirectory::new("storage-age");
         fs::write(root.path().join("old.txt"), "old").unwrap();
+        let modified = inspect(&root.path().join("old.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
         let entries = collect_at(
             &options(root.path()),
-            SystemTime::now() + Duration::from_secs(172_800),
+            modified + Duration::from_secs(172_800),
         )
         .unwrap();
         let old = entries
             .iter()
             .find(|entry| entry.name == "old.txt")
             .unwrap();
-        assert!(old.age_days.is_some_and(|days| days >= 2));
+        assert_eq!(old.age_days, Some(2));
+    }
+
+    #[test]
+    fn filtering_out_newer_markers_preserves_directory_roles() {
+        let fixture = TestDirectory::new("storage-marker-age");
+        let digest = "a".repeat(64);
+        for (directory, name, marker, expected) in [
+            (
+                "debug",
+                "deps",
+                ".cargo-build-lock".to_owned(),
+                Kind::CargoDependencies,
+            ),
+            (
+                "nia-0123456789abcdef",
+                "process-42",
+                "process-42.lease".to_owned(),
+                Kind::TestProcessScratch,
+            ),
+            (
+                "nia_test_artifact_caches/workspace-0123456789abcdef",
+                digest.as_str(),
+                format!("{digest}.lease"),
+                Kind::TestArtifactCache,
+            ),
+        ] {
+            let root = fixture.path().join(directory);
+            let data = root.join(name);
+            fs::create_dir_all(&data).unwrap();
+            if name == "deps" {
+                fs::create_dir(root.join("build")).unwrap();
+            }
+            let reference = inspect(&data).unwrap().modified().unwrap();
+            fs::File::create(root.join(&marker))
+                .unwrap()
+                .set_modified(reference + Duration::from_secs(86400))
+                .unwrap();
+            let mut opts = options(&root);
+            opts.older_than_days = Some(0);
+            let rows = collect_at(&opts, reference).unwrap();
+            assert!(!rows.iter().any(|entry| entry.name == marker));
+            let entry = rows.iter().find(|entry| entry.name == name).unwrap();
+            assert_eq!(entry.kind, expected);
+            assert_eq!(entry.age_days, Some(0));
+        }
     }
 
     #[test]

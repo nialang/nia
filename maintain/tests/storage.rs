@@ -2,6 +2,16 @@ use std::{fs, path::Path, process::Command};
 
 use nia_test_support::{CommandExt, test_dir};
 use serde_json::Value;
+use std::time::{Duration, SystemTime};
+
+fn stamp(path: &Path, time: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
 
 fn kinds(root: &Path, opts: &[&str]) -> std::collections::BTreeMap<String, String> {
     let output = report(root, &[&["--json"][..], opts].concat());
@@ -49,15 +59,15 @@ fn cargo_profile_roles_require_real_sibling_markers() {
         ] {
             assert_eq!(rows[name], kind, "{profile}/{name}");
         }
-        fs::File::options()
-            .write(true)
-            .open(&marker)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86400))
-            .unwrap();
-        let rows = kinds(&root, &["--older-than-days", "0"]);
-        assert_eq!(rows["deps"], "cargo-dependencies");
-        assert!(!rows.contains_key(".cargo-build-lock"));
+        let now = SystemTime::now();
+        stamp(&marker, now - Duration::from_secs(2 * 86400));
+        stamp(
+            &root.join("incremental-old"),
+            now + Duration::from_secs(86400),
+        );
+        let rows = kinds(&root, &["--older-than-days", "1"]);
+        assert_eq!(rows[".cargo-build-lock"], "cargo-coordination");
+        assert!(!rows.contains_key("incremental-old"));
     }
 }
 
@@ -72,6 +82,15 @@ fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
     ).unwrap();
     let target = fixture.join("artifacts");
     let build = fixture.join("work");
+    // Cargo compares source mtimes with the start of compilation. Put each
+    // edit unambiguously after the previous check, then settle the unchanged
+    // source before any warm checks, even with coarse clocks or VM skew.
+    let source = fixture.join("src/lib.rs");
+    let now = SystemTime::now();
+    let settled = now - Duration::from_secs(86400);
+    let changed = now + Duration::from_secs(86400);
+    stamp(&fixture.join("Cargo.toml"), settled);
+    stamp(&source, changed);
     let cargo = |args: &[&str]| {
         let output = Command::new(env!("CARGO"))
             .current_dir(&fixture)
@@ -103,9 +122,10 @@ fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
             })
             .collect();
         assert_eq!(artifacts.len(), 1, "{artifacts:?}");
-        assert_eq!(artifacts[0]["fresh"], fresh);
+        assert_eq!(artifacts[0]["fresh"], fresh, "features={feature:?}");
     };
     check("", false);
+    stamp(&source, settled);
     let profile = build.join("debug");
     let rows = kinds(&profile, &[]);
     assert_eq!(rows["build"], "cargo-build-intermediates");
@@ -150,12 +170,10 @@ fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
     check("", true);
     assert_eq!(inspect(1), before);
     for value in [12, 123, 1] {
-        fs::write(
-            fixture.join("src/lib.rs"),
-            format!("pub fn value() -> u8 {{ {value} }}"),
-        )
-        .unwrap();
+        fs::write(&source, format!("pub fn value() -> u8 {{ {value} }}")).unwrap();
+        stamp(&source, changed);
         check("", false);
+        stamp(&source, settled);
         let edited = inspect(1);
         check("", true);
         assert_eq!(inspect(1), edited);
@@ -243,15 +261,6 @@ fn inventory_recognizes_test_layouts_under_arbitrary_roots() {
             assert_eq!(rows[&format!("{stem}.lease")], "test-coordination");
             assert_eq!(rows["registry.lock"], "test-coordination");
             assert_eq!(rows["process-042.lease"], "other");
-            fs::File::options()
-                .write(true)
-                .open(&lease)
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86400))
-                .unwrap();
-            let filtered = kinds(dir, &["--older-than-days", "0"]);
-            assert_eq!(filtered[stem], kind);
-            assert!(!filtered.contains_key(&format!("{stem}.lease")));
         }
     }
 }
