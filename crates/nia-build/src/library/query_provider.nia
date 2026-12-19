@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const nia_query_entry_missing: u32 = 0;
 const nia_query_entry_found: u32 = 1;
 const nia_query_entry_malformed: u32 = 2;
 const nia_query_effects_match: u32 = 0;
@@ -15,6 +14,16 @@ fun nia_query_read_little(address: usize, width: usize) u64 {
         index += 1;
     }
     value
+}
+
+// Bound both length-prefixed fields before classifying any difference.
+// Subtract fixed widths first to avoid wrapping on narrow targets.
+fun nia_query_callable_shape(payload: usize, size: usize) bool {
+    if size < 8 + nia_query_effect_bytes { return false; }
+    let text = size - 8 - nia_query_effect_bytes;
+    let name = nia_query_read_little(payload, 4) as usize;
+    if name == 0 or name >= text { return false; }
+    nia_query_read_little(payload + 4 + name, 4) == (text - name) as u64
 }
 
 fun nia_query_effects_compare(payload: usize, parameterCount: usize,
@@ -124,10 +133,14 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
             if payloadSize != nia_query_domain.len() or
                 not nia_query_matches(payload, &nia_query_domain[0], payloadSize) { return 2; }
         } else {
-            if kind != nia_query_callable_kind as u64 { return 4; }
+            if kind != nia_query_callable_kind as u64 or not nia_query_callable_shape(payload, payloadSize) {
+                return 4;
+            }
             let selected = nia_query_find_entry(payload, payloadSize);
             if selected.0 == nia_query_entry_malformed { return 4; }
-            if selected.0 == nia_query_entry_missing { return 3; }
+            if selected.0 != nia_query_entry_found {
+                return ((record as u32) << nia_query_ordinal_shift) | selected.0;
+            }
             if selected.1 <= previous { return 4; }
             previous = selected.1;
             slots[record - 1] = selected.2;

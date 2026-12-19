@@ -63,6 +63,7 @@ const nia_query_domain = {};
 const nia_query_epoch: u32 = {};
 const nia_query_domain_kind: u32 = {};
 const nia_query_callable_kind: u32 = {};
+const nia_query_effect_bytes: usize = {};
 const nia_query_header_size: usize = {};
 const nia_query_record_header_size: usize = {};
 const nia_query_max_slots: usize = {};
@@ -77,6 +78,7 @@ const nia_query_max_visits: u64 = {};
         nia_compat::PROTOCOL_EPOCH,
         query::DOMAIN,
         query::CALLABLE,
+        query::EFFECT_MASK_BYTES,
         query::HEADER_SIZE,
         query::RECORD_HEADER_SIZE,
         query::MAX_SLOTS,
@@ -96,6 +98,8 @@ const nia_query_max_visits: u64 = {};
     );
     for (index, export) in library.interface.exports.iter().enumerate() {
         let prefix = query::callable_prefix(export);
+        let name = query::callable_name(export);
+        let contract = &prefix[name.len()..];
         let effects = query::effect_masks(export)?;
         let payload_size = prefix.len() + query::EFFECT_MASK_BYTES;
         let effect_arguments = effects
@@ -106,18 +110,24 @@ const nia_query_max_visits: u64 = {};
         writeln!(
             code,
             r#"    if size >= {} and nia_query_matches(payload, &{}[0], {}) {{
+        if size < {} or not nia_query_matches(payload + {}, &{}[0], {}) {{
+            return (nia_query_entry_contract, 0, 0);
+        }}
         if size != {} {{ return (nia_query_entry_malformed, 0, 0); }}
         let effects = payload + {};
         let effectResult = nia_query_effects_compare(effects, {}, {});
-        if effectResult == nia_query_effects_malformed {{ return (nia_query_entry_malformed, 0, 0); }}
-        if effectResult == nia_query_effects_match {{
-            let entry: {} = &niaProvider::{};
-            return (nia_query_entry_found, {}, entry as usize);
-        }}
+        if effectResult == nia_query_effects_incompatible {{ return (nia_query_entry_effects, 0, 0); }}
+        if effectResult != nia_query_effects_match {{ return (nia_query_entry_malformed, 0, 0); }}
+        let entry: {} = &niaProvider::{};
+        return (nia_query_entry_found, {}, entry as usize);
     }}"#,
+            name.len(),
+            literal(&name),
+            name.len(),
             prefix.len(),
-            literal(&prefix),
-            prefix.len(),
+            name.len(),
+            literal(contract),
+            contract.len(),
             payload_size,
             prefix.len(),
             export.parameters.len(),
@@ -352,7 +362,7 @@ pub(super) fn bindings(
                 std::slice::from_ref(export),
                 &linked_query,
             )?;
-            writeln!(code, "    if not {call} {{ return 0; }}").unwrap();
+            writeln!(code, "    if {call} != 0 {{ return 0; }}").unwrap();
             // Provider calls are covered by the outer activation plan, including
             // calls from hooks to dependencies reserved by that same attempt.
             if consumer == Consumer::Client {
@@ -369,7 +379,7 @@ pub(super) fn bindings(
             &library.interface.exports,
             &linked_query,
         )?;
-        writeln!(code, "    {call}\n}}").unwrap();
+        writeln!(code, "    {call} == 0\n}}").unwrap();
     }
     Ok(code)
 }
@@ -381,6 +391,44 @@ fn plugin(code: &mut String, library: &Library) -> Result<(), String> {
     {
         return Err("plugin binding reserves the name `load`".into());
     }
+    plugin_rejection(code, library);
+    plugin_installer(code, library)
+}
+
+fn plugin_rejection(code: &mut String, library: &Library) {
+    let exports = &library.interface.exports;
+    code.push_str(
+        r#"
+fun nia_query_rejection(status: u32) std::plugin::LoadError {
+    let reason = status & 255;
+    let difference = if reason == nia_query_entry_missing { std::plugin::ExportDifference::Missing }
+        else if reason == nia_query_entry_contract { std::plugin::ExportDifference::Contract }
+        else if reason == nia_query_entry_effects { std::plugin::ExportDifference::Effects }
+        else { return .Incompatible; };
+    let ordinal = status >> nia_query_ordinal_shift;
+"#,
+    );
+    writeln!(
+        code,
+        "    let library = {};",
+        literal(library.identity().as_bytes())
+    )
+    .unwrap();
+    code.push_str("    match ordinal {\n");
+    for (index, export) in exports.iter().enumerate() {
+        writeln!(
+            code,
+            "        {} => std::plugin::exportMismatch(library, {}, difference),",
+            index + 1,
+            literal(export.name.as_bytes())
+        )
+        .unwrap();
+    }
+    code.push_str("        _ => .Incompatible,\n    }\n}\n");
+}
+
+fn plugin_installer(code: &mut String, library: &Library) -> Result<(), String> {
+    let exports = &library.interface.exports;
     let count = exports.len();
     let symbol = library.symbol();
     writeln!(
@@ -401,7 +449,8 @@ fun nia_query_install(query: std::plugin::Query) std::plugin::LoadError!() {{
     let (call, first) = reply(code, library, exports, "query")?;
     writeln!(
         code,
-        r#"    if not {call} {{ return .Incompatible!; }}
+        r#"    let status = {call};
+    if status != 0 {{ return nia_query_rejection(status)!; }}
     if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return .Incompatible!; }}"#
     )
     .unwrap();

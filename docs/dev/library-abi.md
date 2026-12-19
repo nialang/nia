@@ -714,8 +714,18 @@ Keep the same image pinned across sizing and retrieval. Buffers are disjoint.
 A null response with zero capacity probes the size of an ordinary table. The provider retains no
 addresses and performs no user initialization. Status 0 succeeds, 1 requests
 more space via written, 2 rejects identity, 3 reports a missing capability,
-entry or incompatible dependency and 4 rejects malformed input. Never expose
-partial slots.
+collector or incompatible dependency and 4 rejects malformed input. Never
+expose partial slots.
+
+A callable rejection encodes `(ordinal << 8) | reason` in the returned u32.
+The ordinal is one-based in the **request's callable list**, excluding the
+domain. The reason is 5 for an absent name, 6 for a changed canonical
+contract or 7 for effects exceeding the requested masks. The provider checks
+both length-prefixed fields against the payload and the fixed mask width
+before classifying a difference. It explicitly writes zero to `written`
+and leaves the response buffer untouched. A parent maps a failed child check
+to status 3. An ordinal in the child's request has no meaning in the parent's
+table.
 
 The 40-byte header contains eight ASCII bytes `NIAQUERY`, epoch and kind
 (u32 each, table request 0, table response 1, dependency check 2 or
@@ -813,7 +823,15 @@ of the slots and collector before collecting the graph. Linked clients
 activate on first use of a slot. Their `isCompatible()` probe has no hook
 effects. Provider bindings join the outer transaction, so a hook can call
 its already initialized dependencies. Siblings are visited by module name.
-The installer returns `Incompatible` for an invalid table, collector or plan.
+The installer reports `LoadError::ExportMismatch(detail)` for a valid
+callable rejection. `detail.library.bytes()` and `detail.name()` borrow
+owned copies of the client's expected identity and export name.
+`detail.difference` is `Missing`, `Contract` or `Effects` from
+`std::plugin::ExportDifference`. Only an in-range ordinal, a recognized
+reason and an explicit zero length qualify. The client never reads a name
+or address from a rejected response. A provider can misreport its reason,
+so this information is diagnostic only. Invalid replies, failed dependency
+checks and invalid collectors or plans yield `Incompatible`.
 Reentering a loading binding or encountering a reserved dependency returns
 `Busy`. A hook returning false yields
 `LoadError::InitializationFailed(identity)` after rollback. The generated
@@ -826,7 +844,7 @@ so keep the value alive while reading the slice. The maximum is 205 bytes
 (three 64-byte identifiers, three dots and ten decimal digits for the epoch).
 The compiler-facing initialization callback returns `LoadError!()`. The
 user-defined hook still returns `bool`. The activation plan stores no
-diagnostic strings, and the query wire format is unchanged.
+diagnostic strings. Activation errors never use the query status word.
 These failures leave slots unpublished and permit a fresh attempt. Linked
 calls trap on unsuccessful binding, including contended first activation.
 Initialize such linked entry points before sharing them across threads.

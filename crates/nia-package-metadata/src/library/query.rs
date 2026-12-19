@@ -134,9 +134,16 @@ pub fn callable(export: &Export) -> Result<Vec<u8>, String> {
 /// Encodes the exact exported name, signature and nominal definitions.
 /// Parameter effect masks follow this prefix in the callable query payload.
 pub fn callable_prefix(export: &Export) -> Vec<u8> {
+    let mut bytes = callable_name(export);
+    append_text(&mut bytes, &export.canonical_contract());
+    bytes
+}
+
+/// The length-prefixed key lets the provider distinguish an absent export
+/// from a changed contract without parsing a client-supplied length.
+pub fn callable_name(export: &Export) -> Vec<u8> {
     let mut bytes = Vec::new();
     append_text(&mut bytes, &export.name);
-    append_text(&mut bytes, &export.canonical_contract());
     bytes
 }
 

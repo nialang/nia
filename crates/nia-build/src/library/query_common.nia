@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// The low byte names the difference. The upper bits identify a callable
+// in the request, never a provider slot or an address.
+const nia_query_entry_missing: u32 = 5;
+const nia_query_entry_contract: u32 = 6;
+const nia_query_entry_effects: u32 = 7;
+const nia_query_ordinal_shift: u32 = 8;
+
 fun nia_query_byte(address: usize) u8 { (address as &u8).* }
 
 fun nia_query_matches(address: usize, expected: &u8, length: usize) bool {

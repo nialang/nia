@@ -961,6 +961,8 @@ fn plugin_binds_only_a_complete_compatible_image_at_runtime() {
 using frames;
 using std::plugin::LoadError;
 using std::process;
+using std::slice;
+using std::plugin::ExportDifference;
 @[if os == "windows"]
 const invalid = b"C:/\x00x";
 @[if os != "windows"]
@@ -995,9 +997,28 @@ pub fun main(init: process::Init) process::ExitCode!() {
         ?value => value,
         null => return process::ExitCode(10)!,
     };
-    match frames::load(broken.bytes()) {
-        LoadError::Incompatible! => {},
+    let changed = match frames::load(broken.bytes()) {
+        LoadError::ExportMismatch(detail)! => detail,
         _ => return process::ExitCode(5)!,
+    };
+    if not changed.name().equals(b"swap") { return process::ExitCode(14)!; }
+    match changed.difference {
+        ExportDifference::Contract => {},
+        _ => return process::ExitCode(15)!,
+    }
+    let removed = match init.args().get(5) {
+        ?value => value,
+        null => return process::ExitCode(16)!,
+    };
+    match frames::load(removed.bytes()) {
+        LoadError::ExportMismatch(detail)! => {
+            if not detail.name().equals(b"swap") { return process::ExitCode(17)!; }
+            match detail.difference {
+                ExportDifference::Missing => {},
+                _ => return process::ExitCode(18)!,
+            }
+        },
+        _ => return process::ExitCode(19)!,
     }
     if frames::isCompatible() { return process::ExitCode(6)!; }
     let valid = match init.args().get(4) {
@@ -1009,6 +1030,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
         _ => return process::ExitCode(7)!,
     }
     if not frames::isCompatible() { return process::ExitCode(8)!; }
+    let expected = match init.args().get(6) {
+        ?value => value,
+        null => return process::ExitCode(20)!,
+    };
+    if not changed.library.bytes().equals(expected.bytes()) or not changed.name().equals(b"swap") {
+        return process::ExitCode(21)!;
+    }
     match frames::load(broken.bytes()) {
         LoadError::AlreadyLoaded! => {},
         _ => return process::ExitCode(9)!,
@@ -1045,12 +1073,25 @@ pub fun main(init: process::Init) process::ExitCode!() {
     publish_series(&root, "other", "i32", 2, "shared", "other");
     publish(&root, "broken", "u32", 2);
     publish(&root, "fixed", "i32", 4);
+    let replacement = root.join("replacement");
+    fs::create_dir(&replacement).unwrap();
+    let stripped = super::shared::publish_for(
+        &replacement,
+        "frames",
+        "pub fun answer() i32 { 39 }",
+        None,
+        "shared",
+        None,
+    );
+    let identity = super::PublishedIndex::read(&index).identity();
     for (dir, expected) in [("original", 41), ("fixed", 43)] {
         let out = Command::new(&exe)
             .arg(root.join("absent"))
             .arg(shared_image(&root.join("other")))
             .arg(shared_image(&root.join("broken")))
             .arg(shared_image(&root.join(dir)))
+            .arg(shared_image(&stripped))
+            .arg(&identity)
             .output_timeout_for_runtime("load selected plugin");
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
     }
@@ -1069,6 +1110,7 @@ fn plugin_runtime_rejects_added_escape_effects_before_publishing_slots() {
         r#"using frames;
 using std::plugin::LoadError;
 using std::process;
+using std::slice;
 extern fun ignore(value: i32, context: &mut opaque) i32 {
     _ = context;
     value
@@ -1079,7 +1121,13 @@ pub fun main(init: process::Init) process::ExitCode!() {
         null => return process::ExitCode(10)!,
     };
     match frames::load(added.bytes()) {
-        LoadError::Incompatible! => {},
+        LoadError::ExportMismatch(detail)! => {
+            if not detail.name().equals(b"forward") { return process::ExitCode(7)!; }
+            match detail.difference {
+                std::plugin::ExportDifference::Effects => {},
+                _ => return process::ExitCode(8)!,
+            }
+        },
         ! _ => return process::ExitCode(1)!,
         _ => return process::ExitCode(2)!,
     }
@@ -1236,7 +1284,7 @@ fn load_is_reserved_only_for_runtime_bindings() {
 
 #[cfg(any(all(windows, target_arch = "x86_64"), unix))]
 #[test]
-fn plugin_rejects_a_foreign_slot_before_publishing_any_entry() {
+fn plugin_rejects_foreign_slots_and_malformed_rejections_before_publication() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("plugin-slot-owner");
     publish(&root, "provider", "i32", 2);
@@ -1283,9 +1331,25 @@ pub fun main(init: process::Init) process::ExitCode!() {
     .unwrap();
     let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
     build_plugin_client(&source, &index, &exe);
-    let run = Command::new(exe)
-        .arg(foreign)
-        .arg(shared_image(&package))
-        .output_timeout_for_runtime("reject a foreign slot then bind the real provider");
-    assert_eq!(run.status.code(), Some(41), "{run:?}");
+    let reject = |image: &Path| {
+        let run = Command::new(&exe)
+            .arg(image)
+            .arg(shared_image(&package))
+            .output_timeout_for_runtime(
+                "reject an invalid plugin reply then bind the real provider",
+            );
+        assert_eq!(run.status.code(), Some(41), "{image:?}: {run:?}");
+    };
+    reject(&foreign);
+    for (case, body) in [
+        ("unwritten", "return 261;"),
+        ("dirty", "*written = 1; return 261;"),
+        ("zero", "*written = 0; return 5;"),
+        ("past", "*written = 0; return (3u << 8) | 6;"),
+        ("unknown", "*written = 0; return (1u << 8) | 255;"),
+    ] {
+        let dir = root.join(case);
+        fs::create_dir(&dir).unwrap();
+        reject(&build_query_probe_image(&dir, &symbol, "", body));
+    }
 }

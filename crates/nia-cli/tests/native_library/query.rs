@@ -360,6 +360,14 @@ fn loaded_image_returns_a_complete_validated_table() {
         bad_entry.extend([0; nia_package_metadata::library::query::EFFECT_MASK_BYTES]);
         let bad_entry = record_payload(2, &bad_entry);
         let incompatible = request(&[&domain, &answer, &bad_entry]);
+        let mut missing_entry = answer.clone();
+        missing_entry[20] = b'n';
+        let missing = request(&[&domain, &missing_entry, &swap]);
+        let invalid_field = |offset: usize| {
+            let mut entry = answer.clone();
+            entry[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            request(&[&domain, &entry, &swap])
+        };
         let mut invalid_effect_record = answer.clone();
         let first_effect_mask =
             invalid_effect_record.len() - nia_package_metadata::library::query::EFFECT_MASK_BYTES;
@@ -387,7 +395,12 @@ fn loaded_image_returns_a_complete_validated_table() {
             .map(|bytes| (request(&[bytes, &answer, &swap]), 2));
         for (invalid, status) in [
             (duplicate, 4),
-            (incompatible, 3),
+            (invalid_field(16), 4),
+            (invalid_field(20 + "answer".len()), 4),
+            (missing, (1 << 8) | 5),
+            (incompatible, (2 << 8) | 6),
+            // The same provider slot occupies ordinal one in this subset.
+            (request(&[&domain, &bad_entry]), (1 << 8) | 6),
             (invalid_effect, 4),
             (missing_effects, 4),
             (trailing_effect_byte, 4),
@@ -397,6 +410,7 @@ fn loaded_image_returns_a_complete_validated_table() {
         .into_iter()
         .chain(invalid_domains)
         {
+            written = usize::MAX;
             assert_eq!(
                 query(
                     invalid.as_ptr(),

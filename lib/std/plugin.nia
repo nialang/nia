@@ -7,7 +7,8 @@ pub(root) module image;
 pub module lifecycle;
 
 // Three identifiers of at most 64 bytes, three dots and a decimal u32 epoch.
-const maxIdentityBytes: usize = 3 * 64 + 3 + 10;
+const maxNameBytes: usize = 64;
+const maxIdentityBytes: usize = 3 * maxNameBytes + 3 + 10;
 
 /// An owned publisher.name.series.epoch, independent of the image lifetime.
 pub struct LibraryIdentity {
@@ -19,26 +20,67 @@ extend LibraryIdentity {
     pub fun bytes(&self) &[u8] { &self.storage[0..self.length as usize] }
 }
 
+pub enum ExportDifference {
+    Missing,
+    Contract,
+    Effects,
+}
+
+/// The name and library come from the requesting client's checked interface.
+pub struct ExportMismatch {
+    library: LibraryIdentity,
+    difference: ExportDifference,
+    storage: [u8; maxNameBytes],
+    length: u8,
+}
+
+extend ExportMismatch {
+    pub fun name(&self) &[u8] { &self.storage[0..self.length as usize] }
+}
+
 pub enum LoadError {
     InvalidPath,
     OpenFailed,
     MissingQuery,
     Incompatible,
+    ExportMismatch(ExportMismatch),
     InitializationFailed(LibraryIdentity),
     Busy,
     AlreadyLoaded,
 }
 
-/// Generated providers copy their checked identity only on the failure path.
-/// The returned error must survive both rollback and image release.
-pub fun initializationFailed(identity: &[u8]) LoadError {
-    if identity.len() == 0 or identity.len() > maxIdentityBytes { return .Incompatible; }
+fun copyIdentity(identity: &[u8]) ?LibraryIdentity {
+    if identity.len() == 0 or identity.len() > maxIdentityBytes { return null; }
     let mut value: LibraryIdentity = .{
         storage: [0; maxIdentityBytes],
         length: identity.len() as u8,
     };
     _ = (&mut value.storage[..]).copyFrom(identity);
-    LoadError::InitializationFailed(value)
+    ?value
+}
+
+/// Generated providers copy their checked identity only on the failure path.
+/// The returned error must survive both rollback and image release.
+pub fun initializationFailed(identity: &[u8]) LoadError {
+    match copyIdentity(identity) {
+        ?value => LoadError::InitializationFailed(value),
+        null => .Incompatible,
+    }
+}
+
+pub fun exportMismatch(identity: &[u8], name: &[u8], difference: ExportDifference) LoadError {
+    if name.len() == 0 or name.len() > maxNameBytes { return .Incompatible; }
+    let library = match copyIdentity(identity) {
+        ?value => value,
+        null => return .Incompatible,
+    };
+    let mut detail: ExportMismatch = .{
+        library, difference,
+        storage: [0; maxNameBytes],
+        length: name.len() as u8,
+    };
+    _ = (&mut detail.storage[..]).copyFrom(name);
+    LoadError::ExportMismatch(detail)
 }
 
 const empty: usize = 0;
