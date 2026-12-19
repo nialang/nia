@@ -10,21 +10,26 @@ fn package(root: &Path, name: &str, children: &[(&str, &str)]) -> PathBuf {
     fs::create_dir_all(root).unwrap();
     let selection = root.join("exports.toml");
     fs::write(&selection, format!("publisher='example'\nname='{name}'\nseries='stable'\nlinkage='static'\nexports=['answer']\n")).unwrap();
-    let library = Library::declaration(&selection, TargetConfig::host().unwrap(), |selection| {
-        Ok(Interface {
-            publisher: selection.publisher.clone(),
-            name: selection.name.clone(),
-            series: selection.series.clone(),
-            exports: vec![Export {
-                name: "answer".into(),
-                parameters: vec![],
-                result: Value::try_from(vec![ValuePart::Scalar { ty: Scalar::I32 }])?,
-                effects: Default::default(),
-            }],
-            templates: vec![],
-            traits: vec![],
-        })
-    })
+    let (library, _) = Library::declaration(
+        &selection,
+        TargetConfig::host().unwrap(),
+        false,
+        |selection| {
+            Ok(Interface {
+                publisher: selection.publisher.clone(),
+                name: selection.name.clone(),
+                series: selection.series.clone(),
+                exports: vec![Export {
+                    name: "answer".into(),
+                    parameters: vec![],
+                    result: Value::try_from(vec![ValuePart::Scalar { ty: Scalar::I32 }])?,
+                    effects: Default::default(),
+                }],
+                templates: vec![],
+                traits: vec![],
+            })
+        },
+    )
     .unwrap();
     let ArtifactPaths::Static { archive } = library.artifact_paths(root) else {
         unreachable!()

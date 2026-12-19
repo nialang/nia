@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Generate the typed call boundary for native Nia libraries.
 use super::Binding;
-use nia_package_metadata::library::{Export, Library, Value, query};
+use nia_package_metadata::library::{Export, Library, Lifecycle, Value, query};
 use std::fmt::Write;
 
 const COMMON: &str = include_str!("query_common.nia");
@@ -30,9 +30,14 @@ fn literal(bytes: &[u8]) -> String {
     result
 }
 
+pub(super) struct Bootstrap<'a> {
+    pub dependencies: &'a [DependencyCheck],
+    pub hooks: Option<&'a Lifecycle>,
+}
+
 pub(super) fn provider(
     library: &Library,
-    dependencies: &[DependencyCheck],
+    bootstrap: Bootstrap<'_>,
     probe: Option<nia_toolchain::StackProbe>,
 ) -> Result<String, String> {
     let mut code = String::from("using niaProvider;\n");
@@ -63,6 +68,7 @@ const nia_query_record_header_size: usize = {};
 const nia_query_max_slots: usize = {};
 const nia_query_max_request_size: usize = {};
 const nia_query_check_dependency: u64 = {};
+const nia_query_collector: u64 = {};
 const nia_query_max_depth: u64 = {};
 const nia_query_max_visits: u64 = {};
 "#,
@@ -76,13 +82,15 @@ const nia_query_max_visits: u64 = {};
         query::MAX_SLOTS,
         query::MAX_REQUEST_SIZE,
         query::CHECK_DEPENDENCY,
+        query::COLLECTOR,
         query::MAX_DEPENDENCY_DEPTH,
         query::MAX_DEPENDENCY_VISITS,
     )
     .unwrap();
     code.push_str(COMMON);
     code.push_str(&PROVIDER.replace("nia_query_symbol", &library.symbol()));
-    dependency_checks(&mut code, dependencies);
+    dependency_checks(&mut code, bootstrap.dependencies);
+    collector(&mut code, library, bootstrap);
     code.push_str(
         "\nfun nia_query_find_entry(payload: usize, size: usize) (u32, usize, usize) {\n",
     );
@@ -127,6 +135,38 @@ const nia_query_max_visits: u64 = {};
 pub(super) struct DependencyCheck {
     pub symbol: String,
     pub request: Vec<u8>,
+    pub collector: Option<Vec<u8>>,
+}
+
+fn collector(code: &mut String, library: &Library, bootstrap: Bootstrap<'_>) {
+    if !library.requires_activation() {
+        code.push_str("\nfun nia_query_collector_address() usize { 0 }\n");
+        return;
+    }
+    code.push_str(
+        r#"
+fun nia_query_collector_address() usize { &nia_query_collect as usize }
+fun nia_query_collect(plan: &mut std::plugin::lifecycle::Plan) bool {
+"#,
+    );
+    for (index, dep) in bootstrap.dependencies.iter().enumerate() {
+        if let Some(request) = &dep.collector {
+            writeln!(code, r#"    let child{index} = std::plugin::lifecycle::lookup(&{}, &{});
+    if child{index} == 0 or not plan.visit((&child{index} as &std::plugin::lifecycle::Collect).*) {{ return false; }}"#, dep.symbol, literal(request)).unwrap();
+        }
+    }
+    if let Some(hooks) = bootstrap.hooks {
+        writeln!(
+            code,
+            r#"    plan.add(&mut nia_query_phase, &niaProvider::{}, &niaProvider::{})
+}}
+static mut nia_query_phase: usize = 0;"#,
+            hooks.init, hooks.shutdown
+        )
+        .unwrap();
+    } else {
+        code.push_str("    true\n}\n");
+    }
 }
 
 fn dependency_checks(code: &mut String, dependencies: &[DependencyCheck]) {
@@ -181,7 +221,45 @@ fn reply(
     Ok((call, prefix.len() / word))
 }
 
-pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Consumer {
+    Client,
+    Provider,
+}
+
+fn activation(
+    code: &mut String,
+    library: &Library,
+    binding: Binding,
+    query: &str,
+) -> Result<(), String> {
+    if library.requires_activation() {
+        let request = query::Query::collector_request(library)?;
+        writeln!(
+            code,
+            "    let collector = std::plugin::lifecycle::lookup({query}, &{});",
+            literal(&request)
+        )
+        .unwrap();
+        let failure = match binding {
+            Binding::Plugin => {
+                code.push_str(
+                    "    if not std::plugin::ownsSlots(query, &[collector]) { return false; }\n",
+                );
+                "false"
+            }
+            Binding::Linked => "0",
+        };
+        writeln!(code, "    if collector == 0 or not std::plugin::lifecycle::activate((&collector as &std::plugin::lifecycle::Collect).*) {{ return {failure}; }}").unwrap();
+    }
+    Ok(())
+}
+
+pub(super) fn bindings(
+    library: &Library,
+    binding: Binding,
+    consumer: Consumer,
+) -> Result<String, String> {
     let mut code = String::new();
     for template in &library.interface.templates {
         if binding == Binding::Plugin && template.name.as_deref() == Some("load") {
@@ -262,11 +340,13 @@ pub(super) fn bindings(library: &Library, binding: Binding) -> Result<String, St
                 std::slice::from_ref(export),
                 &linked_query,
             )?;
-            writeln!(
-                code,
-                "    if {call} {{ response[{slot}] }} else {{ 0 }}\n}}"
-            )
-            .unwrap();
+            writeln!(code, "    if not {call} {{ return 0; }}").unwrap();
+            // Provider calls are covered by the outer activation plan, including
+            // calls from hooks to dependencies reserved by that same attempt.
+            if consumer == Consumer::Client {
+                activation(&mut code, library, binding, &linked_query)?;
+            }
+            writeln!(code, "    response[{slot}]\n}}").unwrap();
         }
     }
     if binding == Binding::Linked {
@@ -310,8 +390,13 @@ fun nia_query_install(query: std::plugin::Query) bool {{
     writeln!(
         code,
         r#"    if not {call} {{ return false; }}
-    if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return false; }}
-    let mut index: usize = 0;
+    if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return false; }}"#
+    )
+    .unwrap();
+    activation(code, library, Binding::Plugin, "query")?;
+    writeln!(
+        code,
+        r#"    let mut index: usize = 0;
     while index < {count} {{
         nia_query_slots[index] = response[{first} + index];
         index += 1;

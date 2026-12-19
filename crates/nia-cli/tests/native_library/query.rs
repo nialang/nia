@@ -92,6 +92,7 @@ fn domain_record(index: &PublishedIndex, execution: &super::PublishedExecution) 
         execution.minimum_os.as_deref().unwrap_or_default(),
         &execution.runtime,
     ]);
+    payload.push(u8::from(execution.activation));
     payload.extend(execution.features.to_le_bytes());
     record_payload(1, &payload)
 }
@@ -187,6 +188,15 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
             assert_eq!(u64::from_le(scratch[0]), initial);
         }
     };
+    let mut collector = request(&[&domain]);
+    collector[12..16].copy_from_slice(&3u32.to_le_bytes());
+    let word = size_of::<usize>();
+    run(&collector, 1, 2, word, 3);
+    run(&collector, 1, 2, word - 1, 4);
+    run(&collector, 1, 2, word * 2, 4);
+    let mut extra = check.clone();
+    extra[12..16].copy_from_slice(&3u32.to_le_bytes());
+    run(&extra, 1, 2, word, 4);
     run(&check, 1, 2, 8, 0);
     run(&check, 31, 65536, 8, 0);
     run(&check, 32, 2, 8, 3);
@@ -287,6 +297,7 @@ fn loaded_image_returns_a_complete_validated_table() {
         changed_domain(|e| e.minimum_os = Some("99.0".into())),
         changed_domain(|e| e.runtime = "freestanding".into()),
         changed_domain(|e| e.features ^= 1),
+        changed_domain(|e| e.activation = !e.activation),
     ];
     let interface = index.interface;
     let callable = |name: &str| {

@@ -240,7 +240,7 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
 }
 
 #[cfg(any(all(windows, target_arch = "x86_64"), unix))]
-fn query_reply(slots: &str) -> String {
+pub(super) fn query_reply(slots: &str) -> String {
     r#"
     if (request == NULL || response == NULL || written == NULL || request_len < 40) return 4;
     uintptr_t entries[] = { ENTRIES };
@@ -262,7 +262,7 @@ fn query_reply(slots: &str) -> String {
 }
 
 #[cfg(any(all(windows, target_arch = "x86_64"), unix))]
-fn build_query_probe_image(
+pub(super) fn build_query_probe_image(
     root: &Path,
     symbol: &str,
     declarations: &str,

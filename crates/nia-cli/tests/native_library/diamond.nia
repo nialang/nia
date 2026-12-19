@@ -1,0 +1,50 @@
+using journal;
+using leaf;
+using tree;
+using std::plugin::LoadError;
+using std::process;
+
+fun reenter() bool {
+    if tree::isCompatible() { return false; }
+    match tree::load(b"") {
+        LoadError::Busy! => true,
+        _ => false,
+    }
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let log = match init.args().get(1) { ?v => v, null => return process::ExitCode(1)!, };
+    let base = match init.args().get(2) { ?v => v, null => return process::ExitCode(2)!, };
+    let treePath = match init.args().get(3) { ?v => v, null => return process::ExitCode(3)!, };
+    match journal::load(log.bytes()) { !_ => {}, _ => return process::ExitCode(4)!, }
+    journal::observe(&reenter);
+    for index in 4..init.args().len() {
+        let broken = match init.args().get(index) { ?v => v, null => return process::ExitCode(17)!, };
+        match tree::load(broken.bytes()) {
+            LoadError::Incompatible! => {},
+            _ => return process::ExitCode(13)!,
+        }
+        if tree::isCompatible() or journal::take() != 0 { return process::ExitCode(14)!; }
+    }
+    match tree::load(treePath.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(15)!,
+    }
+    if tree::isCompatible() or journal::take() != 125 { return process::ExitCode(16)!; }
+    match tree::load(treePath.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(5)!,
+    }
+    if tree::isCompatible() or journal::take() != 1234765 { return process::ExitCode(6)!; }
+    match leaf::load(base.bytes()) { !_ => {}, _ => return process::ExitCode(7)!, }
+    match tree::load(treePath.bytes()) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(8)!,
+    }
+    if tree::isCompatible() or journal::take() != 123476 { return process::ExitCode(9)!; }
+    journal::allow();
+    match tree::load(treePath.bytes()) { !_ => {}, _ => return process::ExitCode(10)!, }
+    if not tree::isCompatible() or journal::take() != 234 { return process::ExitCode(11)!; }
+    if tree::answer() != 42 or journal::take() != 0 { return process::ExitCode(12)!; }
+    process::ExitCode(0)!
+}

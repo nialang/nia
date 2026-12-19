@@ -47,6 +47,7 @@ struct PublishedIndex {
 struct PublishedExecution {
     cpu: String,
     features: u32,
+    activation: bool,
     minimum_os: Option<String>,
     runtime: String,
 }

@@ -31,6 +31,35 @@ pub struct Selection {
     #[serde(default)]
     pub templates: Vec<String>,
     pub linkage: Linkage,
+    pub lifecycle: Option<Lifecycle>,
+}
+
+/// Source names are consumed at publication. Only the activation requirement
+/// crosses the library boundary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Lifecycle {
+    pub init: String,
+    pub shutdown: String,
+}
+
+impl Selection {
+    pub fn validate_lifecycle(&self) -> Result<(), String> {
+        let Some(hooks) = &self.lifecycle else {
+            return Ok(());
+        };
+        if self.linkage == Linkage::Interface
+            || hooks.init == hooks.shutdown
+            || [&hooks.init, &hooks.shutdown].iter().any(|name| {
+                !identifier(name) || self.exports.contains(name) || self.templates.contains(name)
+            })
+        {
+            return Err(
+                "library lifecycle requires two distinct non-exported native hook names".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Native delivery policy. Both modes use the same semantic interface.
@@ -74,6 +103,7 @@ pub struct ClientRequirements {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompatibilityError {
     Identity,
+    Activation,
     InvalidRequirements(String),
     InvalidProviderContract(String),
     MissingExport(String),
@@ -1736,10 +1766,11 @@ struct ExecutionContract {
     features: u32,
     minimum_os: Option<String>,
     runtime: String,
+    activation: bool,
 }
 
 impl ExecutionContract {
-    fn baseline(target: TargetConfig) -> Self {
+    fn baseline(target: TargetConfig, activation: bool) -> Self {
         Self {
             cpu: target.baseline_cpu().into(),
             features: nia_target::CpuFeatures::baseline(target).bits(),
@@ -1747,11 +1778,12 @@ impl ExecutionContract {
                 .minimum_os_version()
                 .map(|version| version.to_string()),
             runtime: "bare".into(),
+            activation,
         }
     }
 
     fn validate(&self, target: TargetConfig) -> Result<(), String> {
-        let expected = Self::baseline(target);
+        let expected = Self::baseline(target, self.activation);
         let field = if self.cpu != expected.cpu {
             "CPU"
         } else if self.features != expected.features {
@@ -1853,6 +1885,7 @@ pub struct Library {
     pub interface: Interface,
     pub target: TargetConfig,
     linkage: Linkage,
+    activation: bool,
     compiler: String,
 }
 
@@ -1904,6 +1937,7 @@ impl Import {
             .check_requirements(requirements)
             .map_err(|error| match error {
                 CompatibilityError::Identity => "library identity or target changed".into(),
+                CompatibilityError::Activation => "library activation requirement changed".into(),
                 CompatibilityError::InvalidRequirements(reason) => {
                     format!("invalid client library requirements: {reason}")
                 }
@@ -2230,7 +2264,11 @@ impl Library {
         mut interface: Interface,
         target: TargetConfig,
         linkage: Linkage,
+        activation: bool,
     ) -> Result<Self, String> {
+        if activation && linkage == Linkage::Interface {
+            return Err("interface library cannot require activation".into());
+        }
         interface.validate(target)?;
         if interface.exports.is_empty() != (linkage == Linkage::Interface) {
             return Err("interface linkage requires only templates, native linkage requires at least one export".into());
@@ -2243,21 +2281,31 @@ impl Library {
             interface,
             target,
             linkage,
+            activation,
             compiler,
         })
+    }
+
+    pub fn requires_activation(&self) -> bool {
+        self.activation
     }
 
     pub fn declaration(
         path: &Path,
         target: TargetConfig,
+        inherited_activation: bool,
         resolve: impl FnOnce(&Selection) -> Result<Interface, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Option<Lifecycle>), String> {
         let selection: Selection = toml::from_str(&read_declaration(path)?)
             .map_err(|e| format!("invalid library declaration: {e}"))?;
         if !(1..=MAX_EXPORTS).contains(&(selection.exports.len() + selection.templates.len())) {
             return Err("invalid library export count".into());
         }
-        Self::new(resolve(&selection)?, target, selection.linkage)
+        selection.validate_lifecycle()?;
+        let activation = selection.lifecycle.is_some()
+            || (selection.linkage != Linkage::Interface && inherited_activation);
+        let library = Self::new(resolve(&selection)?, target, selection.linkage, activation)?;
+        Ok((library, selection.lifecycle))
     }
 
     pub fn identity(&self) -> String {
@@ -2300,7 +2348,7 @@ impl Library {
             series: self.interface.series.clone(),
             epoch: nia_compat::PROTOCOL_EPOCH,
             target: self.target.name(),
-            execution: ExecutionContract::baseline(self.target),
+            execution: ExecutionContract::baseline(self.target, self.activation),
             exports,
         })
     }
@@ -2328,6 +2376,9 @@ impl Library {
             || requirements.target != self.target.name()
         {
             return Err(CompatibilityError::Identity);
+        }
+        if requirements.execution.activation != self.activation {
+            return Err(CompatibilityError::Activation);
         }
         for required in &requirements.exports {
             let Some(provided) = self
@@ -2443,7 +2494,7 @@ impl Library {
             epoch: nia_compat::PROTOCOL_EPOCH,
             compiler: self.compiler,
             target: self.target.name(),
-            execution: ExecutionContract::baseline(self.target),
+            execution: ExecutionContract::baseline(self.target, self.activation),
             interface: self.interface,
             artifacts,
             dependencies,
@@ -2463,7 +2514,12 @@ impl Library {
         }
         m.execution.validate(target)?;
         m.artifacts.validate(target)?;
-        let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
+        let lib = Self::new(
+            m.interface,
+            target,
+            m.artifacts.linkage(),
+            m.execution.activation,
+        )?;
         lib.validate_dependencies(&m.dependencies)?;
         if lib.compiler != m.compiler {
             return Err("library requires the producing compiler build".into());
@@ -2765,6 +2821,7 @@ mod tests {
                 },
                 target: TargetConfig::parse("x86_64-pc-windows-msvc").unwrap(),
                 linkage: Linkage::Static,
+                activation: false,
                 compiler: "same".into(),
             };
             let exports = &library.interface.exports;
@@ -2857,6 +2914,7 @@ mod tests {
                 },
                 target,
                 Linkage::Interface,
+                false,
             )
         };
         let signed = |negative, low| Op::Integer {
@@ -2941,8 +2999,31 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
             },
             target: TargetConfig::host().unwrap(),
             linkage: Linkage::Shared,
+            activation: false,
             compiler: crate::compiler_image_digest().unwrap().to_hex().to_string(),
         }
+    }
+
+    #[test]
+    fn activation_is_a_required_client_and_query_contract() {
+        let mut library = requirements_library();
+        let plain = library.requirements(&["read"]).unwrap();
+        let domain = query::domain(&library);
+        library.activation = true;
+        assert_ne!(domain, query::domain(&library));
+        assert_eq!(
+            library.check_requirements(&plain),
+            Err(CompatibilityError::Activation)
+        );
+        let active = library.requirements(&["read"]).unwrap();
+        let decoded =
+            ClientRequirements::decode(&active.encode().unwrap(), library.target).unwrap();
+        assert_eq!(library.check_requirements(&decoded), Ok(()));
+        library.activation = false;
+        assert_eq!(
+            library.check_requirements(&decoded),
+            Err(CompatibilityError::Activation)
+        );
     }
 
     #[test]
@@ -3749,6 +3830,13 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             let table = doc.as_table_mut().unwrap();
             if field == "execution" {
                 table.remove(field);
+            } else if field == "activation" {
+                table
+                    .get_mut("execution")
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .remove(field);
             } else {
                 table
                     .get_mut("execution")
@@ -3782,6 +3870,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             import.library.check_requirements(&client).unwrap();
             for (field, bad) in [
                 ("execution", toml::Value::Boolean(false)),
+                ("activation", toml::Value::Boolean(false)),
                 ("cpu", toml::Value::String("native".into())),
                 ("features", toml::Value::Integer(1 << 31)),
                 ("minimum_os", toml::Value::String("99.0".into())),

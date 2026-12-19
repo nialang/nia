@@ -15,7 +15,7 @@ compiler per process. Each new process computes its own digest. External
 indexes and native files are checked again when read. A client can
 record the closed export roots it actually consumed and a replacement can
 check those roots without considering unrelated new exports. The recorded
-contract currently compares identity, target, structural closed signatures and
+contract currently compares identity, target, activation policy, structural closed signatures and
 the producer's parameter-level escape summary and target physical layout
 evidence. Layout records include size, alignment, and recursively named field
 offsets, and enum records can additionally carry tag layout, payload offset,
@@ -718,7 +718,8 @@ entry or incompatible dependency and 4 rejects malformed input. Never expose
 partial slots.
 
 The 40-byte header contains eight ASCII bytes `NIAQUERY`, epoch and kind
-(u32 each, table request 0, table response 1 or dependency check 2), total
+(u32 each, table request 0, table response 1, dependency check 2 or
+collector lookup 3), total
 bytes (u64), record and slot counts
 (u32 each) and slot offset (u64). Offsets start at the header. Each record
 has a u32 kind, u32 required flags and u64 payload length. The first binds
@@ -736,7 +737,8 @@ The current closed-export implementation uses domain record kind 1 and
 callable record kind 2, both with flags zero. The domain payload contains the
 library identity, target, compiler build digest, baseline CPU name, minimum
 OS (empty if unspecified) and startup mode, in that order as length-prefixed
-strings, then the little-endian u32 baseline feature mask. A domain mismatch
+strings, one byte for activation (0 absent, 1 required), then the
+little-endian u32 baseline feature mask. A domain mismatch
 returns status 2 before sizing, slot delivery or a dependency budget update.
 Each callable payload
 contains the export name and its complete closed signature, including the
@@ -776,6 +778,58 @@ mode. The bounded traversal counts repeated paths in a diamond and rejects
 exhaustion, including cycles formed by mixing independently published images.
 The limits bound validation work without allocating a full reply for each
 level. They do not authenticate native code.
+
+### Explicit library initialization
+
+A native selection can name two hooks in its TOML declaration.
+
+```toml
+[lifecycle]
+init = "start"
+shutdown = "stop"
+```
+
+The provider defines `pub fun start() bool` and `pub fun stop() ()`. Both
+must be distinct, closed, untracked Nia definitions in the entry module.
+Keep them out of the export and template lists. Interface-only packages
+cannot declare hooks. Hook names stay local to publication. The index,
+client and dependency requirements and query domain all record the effective
+activation policy. A native provider inherits activation from its native
+call dependencies even when it has no hooks. A template-only edge adds no
+startup work to its publisher. Adding or removing the effective requirement
+breaks compatibility with a previously recorded client.
+
+Kind 3 accepts exactly the domain and one writable, aligned native word of
+response capacity. A provider requiring activation returns a nonzero
+collector address and a written length of one word. An inactive provider
+returns status 3. Malformed requests return status 4. The operation has no
+sizing mode. It only resolves a compiler-generated function. The collector
+uses the same compiler's Nia calling convention and borrows a
+`std::plugin::lifecycle::Plan` for the duration of the call. This internal
+address is never persisted. A raw table query does not activate a library.
+
+After successful table validation the plugin installer verifies ownership
+of the slots and collector before collecting the graph. Linked clients
+activate on first use of a slot. Their `isCompatible()` probe has no hook
+effects. Provider bindings join the outer transaction, so a hook can call
+its already initialized dependencies. Siblings are visited by module name.
+A failed plugin attempt returns `Incompatible` without publishing slots and
+can be retried. Reentering the same loading binding returns `Busy`. Linked
+calls trap on unsuccessful binding, including contended first activation.
+Initialize such linked entry points before sharing them across threads.
+
+The activation runtime in `std::plugin::lifecycle` gathers a bounded plan
+before running any hook. It identifies each node by its image-local atomic
+state word. Repeated visits must agree on both hook addresses. It reserves
+every uninitialized node first, skips already committed nodes, and fails
+on contention or reentry. A failed attempt runs cleanup only for its own
+completed initializers in reverse order before releasing reservations.
+The failing initializer owns its partial work. No successful binding is
+unloaded by this mechanism. The plan holds up to 256 distinct hook pairs.
+The depth and visit limits match dependency validation. Multiple linked
+copies of an archive can have independent state in different images.
+Rollback assumes hooks return normally and keep no outstanding work or
+references to a rejected image. There is no exit-time shutdown facility.
 
 ### Runtime plugins
 
@@ -885,9 +939,10 @@ failed attempt released the image and the retry starts from a fresh mapping.
 A successful binding must keep the image mapped while its validated function
 slot is in use. Linux and Windows fixtures call the slot again after the client
 has waited while remaining alive. These tests cover Linux and Windows failure
-release and process-lifetime pinning. No explicit shutdown or unload operation
-is currently provided, and the tests do not claim initialization ordering or
-safe teardown of in-flight calls.
+release and process-lifetime pinning. The separate diamond regression uses
+an independent event log to test initialization order, rollback, retry and
+reuse of a committed leaf. No explicit unload operation or safe teardown of
+in-flight calls is currently provided.
 
 Validate the old client's actual roots for binding. Validate every supported
 historical promise for release. For each reachable key require the same
@@ -898,15 +953,6 @@ comparison at every callback, since an old client implements that side.
 Visit each (key, direction) once. This terminates even for recursive records
 used in both roles. Added independent exports are allowed. Recheck source
 ambiguity on recompilation.
-
-The activation runtime in `std::plugin::lifecycle` gathers a bounded plan
-before running any hook. It identifies each node by its image-local atomic
-state word. Repeated visits must agree on both hook addresses. It reserves
-every uninitialized node first, skips already committed nodes, and fails
-on contention or reentry. A failed attempt runs cleanup only for its own
-completed initializers in reverse order before releasing reservations.
-The failing initializer owns its partial work. No successful binding is
-unloaded by this mechanism. The plan holds up to 256 distinct hook pairs.
 
 Validate dependencies, CPU and minimum OS before publishing local slots.
 Initialize once in dependency order outside loader locks. Reject cycles and

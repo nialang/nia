@@ -8,7 +8,6 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 pub(super) struct Bundle {
     pub(super) edges: Vec<NativeDependency>,
-    pub(super) checks: Vec<DependencyCheck>,
     inputs: BTreeMap<String, NativeLinkInput>,
 }
 
@@ -18,6 +17,42 @@ struct Stager<'a> {
 }
 
 impl Imports {
+    /// Only native calls made by the provider belong to its bootstrap.
+    /// Template-only requirements apply at client instantiation.
+    pub(super) fn dependency_checks(
+        &self,
+        roots: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Vec<DependencyCheck>, String> {
+        let mut checks = BTreeMap::new();
+        for dependency in &self.0 {
+            if dependency.binding == Binding::Plugin {
+                return Err(format!(
+                    "cannot publish a library with explicit plugin dependency `{}`",
+                    dependency.module_name
+                ));
+            }
+            let required = dependency.native_exports(roots);
+            if required.is_empty() {
+                continue;
+            }
+            let library = &dependency.import.library;
+            let names = required.iter().map(String::as_str).collect::<Vec<_>>();
+            let contract = library.requirements(&names)?;
+            checks.insert(
+                &dependency.module_name,
+                DependencyCheck {
+                    symbol: library.symbol(),
+                    request: query::Query::dependency_request(library, &contract.exports)?,
+                    collector: library
+                        .requires_activation()
+                        .then(|| query::Query::collector_request(library))
+                        .transpose()?,
+                },
+            );
+        }
+        Ok(checks.into_values().collect())
+    }
+
     /// Bundle explicit mappings and native roots used in this compilation.
     pub(super) fn bundle_dependencies(
         &self,
@@ -26,31 +61,10 @@ impl Imports {
         library: &Library,
     ) -> Result<Bundle, String> {
         let template_calls = library.interface.template_native_library_calls();
-        let mut checks = Vec::new();
         let mut edges = Vec::new();
         for dependency in &self.0 {
-            if dependency.binding == Binding::Plugin {
-                return Err(format!(
-                    "cannot publish a library with explicit plugin dependency `{}`",
-                    dependency.module_name
-                ));
-            }
             let identity = dependency.import.library.identity();
             let mut required_exports = dependency.native_exports(roots);
-            // Only calls made by this provider belong in its bootstrap.
-            // Template-only requirements apply at client instantiation.
-            if !required_exports.is_empty() {
-                let library = &dependency.import.library;
-                let names = required_exports
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>();
-                let contract = library.requirements(&names)?;
-                checks.push(DependencyCheck {
-                    symbol: library.symbol(),
-                    request: query::Query::dependency_request(library, &contract.exports)?,
-                });
-            }
             required_exports.extend(
                 template_calls
                     .iter()
@@ -105,7 +119,6 @@ impl Imports {
         stager.stage(output, &edges)?;
         Ok(Bundle {
             edges,
-            checks,
             inputs: stager.inputs,
         })
     }

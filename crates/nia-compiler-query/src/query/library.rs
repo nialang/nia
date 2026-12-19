@@ -497,22 +497,17 @@ impl CompilerDatabase {
             };
             Ok(Some(value))
         };
-        let mut exports = Vec::new();
-        let mut export_definitions = Vec::new();
-        for name in &selection.exports {
+        let definition = |name: &str| {
             let symbol = SymbolId::from_stable_hash(stable_hash(name));
-            let Some(id) = defs.module_scope.values.get(&symbol) else {
-                return Ok(Err(format!("missing library function `{name}`")));
-            };
-            let Some((def, signature)) = defs
+            let missing = || format!("missing library function `{name}`");
+            let id = defs.module_scope.values.get(&symbol).ok_or_else(missing)?;
+            let (def, signature) = defs
                 .defs
                 .get(id)
                 .zip(signatures.semantic.functions.get(&id))
-            else {
-                return Ok(Err(format!("missing library function `{name}`")));
-            };
+                .ok_or_else(missing)?;
             if def.visibility != nia_ids::Visibility::Public {
-                return Ok(Err(format!("library function `{name}` must be public")));
+                return Err(format!("library function `{name}` must be public"));
             }
             if !signature.generic_params.is_empty()
                 || !signature.has_body
@@ -520,10 +515,43 @@ impl CompilerDatabase {
                 || signature.is_variadic
                 || signature.tracks_caller()
             {
-                return Ok(Err(format!(
+                return Err(format!(
                     "library function `{name}` requires a closed, untracked Nia definition"
-                )));
+                ));
             }
+            Ok((id, signature))
+        };
+        if let Err(error) = selection.validate_lifecycle() {
+            return Ok(Err(error));
+        }
+        if let Some(hooks) = &selection.lifecycle {
+            for (name, result) in [(&hooks.init, "bool"), (&hooks.shutdown, "()")] {
+                let (_, signature) = match definition(name) {
+                    Ok(definition) => definition,
+                    Err(error) => return Ok(Err(format!("library lifecycle: {error}"))),
+                };
+                let valid = if name == &hooks.init {
+                    matches!(
+                        kind(signature.return_type),
+                        Some(TyKind::Primitive(PrimitiveTy::Bool))
+                    )
+                } else {
+                    matches!(kind(signature.return_type),Some(TyKind::Tuple(fields)) if fields.is_empty())
+                };
+                if !signature.params.is_empty() || !valid {
+                    return Ok(Err(format!(
+                        "library lifecycle requires `pub fun {name}() {result}`"
+                    )));
+                }
+            }
+        }
+        let mut exports = Vec::new();
+        let mut export_definitions = Vec::new();
+        for name in &selection.exports {
+            let (id, signature) = match definition(name) {
+                Ok(definition) => definition,
+                Err(error) => return Ok(Err(error)),
+            };
             let mut parameters = Vec::new();
             for (index, param) in signature.params.iter().enumerate() {
                 if contains_trait_object(

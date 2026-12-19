@@ -2,6 +2,54 @@
 use super::*;
 
 #[test]
+fn library_hooks_require_separate_closed_public_definitions() {
+    use nia_package_metadata::library::{Lifecycle, Linkage, Selection};
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun answer() i32 { 42 }
+pub fun start() bool { true }
+pub fun stop() () {}
+pub fun takes(n: bool) bool { n }
+pub fun generic[T]() bool { true }
+fun hidden() bool { true }
+"#,
+    );
+    for (init, shutdown) in [
+        ("start", "stop"),
+        ("hidden", "stop"),
+        ("start", "missing"),
+        ("takes", "stop"),
+        ("generic", "stop"),
+        ("stop", "start"),
+        ("answer", "stop"),
+        ("start", "start"),
+    ] {
+        let selection = Selection {
+            publisher: "acme".into(),
+            name: "hooks".into(),
+            series: "stable".into(),
+            linkage: Linkage::Shared,
+            exports: vec!["answer".into()],
+            templates: vec![],
+            lifecycle: Some(Lifecycle {
+                init: init.into(),
+                shutdown: shutdown.into(),
+            }),
+        };
+        let result = provider.database().library_interface(&selection).unwrap();
+        if (init, shutdown) == ("start", "stop") {
+            assert_eq!(result.unwrap().exports.len(), 1);
+        } else {
+            assert!(
+                result.unwrap_err().contains("lifecycle"),
+                "{init} {shutdown}"
+            );
+        }
+    }
+}
+
+#[test]
 fn library_exports_preserve_callback_calling_convention_and_error_result() {
     let provider = fixture::LoadedProgramFixture::new(
         "provider.nia",
@@ -37,6 +85,7 @@ pub fun invoke_fallible(callback: &fun(i32) u8!i32) u8!i32 {
             "invoke_fallible".into(),
         ],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -92,6 +141,7 @@ fn library_exports_reject_tracked_caller_entries_before_publication() {
         series: "1".into(),
         exports: vec!["tracked".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let error = provider
@@ -117,6 +167,7 @@ pub fun measure(value: &Measure) i32 { value.measure() }
         series: "1".into(),
         exports: vec!["measure".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let error = provider
@@ -145,6 +196,7 @@ pub fun measure(value: Holder) i32 { value.value.measure() }
         series: "1".into(),
         exports: vec!["measure".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let error = provider
@@ -174,6 +226,7 @@ pub fun forward(context: &mut opaque) () {
         series: "1".into(),
         exports: vec!["forward".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -200,6 +253,7 @@ pub fun pair(value: Pair) Pair { value }
         series: "1".into(),
         exports: vec!["pair".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -242,6 +296,7 @@ pub fun keep_event(value: Event) Event { value }
         series: "1".into(),
         exports: vec!["keep_event".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -321,6 +376,7 @@ fn closed_enum_exports_reject_open_enums() {
         series: "1".into(),
         exports: vec!["ready".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let error = provider
@@ -348,6 +404,7 @@ pub fun select_point(context: &mut opaque, point: Point) Point {
         series: "1".into(),
         exports: vec!["select_point".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -389,6 +446,7 @@ pub fun from_address(address: usize) &mut opaque {
         series: "1".into(),
         exports: vec!["from_address".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -418,6 +476,7 @@ pub fun compare(value: usize) bool { value == 0 }
         series: "1".into(),
         exports: vec!["identity".into(), "compare".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -451,6 +510,7 @@ pub fun forward_address_bits(value: usize) &mut opaque {
         series: "1".into(),
         exports: vec!["forward_address_bits".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -492,6 +552,7 @@ pub fun repeat(step: &fun(usize) usize, address: &mut opaque, count: usize) &mut
         series: "1".into(),
         exports: vec!["repeat".into()],
         templates: Vec::new(),
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Shared,
     };
     let interface = provider
@@ -539,6 +600,7 @@ where T: Child + Source[Item = usize]
         series: "1".into(),
         exports: Vec::new(),
         templates: vec!["read".into(), "readUsize".into()],
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Interface,
     };
     let provider_database = provider.database();
@@ -616,6 +678,7 @@ pub fun fallback[T](value: T) i32 where T: Source + Extra {
         series: "1".into(),
         exports: Vec::new(),
         templates: vec!["fallback".into(), "read".into()],
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Interface,
     };
     let interface = provider
@@ -728,6 +791,7 @@ where T: Measure
         series: "1".into(),
         exports: Vec::new(),
         templates: vec!["measured".into()],
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Interface,
     };
     let interface = provider
@@ -812,6 +876,7 @@ where T: Measure
         series: "1".into(),
         exports: Vec::new(),
         templates: vec!["echo".into()],
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Interface,
     };
     let interface = provider
@@ -883,6 +948,7 @@ where T: Measure
         series: "1".into(),
         exports: Vec::new(),
         templates: vec!["measured".into()],
+        lifecycle: None,
         linkage: nia_package_metadata::library::Linkage::Interface,
     };
 

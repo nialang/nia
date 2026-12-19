@@ -16,6 +16,18 @@ struct Node {
 
 pub type Collect = &fun(&mut Plan) bool;
 
+/// Resolve the same-compiler collector only after validating the table.
+/// An invalid reply is never interpreted as a function pointer.
+pub fun lookup(query: &extern fun(usize, usize, usize, usize, usize) u32, request: &[u8]) usize {
+    let mut address: usize = 0;
+    let mut written: usize = 0;
+    let word = builtin::size[usize]();
+    if query(request.ptr() as usize, request.len(), &mut address as usize, word, &mut written as usize) != 0 or written != word {
+        return 0;
+    }
+    address
+}
+
 /// Scratch for one attempt. Only the winning thread sees this plan.
 pub struct Plan {
     nodes: [?Node; limit],

@@ -97,7 +97,7 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
     outLength.* = 0;
     let operation = nia_query_read_little(request + 12, 4);
     if not nia_query_matches(request, &nia_query_magic[0], 8) or
-        (operation != 0 and operation != nia_query_check_dependency) or
+        (operation != 0 and operation != nia_query_check_dependency and operation != nia_query_collector) or
         nia_query_read_little(request + 16, 8) != length as u64 or
         nia_query_read_little(request + 28, 4) != 0 or nia_query_read_little(request + 32, 8) != 0 {
         return 4;
@@ -136,6 +136,16 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
         record += 1;
     }
     if cursor != length { return 4; }
+
+    // Return a collector only. Neither lookup nor planning runs a hook.
+    if operation == nia_query_collector {
+        if count != 1 or capacity != word { return 4; }
+        let address = nia_query_collector_address();
+        if address == 0 { return 3; }
+        (response as &mut usize).* = address;
+        outLength.* = word;
+        return 0;
+    }
 
     // A provider checks its direct native contracts before handing out any
     // slots. Nested checks exchange an initialized, fixed-size work budget

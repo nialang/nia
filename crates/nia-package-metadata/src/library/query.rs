@@ -16,6 +16,8 @@ pub const MAX_SLOTS: usize = super::MAX_EXPORTS;
 pub const MAX_REQUEST_SIZE: usize = super::MAX_RECORD;
 /// Provider-to-provider check. The bounded traversal returns no native slots.
 pub const CHECK_DEPENDENCY: u32 = 2;
+/// Return a same-compiler plan collector without calling it or any hook.
+pub const COLLECTOR: u32 = 3;
 pub const MAX_DEPENDENCY_DEPTH: usize = 32;
 pub const MAX_DEPENDENCY_VISITS: usize = 65_536;
 
@@ -62,6 +64,13 @@ impl Query {
         encode_request(library, exports, CHECK_DEPENDENCY)
     }
 
+    pub fn collector_request(library: &Library) -> Result<Vec<u8>, String> {
+        if !library.requires_activation() {
+            return Err("library does not require activation".into());
+        }
+        encode_request(library, &[], COLLECTOR)
+    }
+
     pub fn request(&self) -> &[u8] {
         &self.request
     }
@@ -101,13 +110,15 @@ pub fn domain(library: &Library) -> Vec<u8> {
     append_text(&mut bytes, &library.identity());
     append_text(&mut bytes, &library.target.name());
     append_text(&mut bytes, &library.compiler);
-    let contract = super::ExecutionContract::baseline(library.target);
+    let contract =
+        super::ExecutionContract::baseline(library.target, library.requires_activation());
     append_text(&mut bytes, &contract.cpu);
     append_text(
         &mut bytes,
         contract.minimum_os.as_deref().unwrap_or_default(),
     );
     append_text(&mut bytes, &contract.runtime);
+    bytes.push(u8::from(contract.activation));
     bytes.extend_from_slice(&contract.features.to_le_bytes());
     bytes
 }

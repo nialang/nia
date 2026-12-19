@@ -1300,9 +1300,6 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
             .with_cpu(context.settings.cpu.unwrap_or_default())
             .with_cache_dir(options.cache_dir),
     );
-    if let Err(message) = context.settings.imports.install(&driver) {
-        return library_error(message, format);
-    }
     if let Some(path) = options.publish_library {
         use nia_build::library::PublicationError;
         if context.opt_report {
@@ -1335,6 +1332,9 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
                 ExitCode::FAILURE
             }
         };
+    }
+    if let Err(message) = context.settings.imports.install(&driver) {
+        return library_error(message, format);
     }
     let output = time_summary_stage(context.settings.timings, "emit_native_objects", || {
         driver.emit_native_objects(nia_driver::EmitObjectRequest::new(request))

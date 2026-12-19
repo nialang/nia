@@ -102,11 +102,15 @@ fn visit_dependency(visits: &mut usize, depth: usize) -> Result<(), &'static str
 
 impl Imports {
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
+        self.install_for(driver, bindings::Consumer::Client)
+    }
+
+    fn install_for(&self, driver: &Driver, consumer: bindings::Consumer) -> Result<(), String> {
         for dep in &self.0 {
             driver
                 .set_source_path(
                     dep.path.clone(),
-                    bindings(&dep.import.library, dep.binding)?,
+                    bindings(&dep.import.library, dep.binding, consumer)?,
                 )
                 .map_err(|e| format!("cannot install library bindings: {e:?}"))?;
         }
@@ -361,6 +365,7 @@ fn requirements_path(output: &Path, module_name: &str) -> PathBuf {
 fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError) -> String {
     use nia_package_metadata::library::CompatibilityError;
     match error {
+        CompatibilityError::Activation => "library activation requirement changed".into(),
         CompatibilityError::Identity => "library identity changed".into(),
         CompatibilityError::InvalidRequirements(reason) => {
             format!("invalid client library requirements: {reason}")
@@ -468,8 +473,11 @@ pub fn publish(
         return Err(PublicationError::StartupRuntime);
     }
     let target = driver.config().artifact_target;
+    imports.install_for(driver, bindings::Consumer::Provider)?;
     let roots = imports.call_roots(driver, &request)?;
-    let library = Library::declaration(declaration, target, |selection| {
+    let checks = imports.dependency_checks(&roots)?;
+    let inherited = checks.iter().any(|check| check.collector.is_some());
+    let (library, hooks) = Library::declaration(declaration, target, inherited, |selection| {
         driver.library_interface(&request, selection)
     })?;
     let root = std::path::absolute(destination).map_err(|e| e.to_string())?;
@@ -512,7 +520,10 @@ pub fn publish(
             &stage,
             &output,
             &inputs,
-            &bundle.checks,
+            bindings::Bootstrap {
+                dependencies: &checks,
+                hooks: hooks.as_ref(),
+            },
         )?;
     }
     library.seal_with_dependencies(&output, bundle.edges)?;
@@ -532,7 +543,7 @@ fn publish_native(
     stage: &Path,
     output: &Path,
     inputs: &[ImageDependency],
-    checks: &[bindings::DependencyCheck],
+    bootstrap: bindings::Bootstrap<'_>,
 ) -> Result<(), PublicationError> {
     let scope = format!("@nialib/{}", library.identity());
     let namespace = nia_source::SourceIdentity::new(&scope);
@@ -561,7 +572,7 @@ fn publish_native(
     driver
         .set_source_path(
             request.entry_path.clone(),
-            provider(library, checks, probe)?,
+            provider(library, bootstrap, probe)?,
         )
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
