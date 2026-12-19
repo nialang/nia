@@ -50,12 +50,14 @@ baselines.
   the listing and direct counts. An incomplete count appears as `null` in
   JSON or `-` in text. The report never deletes files.
 - Select a Cargo profile with `--root target/x86_64-pc-windows-msvc/debug`
-  or the equivalent host, target or custom profile directory. A real
-  `.fingerprint` directory alongside a regular `.cargo-lock`,
-  `.cargo-build-lock` or `.cargo-artifact-lock` identifies the layout.
-  A separate build directory can also have just `build` and
-  `.cargo-build-lock`. The artifact directory can have `examples` and
-  `.cargo-artifact-lock`. These pairs work without `.fingerprint`.
+  or the equivalent host, target or custom profile directory.
+  A regular `.cargo-build-lock` and a real `build` or `.fingerprint`
+  directory identify build storage. A regular `.cargo-artifact-lock`
+  alongside `examples` identifies artifact storage. Only build storage
+  supports `--group-cargo`. Older layouts with a top-level `.fingerprint`
+  can include examples in the build directory. A general `.cargo-lock`
+  with `.fingerprint` suffices for a combined profile when no separate
+  artifact lock is present.
   The inventory distinguishes build intermediates, dependencies, incremental
   state, fingerprints, examples and coordination files before filtering by age.
   Layout hints do not establish ownership or whether a build is active.

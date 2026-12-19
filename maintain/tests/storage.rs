@@ -190,11 +190,61 @@ fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
 }
 
 #[test]
+fn artifact_only_profile_cannot_authorize_build_grouping() {
+    let root = test_dir("storage-artifacts-only");
+    for name in ["examples", "deps", "build", "incremental", ".fingerprint"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    fs::write(root.join(".cargo-artifact-lock"), []).unwrap();
+    // Split artifact roots can also contain Cargo's general lock. A
+    // lookalike build tree beside final artifacts has no build lock.
+    for general_lock in [false, true] {
+        if general_lock {
+            fs::write(root.join(".cargo-lock"), []).unwrap();
+        }
+        let rows = kinds(&root, &[]);
+        assert_eq!(rows["examples"], "cargo-examples");
+        assert_eq!(rows[".cargo-artifact-lock"], "cargo-coordination");
+        assert_eq!(rows[".fingerprint"], "other");
+        for entry in ["build", "deps", "incremental"] {
+            assert_eq!(rows[entry], "other");
+            let result = report(
+                &root,
+                &[
+                    "--entry",
+                    entry,
+                    "--group-cargo",
+                    "--measure-bytes",
+                    "--max-depth",
+                    "3",
+                    "--max-entries",
+                    "30",
+                    "--json",
+                ],
+            );
+            assert_eq!(result.status.code(), Some(2));
+            assert!(result.stdout.is_empty());
+        }
+    }
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    assert_eq!(
+        kinds(&root, &["--entry", "deps"])["deps"],
+        "cargo-dependencies"
+    );
+}
+
+#[test]
 fn split_cargo_roots_require_the_matching_lock() {
     let root = test_dir("storage-split");
     fs::create_dir(root.join("examples")).unwrap();
     fs::write(root.join(".cargo-build-lock"), []).unwrap();
     assert_eq!(kinds(&root, &[])["examples"], "other");
+    fs::create_dir(root.join("build")).unwrap();
+    assert_eq!(kinds(&root, &[])["examples"], "other");
+    // Older build roots also contained examples and a fingerprint directory.
+    fs::create_dir(root.join(".fingerprint")).unwrap();
+    assert_eq!(kinds(&root, &[])["examples"], "cargo-examples");
+    fs::remove_dir(root.join(".fingerprint")).unwrap();
     fs::write(root.join(".cargo-artifact-lock"), []).unwrap();
     assert_eq!(kinds(&root, &[])["examples"], "cargo-examples");
 }

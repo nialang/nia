@@ -95,32 +95,45 @@ pub(super) struct Layout {
 // directory since Cargo 1.100 need not contain a top-level .fingerprint.
 #[derive(Default)]
 struct CargoMarkers {
-    locks: HashSet<&'static str>,
-    directories: HashSet<&'static str>,
+    general_lock: bool,
+    build_lock: bool,
+    artifact_lock: bool,
+    fingerprints: bool,
+    build: bool,
+    examples: bool,
 }
 
 impl CargoMarkers {
-    const LOCKS: [&'static str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
-
     fn observe(&mut self, name: &str, metadata: &Metadata) {
         if metadata.is_file() {
-            if let Some(lock) = Self::LOCKS.into_iter().find(|lock| *lock == name) {
-                self.locks.insert(lock);
-            }
-        } else if metadata.is_dir()
-            && let Some(directory) = [".fingerprint", "build", "examples"]
-                .into_iter()
-                .find(|dir| *dir == name)
-        {
-            self.directories.insert(directory);
+            self.general_lock |= name == ".cargo-lock";
+            self.build_lock |= name == ".cargo-build-lock";
+            self.artifact_lock |= name == ".cargo-artifact-lock";
+        } else if metadata.is_dir() {
+            self.fingerprints |= name == ".fingerprint";
+            self.build |= name == "build";
+            self.examples |= name == "examples";
         }
     }
 
-    fn recognized(&self) -> bool {
-        (!self.locks.is_empty() && self.directories.contains(".fingerprint"))
-            || (self.locks.contains(".cargo-build-lock") && self.directories.contains("build"))
-            || (self.locks.contains(".cargo-artifact-lock")
-                && self.directories.contains("examples"))
+    fn kind(&self, name: &str, directory: bool) -> Option<Kind> {
+        // A split artifact root can have both the artifact and general
+        // locks. Only fall back to the general lock for an unsplit layout.
+        let fingerprint_layout =
+            self.fingerprints && (self.build_lock || (self.general_lock && !self.artifact_lock));
+        let build = fingerprint_layout || (self.build_lock && self.build);
+        let artifacts = self.artifact_lock && self.examples;
+        match (directory, name) {
+            (true, "build") if build => Some(Kind::CargoBuildIntermediates),
+            (true, "deps") if build => Some(Kind::CargoDependencies),
+            (true, "incremental") if build => Some(Kind::CargoIncremental),
+            (true, ".fingerprint") if fingerprint_layout => Some(Kind::CargoFingerprints),
+            (true, "examples") if artifacts || fingerprint_layout => Some(Kind::CargoExamples),
+            (false, ".cargo-build-lock") if build => Some(Kind::CargoCoordination),
+            (false, ".cargo-artifact-lock") if artifacts => Some(Kind::CargoCoordination),
+            (false, ".cargo-lock") if build || artifacts => Some(Kind::CargoCoordination),
+            _ => None,
+        }
     }
 }
 
@@ -211,16 +224,8 @@ impl Layout {
     }
 
     pub(super) fn sibling_kind(&self, name: &str, directory: bool) -> Option<Kind> {
-        if self.cargo.recognized() {
-            return match (directory, name) {
-                (true, "build") => Some(Kind::CargoBuildIntermediates),
-                (true, "deps") => Some(Kind::CargoDependencies),
-                (true, "incremental") => Some(Kind::CargoIncremental),
-                (true, ".fingerprint") => Some(Kind::CargoFingerprints),
-                (true, "examples") => Some(Kind::CargoExamples),
-                (false, name) if self.cargo.locks.contains(name) => Some(Kind::CargoCoordination),
-                _ => None,
-            };
+        if matches!(self.root, Root::General) {
+            return self.cargo.kind(name, directory);
         }
         if !directory || !self.leases.contains(name) {
             return None;

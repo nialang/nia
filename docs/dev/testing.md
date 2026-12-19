@@ -237,7 +237,9 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   Cargo 1.100 changed the internal layout. A checkout used by different
   versions can contain artifacts under both `build` and `deps`. Inspect
   the configured build directory separately if `CARGO_BUILD_BUILD_DIR`
-  differs from `CARGO_TARGET_DIR`. Cargo's global cache cleaning schedule
+  differs from `CARGO_TARGET_DIR`. In this case, group intermediates
+  under the build directory. An artifact lock and `examples` identify
+  final artifact storage only. Cargo's global cache cleaning schedule
   covers downloads and Git sources. Local build outputs need separate review.
   Preview one package from the same environment used to build it.
 
