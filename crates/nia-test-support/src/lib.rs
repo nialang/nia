@@ -9,11 +9,13 @@
 //! contract across concurrently running Cargo test processes.
 mod artifact_cache;
 mod cases;
+mod file_lock;
 mod interactive;
 mod usage;
 
 pub use artifact_cache::TestCompiler;
 pub use cases::{CaseManifest, case_directories, copy_case_tree, fixture_relative_path};
+use file_lock::FileLock;
 pub use interactive::InteractiveChild;
 use nia_compat::{
     TemporaryDirectory,
@@ -233,7 +235,7 @@ fn scratch_namespace() -> String {
 
 struct ProcessScratch {
     path: PathBuf,
-    _lease: File,
+    _lease: FileLock,
 }
 
 fn test_process_scratch_root(root: &Path) -> &Path {
@@ -266,27 +268,27 @@ fn register_process_scratch(root: &Path) -> io::Result<ProcessScratch> {
     }
     let lease_path = path.with_extension("lease");
     let lease = File::create_new(&lease_path)?;
-    if let Err(error) = lease.lock().and_then(|()| fs::create_dir(&path)) {
-        drop(lease);
-        if let Err(cleanup) = fs::remove_file(&lease_path) {
-            eprintln!(
-                "warning: cannot roll back {}: {cleanup}",
-                lease_path.display()
-            );
-        }
-        return Err(error);
+    let registration = FileLock::exclusive(lease).and_then(|lease| {
+        fs::create_dir(&path)?;
+        Ok(ProcessScratch {
+            path,
+            _lease: lease,
+        })
+    });
+    if registration.is_err()
+        && let Err(cleanup) = fs::remove_file(&lease_path)
+    {
+        eprintln!(
+            "warning: cannot roll back {}: {cleanup}",
+            lease_path.display()
+        );
     }
-    Ok(ProcessScratch {
-        path,
-        _lease: lease,
-    })
+    registration
 }
 
-fn lock_registry(root: &Path) -> io::Result<fs::File> {
+fn lock_registry(root: &Path) -> io::Result<FileLock> {
     ensure_cache_directory(root, root)?;
-    let registry = open_cache_lock(&root.join("registry.lock"))?;
-    registry.lock()?;
-    Ok(registry)
+    FileLock::exclusive(open_cache_lock(&root.join("registry.lock"))?)
 }
 
 #[cfg(test)]
@@ -338,8 +340,8 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
                 continue;
             }
         };
-        match lease.try_lock() {
-            Ok(()) => {
+        match FileLock::try_exclusive(lease) {
+            Ok(Some(lease)) => {
                 match fs::symlink_metadata(&process_root) {
                     Ok(metadata) if metadata.is_dir() && !is_link_or_reparse_point(&metadata) => {
                         if let Err(error) = fs::remove_dir_all(&process_root) {
@@ -376,8 +378,8 @@ fn prune_test_process_roots_under_registry_lock(root: &Path) {
                     );
                 }
             }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(error)) => {
+            Ok(None) => {}
+            Err(error) => {
                 eprintln!(
                     "warning: cannot lock test scratch lease {}: {error}",
                     path.display()
@@ -1066,7 +1068,7 @@ impl ResourcePool {
 struct ResourceReservation<'a> {
     pool: &'a ResourcePool,
     reserved_slots: usize,
-    slots: Vec<fs::File>,
+    slots: Vec<FileLock>,
 }
 
 impl Drop for ResourceReservation<'_> {
@@ -1220,15 +1222,9 @@ fn test_temp_root() -> PathBuf {
 }
 
 // Slot paths stay in place. Never unlink a locked file, since another opener
-// could then lock a different file for the same slot. The OS releases locks
-// when the handles close, including when a test process exits without Drop.
-fn try_slot(root: &Path, index: usize) -> io::Result<Option<fs::File>> {
-    let file = open_cache_lock(&root.join(format!("{index}.lock")))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(error)) => Err(error),
-    }
+// could then lock a different file for the same slot.
+fn try_slot(root: &Path, index: usize) -> io::Result<Option<FileLock>> {
+    FileLock::try_exclusive(open_cache_lock(&root.join(format!("{index}.lock")))?)
 }
 
 fn acquire_process_slots(
@@ -1236,7 +1232,7 @@ fn acquire_process_slots(
     capacity: usize,
     requested: usize,
     minimum_available_memory: Option<usize>,
-) -> io::Result<Vec<fs::File>> {
+) -> io::Result<Vec<FileLock>> {
     ensure_cache_directory(root, root)?;
     let start = Instant::now();
     let mut delay = Duration::from_millis(10);
@@ -1438,6 +1434,40 @@ mod tests {
     }
 
     #[test]
+    fn duplicated_descriptors_do_not_delay_registry_or_scratch_recovery() {
+        let root = test_dir("scratch-duplicated-descriptor");
+        let guard = lock_registry(&root).unwrap();
+        let _registry_copy = guard.duplicate().unwrap();
+        drop(guard);
+        let registry = open_cache_lock(&root.join("registry.lock")).unwrap();
+        assert!(FileLock::try_exclusive(registry).unwrap().is_some());
+
+        let scratch = register_process_scratch(&root).unwrap();
+        let duplicate = scratch._lease.duplicate().unwrap();
+        let owned = scratch.path.clone();
+        prune_test_process_roots(&root);
+        assert!(owned.is_dir());
+        drop(scratch);
+        prune_test_process_roots(&root);
+        assert!(!owned.try_exists().unwrap());
+        drop(duplicate);
+        assert!(!owned.with_extension("lease").try_exists().unwrap());
+    }
+
+    #[test]
+    fn duplicated_descriptor_does_not_reserve_a_released_slot() {
+        let root = test_dir("slot-duplicated-descriptor");
+        let guard = try_slot(&root, 0).unwrap().unwrap();
+        let duplicate = guard.duplicate().unwrap();
+        assert!(try_slot(&root, 0).unwrap().is_none());
+        drop(guard);
+        let replacement = try_slot(&root, 0).unwrap().unwrap();
+        drop(duplicate);
+        assert!(try_slot(&root, 0).unwrap().is_none());
+        drop(replacement);
+    }
+
+    #[test]
     fn process_registration_waits_for_publication_and_recovers_after_exit() {
         let fixture = test_dir("scratch-registration");
         let storage = fixture.join("storage");
@@ -1473,7 +1503,7 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert!(!ready.exists());
         assert!(pending.exists());
-        lease.lock().unwrap();
+        let lease = FileLock::exclusive(lease).unwrap();
         drop(guard);
         wait(&ready);
         assert!(pending.exists());
@@ -1547,7 +1577,7 @@ mod tests {
         let payload = active.join("payload");
         fs::write(&payload, b"owned").unwrap();
         let lease = File::create_new(registry.join("process-42.lease")).unwrap();
-        lease.lock().unwrap();
+        let lease = FileLock::exclusive(lease).unwrap();
         for name in ["process-042.lease", "process-+42.lease"] {
             fs::write(registry.join(name), []).unwrap();
         }
@@ -1572,7 +1602,7 @@ mod tests {
 
         let active = scratch_root.join("process-4294967294.lease");
         let active_lease = File::create_new(&active).unwrap();
-        active_lease.lock().unwrap();
+        let active_lease = FileLock::exclusive(active_lease).unwrap();
 
         prune_test_process_roots(scratch_root);
 

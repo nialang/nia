@@ -344,6 +344,13 @@ jobs:
       - name: Check Darwin test resources
         shell: bash
         run: *darwin-resource-checks
+      - name: Repeat parallel resource tests without diagnostic logging
+        shell: bash
+        run: |
+          for round in {1..8}; do
+            echo "round=$round" | tee -a target/platform-evidence/resources.log
+            cargo test --locked -q -p nia-test-support --lib --no-default-features 2>&1 | tee -a target/platform-evidence/resources.log
+          done
       - name: Publish resource trace
         if: always()
         uses: actions/upload-artifact@v7

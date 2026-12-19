@@ -9,7 +9,9 @@ use std::{
     time::SystemTime,
 };
 
-use super::{lock_registry, nia_command_with_resource_root, workspace_root, workspace_temp_root};
+use super::{
+    FileLock, lock_registry, nia_command_with_resource_root, workspace_root, workspace_temp_root,
+};
 use nia_compat::{cache_namespace::open_existing_lease, is_link_or_reparse_point};
 
 /// One immutable compiler image per test suite. Keep this in a static LazyLock
@@ -17,7 +19,7 @@ use nia_compat::{cache_namespace::open_existing_lease, is_link_or_reparse_point}
 pub struct TestCompiler {
     program: PathBuf,
     root: PathBuf,
-    _lease: File,
+    _lease: FileLock,
 }
 
 impl TestCompiler {
@@ -57,7 +59,7 @@ impl TestCompiler {
         };
         // Publish the lease first. An interruption can leave an orphan lease,
         // but never an unowned directory that pruning would have to adopt.
-        lease.lock_shared()?;
+        let lease = FileLock::shared(lease)?;
         lease.set_modified(SystemTime::now())?;
         if !exists {
             fs::create_dir(&root)?;
@@ -124,17 +126,6 @@ fn prune(base: &Path, current: &Path) -> io::Result<()> {
         }
     }
     candidates.sort_unstable();
-    #[cfg(test)]
-    if base.to_string_lossy().contains("cache-cross-process") {
-        eprintln!(
-            "registration {:?}: {:?}",
-            current.file_name(),
-            candidates
-                .iter()
-                .map(|(time, path)| (time, path.file_name()))
-                .collect::<Vec<_>>()
-        );
-    }
     let mut retained = false;
     for (_, root) in candidates.into_iter().rev() {
         if let Err(error) = retire(&root, &mut retained) {
@@ -149,20 +140,11 @@ fn prune(base: &Path, current: &Path) -> io::Result<()> {
 
 fn retire(root: &Path, retained: &mut bool) -> io::Result<()> {
     let path = root.with_extension("lease");
-    let lease = open_existing_lease(&path)?;
-    match lease.try_lock() {
-        Err(fs::TryLockError::WouldBlock) => {
-            #[cfg(test)]
-            eprintln!("busy {:?}", root.file_name());
-            return Ok(());
-        }
-        Err(fs::TryLockError::Error(error)) => return Err(error),
-        Ok(()) => {}
-    }
+    let Some(lease) = FileLock::try_exclusive(open_existing_lease(&path)?)? else {
+        return Ok(());
+    };
     if directory_exists(root)? {
         if !*retained {
-            #[cfg(test)]
-            eprintln!("retained {:?}", root.file_name());
             *retained = true;
             return Ok(());
         }
@@ -207,17 +189,44 @@ mod tests {
     }
 
     // Order registrations explicitly even on coarse timestamp filesystems.
-    fn stamp(lease: &File, image: u8) {
-        lease
-            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 10 * u64::from(image)))
-            .unwrap();
+    fn stamp(image: u8) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 10 * u64::from(image))
     }
 
     fn generation(base: &Path, i: u8) -> PathBuf {
         let root = base.join(blake3::hash(&[i]).to_hex().as_str());
         fs::create_dir(&root).unwrap();
-        stamp(&File::create_new(root.with_extension("lease")).unwrap(), i);
+        File::create_new(root.with_extension("lease"))
+            .unwrap()
+            .set_modified(stamp(i))
+            .unwrap();
         root
+    }
+
+    #[test]
+    fn duplicated_descriptor_does_not_extend_a_compiler_registration() {
+        let base = test_dir("cache-duplicated-descriptor");
+        let compiler = base.join("compiler");
+        fs::write(&compiler, [1]).unwrap();
+        let first = TestCompiler::open(&compiler, &base).unwrap();
+        let second = TestCompiler::open(&compiler, &base).unwrap();
+        // Model a concurrent spawn holding a duplicate until exec. A
+        // separate registration must still protect the same generation.
+        let duplicate = first._lease.duplicate().unwrap();
+        let stale = first.root.clone();
+        first._lease.set_modified(stamp(1)).unwrap();
+        drop(first);
+        let recent = generation(&base, 2);
+        let current = generation(&base, 3);
+        let _registry = lock_registry(&base).unwrap();
+        prune(&base, &current).unwrap();
+        assert!(stale.is_dir());
+        drop(second);
+        prune(&base, &current).unwrap();
+        assert!(!stale.try_exists().unwrap());
+        assert!(recent.is_dir());
+        drop(duplicate);
+        assert!(!stale.with_extension("lease").try_exists().unwrap());
     }
 
     #[test]
@@ -225,7 +234,7 @@ mod tests {
         let base = test_dir("cache-retention");
         let active = generation(&base, 9);
         let lease = File::open(active.with_extension("lease")).unwrap();
-        lease.lock_shared().unwrap();
+        let _lease = FileLock::shared(lease).unwrap();
         let recent = generation(&base, 8);
         let stale = generation(&base, 7);
         let unowned = generation(&base, 6);
@@ -329,7 +338,7 @@ mod tests {
         }
         let active = {
             let registration = TestCompiler::open(&compiler, &base).unwrap();
-            stamp(&registration._lease, 1);
+            registration._lease.set_modified(stamp(1)).unwrap();
             registration.root
         };
         fs::write(active.join("product"), [1]).unwrap();
@@ -337,22 +346,13 @@ mod tests {
         let mut previous: Option<PathBuf> = None;
         let mut stale: Option<PathBuf> = None;
         for image in 2..=34 {
-            eprintln!("image {image} stale={stale:?} previous={previous:?}");
             fs::write(&other, [image]).unwrap();
             let current = TestCompiler::open(&other, &base).unwrap();
             assert_eq!(fs::read(active.join("product")).unwrap(), [1]);
             assert!(child.0.try_wait().unwrap().is_none());
             assert!(current.root.with_extension("lease").is_file());
             fs::write(current.root.join("product"), [image]).unwrap();
-            stamp(&current._lease, image);
-            eprintln!(
-                "after stamping {:?} lease={:?} from path={:?}",
-                current.root.file_name(),
-                current._lease.metadata().unwrap().modified(),
-                fs::metadata(current.root.with_extension("lease"))
-                    .unwrap()
-                    .modified()
-            );
+            current._lease.set_modified(stamp(image)).unwrap();
             if let Some(root) = stale {
                 assert!(!root.try_exists().unwrap());
                 assert!(!root.with_extension("lease").try_exists().unwrap());
