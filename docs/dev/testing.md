@@ -339,7 +339,11 @@ runtime checkout path. This keeps distinct checkouts isolated even when Cargo
 reuses a test binary built from another checkout, and paths that would collapse
 under separator replacement remain distinct. Each pool locks fixed slot files
 under its checkout's temporary directory.
-The OS releases the locks on process exit. Empty files are reusable slots
+The harness explicitly unlocks slots, registries and leases when their guards
+drop. A duplicated handle held during a concurrent spawn cannot extend the
+reservation. Independently opened shared leases remain in force. After forced
+termination the OS releases locks when the last handle closes.
+Empty files are reusable slots
 and must stay in place while any test process is running.
 Within one test process, queued requests that need more scheduling slots keep
 priority while acquiring their cross-process locks, so a stream of one-slot
