@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+fun nia_query_mismatch(library: &[u8], name: &[u8], reason: u32) std::plugin::LoadError {
+    let difference = if reason == nia_query_entry_missing { std::plugin::ExportDifference::Missing }
+        else if reason == nia_query_entry_contract { std::plugin::ExportDifference::Contract }
+        else if reason == nia_query_entry_effects { std::plugin::ExportDifference::Effects }
+        else { return .Incompatible; };
+    std::plugin::exportMismatch(library, name, difference)
+}
+
+// Called only on status 3 while the installer still pins the original image.
+// Even a successful recheck cannot turn a rejected load into a success.
+fun nia_query_dependency_error(query: std::plugin::Query) std::plugin::LoadError {
+    let mut scratch: [u64; nia_query_diagnostic_words] = [0; nia_query_diagnostic_words];
+    let address = &mut scratch as usize;
+    let mut written: usize = usize::MAX;
+    nia_query_write_little(address, 8, nia_query_max_visits << 32);
+    if query(&nia_query_diagnostic_request[0] as usize, nia_query_diagnostic_request.len(),
+        address, nia_query_diagnostic_size, &mut written as usize) != 0 or
+        not nia_query_valid_detail(address, written, nia_query_max_visits) {
+        return .Incompatible;
+    }
+    let bytes = address as &[u8; nia_query_diagnostic_size];
+    let split = 10 + (nia_query_byte(address + 8) as usize);
+    nia_query_mismatch(&bytes.*[10..split], &bytes.*[split..written], nia_query_read_little(address, 4) as u32)
+}

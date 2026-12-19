@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Only walk the compiler-generated outgoing request. Its domain and
+// callables each start with a length-prefixed key. An incoming ordinal
+// never selects a name from the caller's or provider's own export table.
+fun nia_query_describe(request: usize, status: u32, remaining: u64, output: usize) usize {
+    let reason = status & 255;
+    let ordinal = status >> nia_query_ordinal_shift;
+    if not nia_query_is_difference(reason) or ordinal == 0 or
+        ordinal as u64 >= nia_query_read_little(request + 24, 4) { return 0; }
+    let library = request + nia_query_header_size + nia_query_record_header_size;
+    let mut name = library;
+    let mut index: u32 = 0;
+    while index < ordinal {
+        name += nia_query_read_little(name - 8, 8) as usize + nia_query_record_header_size;
+        index += 1;
+    }
+    let librarySize = nia_query_read_little(library, 4) as usize;
+    let nameSize = nia_query_read_little(name, 4) as usize;
+    let size = 10 + librarySize + nameSize;
+    if size > nia_query_diagnostic_size { return 0; }
+    nia_query_write_little(output, 4, reason as u64);
+    nia_query_write_little(output + 4, 4, remaining);
+    nia_query_write_little(output + 8, 1, librarySize as u64);
+    nia_query_write_little(output + 9, 1, nameSize as u64);
+    nia_query_copy(output + 10, library + 4, librarySize);
+    nia_query_copy(output + 10 + librarySize, name + 4, nameSize);
+    size
+}
+
+fun nia_query_copy(output: usize, source: usize, length: usize) () {
+    let mut index: usize = 0;
+    while index < length {
+        ((output + index) as &mut u8).* = nia_query_byte(source + index);
+        index += 1;
+    }
+}
+
+// Return (remaining visits, detail length). A nonzero length ends traversal.
+// Keep the child's writes private until the entire response is validated.
+fun nia_query_diagnose_child(query: &extern fun(usize, usize, usize, usize, usize) u32,
+    request: &u8, length: usize, depth: u64, visits: u64, output: usize) (u64, usize) {
+    if visits == 0 or depth >= nia_query_max_depth { return (u64::MAX, 0); }
+    let mut scratch: [u64; nia_query_diagnostic_words] = [0; nia_query_diagnostic_words];
+    let address = &mut scratch as usize;
+    let mut written: usize = usize::MAX;
+    nia_query_write_little(address, 8, (visits << 32) | (depth + 1));
+    let status = query(request as usize, length, address, nia_query_diagnostic_size, &mut written as usize);
+    if status != 0 {
+        if written != 0 { return (u64::MAX, 0); }
+        let size = nia_query_describe(request as usize, status, visits - 1, output);
+        if size == 0 { return (u64::MAX, 0); }
+        return (visits - 1, size);
+    }
+    let remaining = nia_query_read_little(address + 4, 4);
+    if written == 8 and remaining < visits and nia_query_read_little(address, 4) == 0 {
+        return (remaining, 0);
+    }
+    // A forwarded detail accounts for the child and at least one descendant.
+    if depth + 1 >= nia_query_max_depth or not nia_query_valid_detail(address, written, visits - 1) {
+        return (u64::MAX, 0);
+    }
+    nia_query_copy(output, address, written);
+    (remaining, written)
+}

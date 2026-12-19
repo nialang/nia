@@ -286,11 +286,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert_eq!(result.status.code(), Some(42), "{result:?}");
 }
 
-fn install_plugin(original: &Path, path: &Path, dependency: Option<&Path>) -> PathBuf {
+fn install_plugin(original: &Path, path: &Path, dependencies: &[&Path]) -> PathBuf {
     fs::create_dir(path).unwrap();
     let plugin = path.join(original.file_name().unwrap());
     fs::copy(original, &plugin).unwrap();
-    if let Some(dep) = dependency {
+    for dep in dependencies {
         let image = shared_image(dep);
         fs::copy(&image, path.join(image.file_name().unwrap())).unwrap();
     }
@@ -301,75 +301,78 @@ fn install_plugin(original: &Path, path: &Path, dependency: Option<&Path>) -> Pa
 fn plugin_checks_its_deployed_dependency_before_publishing_slots() {
     let _resources = acquire_test_resources(TestWorkload::Build);
     let root = test_dir("plugin-deployment");
-    super::requirements::publish(&root, "leaf", "i32", "i32");
+    super::requirements::publish_release(&root, "leaf", "i32", "i32", "39", true);
     let leaf = root.join("leaf");
+    // The failing request is the second entry of the bridge's edge.
+    // Neither the plugin nor the bridge itself exports that name.
+    let identity = PublishedIndex::read(&leaf.join("interface.nialib")).identity();
+    let bridge = publish(
+        &root,
+        "bridge",
+        "using leaf; pub fun answer() i32 { leaf::answer() + leaf::unused() }",
+        Some(&leaf),
+    );
     let wrapper = publish(
         &root,
         "wrapper",
-        "using leaf; pub fun answer() i32 { leaf::answer() + 3 }",
-        Some(&leaf),
+        "using bridge; pub fun answer() i32 { bridge::answer() - 4 }",
+        Some(&bridge),
     );
     let index = root.join("plugin.nialib");
     fs::rename(wrapper.join("interface.nialib"), &index).unwrap();
     let original = shared_image(&wrapper);
     let leaf_index = root.join("leaf.nialib");
     fs::rename(leaf.join("interface.nialib"), &leaf_index).unwrap();
-    let missing = install_plugin(&original, &root.join("missing"), None);
+    let missing = install_plugin(&original, &root.join("missing"), &[&bridge]);
+    // Removing the unrequested `added` export must remain compatible.
     fs::remove_dir_all(&leaf).unwrap();
-    // The wrapper queried only answer. Changing the other export is safe.
+    super::requirements::publish(&root, "leaf", "i32", "i32");
+    let valid = install_plugin(
+        &original,
+        &root.join("complete distribution"),
+        &[&bridge, &leaf],
+    );
+    fs::remove_dir_all(&leaf).unwrap();
     super::requirements::publish(&root, "leaf", "i32", "u32");
-    let valid = install_plugin(&original, &root.join("complete distribution"), Some(&leaf));
-    fs::remove_dir_all(&leaf).unwrap();
-    super::requirements::publish(&root, "leaf", "u32", "i32");
-    let incompatible = install_plugin(&original, &root.join("incompatible"), Some(&leaf));
+    let incompatible = install_plugin(&original, &root.join("incompatible"), &[&bridge, &leaf]);
+    // A child must explicitly report a zero-length rejection and may
+    // only select an ordinal within the parent's requested subset.
+    let mut invalid = Vec::new();
+    #[cfg(any(all(windows, target_arch = "x86_64"), unix))]
+    {
+        let symbol = PublishedIndex::read(&leaf_index).symbol();
+        let image = shared_image(&leaf);
+        for (name, reply) in [
+            ("unwritten", "return 518;"),
+            ("dirty", "*written = 1; return 518;"),
+            ("past", "*written = 0; return (3u << 8) | 6;"),
+            ("unknown", "*written = 0; return (2u << 8) | 8;"),
+        ] {
+            let dir = root.join(name);
+            invalid.push(install_plugin(&original, &dir, &[&bridge]));
+            let probe = super::plugin::build_query_probe_image(&dir, &symbol, "", reply);
+            fs::rename(probe, dir.join(image.file_name().unwrap())).unwrap();
+        }
+    }
     fs::remove_dir_all(leaf).unwrap();
     fs::remove_dir_all(wrapper).unwrap();
 
     // Neither release has a cycle by itself. Combining the newer wrapper
-    // with a leaf compiled against the older wrapper creates one at load.
+    // with a bridge compiled against the older wrapper creates one at load.
+    fs::remove_dir_all(bridge).unwrap();
     let old = publish(&root, "wrapper", "pub fun answer() i32 { 40 }", None);
     let recursive = publish(
         &root,
-        "requirements",
+        "bridge",
         "using wrapper; pub fun answer() i32 { wrapper::answer() }",
         Some(&old),
     );
-    let cycle = install_plugin(&missing, &root.join("cycle"), Some(&recursive));
+    invalid.push(install_plugin(&missing, &root.join("cycle"), &[&recursive]));
     fs::remove_dir_all(recursive).unwrap();
     fs::remove_dir_all(old).unwrap();
 
     let source = root.join("client.nia");
-    fs::write(&source, r#"using frames;
-using leaf;
-using std::plugin::LoadError;
-using std::process;
-pub fun main(init: process::Init) process::ExitCode!() {
-    let missing = match init.args().get(1) { ?value => value, null => return process::ExitCode(1)!, };
-    let wrong = match init.args().get(2) { ?value => value, null => return process::ExitCode(2)!, };
-    let valid = match init.args().get(3) { ?value => value, null => return process::ExitCode(3)!, };
-    match frames::load(missing.bytes()) {
-        LoadError::OpenFailed! => {},
-        _ => return process::ExitCode(4)!,
-    }
-    if frames::isCompatible() { return process::ExitCode(5)!; }
-    match frames::load(wrong.bytes()) {
-        LoadError::Incompatible! => {},
-        !_ => return process::ExitCode(6)!,
-        _ => return process::ExitCode(7)!,
-    }
-    if frames::isCompatible() { return process::ExitCode(8)!; }
-    match leaf::load(valid.bytes()) {
-        LoadError::MissingQuery! => {},
-        _ => return process::ExitCode(11)!,
-    }
-    if leaf::isCompatible() { return process::ExitCode(12)!; }
-    match frames::load(valid.bytes()) {
-        !_ => {},
-        _ => return process::ExitCode(9)!,
-    }
-    if not frames::isCompatible() { return process::ExitCode(10)!; }
-    process::ExitCode(frames::answer())!
-}"#).unwrap();
+    fs::write(&source, include_str!("deployment.nia")).unwrap();
     let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
     let result = support::nia_command()
         .args(["emit", "--exe"])
@@ -384,15 +387,15 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert!(result.status.success(), "{result:?}");
     let cwd = root.join("elsewhere");
     fs::create_dir(&cwd).unwrap();
-    for wrong in [incompatible, cycle] {
-        let run = Command::new(&exe)
-            .current_dir(&cwd)
-            .env_remove("LD_LIBRARY_PATH")
-            .env_remove("DYLD_LIBRARY_PATH")
-            .arg(&missing)
-            .arg(&wrong)
-            .arg(&valid)
-            .output_timeout_for_runtime("reject incomplete plugin deployments and retry");
-        assert_eq!(run.status.code(), Some(42), "{}: {run:?}", wrong.display());
-    }
+    let run = Command::new(&exe)
+        .current_dir(&cwd)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("DYLD_LIBRARY_PATH")
+        .arg(&missing)
+        .arg(incompatible)
+        .arg(valid)
+        .arg(identity)
+        .args(invalid)
+        .output_timeout_for_runtime("reject incomplete plugin deployments and retry");
+    assert_eq!(run.status.code(), Some(42), "{run:?}");
 }

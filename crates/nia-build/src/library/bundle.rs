@@ -43,6 +43,7 @@ impl Imports {
                 DependencyCheck {
                     symbol: library.symbol(),
                     request: query::Query::dependency_request(library, &contract.exports)?,
+                    diagnostic: query::Query::diagnostic_request(library, &contract.exports)?,
                     collector: library
                         .requires_activation()
                         .then(|| query::Query::collector_request(library))

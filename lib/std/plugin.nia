@@ -26,7 +26,8 @@ pub enum ExportDifference {
     Effects,
 }
 
-/// The name and library come from the requesting client's checked interface.
+/// The client or the provider that recorded the failing dependency supplies
+/// these keys. They are diagnostic only and outlive the rejected image.
 pub struct ExportMismatch {
     library: LibraryIdentity,
     difference: ExportDifference,

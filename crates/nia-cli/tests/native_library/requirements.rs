@@ -7,7 +7,7 @@ pub(super) fn publish(root: &Path, directory: &str, answer_type: &str, unused_ty
     publish_release(root, directory, answer_type, unused_type, "39", false);
 }
 
-fn publish_release(
+pub(super) fn publish_release(
     root: &Path,
     directory: &str,
     answer_type: &str,

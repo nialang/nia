@@ -1,0 +1,48 @@
+using frames;
+using leaf;
+using std::slice;
+using std::plugin::ExportDifference;
+using std::plugin::LoadError;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    let missing = match init.args().get(1) { ?value => value, null => return process::ExitCode(1)!, };
+    let wrong = match init.args().get(2) { ?value => value, null => return process::ExitCode(2)!, };
+    let valid = match init.args().get(3) { ?value => value, null => return process::ExitCode(3)!, };
+    match frames::load(missing.bytes()) {
+        LoadError::OpenFailed! => {},
+        _ => return process::ExitCode(4)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(5)!; }
+    let expected = match init.args().get(4) { ?value => value, null => return process::ExitCode(14)!, };
+    for index in 5..init.args().len() {
+        let broken = match init.args().get(index) { ?value => value, null => return process::ExitCode(13)!, };
+        match frames::load(broken.bytes()) {
+            LoadError::Incompatible! => {},
+            _ => return process::ExitCode(6)!,
+        }
+        if frames::isCompatible() { return process::ExitCode(17)!; }
+    }
+    let changed = match frames::load(wrong.bytes()) {
+        LoadError::ExportMismatch(detail)! => detail,
+        _ => return process::ExitCode(7)!,
+    };
+    if frames::isCompatible() { return process::ExitCode(8)!; }
+    match leaf::load(valid.bytes()) {
+        LoadError::MissingQuery! => {},
+        _ => return process::ExitCode(11)!,
+    }
+    if leaf::isCompatible() { return process::ExitCode(12)!; }
+    match frames::load(valid.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(9)!,
+    }
+    if not frames::isCompatible() { return process::ExitCode(10)!; }
+    if not changed.library.bytes().equals(expected.bytes()) or not changed.name().equals(b"unused") {
+        return process::ExitCode(15)!;
+    }
+    match changed.difference {
+        ExportDifference::Contract => {},
+        _ => return process::ExitCode(16)!,
+    }
+    process::ExitCode(frames::answer())!
+}

@@ -17,3 +17,21 @@ fun nia_query_matches(address: usize, expected: &u8, length: usize) bool {
     }
     true
 }
+
+fun nia_query_read_little(address: usize, width: usize) u64 {
+    let mut value: u64 = 0;
+    let mut index: usize = 0;
+    while index < width {
+        value |= (nia_query_byte(address + index) as u64) << (index * 8);
+        index += 1;
+    }
+    value
+}
+
+fun nia_query_write_little(address: usize, width: usize, value: u64) () {
+    let mut index: usize = 0;
+    while index < width {
+        ((address + index) as &mut u8).* = (value >> (index * 8)) as u8;
+        index += 1;
+    }
+}

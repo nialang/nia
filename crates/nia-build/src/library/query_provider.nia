@@ -6,16 +6,6 @@ const nia_query_effects_match: u32 = 0;
 const nia_query_effects_incompatible: u32 = 1;
 const nia_query_effects_malformed: u32 = 2;
 
-fun nia_query_read_little(address: usize, width: usize) u64 {
-    let mut value: u64 = 0;
-    let mut index: usize = 0;
-    while index < width {
-        value |= (nia_query_byte(address + index) as u64) << (index * 8);
-        index += 1;
-    }
-    value
-}
-
 // Bound both length-prefixed fields before classifying any difference.
 // Subtract fixed widths first to avoid wrapping on narrow targets.
 fun nia_query_callable_shape(payload: usize, size: usize) bool {
@@ -60,14 +50,6 @@ fun nia_query_effects_compare(payload: usize, parameterCount: usize,
     nia_query_effects_match
 }
 
-fun nia_query_write_little(address: usize, width: usize, value: u64) () {
-    let mut index: usize = 0;
-    while index < width {
-        ((address + index) as &mut u8).* = (value >> (index * 8)) as u8;
-        index += 1;
-    }
-}
-
 fun nia_query_overlaps(first: usize, firstLength: usize, second: usize, secondLength: usize) bool {
     firstLength != 0 and secondLength != 0 and
         first < second + secondLength and second < first + firstLength
@@ -106,7 +88,8 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
     outLength.* = 0;
     let operation = nia_query_read_little(request + 12, 4);
     if not nia_query_matches(request, &nia_query_magic[0], 8) or
-        (operation != 0 and operation != nia_query_check_dependency and operation != nia_query_collector) or
+        (operation != 0 and operation != nia_query_check_dependency and operation != nia_query_collector and
+            operation != nia_query_diagnose) or
         nia_query_read_little(request + 16, 8) != length as u64 or
         nia_query_read_little(request + 28, 4) != 0 or nia_query_read_little(request + 32, 8) != 0 {
         return 4;
@@ -157,6 +140,24 @@ extern fun nia_query_symbol(request: usize, length: usize, response: usize, capa
         if address == 0 { return 3; }
         (response as &mut usize).* = address;
         outLength.* = word;
+        return 0;
+    }
+
+    if operation == nia_query_diagnose {
+        if capacity != nia_query_diagnostic_size { return 4; }
+        let depth = nia_query_read_little(response, 4);
+        let visits = nia_query_read_little(response + 4, 4);
+        if (depth == 0) != (count == 1) or depth > nia_query_max_depth or
+            visits == 0 or visits > nia_query_max_visits { return 4; }
+        let budget = if depth == 0 { visits } else { visits - 1 };
+        let result = nia_query_diagnose_children(depth, budget, response);
+        if result.0 > budget { return 3; }
+        if result.1 == 0 {
+            nia_query_write_little(response, 8, result.0 << 32);
+            outLength.* = 8;
+        } else {
+            outLength.* = result.1;
+        }
         return 0;
     }
 

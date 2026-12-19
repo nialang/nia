@@ -160,7 +160,8 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
     let mut check = request(&[&domain, &record_payload(2, &callable)]);
     check[12..16].copy_from_slice(&2u32.to_le_bytes());
     let run = |request: &[u8], depth: u32, budget: u32, capacity: usize, status: u32| {
-        let mut scratch = [u64::MAX; 2];
+        let mut scratch = [u64::MAX; 36];
+        assert!(capacity <= size_of_val(&scratch));
         let initial = u64::from(depth) | (u64::from(budget) << 32);
         scratch[0] = initial.to_le();
         let mut written = usize::MAX;
@@ -179,10 +180,13 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
             actual, status,
             "depth {depth}, budget {budget}, capacity {capacity}"
         );
-        assert_eq!(scratch[1], u64::MAX);
+        assert!(scratch[1..].iter().all(|&word| word == u64::MAX));
         if status == 0 {
             assert_eq!(written, 8);
-            assert_eq!(u64::from_le(scratch[0]), u64::from(budget - 2) << 32);
+            assert_eq!(
+                u64::from_le(scratch[0]),
+                u64::from(budget - 1 - u32::from(depth != 0)) << 32
+            );
         } else {
             assert_eq!(written, 0);
             assert_eq!(u64::from_le(scratch[0]), initial);
@@ -211,6 +215,22 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
     ] {
         run(&check, depth, budget, capacity, 4);
     }
+    let mut diagnostic = request(&[&domain]);
+    diagnostic[12..16].copy_from_slice(&4u32.to_le_bytes());
+    let mut edge = check.clone();
+    edge[12..16].copy_from_slice(&4u32.to_le_bytes());
+    run(&diagnostic, 0, 1, 280, 0);
+    run(&diagnostic, 1, 2, 280, 4);
+    run(&diagnostic, 0, 0, 280, 4);
+    run(&diagnostic, 0, 65537, 280, 4);
+    run(&diagnostic, 0, 1, 279, 4);
+    run(&diagnostic, 0, 1, 281, 4);
+    run(&edge, 0, 2, 280, 4);
+    run(&edge, 1, 2, 280, 0);
+    run(&edge, 31, 65536, 280, 0);
+    run(&edge, 32, 2, 280, 3);
+    run(&edge, 1, 1, 280, 3);
+    run(&edge, 33, 2, 280, 4);
     // The last byte of the domain is part of the CPU feature mask.
     check[40 + domain.len() - 1] ^= 0x80;
     run(&check, 1, 2, 8, 2);

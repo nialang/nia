@@ -8,6 +8,24 @@ const COMMON: &str = include_str!("query_common.nia");
 const PROVIDER: &str = include_str!("query_provider.nia");
 const CLIENT: &str = include_str!("query_client.nia");
 
+fn diagnostic_support(code: &mut String) {
+    writeln!(
+        code,
+        r#"
+const nia_query_max_visits: u64 = {};
+const nia_query_diagnostic_size: usize = {};
+const nia_query_diagnostic_words: usize = {};
+const nia_query_epoch_text = b"{}";
+"#,
+        query::MAX_DEPENDENCY_VISITS,
+        query::DIAGNOSTIC_SIZE,
+        query::DIAGNOSTIC_SIZE / 8,
+        nia_compat::PROTOCOL_EPOCH,
+    )
+    .unwrap();
+    code.push_str(include_str!("query_diagnostic.nia"));
+}
+
 fn pointer(export: &Export) -> String {
     let types = export
         .parameters
@@ -71,7 +89,7 @@ const nia_query_max_request_size: usize = {};
 const nia_query_check_dependency: u64 = {};
 const nia_query_collector: u64 = {};
 const nia_query_max_depth: u64 = {};
-const nia_query_max_visits: u64 = {};
+const nia_query_diagnose: u64 = {};
 "#,
         literal(query::MAGIC),
         literal(&query::domain(library)),
@@ -86,10 +104,11 @@ const nia_query_max_visits: u64 = {};
         query::CHECK_DEPENDENCY,
         query::COLLECTOR,
         query::MAX_DEPENDENCY_DEPTH,
-        query::MAX_DEPENDENCY_VISITS,
+        query::DIAGNOSE,
     )
     .unwrap();
     code.push_str(COMMON);
+    diagnostic_support(&mut code);
     code.push_str(&PROVIDER.replace("nia_query_symbol", &library.symbol()));
     dependency_checks(&mut code, bootstrap.dependencies);
     collector(&mut code, library, bootstrap);
@@ -145,6 +164,7 @@ const nia_query_max_visits: u64 = {};
 pub(super) struct DependencyCheck {
     pub symbol: String,
     pub request: Vec<u8>,
+    pub diagnostic: Vec<u8>,
     pub collector: Option<Vec<u8>>,
 }
 
@@ -189,6 +209,7 @@ fn dependency_checks(code: &mut String, dependencies: &[DependencyCheck]) {
     for dependency in dependencies {
         writeln!(code, "extern fun {}(request: usize, length: usize, response: usize, capacity: usize, written: usize) u32;", dependency.symbol).unwrap();
     }
+    diagnostic_checks(code, dependencies);
     code.push_str("\nfun nia_query_check_children(depth: u64, visits: u64) u64 {\n");
     if dependencies.is_empty() {
         code.push_str("    _ = depth;\n    visits\n}\n");
@@ -207,6 +228,30 @@ fn dependency_checks(code: &mut String, dependencies: &[DependencyCheck]) {
         .unwrap();
     }
     code.push_str("    remaining\n}\n");
+}
+
+fn diagnostic_checks(code: &mut String, dependencies: &[DependencyCheck]) {
+    if !dependencies.is_empty() {
+        code.push_str(include_str!("query_dependency.nia"));
+    }
+    code.push_str("\nfun nia_query_diagnose_children(depth: u64, visits: u64, output: usize) (u64, usize) {\n");
+    if dependencies.is_empty() {
+        code.push_str("    _ = depth;\n    _ = output;\n    (visits, 0)\n}\n");
+        return;
+    }
+    code.push_str("    let mut result: (u64, usize) = (visits, 0);\n");
+    for dependency in dependencies {
+        writeln!(
+            code,
+            r#"    result = nia_query_diagnose_child(&{}, &{}[0], {}, depth, result.0, output);
+    if result.0 == u64::MAX or result.1 != 0 {{ return result; }}"#,
+            dependency.symbol,
+            literal(&dependency.diagnostic),
+            dependency.diagnostic.len()
+        )
+        .unwrap();
+    }
+    code.push_str("    result\n}\n");
 }
 
 fn reply(
@@ -391,6 +436,15 @@ fn plugin(code: &mut String, library: &Library) -> Result<(), String> {
     {
         return Err("plugin binding reserves the name `load`".into());
     }
+    diagnostic_support(code);
+    let request = query::Query::diagnostic_request(library, &[])?;
+    writeln!(
+        code,
+        "const nia_query_diagnostic_request = {};",
+        literal(&request)
+    )
+    .unwrap();
+    code.push_str(include_str!("query_plugin.nia"));
     plugin_rejection(code, library);
     plugin_installer(code, library)
 }
@@ -399,12 +453,9 @@ fn plugin_rejection(code: &mut String, library: &Library) {
     let exports = &library.interface.exports;
     code.push_str(
         r#"
-fun nia_query_rejection(status: u32) std::plugin::LoadError {
+fun nia_query_rejection(query: std::plugin::Query, status: u32) std::plugin::LoadError {
+    if status == 3 { return nia_query_dependency_error(query); }
     let reason = status & 255;
-    let difference = if reason == nia_query_entry_missing { std::plugin::ExportDifference::Missing }
-        else if reason == nia_query_entry_contract { std::plugin::ExportDifference::Contract }
-        else if reason == nia_query_entry_effects { std::plugin::ExportDifference::Effects }
-        else { return .Incompatible; };
     let ordinal = status >> nia_query_ordinal_shift;
 "#,
     );
@@ -418,7 +469,7 @@ fun nia_query_rejection(status: u32) std::plugin::LoadError {
     for (index, export) in exports.iter().enumerate() {
         writeln!(
             code,
-            "        {} => std::plugin::exportMismatch(library, {}, difference),",
+            "        {} => nia_query_mismatch(library, {}, reason),",
             index + 1,
             literal(export.name.as_bytes())
         )
@@ -450,7 +501,7 @@ fun nia_query_install(query: std::plugin::Query) std::plugin::LoadError!() {{
     writeln!(
         code,
         r#"    let status = {call};
-    if status != 0 {{ return nia_query_rejection(status)!; }}
+    if status != 0 {{ return nia_query_rejection(query, status)!; }}
     if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return .Incompatible!; }}"#
     )
     .unwrap();
@@ -477,6 +528,6 @@ mod tests {
     fn client_query_validates_response_shape_before_slots() {
         assert!(CLIENT.contains("responseSize < nia_query_header_size"));
         assert!(CLIENT.contains("responseSize - prefixSize != slotCount * word"));
-        assert!(CLIENT.contains("nia_query_response_word(response + 32, 8)"));
+        assert!(CLIENT.contains("nia_query_read_little(response + 32, 8)"));
     }
 }

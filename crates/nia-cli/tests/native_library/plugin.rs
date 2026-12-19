@@ -1352,4 +1352,38 @@ pub fun main(init: process::Init) process::ExitCode!() {
         fs::create_dir(&dir).unwrap();
         reject(&build_query_probe_image(&dir, &symbol, "", body));
     }
+
+    let identity = super::PublishedIndex::read(&index).identity();
+    for (case, corrupt) in [
+        ("reason", "response[0] = 8;"),
+        ("ordinal", "response[1] = 1;"),
+        ("visits", "write_little(response + 4, 4, 65536);"),
+        ("short", "--*written;"),
+        ("long", "++*written;"),
+        ("outside", "*written = SIZE_MAX;"),
+        ("identity", "response[8] = 255;"),
+        ("name", "response[9] = 0;"),
+        ("separator", "response[10] = '.';"),
+        ("epoch", "response[*written - 2] = 'x';"),
+        ("embedded-nul", "response[*written - 1] = 0;"),
+        ("failed", "return 261;"),
+    ] {
+        let dir = root.join(case);
+        fs::create_dir(&dir).unwrap();
+        let body = format!(
+            r#"
+    *written = 0;
+    if (read_little(request + 12, 4) != 4 || capacity != 280) return 3;
+    const unsigned char text[] = "{identity}x";
+    write_little(response, 4, 6);
+    write_little(response + 4, 4, 65535);
+    response[8] = sizeof(text) - 2;
+    response[9] = 1;
+    for (size_t i = 0; i < sizeof(text) - 1; i++) response[10+i] = text[i];
+    *written = 10 + sizeof(text) - 1;
+    {corrupt}
+    return 0;"#
+        );
+        reject(&build_query_probe_image(&dir, &symbol, "", &body));
+    }
 }

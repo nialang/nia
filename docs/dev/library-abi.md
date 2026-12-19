@@ -728,8 +728,8 @@ to status 3. An ordinal in the child's request has no meaning in the parent's
 table.
 
 The 40-byte header contains eight ASCII bytes `NIAQUERY`, epoch and kind
-(u32 each, table request 0, table response 1, dependency check 2 or
-collector lookup 3), total
+(u32 each, table request 0, table response 1, dependency check 2,
+collector lookup 3 or dependency diagnosis 4), total
 bytes (u64), record and slot counts
 (u32 each) and slot offset (u64). Offsets start at the header. Each record
 has a u32 kind, u32 required flags and u64 payload length. The first binds
@@ -789,6 +789,52 @@ exhaustion, including cycles formed by mixing independently published images.
 The limits bound validation work without allocating a full reply for each
 level. They do not authenticate native code.
 
+### Locating a rejected dependency
+
+Only an ordinary plugin table rejection with status 3 and an explicit zero
+length triggers a second query. The installer keeps the same image pinned
+and issues one kind 4 request with just the root domain. No result from
+this operation can turn the original failure into a successful load. It
+never runs hooks, requests collectors or returns slots. Successful table
+queries and calls through bound slots do no diagnostic traversal.
+
+Kind 4 repeats the check in the same order with a fresh visit budget.
+Each child receives the exact domain and ordered callable requirements
+of its kind 2 check, with kind 4 in the header. The response is a
+word-aligned, disjoint 280-byte buffer. Initialize the first eight bytes
+as for kind 2. Depth zero requires a domain alone and costs no visit.
+Depths 1 through 32 require at least one callable and consume one visit
+each. A budget of 1 through 65,536 is required on entry. The installer
+starts at zero depth with 65,536 visits.
+
+A direct callable rejection still returns its ordinal and reason with
+zero bytes written. Only the immediate parent interprets that ordinal,
+using the keys in its own outgoing request. It returns status 0 with an
+inline detail and stops at the first mismatch. Ancestors forward the
+validated detail without interpreting the ordinal again.
+
+| Offset | Field |
+| --- | --- |
+| 0 | Little-endian u32 reason 5, 6 or 7 |
+| 4 | Little-endian u32 remaining visits |
+| 8 | Identity length in bytes (u8) |
+| 9 | Export name length in bytes (u8) |
+| 10 | Identity followed by export name, without terminators or padding |
+
+The reported length must equal ten plus both byte lengths. Each identifier
+starts with an ASCII letter and contains at most 64 ASCII letters, digits
+or underscores. The identity has three such components separated by dots
+and a final dot followed by the exact decimal protocol epoch. The detail
+contains no process address. A forwarded detail must account for at least
+the child and one descendant within the depth and visit limits. Parents
+isolate child writes in scratch storage and validate the result before
+copying any bytes. If no mismatch is found, status 0 carries just the
+eight-byte kind 2 acknowledgement. A failed traversal leaves the response
+untouched with zero bytes written. Exhaustion, unrecognized failures,
+invalid frames and a recheck without a mismatch all leave the plugin
+error as `Incompatible`. The originating provider can misreport a valid
+detail. It is diagnostic information, never proof of identity or authority.
+
 ### Explicit library initialization
 
 A native selection can name two hooks in its TOML declaration.
@@ -825,13 +871,15 @@ effects. Provider bindings join the outer transaction, so a hook can call
 its already initialized dependencies. Siblings are visited by module name.
 The installer reports `LoadError::ExportMismatch(detail)` for a valid
 callable rejection. `detail.library.bytes()` and `detail.name()` borrow
-owned copies of the client's expected identity and export name.
+owned copies of the identity and export name expected by the requesting
+client or the provider that recorded the failing dependency.
 `detail.difference` is `Missing`, `Contract` or `Effects` from
 `std::plugin::ExportDifference`. Only an in-range ordinal, a recognized
 reason and an explicit zero length qualify. The client never reads a name
-or address from a rejected response. A provider can misreport its reason,
-so this information is diagnostic only. Invalid replies, failed dependency
-checks and invalid collectors or plans yield `Incompatible`.
+or address from a rejected response. A transitive mismatch requires a
+separate successful diagnostic response as described above. Invalid
+replies, unclassified failures and invalid collectors or plans yield
+`Incompatible`.
 Reentering a loading binding or encountering a reserved dependency returns
 `Busy`. A hook returning false yields
 `LoadError::InitializationFailed(identity)` after rollback. The generated
@@ -909,7 +957,9 @@ The shared-library deployment regression builds an index-only plugin client
 with a separate working directory. On Windows x64 and Linux x86-64 it
 rejects missing siblings, a changed required export and a cross-release
 cycle. It also rejects querying the leaf through the parent handle. The
-same process then retries successfully with a changed unrelated export.
+same process then retries successfully after removal of an unrelated export
+and checks that the original leaf identity and second requested name are
+still readable across two dependency edges.
 The Windows x64 plugin integration suite also builds a PE forwarder whose
 query resolves into a sibling dependency. It verifies that loading reports
 `MissingQuery` when the address does not belong to the selected image.

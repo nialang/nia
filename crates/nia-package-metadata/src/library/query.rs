@@ -18,6 +18,10 @@ pub const MAX_REQUEST_SIZE: usize = super::MAX_RECORD;
 pub const CHECK_DEPENDENCY: u32 = 2;
 /// Return a same-compiler plan collector without calling it or any hook.
 pub const COLLECTOR: u32 = 3;
+/// Report a transitive mismatch without exposing slots or running hooks.
+pub const DIAGNOSE: u32 = 4;
+// Two u32 words, two u8 lengths, a canonical identity and an export name.
+pub const DIAGNOSTIC_SIZE: usize = (10usize + 205 + 64).next_multiple_of(8);
 pub const MAX_DEPENDENCY_DEPTH: usize = 32;
 pub const MAX_DEPENDENCY_VISITS: usize = 65_536;
 
@@ -62,6 +66,12 @@ impl Query {
             return Err("a dependency query requires at least one native export".into());
         }
         encode_request(library, exports, CHECK_DEPENDENCY)
+    }
+
+    /// The root supplies only its domain. Each nested request repeats the
+    /// exact callable subset checked by the corresponding dependency query.
+    pub fn diagnostic_request(library: &Library, exports: &[Export]) -> Result<Vec<u8>, String> {
+        encode_request(library, exports, DIAGNOSE)
     }
 
     pub fn collector_request(library: &Library) -> Result<Vec<u8>, String> {

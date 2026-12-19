@@ -32,10 +32,10 @@ fn shared_diamond_rolls_back_then_reuses_a_pinned_leaf() {
     let root = test_dir("activation-diamond");
     let index = |name: &str| root.join(name).join("interface.nialib");
     let mapping = |name: &str| format!("{name}={}", index(name).display());
-    let publish = |name: &str, body: &str, deps: &[&str], hooks: bool| {
+    let publish_at = |dir: &std::path::Path, name: &str, body: &str, deps: &[&str], hooks: bool| {
         let source = root.join(format!("{name}.nia"));
         let selection = root.join(format!("{name}.toml"));
-        let dest = root.join(name);
+        let dest = dir.join(name);
         let (exports, lifecycle) = if hooks {
             ("'answer'", "[lifecycle]\ninit='start'\nshutdown='stop'\n")
         } else {
@@ -57,8 +57,11 @@ fn shared_diamond_rolls_back_then_reuses_a_pinned_leaf() {
         assert!(output.status.success(), "{name}: {output:?}");
         fs::remove_file(source).unwrap();
         fs::remove_file(selection).unwrap();
-        let image = super::copy_image_to_client(&root, &dest);
-        root.join(image.file_name().unwrap())
+        let image = super::copy_image_to_client(dir, &dest);
+        dir.join(image.file_name().unwrap())
+    };
+    let publish = |name: &str, body: &str, deps: &[&str], hooks: bool| {
+        publish_at(&root, name, body, deps, hooks)
     };
     let log = publish(
         "journal",
@@ -141,7 +144,25 @@ pub fun answer() i32 { left::answer() + right::answer() }
     let output = cmd.output_timeout_in_session("compile activation graph client");
     assert!(output.status.success(), "{output:?}");
     let mut client = Command::new(&exe);
-    client.args([log, leaf, tree]);
+    // The last sibling is incompatible after successful checks of the
+    // journal, left branch and shared leaf. Even the first hook must wait.
+    let skew = root.join("skew");
+    fs::create_dir(&skew).unwrap();
+    for name in ["tree", "left", "leaf"] {
+        super::copy_image_to_client(&skew, &root.join(name));
+    }
+    publish_at(
+        &skew,
+        "right",
+        "pub fun start() bool { std::builtin::trap(); false } pub fun stop() () {} pub fun answer() u32 { 21 }",
+        &[],
+        true,
+    );
+    client
+        .arg(log)
+        .arg(leaf)
+        .arg(&tree)
+        .arg(skew.join(tree.file_name().unwrap()));
     #[cfg(any(all(windows, target_arch = "x86_64"), unix))]
     {
         let symbol = super::PublishedIndex::read(&index("tree")).symbol();

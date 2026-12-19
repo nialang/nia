@@ -19,7 +19,17 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let treePath = match init.args().get(3) { ?v => v, null => return process::ExitCode(3)!, };
     match journal::load(log.bytes()) { !_ => {}, _ => return process::ExitCode(4)!, }
     journal::observe(&reenter);
-    for index in 4..init.args().len() {
+    let skew = match init.args().get(4) { ?v => v, null => return process::ExitCode(23)!, };
+    match tree::load(skew.bytes()) {
+        LoadError::ExportMismatch(detail)! => {
+            if not detail.library.bytes().equals(b"RIGHT_IDENTITY") or not detail.name().equals(b"answer") {
+                return process::ExitCode(24)!;
+            }
+        },
+        _ => return process::ExitCode(25)!,
+    }
+    if tree::isCompatible() or journal::take() != 0 { return process::ExitCode(26)!; }
+    for index in 5..init.args().len() {
         let broken = match init.args().get(index) { ?v => v, null => return process::ExitCode(17)!, };
         match tree::load(broken.bytes()) {
             LoadError::Incompatible! => {},

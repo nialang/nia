@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+fun nia_query_is_difference(reason: u32) bool {
+    reason == nia_query_entry_missing or reason == nia_query_entry_contract or
+        reason == nia_query_entry_effects
+}
+
+// Match the ASCII identifier grammar used by the native library index.
+fun nia_query_identifier(address: usize, length: usize) bool {
+    if length == 0 or length > 64 { return false; }
+    let mut index: usize = 0;
+    while index < length {
+        let byte = nia_query_byte(address + index);
+        let letter = (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122);
+        if not letter and (index == 0 or (byte != 95 and (byte < 48 or byte > 57))) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+fun nia_query_identity(address: usize, length: usize) bool {
+    let mut start: usize = 0;
+    let mut part: usize = 0;
+    while part < 3 {
+        let mut end = start;
+        while end < length and nia_query_byte(address + end) != 46 { end += 1; }
+        if end == length or not nia_query_identifier(address + start, end - start) { return false; }
+        start = end + 1;
+        part += 1;
+    }
+    length - start == nia_query_epoch_text.len() and
+        nia_query_matches(address + start, &nia_query_epoch_text[0], length - start)
+}
+
+// Only a successful diagnostic query can return an inline description.
+// Never interpret the caller's initial depth as a difference tag.
+fun nia_query_valid_detail(address: usize, written: usize, visits: u64) bool {
+    if written < 10 or written > nia_query_diagnostic_size or
+        not nia_query_is_difference(nia_query_read_little(address, 4) as u32) or
+        nia_query_read_little(address + 4, 4) >= visits { return false; }
+    let library = nia_query_byte(address + 8) as usize;
+    let name = nia_query_byte(address + 9) as usize;
+    written == 10 + library + name and nia_query_identity(address + 10, library) and
+        nia_query_identifier(address + 10 + library, name)
+}
