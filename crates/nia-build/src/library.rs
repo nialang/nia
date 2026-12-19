@@ -8,19 +8,20 @@ use nia_linker::{
 };
 use nia_package_metadata::library::{
     ArtifactPaths, Import, Library, Linkage, NativeDependency, NativeLinkInput,
-    library_binding_module_name,
 };
-use nia_target::{Os, TargetConfig};
+use nia_target::Os;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 mod bindings;
 mod bundle;
+mod resolve;
 
 use bindings::{bindings, provider};
 
@@ -30,11 +31,18 @@ enum Binding {
     Plugin,
 }
 
+struct Location {
+    index: PathBuf,
+    route: String,
+}
+
 struct Dependency {
+    aliases: BTreeSet<String>,
     module_name: String,
     path: SourcePath,
-    index_path: PathBuf,
-    import: Import,
+    primary: Location,
+    copies: Vec<Location>,
+    import: Arc<Import>,
     binding: Binding,
     declared: bool,
 }
@@ -62,174 +70,29 @@ impl Dependency {
     }
 
     fn verified_input(&self) -> Result<NativeLinkInput, String> {
-        let root = self.index_path.parent().ok_or("missing library root")?;
-        self.import.verified_link_input(root).map_err(|error| {
-            format!(
-                "library {} at {}: {error}",
-                self.import.library.identity(),
-                self.index_path.display()
-            )
-        })
+        let verify = |location: &Location| {
+            let root = location.index.parent().ok_or("missing library root")?;
+            self.import.verified_link_input(root).map_err(|error| {
+                format!(
+                    "library {} via {} at {}: {error}",
+                    self.import.library.identity(),
+                    location.route,
+                    location.index.display()
+                )
+            })
+        };
+        for copy in &self.copies {
+            verify(copy)?;
+        }
+        verify(&self.primary)
     }
 }
 
 pub struct Imports(Vec<Dependency>);
 
 impl Imports {
-    pub fn resolve(
-        map: &mut nia_driver::ModuleMap,
-        plugins: Vec<(String, SourcePath)>,
-        target: TargetConfig,
-    ) -> Result<Self, String> {
-        let mut imports = Vec::new();
-        let mut aliases = BTreeMap::<String, String>::new();
-        let mut identities = BTreeMap::<String, ([u8; 32], String)>::new();
-        let mut identity_bindings = BTreeMap::<String, Binding>::new();
-        let mut direct_identities = BTreeMap::<String, String>::new();
-        let mut roots = Vec::new();
-
-        for (name, path) in map.root_bindings_mut() {
-            let index_path = PathBuf::from(path.as_str());
-            if index_path.extension().is_none_or(|ext| ext != "nialib") {
-                continue;
-            }
-            let import = Library::open(&index_path, target)
-                .map_err(|error| format!("{}: {error}", index_path.display()))?;
-            let identity = import.library.identity();
-            if let Some(previous_module) = direct_identities.get(&identity) {
-                return Err(format!(
-                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{name}`"
-                ));
-            }
-            register_identity(
-                &identity,
-                &import,
-                name,
-                Binding::Linked,
-                &mut identities,
-                &mut identity_bindings,
-            )?;
-            direct_identities.insert(identity.clone(), name.to_owned());
-            aliases.insert(name.to_owned(), identity.clone());
-            let binding_path = SourcePath::with_identity(
-                index_path.to_string_lossy(),
-                format!("@nialib/{identity}/bindings.nia"),
-            );
-            *path = binding_path.clone();
-            imports.push(Dependency {
-                module_name: name.to_owned(),
-                path: binding_path,
-                index_path: index_path.clone(),
-                import: import.clone(),
-                binding: Binding::Linked,
-                declared: true,
-            });
-            roots.push((name.to_owned(), index_path, import));
-        }
-
-        for (_, index_path, import) in &roots {
-            let identity = import.library.identity();
-            let binding_path = SourcePath::with_identity(
-                index_path.to_string_lossy(),
-                format!("@nialib/{identity}/bindings.nia"),
-            );
-            insert_library_binding_alias(map, &mut aliases, &identity, binding_path)?;
-        }
-
-        let expanded = direct_identities.keys().cloned().collect::<BTreeSet<_>>();
-        let mut resolver = DependencyResolver {
-            target,
-            map,
-            aliases: &mut aliases,
-            identities: &mut identities,
-            identity_bindings: &mut identity_bindings,
-            expanded,
-            imports: &mut imports,
-        };
-        for (root_alias, index_path, import) in roots {
-            for edge in import.dependencies() {
-                let child_index = bundled_dependency_index(
-                    index_path
-                        .parent()
-                        .ok_or("library index has no package root")?,
-                    &edge.index_path,
-                )?;
-                let child = Library::open(&child_index, target).map_err(|error| {
-                    format!(
-                        "dependency `{}` at {}: {error}",
-                        edge.alias,
-                        child_index.display()
-                    )
-                })?;
-                validate_dependency_edge(edge, &child.library)?;
-                resolver.resolve(
-                    edge.alias.clone(),
-                    child_index,
-                    child,
-                    format!("{root_alias} -> {}", edge.alias),
-                )?;
-            }
-        }
-
-        for (name, path) in plugins {
-            if map.get(&name).is_some() || aliases.contains_key(&name) {
-                return Err(format!("duplicate plugin module `{name}`"));
-            }
-            let index_path = PathBuf::from(path.as_str());
-            if index_path.extension().is_none_or(|ext| ext != "nialib") {
-                return Err("--plugin requires a .nialib index".into());
-            }
-            let import = Library::open(&index_path, target)
-                .map_err(|error| format!("{}: {error}", index_path.display()))?;
-            if import.library.linkage() != Linkage::Shared {
-                return Err(format!(
-                    "--plugin requires a shared library: {}",
-                    index_path.display()
-                ));
-            }
-            let identity = import.library.identity();
-            if let Some(previous_module) = direct_identities.get(&identity) {
-                return Err(format!(
-                    "duplicate native library {identity} mapped by modules `{previous_module}` and `{name}`"
-                ));
-            }
-            register_identity(
-                &identity,
-                &import,
-                &name,
-                Binding::Plugin,
-                &mut identities,
-                &mut identity_bindings,
-            )?;
-            direct_identities.insert(identity.clone(), name.clone());
-            aliases.insert(name.clone(), identity.clone());
-            let binding_path = SourcePath::with_identity(
-                index_path.to_string_lossy(),
-                format!("@nialib/{identity}/bindings.nia"),
-            );
-            map.try_insert(name.clone(), binding_path.clone())?;
-            insert_library_binding_alias(map, &mut aliases, &identity, binding_path.clone())?;
-            imports.push(Dependency {
-                module_name: name,
-                path: binding_path,
-                index_path,
-                import,
-                binding: Binding::Plugin,
-                declared: true,
-            });
-        }
-
-        let imports = Self(imports);
-        imports.link_order()?;
-        Ok(imports)
-    }
-
     pub fn install(&self, driver: &Driver) -> Result<(), String> {
-        let mut installed = BTreeSet::new();
         for dep in &self.0 {
-            if !installed.insert(dep.import.library.identity()) {
-                continue;
-            }
             driver
                 .set_source_path(
                     dep.path.clone(),
@@ -275,7 +138,7 @@ impl Imports {
                 .map(|dep| dep.import.library.identity()),
         );
         let mut inputs = Vec::new();
-        for dep in self.link_order()? {
+        for dep in &self.0 {
             let import = &dep.import;
             let library = &import.library;
             let identity = library.identity();
@@ -346,64 +209,17 @@ impl Imports {
         Ok(())
     }
 
-    fn link_order(&self) -> Result<Vec<&Dependency>, String> {
-        let mut nodes = BTreeMap::<String, &Dependency>::new();
-        for dependency in &self.0 {
-            nodes
-                .entry(dependency.import.library.identity())
-                .or_insert(dependency);
-        }
-        let mut children = BTreeMap::<String, BTreeSet<String>>::new();
-        let mut parents = BTreeMap::<String, usize>::new();
-        for (identity, dependency) in &nodes {
-            parents.entry(identity.clone()).or_insert(0);
-            if dependency.binding == Binding::Plugin {
-                continue;
-            }
-            let edges = dependency
-                .import
-                .dependencies()
-                .iter()
-                .map(|edge| edge.identity.clone())
-                .filter(|child| nodes.contains_key(child))
-                .collect::<BTreeSet<_>>();
-            for child in &edges {
-                *parents.entry(child.clone()).or_default() += 1;
-            }
-            children.insert(identity.clone(), edges);
-        }
-        let mut ready = parents
+    fn named_dependencies(&self) -> impl Iterator<Item = (&str, &Dependency)> {
+        self.0
             .iter()
-            .filter_map(|(identity, count)| (*count == 0).then_some(identity.clone()))
-            .collect::<BTreeSet<_>>();
-        let mut ordered = Vec::with_capacity(nodes.len());
-        while let Some(identity) = ready.pop_first() {
-            if let Some(dependency) = nodes.get(&identity) {
-                ordered.push(*dependency);
-            }
-            if let Some(dependencies) = children.get(&identity) {
-                for child in dependencies {
-                    let count = parents
-                        .get_mut(child)
-                        .ok_or("missing native dependency graph node")?;
-                    *count -= 1;
-                    if *count == 0 {
-                        ready.insert(child.clone());
-                    }
-                }
-            }
-        }
-        if ordered.len() != nodes.len() {
-            return Err("cyclic native library dependency closure".into());
-        }
-        Ok(ordered)
+            .flat_map(|dep| dep.aliases.iter().map(move |alias| (alias.as_str(), dep)))
     }
 
     /// Check persisted client contracts against the exports this source
     /// actually resolves before selecting native link inputs.
     pub fn validate_client_requirements(&self, output: &Path) -> Result<(), String> {
-        for dependency in &self.0 {
-            let path = requirements_path(output, &dependency.module_name);
+        for (alias, dependency) in self.named_dependencies() {
+            let path = requirements_path(output, alias);
             if !path.exists() {
                 continue;
             }
@@ -418,7 +234,7 @@ impl Imports {
                 .map_err(|error| {
                     format!(
                         "library `{}` is incompatible with the existing client requirements: {}",
-                        dependency.module_name,
+                        alias,
                         compatibility_error(&error)
                     )
                 })?;
@@ -432,8 +248,8 @@ impl Imports {
         output: &Path,
         roots: &BTreeMap<String, Vec<String>>,
     ) -> Result<(), String> {
-        for dependency in &self.0 {
-            let path = requirements_path(output, &dependency.module_name);
+        for (alias, dependency) in self.named_dependencies() {
+            let path = requirements_path(output, alias);
             let exports = dependency.native_exports(roots);
             if exports.is_empty() {
                 if path.exists() {
@@ -452,146 +268,6 @@ impl Imports {
         }
         Ok(())
     }
-}
-
-fn register_identity(
-    identity: &str,
-    import: &Import,
-    route: &str,
-    binding: Binding,
-    identities: &mut BTreeMap<String, ([u8; 32], String)>,
-    identity_bindings: &mut BTreeMap<String, Binding>,
-) -> Result<(), String> {
-    let fingerprint = import.index_fingerprint();
-    if let Some((previous_fingerprint, previous_module)) = identities.get(identity) {
-        if previous_fingerprint != &fingerprint {
-            return Err(format!(
-                "conflicting native library {identity} is supplied through routes `{previous_module}` and `{route}`"
-            ));
-        }
-    } else {
-        identities.insert(identity.to_owned(), (fingerprint, route.to_owned()));
-    }
-    if let Some(previous_binding) = identity_bindings.get(identity) {
-        if *previous_binding != binding {
-            return Err(format!(
-                "native library {identity} is mapped as both a linked dependency and a plugin"
-            ));
-        }
-    } else {
-        identity_bindings.insert(identity.to_owned(), binding);
-    }
-    Ok(())
-}
-
-struct DependencyResolver<'a> {
-    target: TargetConfig,
-    map: &'a mut nia_driver::ModuleMap,
-    aliases: &'a mut BTreeMap<String, String>,
-    identities: &'a mut BTreeMap<String, ([u8; 32], String)>,
-    identity_bindings: &'a mut BTreeMap<String, Binding>,
-    expanded: BTreeSet<String>,
-    imports: &'a mut Vec<Dependency>,
-}
-
-impl DependencyResolver<'_> {
-    fn resolve(
-        &mut self,
-        module_name: String,
-        index_path: PathBuf,
-        import: Import,
-        route: String,
-    ) -> Result<(), String> {
-        let identity = import.library.identity();
-        let binding_path = SourcePath::with_identity(
-            index_path.to_string_lossy(),
-            format!("@nialib/{identity}/bindings.nia"),
-        );
-        register_identity(
-            &identity,
-            &import,
-            &route,
-            Binding::Linked,
-            self.identities,
-            self.identity_bindings,
-        )?;
-        match self.aliases.get(&module_name) {
-            Some(previous_identity) if previous_identity != &identity => {
-                return Err(format!(
-                    "library dependency alias `{module_name}` resolves to both {previous_identity} and {identity}"
-                ));
-            }
-            Some(_) => {}
-            None => {
-                if self.map.get(&module_name).is_some() {
-                    return Err(format!(
-                        "library dependency alias `{module_name}` conflicts with an existing source module"
-                    ));
-                }
-                self.map
-                    .try_insert(module_name.clone(), binding_path.clone())?;
-                self.aliases.insert(module_name.clone(), identity.clone());
-                self.imports.push(Dependency {
-                    module_name,
-                    path: binding_path.clone(),
-                    index_path: index_path.clone(),
-                    import: import.clone(),
-                    binding: Binding::Linked,
-                    declared: false,
-                });
-            }
-        }
-        insert_library_binding_alias(self.map, self.aliases, &identity, binding_path)?;
-        if !self.expanded.insert(identity) {
-            return Ok(());
-        }
-        let package_root = index_path
-            .parent()
-            .ok_or("dependency library index has no package root")?;
-        for edge in import.dependencies() {
-            let child_index = bundled_dependency_index(package_root, &edge.index_path)?;
-            let child = Library::open(&child_index, self.target).map_err(|error| {
-                format!(
-                    "dependency `{}` at {}: {error}",
-                    edge.alias,
-                    child_index.display()
-                )
-            })?;
-            validate_dependency_edge(edge, &child.library)?;
-            self.resolve(
-                edge.alias.clone(),
-                child_index,
-                child,
-                format!("{route} -> {}", edge.alias),
-            )?;
-        }
-        Ok(())
-    }
-}
-
-fn insert_library_binding_alias(
-    map: &mut nia_driver::ModuleMap,
-    aliases: &mut BTreeMap<String, String>,
-    identity: &str,
-    path: SourcePath,
-) -> Result<(), String> {
-    let name = library_binding_module_name(identity);
-    if let Some(previous) = aliases.get(&name) {
-        if previous != identity {
-            return Err(format!(
-                "generated native library module `{name}` collides between {previous} and {identity}"
-            ));
-        }
-    } else if map.get(&name).is_some() {
-        return Err(format!(
-            "source module `{name}` conflicts with a generated native library module"
-        ));
-    }
-    if map.get(&name).is_none() {
-        map.try_insert(name.clone(), path)?;
-    }
-    aliases.insert(name, identity.to_owned());
-    Ok(())
 }
 
 fn validate_dependency_edge(edge: &NativeDependency, dependency: &Library) -> Result<(), String> {

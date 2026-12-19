@@ -224,8 +224,10 @@ the native files alongside the index.
   `-M <alias>=<index>` during publication. The publisher bundles the verified
   dependency package and its recorded requirements. A source-free consumer
   maps the top-level library, and Nia resolves and links its recorded static
-  dependency closure. An identical package reached through a diamond is
-  linked once; different index records with one library identity are rejected.
+  dependency closure. A dependency reached by several routes is linked
+  once. Keep every bundled copy intact, even if you map the same dependency
+  directly. Nia checks each index and verifies all required artifact copies
+  before linking. Conflicting releases of one library identity are rejected.
 * With `linkage = "shared"`, publication writes a shared image and, on
   Windows, a separate import library. Its `.lib` file has no `lib` prefix,
   while the static archive does. The index records which role applies. Use

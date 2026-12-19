@@ -10,6 +10,8 @@ use std::{
 mod archive;
 #[path = "native_library/callbacks.rs"]
 mod callbacks;
+#[path = "native_library/dependencies.rs"]
+mod dependencies;
 #[path = "native_library/enums.rs"]
 mod enums;
 #[path = "native_library/platform.rs"]

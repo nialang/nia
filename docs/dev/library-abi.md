@@ -237,14 +237,19 @@ and its consumed exports directly, even when only the interface was mapped.
 The archive consumer can then resolve the call without linking an interface
 or guessing which templates the provider instantiated.
 
-Import resolution recursively opens these edges, checks the recorded identity
-and native requirements before link planning, and rejects missing child files,
-alias collisions, dependency cycles and two different index records claiming
-one identity. An identical dependency reached through several branches shares
-one compiler binding owner and one native link input. Link inputs are ordered
-with dependents before their dependencies for archive linkers. Each packaged
-branch currently retains its own copy of nested dependency files, while the
-consumer deduplicates their native owners by identity.
+Import resolution opens each child index relative to its containing package.
+Even byte-identical parent indexes can point to different files after
+relocation. Every route must satisfy the recorded identity and requirements.
+Missing child indexes, alias collisions, cycles and conflicting distributions
+fail before bindings are installed. A direct mapping cannot hide a broken
+bundled copy. Diagnostics include the route to the failing dependency.
+
+Each library identity has a single compiler binding and at most one native
+link input per image. A direct mapping takes precedence for that input.
+The compiler preserves each alias for checking and saving client requirements
+and orders the bindings with dependents before dependencies for archive
+linkers. Interface checks need only the indexes. Before linking, every
+physical copy of a required native artifact must match its digest.
 
 The CLI E2E `static_library_publication_carries_source_free_library_dependencies`
 publishes `A -> {B, C} -> D`, removes all provider source from the consumer

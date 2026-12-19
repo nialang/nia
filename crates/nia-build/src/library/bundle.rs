@@ -28,11 +28,11 @@ impl Imports {
             resolved: self
                 .0
                 .iter()
-                .map(|dep| (dep.import.library.identity(), &dep.import))
+                .map(|dep| (dep.import.library.identity(), dep.import.as_ref()))
                 .collect(),
             inputs: BTreeMap::new(),
         };
-        for dependency in self.link_order()? {
+        for dependency in &self.0 {
             if dependency.binding == Binding::Plugin {
                 return Err(format!(
                     "cannot publish a library with explicit plugin dependency `{}`",
@@ -93,7 +93,8 @@ impl Imports {
                 .parent()
                 .ok_or("dependency index path has no package directory")?;
             let source_root = dependency
-                .index_path
+                .primary
+                .index
                 .parent()
                 .ok_or("dependency index has no package root")?;
             let destination_root = output.join(relative_root);
