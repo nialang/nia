@@ -260,8 +260,8 @@ jobs:
           mkdir -p target/platform-evidence
           test "$(uname -m)" = "${{ matrix.name }}"
           echo "commit=${GITHUB_SHA} runner=${{ matrix.runner }} arch=$(uname -m)" | tee target/platform-evidence/resources.log
-          cargo clippy --locked -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings
-          cargo test --locked -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast \
+          cargo clippy --locked -p nia-compat -p nia-query -p nia-test-support --all-targets --no-default-features -- -D warnings
+          cargo test --locked -p nia-compat -p nia-query -p nia-test-support --lib --no-default-features --no-fail-fast \
             -- --show-output 2>&1 | tee -a target/platform-evidence/resources.log
 
       - name: Exercise the packaged Darwin language server
