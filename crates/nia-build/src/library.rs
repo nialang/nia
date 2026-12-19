@@ -231,13 +231,23 @@ impl Imports {
     pub fn validate_client_requirements(&self, output: &Path) -> Result<(), String> {
         for (alias, dependency) in self.named_dependencies() {
             let path = requirements_path(output, alias);
-            if !path.exists() {
-                continue;
+            // An absent record means first use. An inaccessible or
+            // dangling entry must not silently disable the old contract.
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "cannot inspect requirements for `{alias}` at {}: {error}",
+                        path.display()
+                    ));
+                }
+                Ok(_) => {}
             }
             let requirements = nia_package_metadata::library::ClientRequirements::read(
                 &path,
                 dependency.import.library.target,
-            )?;
+            )
+            .map_err(|error| format!("invalid client requirements for `{alias}`: {error}"))?;
             dependency
                 .import
                 .library
@@ -263,9 +273,7 @@ impl Imports {
             let path = requirements_path(output, alias);
             let exports = dependency.native_exports(roots);
             if exports.is_empty() {
-                if path.exists() {
-                    nia_package_metadata::library::ClientRequirements::remove(&path)?;
-                }
+                nia_package_metadata::library::ClientRequirements::remove(&path)?;
                 continue;
             }
             fs::create_dir_all(path.parent().ok_or("requirements path has no parent")?)

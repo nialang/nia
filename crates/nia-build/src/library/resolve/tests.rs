@@ -114,8 +114,22 @@ fn each_route_counts_toward_the_visit_limit_but_shares_one_owner() {
     let left = super::super::requirements_path(&output, "left");
     let right = super::super::requirements_path(&output, "right");
     assert_eq!(fs::read(left).unwrap(), fs::read(&right).unwrap());
-    fs::write(right, b"truncated").unwrap();
+    fs::write(&right, b"truncated").unwrap();
     assert!(imports.validate_client_requirements(&output).is_err());
+    fs::remove_file(&right).unwrap();
+    assert!(imports.validate_client_requirements(&output).is_ok());
+    fs::create_dir(&right).unwrap();
+    let error = imports.validate_client_requirements(&output).unwrap_err();
+    assert!(
+        error.contains("regular file") && error.contains("right"),
+        "{error}"
+    );
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&right).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), &right).unwrap();
+        assert!(imports.validate_client_requirements(&output).is_err());
+    }
 }
 
 #[test]

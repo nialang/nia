@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Closed, relocatable native library interfaces. Only compiler-owned
 //! spellings reach generated bindings. No paths are accepted from metadata.
-use nia_compat::formats::LIBRARY_INTERFACE;
 use nia_target::{Os, TargetConfig};
+use record::Record;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,8 +14,7 @@ use std::{
 const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
 const MAX_LIBRARY_DEPENDENCIES: usize = 256;
-/// Maximum encoded `.nialib` index size, including its fixed 40-byte header.
-const MAX_LIBRARY_INDEX_BYTES: usize = MAX_RECORD + 40;
+mod record;
 
 pub mod query;
 pub mod template;
@@ -94,20 +93,11 @@ pub enum ContractDifference {
 }
 
 impl ClientRequirements {
-    const MAX_BYTES: usize = MAX_RECORD;
-
     /// Encode a bounded, integrity-checked requirements record for storage
     /// beside a client build.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        let payload = toml::to_string(self).map_err(|error| error.to_string())?;
-        if payload.len() > Self::MAX_BYTES {
-            return Err("library requirements exceed size limit".into());
-        }
-        let mut bytes = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.to_vec();
-        bytes.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
-        bytes.extend_from_slice(payload.as_bytes());
-        Ok(bytes)
+        Record::Requirements.encode(self)
     }
 
     /// Write a requirements record to a build-owned sidecar path.
@@ -165,30 +155,13 @@ impl ClientRequirements {
 
     /// Read and validate a requirements sidecar emitted by [`Self::write`].
     pub fn read(path: &Path, target: TargetConfig) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|error| {
-            format!(
-                "cannot read library requirements {}: {error}",
-                path.display()
-            )
-        })?;
-        Self::decode(&bytes, target)
+        let bytes = Record::Requirements.read(path)?;
+        Self::decode(&bytes, target).map_err(|error| format!("{}: {error}", path.display()))
     }
 
     /// Decode and validate a requirements record without trusting its roots.
     pub fn decode(bytes: &[u8], target: TargetConfig) -> Result<Self, String> {
-        let header = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.len() + 32;
-        let (prefix, payload) = bytes
-            .split_at_checked(header)
-            .ok_or("truncated library requirements")?;
-        if payload.len() > Self::MAX_BYTES
-            || prefix[..8] != *nia_compat::formats::LIBRARY_REQUIREMENTS.magic
-            || prefix[8..] != *blake3::hash(payload).as_bytes()
-        {
-            return Err("library requirements integrity check failed".into());
-        }
-        let requirements: Self =
-            toml::from_str(std::str::from_utf8(payload).map_err(|error| error.to_string())?)
-                .map_err(|error| format!("invalid library requirements: {error}"))?;
+        let requirements: Self = Record::Requirements.decode(bytes)?;
         requirements.validate()?;
         if requirements.target != target.name() {
             return Err("library requirements target mismatch".into());
@@ -1907,7 +1880,7 @@ impl Import {
     /// Read the exact index accepted during resolution, even when the
     /// mapping used a filename other than the published default.
     pub fn verified_index(&self, path: &Path) -> Result<Vec<u8>, String> {
-        let bytes = read_index(path)?;
+        let bytes = Record::Index.read(path)?;
         if blake3::hash(&bytes).as_bytes() != &self.index_fingerprint {
             return Err(format!(
                 "library index changed after resolution: {} at {}",
@@ -1979,24 +1952,7 @@ impl Import {
     }
 }
 
-fn read_index(path: &Path) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| {
-            file.take(MAX_LIBRARY_INDEX_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|error| format!("cannot read library index {}: {error}", path.display()))?;
-    if bytes.len() > MAX_LIBRARY_INDEX_BYTES {
-        return Err(format!(
-            "library index exceeds size limit: {}",
-            path.display()
-        ));
-    }
-    Ok(bytes)
-}
-
-fn read(path: &Path) -> Result<String, String> {
+fn read_declaration(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     fs::File::open(path)
         .and_then(|f| f.take(MAX_RECORD as u64 + 1).read_to_string(&mut text))
@@ -2296,7 +2252,7 @@ impl Library {
         target: TargetConfig,
         resolve: impl FnOnce(&Selection) -> Result<Interface, String>,
     ) -> Result<Self, String> {
-        let selection: Selection = toml::from_str(&read(path)?)
+        let selection: Selection = toml::from_str(&read_declaration(path)?)
             .map_err(|e| format!("invalid library declaration: {e}"))?;
         if !(1..=MAX_EXPORTS).contains(&(selection.exports.len() + selection.templates.len())) {
             return Err("invalid library export count".into());
@@ -2492,28 +2448,13 @@ impl Library {
             artifacts,
             dependencies,
         };
-        let text = toml::to_string(&manifest).map_err(|e| e.to_string())?;
-        if text.len() > MAX_RECORD {
-            return Err("library record exceeds size limit".into());
-        }
-        let mut bytes = LIBRARY_INTERFACE.magic.to_vec();
-        bytes.extend_from_slice(blake3::hash(text.as_bytes()).as_bytes());
-        bytes.extend_from_slice(text.as_bytes());
+        let bytes = Record::Index.encode(&manifest)?;
         fs::write(root.join("interface.nialib"), bytes).map_err(|e| e.to_string())
     }
 
     pub fn open(path: &Path, target: TargetConfig) -> Result<Import, String> {
-        let bytes = read_index(path)?;
-        let (header, payload) = bytes
-            .split_at_checked(40)
-            .ok_or("truncated library index")?;
-        if &header[..8] != LIBRARY_INTERFACE.magic
-            || &header[8..] != blake3::hash(payload).as_bytes()
-        {
-            return Err("library index integrity check failed".into());
-        }
-        let m: Manifest = toml::from_str(std::str::from_utf8(payload).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("invalid library index: {e}"))?;
+        let bytes = Record::Index.read(path)?;
+        let m: Manifest = Record::Index.decode(&bytes)?;
         if m.epoch != nia_compat::PROTOCOL_EPOCH || m.target != target.name() {
             return Err(format!(
                 "incompatible library epoch or target: {} {}",
@@ -4000,6 +3941,23 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             .unwrap();
         let imported = Library::open(&root.join("interface.nialib"), target).unwrap();
         assert_eq!(imported.dependencies(), &[edge]);
+    }
+
+    #[test]
+    fn sidecar_size_is_bounded_before_integrity_validation() {
+        let root = nia_test_support::test_dir("library-record-limit");
+        let path = root.join("limits.nialibrq");
+        let target = TargetConfig::host().unwrap();
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_RECORD as u64 + 40).unwrap();
+        let exact = ClientRequirements::read(&path, target).unwrap_err();
+        assert!(exact.contains("integrity"), "{exact}");
+        file.set_len(MAX_RECORD as u64 + 41).unwrap();
+        let oversized = ClientRequirements::read(&path, target).unwrap_err();
+        assert!(
+            oversized.contains("size limit") && oversized.contains("limits.nialibrq"),
+            "{oversized}"
+        );
     }
 
     #[test]

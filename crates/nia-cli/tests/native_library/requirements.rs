@@ -287,6 +287,25 @@ pub fun main(init: process::Init) process::ExitCode!() {
         ["answer"]
     );
 
+    let prior = fs::read(&sidecar).unwrap();
+    let original = blake3::hash(&fs::read(&executable).unwrap());
+    let oversized = 256 * 1024 + 41;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sidecar)
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    let rejected = build_client(&source, &first_index, &executable);
+    let log = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && log.contains("size limit") && log.contains("frames"),
+        "{rejected:?}"
+    );
+    assert_eq!(fs::metadata(&sidecar).unwrap().len(), oversized);
+    assert_eq!(blake3::hash(&fs::read(&executable).unwrap()), original);
+    fs::write(&sidecar, prior).unwrap();
+
     let unrelated = build_client(
         &source,
         &root.join("unrelated-change/interface.nialib"),

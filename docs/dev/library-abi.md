@@ -127,6 +127,12 @@ only the documented opaque-pointer mutability refinement.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
 ordering, closed value shapes, target and execution contract before use.
+Indexes and client requirements share a bounded record reader. Each regular
+file contains an eight-byte format magic, a 32-byte BLAKE3 digest and up to
+256 KiB of TOML. The reader consumes at most one extra byte to detect an
+oversized record. Only a missing sidecar allows first use. An unreadable,
+dangling, malformed or oversized sidecar stops emission before link or
+executable cache restoration.
 `ClientRequirements::write` publishes a complete sidecar and
 `ClientRequirements::read` validates it again. `Import::open_for_requirements_file`
 loads that sidecar and rejects a replacement before linking or loading its
