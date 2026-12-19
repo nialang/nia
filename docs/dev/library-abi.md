@@ -128,9 +128,11 @@ ordering, closed value shapes and target before a consumer can use it.
 `ClientRequirements::read` validates it again. `Import::open_for_requirements_file`
 loads that sidecar and rejects a replacement before linking or loading its
 native artifact. Executable emission now collects called and referenced public
-functions from checked semantic facts, then retains only roots declared as
-native exports by the opened library interface. Client-instantiated templates
-are not runtime ABI roots, while a template's calls to generated native
+functions from checked semantic facts and resolves them against the opened
+library interface. A linked `isCompatible()` queries every native export, so
+the client sidecar and any published dependency edge record the full table.
+The plugin probe only reads the binding's loaded state. Client-instantiated
+templates have no runtime ABI root of their own, while their calls to native
 wrappers remain visible in the semantic root set. The CLI stores each
 non-empty requirement beside the executable in a hashed, alias-specific
 `.requirements` directory. It checks existing requirements before selecting
@@ -217,7 +219,7 @@ source. An explicit binary dependency with missing requirements fails at the
 first unsatisfied path, for example `app -> read[Sensor] -> Source.Item`,
 including expected and supplied records, target and origin.
 
-### Bundled native-library dependencies (implemented static scope)
+### Bundled native-library dependencies
 
 The `.nialib` manifest records each directly mapped library dependency by its
 source-module alias, complete library identity and package-relative child
@@ -226,6 +228,12 @@ the edge also stores the exact `ClientRequirements` roots used by that
 compilation. Publishing copies the selected index and verified native files
 into the package tree. Child indexes are resolved relative to their containing
 package, so relocation does not preserve build-machine absolute paths.
+
+An imported interface template can make a native call in the new provider's
+own object. When republishing, the provider records that native dependency
+and its consumed exports directly, even when only the interface was mapped.
+The archive consumer can then resolve the call without linking an interface
+or guessing which templates the provider instantiated.
 
 Import resolution recursively opens these edges, checks the recorded identity
 and native requirements before link planning, and rejects missing child files,
@@ -240,10 +248,25 @@ The CLI E2E `static_library_publication_carries_source_free_library_dependencies
 publishes `A -> {B, C} -> D`, removes all provider source from the consumer
 path, links and runs with only A mapped, and checks that incompatible
 requirements, missing child artifacts and different same-identity D
-distributions fail before use. Windows x64 and Linux x86-64 runs pass. This
-evidence covers static archives and the same-build experimental index format.
-It does not verify transitive shared-image installation, platform loader
-search paths, cross-compiler compatibility or registry package resolution.
+distributions fail before use. Windows x64 and Linux x86-64 runs pass.
+
+For each executable or shared image the linker starts with the native calls
+and references in that compilation. An archive contributes its required
+children to the same link. A shared image owns its own outgoing references.
+The consumer still verifies the required transitive artifacts even when its
+linker only needs the immediate image. The publisher links the verified
+staged copies matching the resolved index fingerprints. A mapping alone
+does not add an image dependency. COFF links the import library, ELF uses
+the SONAME and `$ORIGIN`, and Mach-O uses the `@rpath` install name and
+`@loader_path` on each image that needs a shared dependency.
+
+The Windows x64 and Linux x86-64 CLI tests move a source-free package,
+reject missing and altered child images, and run the relocated executable
+with only its images installed beside it. Both a direct call and a call
+through a static archive exercise this layout. PE and ELF inspection checks
+which image imports the leaf. Cross-link tests inspect the two Darwin
+architectures. Native Darwin execution, authenticated distribution and
+cross-compiler compatibility require separate evidence.
 
 Template bodies can call a dependency's closed native export through a
 serialized library-call operation that records the dependency identity,
@@ -254,8 +277,7 @@ requirement for the referenced export. The CLI regression publishes a wrapper
 template around a native export, removes the provider source, maps only the
 wrapper index, and builds and runs the resulting client. This currently covers
 closed, non-generic native functions on the tested Windows x64 and Linux x86-64
-paths. It does not yet establish transitive shared-image deployment or the full
-cross-target ABI and object-ownership matrix.
+paths. The full cross-target ABI and object-ownership matrix remains open.
 
 ## Boundary admission
 

@@ -143,6 +143,41 @@ fn build_client(source: &Path, index: &Path, executable: &Path) -> std::process:
 }
 
 #[test]
+fn linked_compatibility_probe_requires_the_whole_query() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("compatibility-probe");
+    publish(&root, "first", "i32", "i32");
+    publish(&root, "changed", "i32", "u32");
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if frames::isCompatible() { return process::ExitCode(42)!; }
+    process::ExitCode(1)!
+}"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let first = build_client(&source, &root.join("first/interface.nialib"), &executable);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let changed = build_client(&source, &root.join("changed/interface.nialib"), &executable);
+    let error = String::from_utf8_lossy(&changed.stderr);
+    assert!(
+        !changed.status.success()
+            && error.contains("unused")
+            && error.contains("existing client requirements"),
+        "{changed:?}"
+    );
+}
+
+#[test]
 fn executable_requirements_track_used_exports_and_gate_replacement() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("native-library-requirements");

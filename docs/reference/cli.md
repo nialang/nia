@@ -228,16 +228,26 @@ the native files alongside the index.
   linked once; different index records with one library identity are rejected.
 * With `linkage = "shared"`, publication writes a shared image and, on
   Windows, a separate import library. Its `.lib` file has no `lib` prefix,
-  while the static archive does. The index records which role applies. Install
-  the image beside the executable in a trusted directory. The native loader
-  loads it at startup. A missing image or query symbol can prevent startup.
-  Transitive shared-image deployment paths are not covered by the static
-  archive closure guarantee above.
+  while the static archive does. The index records which role applies. Use
+  `-M <alias>=<index>` when publishing a shared library that calls another
+  Nia library. Keep its `dependencies/` tree with the index when moving the
+  package. The client only needs to map the top-level index.
+
+Install each required shared image beside the executable in a trusted
+directory, keeping the published filenames. For example, if a shared
+`wrapper` calls a shared `leaf`, install both images, including the image
+from `wrapper/dependencies/<identity-hash>/`. The compiler verifies the
+package at link time and leaves installation to the distributor. Windows
+uses the application directory for this layout. Linux images use
+`$ORIGIN` and macOS images use `@loader_path`. Native loader rules and
+environment overrides still apply. A missing image or query symbol can
+prevent startup.
 
 The client can use `using math;` and call `math::add(1, 2)`. Each entry
 checks its own complete signature before caching the native pointer. An
 incompatible call traps. Use `math::isCompatible()` to check all entries
-in the imported index in a single query. Replacing a shared image takes effect
+in the imported index in a single query. This records all queried exports
+as client requirements. Replacing a shared image takes effect
 on the next start. The compiler checks index integrity on import and verifies
 the native artifact digests before linking. Distribution and installation must
 authenticate the publisher separately.

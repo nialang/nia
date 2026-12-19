@@ -20,6 +20,8 @@ mod plugin;
 mod query;
 #[path = "native_library/requirements.rs"]
 mod requirements;
+#[path = "native_library/shared.rs"]
+mod shared;
 #[path = "native_library/templates.rs"]
 mod templates;
 use crate::support;

@@ -76,6 +76,71 @@ fn inspect_macho(path: &Path, expected_arch: &str) -> String {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
+fn darwin_shared_provider_owns_its_relocatable_dependency() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("darwin-shared-chain");
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(frames::answer())!
+}"#,
+    )
+    .unwrap();
+
+    for target in ["x86_64-apple-macos", "aarch64-apple-macos"] {
+        let dir = root.join(target);
+        fs::create_dir(&dir).unwrap();
+        let leaf = super::shared::publish_for(
+            &dir,
+            "leaf",
+            "pub fun answer() i32 { 40 }",
+            None,
+            "shared",
+            Some(target),
+        );
+        let symbol = PublishedIndex::read(&leaf.join("interface.nialib")).symbol();
+        let wrapper = super::shared::publish_for(
+            &dir,
+            "frames",
+            "using leaf; pub fun answer() i32 { leaf::answer() + 2 }",
+            Some(&leaf),
+            "shared",
+            Some(target),
+        );
+        fs::remove_dir_all(leaf).unwrap();
+        let index = wrapper.join("interface.nialib");
+        let wrapper_name = format!("lib{}.dylib", PublishedIndex::read(&index).symbol());
+        let client = dir.join("client");
+        build_darwin_client(&source, &index, target, &client);
+        let inspect = |image: &Path| {
+            let output = Command::new("llvm-objdump")
+                .args(["--macho", "--dylibs-used", "--rpaths"])
+                .arg(image)
+                .output_timeout_in_session("inspect transitive Darwin image binding");
+            assert!(output.status.success(), "{output:?}");
+            let table = String::from_utf8(output.stdout).unwrap();
+            assert!(table.contains("@loader_path"), "{table}");
+            table
+        };
+        let images = inspect(&client);
+        assert!(
+            images.contains(&format!("@rpath/{wrapper_name}")) && !images.contains(&symbol),
+            "{images}"
+        );
+        let dependencies = inspect(&wrapper.join(wrapper_name));
+        assert!(
+            dependencies.contains(&format!("@rpath/lib{symbol}.dylib")),
+            "{dependencies}"
+        );
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
 fn darwin_shared_libraries_and_source_free_clients_cross_build_for_both_architectures() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("darwin-native-library-cross-build");

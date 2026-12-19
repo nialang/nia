@@ -572,6 +572,15 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
 #[test]
 fn source_free_templates_call_bundled_native_dependencies() {
+    template_dependency_client(false);
+}
+
+#[test]
+fn static_library_retains_native_calls_instantiated_from_an_interface() {
+    template_dependency_client(true);
+}
+
+fn template_dependency_client(republish: bool) {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-library-native-dependency");
     let dependency_dir = root.join("dependency");
@@ -655,25 +664,72 @@ fn source_free_templates_call_bundled_native_dependencies() {
     fs::remove_file(&dependency_selection).unwrap();
     fs::remove_file(&wrapper_source).unwrap();
     fs::remove_file(&wrapper_selection).unwrap();
+    fs::remove_dir_all(&dependency_package).unwrap();
+    let wrapper_mapping = format!("wrapper={}", wrapper_index.display());
+    let (mapping, call) = if republish {
+        let source = root.join("outer.nia");
+        let selection = root.join("outer.toml");
+        let package = root.join("outer");
+        fs::write(
+            &source,
+            "using wrapper; pub fun answer() i32 { wrapper::read[i32](0) }",
+        )
+        .unwrap();
+        fs::write(&selection, "publisher='example'\nname='outer'\nseries='stable'\nlinkage='static'\nexports=['answer']\n").unwrap();
+        let output = support::nia_command()
+            .args(["emit", "--obj"])
+            .arg(&source)
+            .args(["-M", &wrapper_mapping, "--publish-library"])
+            .arg(&selection)
+            .arg("--out-dir")
+            .arg(&package)
+            .arg("--release")
+            .output_timeout_in_session("publish archive using an imported interface template");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::remove_file(source).unwrap();
+        fs::remove_dir_all(wrapper_package).unwrap();
+        let index = package.join("interface.nialib");
+        let bytes = fs::read(&index).unwrap();
+        let manifest: toml::Value = toml::from_str(str::from_utf8(&bytes[40..]).unwrap()).unwrap();
+        let edge = manifest["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["alias"].as_str() == Some("dep"))
+            .expect("instantiating the interface creates a native dependency of the archive");
+        assert_eq!(
+            edge["requirements"]["exports"][0]["name"].as_str(),
+            Some("value")
+        );
+        (format!("outer={}", index.display()), "outer::answer()")
+    } else {
+        (wrapper_mapping, "wrapper::read[i32](0)")
+    };
     let client = root.join("client.nia");
     let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
     fs::write(
         &client,
-        r#"using wrapper;
+        format!(
+            r#"using {};
 using std::process;
-pub fun main(init: process::Init) process::ExitCode!() {
+pub fun main(init: process::Init) process::ExitCode!() {{
     _ = init;
-    process::ExitCode(wrapper::read[i32](0))!
-}
+    process::ExitCode({call})!
+}}
 "#,
+            if republish { "outer" } else { "wrapper" }
+        ),
     )
     .unwrap();
-    let wrapper_mapping = format!("wrapper={}", wrapper_index.display());
     let build = support::nia_command()
         .args(["emit", "--exe"])
         .arg(&client)
         .arg("-M")
-        .arg(&wrapper_mapping)
+        .arg(&mapping)
         .arg("-o")
         .arg(&executable)
         .output_timeout_in_session("link a source-free template's native dependency");

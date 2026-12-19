@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn shared_dependencies_follow_objects_and_use_image_relative_search() {
+    for (triple, image, dependency, search) in [
+        (
+            "x86_64-unknown-linux",
+            "wrapper.so",
+            "leaf.so",
+            Some("$ORIGIN"),
+        ),
+        ("x86_64-pc-windows-msvc", "wrapper.dll", "leaf.lib", None),
+        (
+            "x86_64-apple-macos",
+            "wrapper.dylib",
+            "leaf.dylib",
+            Some("@loader_path"),
+        ),
+        (
+            "aarch64-apple-macos",
+            "wrapper.dylib",
+            "leaf.dylib",
+            Some("@loader_path"),
+        ),
+    ] {
+        let invocation = |inputs: &[ImageDependency]| {
+            ExecutableLinker::with_program("lld")
+                .shared_invocation(
+                    target(triple),
+                    Path::new(image),
+                    "query",
+                    &link_inputs("provider.o"),
+                    inputs,
+                )
+                .unwrap()
+                .args
+        };
+        let archive = ImageDependency::Archive("private.a".into());
+        let plain = invocation(std::slice::from_ref(&archive));
+        assert!(!plain.iter().any(|arg| arg == "-rpath"));
+        let args = invocation(&[archive, ImageDependency::Shared(dependency.into())]);
+        let tail = &args[args.len() - 3..];
+        assert_eq!(tail, ["provider.o", "private.a", dependency]);
+        let paths = args
+            .windows(2)
+            .filter(|args| args[0] == "-rpath")
+            .map(|args| args[1].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, search.as_slice(), "{args:?}");
+    }
+}
+
+#[test]
 fn standard_dynamic_linker_covers_every_linux_target() {
     for (name, loader) in [
         ("x86_64-unknown-linux", Some("/lib64/ld-linux-x86-64.so.2")),

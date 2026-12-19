@@ -387,6 +387,13 @@ impl Default for ExecutableLinker {
     }
 }
 
+/// A verified input to a shared image, in dependency order. On COFF a
+/// shared input is the import library, never the DLL itself.
+pub enum ImageDependency {
+    Archive(PathBuf),
+    Shared(PathBuf),
+}
+
 impl ExecutableLinker {
     /// Links a freestanding Nia image with a single public bootstrap symbol.
     pub fn shared_invocation(
@@ -395,6 +402,7 @@ impl ExecutableLinker {
         output: &Path,
         query: &str,
         objects: &IncrementalLinkInputs<PathBuf>,
+        dependencies: &[ImageDependency],
     ) -> Result<LinkerInvocation, LinkerConfigError> {
         let resolved = self.resolve(target)?;
         let mut args = resolved.driver_args;
@@ -449,12 +457,27 @@ impl ExecutableLinker {
                 ]);
             }
         }
+        if dependencies
+            .iter()
+            .any(|input| matches!(input, ImageDependency::Shared(_)))
+        {
+            match target.os() {
+                Os::Linux => args.extend(["-rpath".into(), "$ORIGIN".into()]),
+                Os::Macos => args.extend(["-rpath".into(), "@loader_path".into()]),
+                Os::Windows => {}
+            }
+        }
         args.extend(
             objects
                 .as_slice()
                 .iter()
                 .map(|input| input.object.to_string_lossy().into_owned()),
         );
+        args.extend(dependencies.iter().map(|dependency| match dependency {
+            ImageDependency::Archive(path) | ImageDependency::Shared(path) => {
+                path.to_string_lossy().into_owned()
+            }
+        }));
         Ok(LinkerInvocation {
             program: resolved.program,
             args,
