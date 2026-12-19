@@ -126,7 +126,7 @@ operations and direct-call summaries. Callback direction currently covers
 only the documented opaque-pointer mutability refinement.
 The record has a dedicated `NIALIBRQ` payload format with a protocol-owned
 magic, bounded TOML payload and digest. Decoding validates the identity, root
-ordering, closed value shapes and target before a consumer can use it.
+ordering, closed value shapes, target and execution contract before use.
 `ClientRequirements::write` publishes a complete sidecar and
 `ClientRequirements::read` validates it again. `Import::open_for_requirements_file`
 loads that sidecar and rejects a replacement before linking or loading its
@@ -638,6 +638,16 @@ baseline and bare runtime are accepted, including for template packages.
 Bare disables executable startup injection. It does not rule out references
 to external services from the provider.
 
+Each index and client requirements record, including a requirement embedded
+in a dependency, has a mandatory `execution` table. Its `cpu` is the target's
+baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit
+baseline CPU feature mask. The `runtime` field is `bare`. Only targets with
+a specified deployment floor have `minimum_os`, a major.minor string derived
+from the same target description as the linker. The reader reconstructs
+these values from the selected target and rejects any difference. This
+checks agreement on the compilation target. It does not probe the running
+machine, authenticate an image, or negotiate optional host services.
+
 Artifact roles come from the checked index. ELF and Mach-O static archives
 use `.a`. A COFF static archive uses `lib<query-symbol>.lib`, while the
 Windows shared image uses `<query-symbol>.dll` with the distinct
@@ -675,7 +685,11 @@ require a negotiated target mapping.
 
 The current closed-export implementation uses domain record kind 1 and
 callable record kind 2, both with flags zero. The domain payload contains the
-library identity, target, and compiler build digest. Each callable payload
+library identity, target, compiler build digest, baseline CPU name, minimum
+OS (empty if unspecified) and startup mode, in that order as length-prefixed
+strings, then the little-endian u32 baseline feature mask. A domain mismatch
+returns status 2 before sizing, slot delivery or a dependency budget update.
+Each callable payload
 contains the export name and its complete closed signature, including the
 nominal definitions reachable from that entry. Each string starts with a
 little-endian u32 byte length. Six little-endian u64 masks follow in success

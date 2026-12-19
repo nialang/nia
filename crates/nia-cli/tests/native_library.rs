@@ -35,7 +35,16 @@ struct PublishedIndex {
     epoch: u32,
     target: String,
     compiler: String,
+    execution: PublishedExecution,
     interface: nia_package_metadata::library::Interface,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct PublishedExecution {
+    cpu: String,
+    features: u32,
+    minimum_os: Option<String>,
+    runtime: String,
 }
 
 impl PublishedIndex {
@@ -46,6 +55,17 @@ impl PublishedIndex {
         assert_eq!(&header[8..], blake3::hash(payload).as_bytes());
         let index: Self = toml::from_str(str::from_utf8(payload).unwrap()).unwrap();
         assert_eq!(index.epoch, nia_compat::PROTOCOL_EPOCH);
+        let target = nia_target::TargetConfig::parse(&index.target).unwrap();
+        assert_eq!(index.execution.cpu, target.baseline_cpu());
+        assert_eq!(
+            index.execution.features,
+            nia_target::CpuFeatures::baseline(target).bits()
+        );
+        assert_eq!(
+            index.execution.minimum_os,
+            target.minimum_os_version().map(|v| v.to_string())
+        );
+        assert_eq!(index.execution.runtime, "bare");
         index
     }
 

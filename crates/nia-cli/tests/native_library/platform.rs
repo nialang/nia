@@ -172,8 +172,22 @@ pub fun main(init: process::Init) process::ExitCode!() {
                     .is_some_and(|extension| extension == "dylib")
             })
             .expect("Mach-O dynamic library image");
-        let symbol = PublishedIndex::read(&index).symbol();
-
+        let published = PublishedIndex::read(&index);
+        let symbol = published.symbol();
+        let minimum_os = published.execution.minimum_os.as_deref().unwrap();
+        let inspect_floor = |path: &Path| {
+            let result = Command::new("llvm-objdump")
+                .args(["--macho", "--private-headers"])
+                .arg(path)
+                .output_timeout_in_session("verify Mach-O deployment target");
+            assert!(result.status.success(), "{result:?}");
+            let headers = String::from_utf8(result.stdout).unwrap();
+            let floor = headers
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("minos "));
+            assert_eq!(floor, Some(minimum_os), "{headers}");
+        };
+        inspect_floor(&image);
         let image_headers = inspect_macho(&image, arch);
         assert!(
             image_headers.contains("FileType: DynamicLibrary"),
@@ -206,6 +220,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         let client = root.join(format!("client-{arch}"));
         build_darwin_client(&client_source, &index, target, &client);
         let client_headers = inspect_macho(&client, arch);
+        inspect_floor(&client);
         assert!(client_headers.contains("FileType: Executable"));
         let dependencies = Command::new("llvm-objdump")
             .args(["--macho", "--dylibs-used", "--rpaths"])

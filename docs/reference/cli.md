@@ -214,6 +214,10 @@ nia emit --exe client.nia -M math=dist/interface.nialib -o app
 Choose a new output directory. Publication requires `--runtime bare` and
 `--cpu baseline`, the defaults for `emit --obj`. It rejects `--cpu native`
 even on the build host. Omit `--opt-report` when publishing.
+The library index, client requirements and native query must agree on the
+target's baseline CPU, features, minimum OS where specified, and startup
+mode. Regenerate experimental packages and client requirements together
+when their format changes.
 Checking a client requires only the index. Linking with `-M` requires
 the native files alongside the index.
 

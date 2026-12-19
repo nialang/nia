@@ -74,16 +74,26 @@ mod windows {
     }
 }
 
-fn record(kind: u32, parts: &[&str]) -> Vec<u8> {
+fn text_payload(parts: &[&str]) -> Vec<u8> {
     let mut payload = Vec::new();
     for text in parts {
         payload.extend((text.len() as u32).to_le_bytes());
         payload.extend(text.as_bytes());
     }
-    if kind == 2 {
-        payload.extend([0; nia_package_metadata::library::query::EFFECT_MASK_BYTES]);
-    }
-    record_payload(kind, &payload)
+    payload
+}
+
+fn domain_record(index: &PublishedIndex, execution: &super::PublishedExecution) -> Vec<u8> {
+    let mut payload = text_payload(&[
+        &index.identity(),
+        &index.target,
+        &index.compiler,
+        &execution.cpu,
+        execution.minimum_os.as_deref().unwrap_or_default(),
+        &execution.runtime,
+    ]);
+    payload.extend(execution.features.to_le_bytes());
+    record_payload(1, &payload)
 }
 
 fn record_payload(kind: u32, payload: &[u8]) -> Vec<u8> {
@@ -143,7 +153,7 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
     let index = PublishedIndex::read(&dist.join("interface.nialib"));
     let image = NativeImage::open(&shared_image(&dist));
     let query = image.query(&CString::new(index.symbol()).unwrap());
-    let domain = record(1, &[&index.identity(), &index.target, &index.compiler]);
+    let domain = domain_record(&index, &index.execution);
     let callable =
         nia_package_metadata::library::query::callable(&index.interface.exports[0]).unwrap();
     let mut check = request(&[&domain, &record_payload(2, &callable)]);
@@ -191,6 +201,10 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
     ] {
         run(&check, depth, budget, capacity, 4);
     }
+    // The last byte of the domain is part of the CPU feature mask.
+    check[40 + domain.len() - 1] ^= 0x80;
+    run(&check, 1, 2, 8, 2);
+    check[40 + domain.len() - 1] ^= 0x80;
     check[60] ^= 1;
     run(&check, 1, 1, 8, 2);
 }
@@ -204,7 +218,18 @@ fn loaded_image_returns_a_complete_validated_table() {
     let index = PublishedIndex::read(&dist.join("interface.nialib"));
     let image = NativeImage::open(&shared_image(&dist));
     let query = image.query(&CString::new(index.symbol()).unwrap());
-    let domain = record(1, &[&index.identity(), &index.target, &index.compiler]);
+    let domain = domain_record(&index, &index.execution);
+    let changed_domain = |change: fn(&mut super::PublishedExecution)| {
+        let mut execution = index.execution.clone();
+        change(&mut execution);
+        domain_record(&index, &execution)
+    };
+    let incompatible_domains = [
+        changed_domain(|e| e.cpu = "native".into()),
+        changed_domain(|e| e.minimum_os = Some("99.0".into())),
+        changed_domain(|e| e.runtime = "freestanding".into()),
+        changed_domain(|e| e.features ^= 1),
+    ];
     let interface = index.interface;
     let callable = |name: &str| {
         let export = interface
@@ -262,7 +287,9 @@ fn loaded_image_returns_a_complete_validated_table() {
         ));
         let changed_contract = changed_parts[1].replace("i32", "u32");
         changed_parts[1] = changed_contract;
-        let bad_entry = record(2, &[&changed_parts[0], &changed_parts[1]]);
+        let mut bad_entry = text_payload(&[&changed_parts[0], &changed_parts[1]]);
+        bad_entry.extend([0; nia_package_metadata::library::query::EFFECT_MASK_BYTES]);
+        let bad_entry = record_payload(2, &bad_entry);
         let incompatible = request(&[&domain, &answer, &bad_entry]);
         let mut invalid_effect_record = answer.clone();
         let first_effect_mask =
@@ -286,6 +313,9 @@ fn loaded_image_returns_a_complete_validated_table() {
         truncated.pop();
         let truncated_len = truncated.len() as u64;
         truncated[16..24].copy_from_slice(&truncated_len.to_le_bytes());
+        let invalid_domains = incompatible_domains
+            .iter()
+            .map(|bytes| (request(&[bytes, &answer, &swap]), 2));
         for (invalid, status) in [
             (duplicate, 4),
             (incompatible, 3),
@@ -294,7 +324,10 @@ fn loaded_image_returns_a_complete_validated_table() {
             (trailing_effect_byte, 4),
             (bad_domain, 2),
             (truncated, 4),
-        ] {
+        ]
+        .into_iter()
+        .chain(invalid_domains)
+        {
             assert_eq!(
                 query(
                     invalid.as_ptr(),
@@ -417,6 +450,11 @@ extern fun {symbol}(request: usize, length: usize, response: usize,
     if test == 5 {{ ((response + slot_offset) as &mut usize).* = 0; }}
     if test == 6 {{ ((response + slot_offset + word) as &mut usize).* = 0; }}
     if test == 7 {{ ((response + 40) as &mut u8).* = 0xff; }}
+    if test == 9 {{
+        let domain_end = 56 + (read_little(request + 48, 8) as usize);
+        let feature = (response + domain_end - 1) as &mut u8;
+        feature.* = feature.* ^ 128;
+    }}
     let output_length = written as &mut usize;
     output_length.* = if test == 8 {{ capacity - 1 }} else {{ capacity }};
     0
@@ -425,7 +463,7 @@ extern fun {symbol}(request: usize, length: usize, response: usize,
 pub fun main(init: process::Init) process::ExitCode!() {{
     _ = init;
     let mut test: usize = 0;
-    while test < 9 {{
+    while test < 10 {{
         if frames::isCompatible() {{ return process::ExitCode((70 + test) as i32)!; }}
         test += 1;
     }}

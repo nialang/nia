@@ -101,6 +101,14 @@ pub fn domain(library: &Library) -> Vec<u8> {
     append_text(&mut bytes, &library.identity());
     append_text(&mut bytes, &library.target.name());
     append_text(&mut bytes, &library.compiler);
+    let contract = super::ExecutionContract::baseline(library.target);
+    append_text(&mut bytes, &contract.cpu);
+    append_text(
+        &mut bytes,
+        contract.minimum_os.as_deref().unwrap_or_default(),
+    );
+    append_text(&mut bytes, &contract.runtime);
+    bytes.extend_from_slice(&contract.features.to_le_bytes());
     bytes
 }
 

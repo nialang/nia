@@ -68,6 +68,7 @@ pub struct ClientRequirements {
     pub series: String,
     pub epoch: u32,
     pub target: String,
+    execution: ExecutionContract,
     pub exports: Vec<Export>,
 }
 
@@ -210,6 +211,7 @@ impl ClientRequirements {
         }
         let target = TargetConfig::parse(&self.target)
             .map_err(|error| format!("invalid library requirements target: {error}"))?;
+        self.execution.validate(target)?;
         Interface {
             publisher: self.publisher.clone(),
             name: self.name.clone(),
@@ -1751,12 +1753,56 @@ impl NativeDependency {
     }
 }
 
+/// Publication fixes the execution environment for a given target. Keep
+/// the evidence explicit at persistence and query boundaries. Never use
+/// untrusted metadata to choose codegen settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionContract {
+    cpu: String,
+    features: u32,
+    minimum_os: Option<String>,
+    runtime: String,
+}
+
+impl ExecutionContract {
+    fn baseline(target: TargetConfig) -> Self {
+        Self {
+            cpu: target.baseline_cpu().into(),
+            features: nia_target::CpuFeatures::baseline(target).bits(),
+            minimum_os: target
+                .minimum_os_version()
+                .map(|version| version.to_string()),
+            runtime: "bare".into(),
+        }
+    }
+
+    fn validate(&self, target: TargetConfig) -> Result<(), String> {
+        let expected = Self::baseline(target);
+        let field = if self.cpu != expected.cpu {
+            "CPU"
+        } else if self.features != expected.features {
+            "CPU features"
+        } else if self.minimum_os != expected.minimum_os {
+            "minimum OS"
+        } else if self.runtime != expected.runtime {
+            "runtime"
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "library execution contract {field} mismatch for {target}"
+        ))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     epoch: u32,
     compiler: String,
     target: String,
+    execution: ExecutionContract,
     interface: Interface,
     artifacts: ArtifactDigests,
     dependencies: Vec<NativeDependency>,
@@ -2298,6 +2344,7 @@ impl Library {
             series: self.interface.series.clone(),
             epoch: nia_compat::PROTOCOL_EPOCH,
             target: self.target.name(),
+            execution: ExecutionContract::baseline(self.target),
             exports,
         })
     }
@@ -2440,6 +2487,7 @@ impl Library {
             epoch: nia_compat::PROTOCOL_EPOCH,
             compiler: self.compiler,
             target: self.target.name(),
+            execution: ExecutionContract::baseline(self.target),
             interface: self.interface,
             artifacts,
             dependencies,
@@ -2472,6 +2520,7 @@ impl Library {
                 m.epoch, m.target
             ));
         }
+        m.execution.validate(target)?;
         m.artifacts.validate(target)?;
         let lib = Self::new(m.interface, target, m.artifacts.linkage())?;
         lib.validate_dependencies(&m.dependencies)?;
@@ -3749,6 +3798,64 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         )
         .unwrap();
         assert!(fieldless.layout_canonical().unwrap().contains("@-{"));
+    }
+
+    #[test]
+    fn library_and_client_records_require_the_exact_target_execution_contract() {
+        fn rewrite(bytes: &[u8], field: &str, value: toml::Value) -> Vec<u8> {
+            let mut doc: toml::Value =
+                toml::from_str(str::from_utf8(&bytes[40..]).unwrap()).unwrap();
+            let table = doc.as_table_mut().unwrap();
+            if field == "execution" {
+                table.remove(field);
+            } else {
+                table
+                    .get_mut("execution")
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(field.into(), value);
+            }
+            let payload = toml::to_string(&doc).unwrap();
+            let mut result = bytes[..8].to_vec();
+            result.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
+            result.extend_from_slice(payload.as_bytes());
+            result
+        }
+
+        let root = nia_test_support::test_dir("library-execution-contract");
+        let path = root.join("interface.nialib");
+        for target in nia_target::SUPPORTED_TARGETS {
+            let mut library = requirements_library();
+            library.target = target;
+            library.linkage = Linkage::Static;
+            let ArtifactPaths::Static { archive } = library.artifact_paths(&root) else {
+                unreachable!()
+            };
+            fs::write(archive, b"archive").unwrap();
+            let requirements = library.requirements(&["read"]).unwrap().encode().unwrap();
+            library.seal(&root).unwrap();
+            let index = fs::read(&path).unwrap();
+            let import = Library::open(&path, target).unwrap();
+            let client = ClientRequirements::decode(&requirements, target).unwrap();
+            import.library.check_requirements(&client).unwrap();
+            for (field, bad) in [
+                ("execution", toml::Value::Boolean(false)),
+                ("cpu", toml::Value::String("native".into())),
+                ("features", toml::Value::Integer(1 << 31)),
+                ("minimum_os", toml::Value::String("99.0".into())),
+                ("runtime", toml::Value::String("freestanding".into())),
+            ] {
+                fs::write(&path, rewrite(&index, field, bad.clone())).unwrap();
+                let reason = Library::open(&path, target)
+                    .expect_err("mismatched library execution contract");
+                assert!(reason.contains("execution"), "{target} {field}: {reason}");
+                let reason =
+                    ClientRequirements::decode(&rewrite(&requirements, field, bad), target)
+                        .unwrap_err();
+                assert!(reason.contains("execution"), "{target} {field}: {reason}");
+            }
+        }
     }
 
     #[test]
