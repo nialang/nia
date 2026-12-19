@@ -317,7 +317,10 @@ Install the plugin's required shared images beside the plugin, keeping their
 published names. The plugin directory may be separate from the executable
 and working directories. Loader settings and already loaded images may
 affect dependency selection. Nia checks the required native exports in the
-resolved dependency chain before marking the plugin ready. Keep the graph
+resolved dependency chain before marking the plugin ready. Every returned
+function address must belong to the image containing the query. A provider
+can call a dependency through a local wrapper. The check cannot verify the
+code or calling convention at an address. Keep the graph
 acyclic and within 32 dependency levels and 65,536 visits per query, counting
 each path to a shared dependency.
 Linux clients require a dynamic executable and glibc. The compiler adds
@@ -328,7 +331,7 @@ Linux clients require a dynamic executable and glibc. The compiler adds
 | `InvalidPath` | Empty, relative, too long, contains NUL or fails Windows path conversion |
 | `OpenFailed` | The OS could not load the image or its dependencies |
 | `MissingQuery` | The selected image lacks the expected query entry |
-| `Incompatible` | The plugin or a required dependency failed contract validation, or the dependency traversal exceeded its limits |
+| `Incompatible` | Contract validation failed, a slot could not be attributed to the query image, or dependency traversal exceeded its limits |
 | `Busy` | A concurrent or reentrant load is in progress |
 | `AlreadyLoaded` | This binding already has a compatible image |
 

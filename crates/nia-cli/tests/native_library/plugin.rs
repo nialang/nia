@@ -65,14 +65,14 @@ fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: b
     fs::remove_file(selection).unwrap();
 }
 
-fn build_escape_effect_plugin_client(source: &Path, index: &Path, executable: &Path) {
+fn build_plugin_client(source: &Path, index: &Path, executable: &Path) {
     let map = format!("frames={}", index.display());
     let output = support::nia_command()
         .args(["emit", "--exe"])
         .arg(source)
         .args(["--plugin", &map, "-o"])
         .arg(executable)
-        .output_timeout_in_session("build escape-effect plugin client");
+        .output_timeout_in_session("build plugin client");
     assert!(
         output.status.success(),
         "{}",
@@ -239,37 +239,40 @@ fn assert_forwarded_query_has_dependency_owner(image_path: &Path, symbol: &str) 
     assert_ne!(unsafe { FreeLibrary(image) }, 0);
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn windows_valid_query_reply() -> &'static str {
+#[cfg(any(all(windows, target_arch = "x86_64"), unix))]
+fn query_reply(slots: &str) -> String {
     r#"
     if (request == NULL || response == NULL || written == NULL || request_len < 40) return 4;
-    if (read_little(request + 24, 4) != 2) return 3;
+    uintptr_t entries[] = { ENTRIES };
+    size_t count = sizeof(entries) / sizeof(entries[0]);
+    if (read_little(request + 24, 4) != count + 1) return 3;
     size_t word = sizeof(uintptr_t);
     size_t prefix = (request_len + word - 1) / word * word;
-    size_t response_size = prefix + word;
+    size_t response_size = prefix + count * word;
     if (capacity < response_size) { *written = response_size; return 1; }
     for (size_t index = 0; index < request_len; ++index) response[index] = request[index];
     for (size_t index = request_len; index < prefix; ++index) response[index] = 0;
     write_little(response + 12, 4, 1);
     write_little(response + 16, 8, response_size);
-    write_little(response + 28, 4, 1);
+    write_little(response + 28, 4, count);
     write_little(response + 32, 8, prefix);
-    uintptr_t entry = (uintptr_t)&answer;
-    for (size_t index = 0; index < word; ++index) response[prefix + index] = (unsigned char)(entry >> (index * 8));
+    for (size_t index = 0; index < count; ++index) write_little(response + prefix + index * word, word, entries[index]);
     *written = response_size;
-    return 0;"#
+    return 0;"#.replace("ENTRIES", slots)
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn build_windows_lifecycle_probe_image(
+#[cfg(any(all(windows, target_arch = "x86_64"), unix))]
+fn build_query_probe_image(
     root: &Path,
     symbol: &str,
+    declarations: &str,
     query_body: &str,
 ) -> std::path::PathBuf {
     let source = root.join("query-lifecycle-probe.c");
-    let object = root.join("query-lifecycle-probe.obj");
-    let image = root.join("query_lifecycle_probe.dll");
-    let import_library = root.join("query_lifecycle_probe.lib");
+    let image = root.join(format!(
+        "query_lifecycle_probe.{}",
+        std::env::consts::DLL_EXTENSION
+    ));
     fs::write(
         &source,
         format!(
@@ -277,7 +280,7 @@ fn build_windows_lifecycle_probe_image(
 #include <stdint.h>
 
 static int32_t answer(void) {{ return 73; }}
-static uint32_t query_calls = 0;
+{declarations}
 
 static uint64_t read_little(const unsigned char *bytes, size_t width) {{
     uint64_t value = 0;
@@ -289,7 +292,12 @@ static void write_little(unsigned char *bytes, size_t width, uint64_t value) {{
     for (size_t index = 0; index < width; ++index) bytes[index] = (unsigned char)(value >> (index * 8));
 }}
 
-__declspec(dllexport) unsigned int {symbol}(
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+unsigned int {symbol}(
     const unsigned char *request, size_t request_len, unsigned char *response,
     size_t capacity, size_t *written) {{
 {query_body}
@@ -298,48 +306,74 @@ __declspec(dllexport) unsigned int {symbol}(
         ),
     )
     .unwrap();
-    let compiled = Command::new("clang-cl")
-        .args(["/nologo", "/c", "/GS-", "/Zl"])
-        .arg(format!("/Fo{}", object.display()))
-        .arg(&source)
-        .output_timeout_in_session("compile Windows plugin lifecycle probe");
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    let linked = Command::new("lld-link")
-        .args([
-            "/nologo",
-            "/dll",
-            "/noentry",
-            "/machine:x64",
-            "/nodefaultlib",
-        ])
-        .arg(format!("/out:{}", image.display()))
-        .arg(format!("/implib:{}", import_library.display()))
-        .arg(&object)
-        .output_timeout_in_session("link Windows plugin lifecycle probe");
-    assert!(
-        linked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&linked.stderr)
-    );
+    #[cfg(windows)]
+    {
+        let object = root.join("query-lifecycle-probe.obj");
+        let import_library = root.join("query_lifecycle_probe.lib");
+        let compiled = Command::new("clang-cl")
+            .args(["/nologo", "/c", "/GS-", "/Zl"])
+            .arg(format!("/Fo{}", object.display()))
+            .arg(&source)
+            .output_timeout_in_session("compile Windows plugin query probe");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let linked = Command::new("lld-link")
+            .args([
+                "/nologo",
+                "/dll",
+                "/noentry",
+                "/machine:x64",
+                "/nodefaultlib",
+            ])
+            .arg(format!("/out:{}", image.display()))
+            .arg(format!("/implib:{}", import_library.display()))
+            .arg(&object)
+            .output_timeout_in_session("link Windows plugin query probe");
+        assert!(
+            linked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&linked.stderr)
+        );
+    }
+    #[cfg(unix)]
+    {
+        let flags = if cfg!(target_os = "macos") {
+            &["-dynamiclib"][..]
+        } else {
+            &["-shared", "-Wl,--no-undefined"][..]
+        };
+        let built = Command::new("cc")
+            .arg("-fPIC")
+            .args(flags)
+            .arg("-o")
+            .arg(&image)
+            .arg(&source)
+            .output_timeout_in_session("build query probe image");
+        assert!(built.status.success(), "{built:?}");
+    }
     image
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn build_windows_pin_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
-    build_windows_lifecycle_probe_image(root, symbol, windows_valid_query_reply())
+    build_query_probe_image(root, symbol, "", &query_reply("(uintptr_t)&answer"))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn build_windows_release_probe_image(root: &Path, symbol: &str) -> std::path::PathBuf {
     let query_body = format!(
         "    if (query_calls++ == 0) return 4;\n{}",
-        windows_valid_query_reply()
+        query_reply("(uintptr_t)&answer")
     );
-    build_windows_lifecycle_probe_image(root, symbol, &query_body)
+    build_query_probe_image(
+        root,
+        symbol,
+        "static uint32_t query_calls = 0;",
+        &query_body,
+    )
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -561,24 +595,16 @@ fn build_linux_lifecycle_probe_image(
     marker: &Path,
     query_body: &str,
 ) -> std::path::PathBuf {
-    let source = root.join("query-lifecycle-probe.c");
-    let image = root.join("libquery_lifecycle_probe.so");
     let marker = marker
         .display()
         .to_string()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
-    fs::write(
-        &source,
-        format!(
-            r#"#include <stddef.h>
-#include <stdint.h>
+    let lifecycle = format!(
+        r#"
 #include <stdio.h>
-#include <string.h>
 
 static const char *marker = "{marker}";
-
-static int32_t answer(void) {{ return 73; }}
 
 static void append_marker(const char *value) {{
     FILE *file = fopen(marker, "a");
@@ -589,27 +615,9 @@ static void append_marker(const char *value) {{
 
 __attribute__((constructor)) static void loaded(void) {{ append_marker("loaded\n"); }}
 __attribute__((destructor)) static void unloaded(void) {{ append_marker("unloaded\n"); }}
-
-__attribute__((visibility("default")))
-unsigned int {symbol}(const unsigned char *request, size_t request_len,
-                      unsigned char *response, size_t capacity, size_t *written) {{
-{query_body}
-}}
 "#
-        ),
-    )
-    .unwrap();
-    let compiled = Command::new("cc")
-        .args(["-fPIC", "-shared", "-Wl,--no-undefined", "-o"])
-        .arg(&image)
-        .arg(&source)
-        .output_timeout_in_session("build Linux unload probe image");
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
     );
-    image
+    build_query_probe_image(root, symbol, &lifecycle, query_body)
 }
 
 #[cfg(all(unix, target_os = "linux"))]
@@ -694,29 +702,12 @@ fn plugin_keeps_a_successful_linux_image_pinned_until_process_exit() {
     let index = publish_single_answer_interface(&root, "linux_pin_probe");
     let symbol = super::PublishedIndex::read(&index).symbol();
     let marker = root.join("lifecycle.log");
-    let valid_reply = r#"
-    if (request_len < 40 || response == NULL || written == NULL) return 4;
-    uint32_t records = 0;
-    memcpy(&records, request + 24, sizeof(records));
-    if (records != 2) return 3;
-    size_t prefix = (request_len + sizeof(uintptr_t) - 1) & ~(sizeof(uintptr_t) - 1);
-    size_t response_size = prefix + sizeof(uintptr_t);
-    if (capacity < response_size) { *written = response_size; return 1; }
-    memcpy(response, request, request_len);
-    memset(response + request_len, 0, prefix - request_len);
-    const uint32_t kind = 1;
-    const uint32_t slots = 1;
-    const uint64_t total = response_size;
-    const uint64_t offset = prefix;
-    memcpy(response + 12, &kind, sizeof(kind));
-    memcpy(response + 16, &total, sizeof(total));
-    memcpy(response + 28, &slots, sizeof(slots));
-    memcpy(response + 32, &offset, sizeof(offset));
-    uintptr_t entry = (uintptr_t)&answer;
-    memcpy(response + prefix, &entry, sizeof(entry));
-    *written = response_size;
-    return 0;"#;
-    let image = build_linux_lifecycle_probe_image(&root, &symbol, &marker, valid_reply);
+    let image = build_linux_lifecycle_probe_image(
+        &root,
+        &symbol,
+        &marker,
+        &query_reply("(uintptr_t)&answer"),
+    );
 
     let source = root.join("client.nia");
     fs::write(
@@ -1112,7 +1103,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     )
     .unwrap();
     let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
-    build_escape_effect_plugin_client(&source, &root.join("old/interface.nialib"), &executable);
+    build_plugin_client(&source, &root.join("old/interface.nialib"), &executable);
 
     let output = Command::new(&executable)
         .arg(shared_image(&root.join("retaining")))
@@ -1158,7 +1149,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     )
     .unwrap();
     let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
-    build_escape_effect_plugin_client(
+    build_plugin_client(
         &source,
         &root.join("old-retaining/interface.nialib"),
         &executable,
@@ -1241,4 +1232,60 @@ fn load_is_reserved_only_for_runtime_bindings() {
             assert!(log.contains("reserves the name `load`"), "{log}");
         }
     }
+}
+
+#[cfg(any(all(windows, target_arch = "x86_64"), unix))]
+#[test]
+fn plugin_rejects_a_foreign_slot_before_publishing_any_entry() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-slot-owner");
+    publish(&root, "provider", "i32", 2);
+    let package = root.join("provider");
+    let index = package.join("interface.nialib");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    // The query itself is local. Only the last slot points back into the
+    // client. Never invoke the probe, even if a broken binder accepts it.
+    let foreign = build_query_probe_image(
+        &root,
+        &symbol,
+        "",
+        &query_reply("(uintptr_t)&answer, (uintptr_t)request"),
+    );
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::plugin::LoadError;
+using std::process;
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let invalid = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    let valid = match init.args().get(2) {
+        ?value => value,
+        null => return process::ExitCode(10)!,
+    };
+    match frames::load(invalid.bytes()) {
+        LoadError::Incompatible! => {},
+        !_ => return process::ExitCode(11)!,
+        _ => return process::ExitCode(12)!,
+    }
+    if frames::isCompatible() { return process::ExitCode(13)!; }
+    match frames::load(valid.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(14)!,
+    }
+    process::ExitCode(frames::swap((1, frames::answer())).0)!
+}"#,
+    )
+    .unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    build_plugin_client(&source, &index, &exe);
+    let run = Command::new(exe)
+        .arg(foreign)
+        .arg(shared_image(&package))
+        .output_timeout_for_runtime("reject a foreign slot then bind the real provider");
+    assert_eq!(run.status.code(), Some(41), "{run:?}");
 }

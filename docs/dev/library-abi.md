@@ -802,9 +802,24 @@ The standard library opens a trusted absolute path. Windows limits DLL
 dependency search to the image directory and System32 and verifies the
 module containing the query address. Darwin uses `RTLD_FIRST` with local,
 eager binding. Linux compares the glibc link maps for the handle and the
-resolved query because `dlsym` also searches dependencies. These checks
-establish the supplying image and its ABI. The host remains responsible for
-trust in the deployment, including native initialization and dependencies.
+resolved query because `dlsym` also searches dependencies.
+
+After validating the reply and before copying the first slot, the generated
+plugin installer checks every returned address against the owner of the
+resolved query. Windows uses `GetModuleHandleExW` with an unchanged reference
+count, Linux uses the link map from `dladdr1`, and Darwin compares the image
+bases from `dladdr`. A missing owner or a different image rejects the whole
+table with `Incompatible`. A provider calling into a dependency must return
+its own wrapper. The loader reference stays live throughout these checks.
+The regression returns a valid first slot and a final address in the client,
+then retries the real provider using the same binding.
+
+These checks concern image membership. They cannot prove that a local
+address designates executable code of the promised type, or that a wrapper
+will only call trusted dependencies. They apply to explicit plugin loading.
+Ordinary linked calls rely on the native linker and loader for resolution.
+The host remains responsible for trust in the deployment, including native
+initialization and dependencies.
 The shared-library deployment regression builds an index-only plugin client
 with a separate working directory. On Windows x64 and Linux x86-64 it
 rejects missing siblings, a changed required export and a cross-release

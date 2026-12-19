@@ -7,6 +7,15 @@ pub extern fun close(fd: i32) i32;
 pub extern fun dlopen(path: &u8, mode: i32) usize;
 pub extern fun dlsym(image: usize, name: &u8) usize;
 pub extern fun dlclose(image: usize) i32;
+pub extern fun dladdr(address: usize, info: &mut DlInfo) i32;
+
+pub extern struct DlInfo {
+    fileName: usize,
+    base: usize,
+    symbolName: usize,
+    symbol: usize,
+}
+
 pub extern fun pipe(fds: &mut i32) i32;
 pub extern fun fcntl(fd: i32, command: i32, ...) i32;
 pub extern fun dup2(oldFd: i32, newFd: i32) i32;

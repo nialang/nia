@@ -310,6 +310,7 @@ fun nia_query_install(query: std::plugin::Query) bool {{
     writeln!(
         code,
         r#"    if not {call} {{ return false; }}
+    if not std::plugin::ownsSlots(query, &response[{first}..]) {{ return false; }}
     let mut index: usize = 0;
     while index < {count} {{
         nia_query_slots[index] = response[{first} + index];

@@ -19,6 +19,17 @@ const ready: usize = 2;
 
 pub type Query = &extern fun(usize, usize, usize, usize, usize) u32;
 
+/// Check the complete table against the resolved bootstrap's image while
+/// the installer holds its loader reference. No slot is invoked here.
+pub fun ownsSlots(query: Query, slots: &[usize]) bool {
+    let expected = image::owner(query as usize);
+    if expected == 0 { return false; }
+    for &address in slots {
+        if address == 0 or image::owner(address) != expected { return false; }
+    }
+    true
+}
+
 /// One per generated binding. A successful load pins the image until exit.
 pub struct Binding {
     state: usize,

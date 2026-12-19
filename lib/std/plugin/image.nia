@@ -4,7 +4,7 @@ using root::os::windows::bindings::{LoadLibraryExW, FreeLibrary, GetProcAddress,
 @[if os == "windows"]
 using root::os::windows::encoding::utf8ToWide;
 @[if os == "macos"]
-using root::os::macos::bindings::{dlopen, dlsym, dlclose};
+using root::os::macos::bindings::{dlopen, dlsym, dlclose, dladdr, DlInfo};
 
 @[if os == "linux"]
 extern fun dlopen(path: &u8, mode: i32) usize;
@@ -49,11 +49,16 @@ pub(root) fun open(path: &u8, length: usize) LoadError!usize {
 @[if os == "windows"]
 pub(root) fun lookup(image: usize, name: &u8) usize {
     let address = GetProcAddress(image, name);
-    if address == 0 { return 0; }
-    // Reject forwarded exports. FROM_ADDRESS | UNCHANGED_REFCOUNT.
-    let mut owner: usize = 0;
-    if GetModuleHandleExW(6, address, &mut owner) == 0 or owner != image { return 0; }
+    if address == 0 or owner(address) != image { return 0; }
     address
+}
+
+@[if os == "windows"]
+pub(root) fun owner(address: usize) usize {
+    // FROM_ADDRESS | UNCHANGED_REFCOUNT. The caller holds the loader reference.
+    let mut moduleHandle: usize = 0;
+    if GetModuleHandleExW(6, address, &mut moduleHandle) == 0 { return 0; }
+    moduleHandle
 }
 
 @[if os == "linux"]
@@ -75,17 +80,29 @@ pub(root) fun lookup(image: usize, name: &u8) usize {
     // dlsym also searches dependencies. Compare the glibc link maps from
     // RTLD_DI_LINKMAP and RTLD_DL_LINKMAP while the image is pinned.
     let mut expected: usize = 0;
+    if dlinfo(image, 2, &mut expected) != 0 or expected == 0 or owner(address) != expected {
+        return 0;
+    }
+    address
+}
+
+@[if os == "linux"]
+pub(root) fun owner(address: usize) usize {
     let mut actual: usize = 0;
     let mut info: DlInfo;
-    if dlinfo(image, 2, &mut expected) != 0 or
-        dladdr1(address, &mut info, &mut actual, 2) == 0 or actual != expected {
-            return 0;
-        }
-    address
+    if dladdr1(address, &mut info, &mut actual, 2) == 0 { return 0; }
+    actual
 }
 
 @[if os == "macos"]
 pub(root) fun lookup(image: usize, name: &u8) usize { dlsym(image, name) }
+@[if os == "macos"]
+pub(root) fun owner(address: usize) usize {
+    let mut info: DlInfo;
+    if dladdr(address, &mut info) == 0 { return 0; }
+    info.base
+}
+
 @[if os == "windows"]
 pub(root) fun release(image: usize) () { _ = FreeLibrary(image); }
 @[if os != "windows"]
