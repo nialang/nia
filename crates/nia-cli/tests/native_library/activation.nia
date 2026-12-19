@@ -1,0 +1,49 @@
+using std::plugin::lifecycle;
+using std::plugin::lifecycle::Plan;
+using std::process;
+
+static mut events: u64 = 0;
+static mut fail: bool = true;
+static mut first: usize = 0;
+static mut second: usize = 0;
+static mut last: usize = 0;
+static mut many: [usize; 257] = [0; 257];
+
+fun record(n: u64) () { events = events * 10 + n; }
+fun startFirst() bool { record(1); true }
+fun startSecond() bool { record(2); not lifecycle::activate(&tree) }
+fun startLast() bool { record(3); not fail }
+fun stopFirst() () { record(4); }
+fun stopSecond() () { record(5); }
+fun stopLast() () { record(6); }
+
+fun leaf(plan: &mut Plan) bool { plan.add(&mut first, &startFirst, &stopFirst) }
+fun branch(plan: &mut Plan) bool { plan.visit(&leaf) and plan.add(&mut second, &startSecond, &stopSecond) }
+fun tree(plan: &mut Plan) bool {
+    plan.visit(&branch) and plan.visit(&leaf) and plan.add(&mut last, &startLast, &stopLast)
+}
+fun cycle(plan: &mut Plan) bool { plan.visit(&leaf) and plan.visit(&cycle) }
+fun conflict(plan: &mut Plan) bool {
+    plan.visit(&leaf) and plan.add(&mut first, &startLast, &stopFirst)
+}
+fun oversized(plan: &mut Plan) bool {
+    for index in 0..257 {
+        if not plan.add(&mut many[index], &startFirst, &stopFirst) { return false; }
+    }
+    true
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    if lifecycle::activate(&cycle) or events != 0 { return process::ExitCode(1)!; }
+    if lifecycle::activate(&conflict) or events != 0 { return process::ExitCode(7)!; }
+    if lifecycle::activate(&oversized) or events != 0 { return process::ExitCode(8)!; }
+    if lifecycle::activate(&tree) or events != 12354 { return process::ExitCode(2)!; }
+    events = 0;
+    if not lifecycle::activate(&leaf) or events != 1 { return process::ExitCode(3)!; }
+    if lifecycle::activate(&tree) or events != 1235 { return process::ExitCode(4)!; }
+    fail = false;
+    if not lifecycle::activate(&tree) or events != 123523 { return process::ExitCode(5)!; }
+    if not lifecycle::activate(&tree) or events != 123523 { return process::ExitCode(6)!; }
+    process::ExitCode(0)!
+}

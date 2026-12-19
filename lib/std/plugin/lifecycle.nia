@@ -1,0 +1,102 @@
+// Runtime support for compiler-generated library activation.
+using root::atomic;
+using root::builtin;
+
+const empty: usize = 0;
+const reserved: usize = 1;
+const ready: usize = 2;
+const limit: usize = 256;
+
+// Only the atomic phase word lives in the provider image.
+struct Node {
+    phase: &mut usize,
+    init: &fun() bool,
+    shutdown: &fun() (),
+}
+
+pub type Collect = &fun(&mut Plan) bool;
+
+/// Scratch for one attempt. Only the winning thread sees this plan.
+pub struct Plan {
+    nodes: [?Node; limit],
+    count: usize,
+    depth: usize,
+    visits: usize,
+}
+
+extend Plan {
+    pub fun visit(&mut self, collect: Collect) bool {
+        // The root is followed by at most 32 dependency levels.
+        if self.depth > 32 or self.visits > 65536 { return false; }
+        self.visits += 1;
+        self.depth += 1;
+        defer { self.depth -= 1; };
+        collect(self)
+    }
+
+    fun entry(&self, index: usize) Node {
+        match self.nodes[index] {
+            ?value => value,
+            null => builtin::trap(),
+        }
+    }
+
+    pub fun add(&mut self, phase: &mut usize, init: &fun() bool, shutdown: &fun() ()) bool {
+        for index in 0..self.count {
+            let existing = self.entry(index);
+            if existing.phase as usize == phase as usize {
+                return existing.init as usize == init as usize and
+                    existing.shutdown as usize == shutdown as usize;
+            }
+        }
+        if self.count == limit { return false; }
+        let node: Node = .{ phase, init, shutdown };
+        self.nodes[self.count] = ?node;
+        self.count += 1;
+        true
+    }
+
+    // Compact the entries we actually acquired into the front of the plan.
+    // Keep them reserved through rollback so a retry cannot observe cleanup.
+    fun run(&mut self) bool {
+        let mut owned: usize = 0;
+        let mut completed: usize = 0;
+        let mut committed = false;
+        defer {
+            if not committed {
+                while completed != 0 {
+                    completed -= 1;
+                    self.entry(completed).shutdown();
+                }
+            }
+            let phase = if committed { ready } else { empty };
+            for index in 0..owned {
+                let node = self.entry(index);
+                builtin::atomicStore[usize](node.phase.*, phase, atomic::Release);
+            }
+        };
+        for index in 0..self.count {
+            let node = self.entry(index);
+            match builtin::cmpxchgStrong[usize](node.phase.*, empty, reserved, atomic::AcqRel, atomic::Acquire) {
+                ?current => { if current != ready { return false; } },
+                null => {
+                    self.nodes[owned] = ?node;
+                    owned += 1;
+                },
+            }
+        }
+        while completed < owned {
+            let node = self.entry(completed);
+            if not node.init() { return false; }
+            completed += 1;
+        }
+        committed = true;
+        true
+    }
+}
+
+/// Collect in dependency order before executing any user code.
+pub fun activate(collect: Collect) bool {
+    let mut plan: Plan = .{ nodes: [null; limit], count: 0, depth: 0, visits: 0 };
+    plan.visit(collect) and plan.run()
+}

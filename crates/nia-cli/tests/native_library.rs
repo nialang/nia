@@ -14,6 +14,8 @@ mod callbacks;
 mod dependencies;
 #[path = "native_library/enums.rs"]
 mod enums;
+#[path = "native_library/lifecycle.rs"]
+mod lifecycle;
 #[path = "native_library/platform.rs"]
 mod platform;
 #[path = "native_library/plugin.rs"]

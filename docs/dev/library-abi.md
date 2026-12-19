@@ -899,6 +899,15 @@ Visit each (key, direction) once. This terminates even for recursive records
 used in both roles. Added independent exports are allowed. Recheck source
 ambiguity on recompilation.
 
+The activation runtime in `std::plugin::lifecycle` gathers a bounded plan
+before running any hook. It identifies each node by its image-local atomic
+state word. Repeated visits must agree on both hook addresses. It reserves
+every uninitialized node first, skips already committed nodes, and fails
+on contention or reentry. A failed attempt runs cleanup only for its own
+completed initializers in reverse order before releasing reservations.
+The failing initializer owns its partial work. No successful binding is
+unloaded by this mechanism. The plan holds up to 256 distinct hook pairs.
+
 Validate dependencies, CPU and minimum OS before publishing local slots.
 Initialize once in dependency order outside loader locks. Reject cycles and
 reentry. On failure unwind completed initializers in reverse order. Publish

@@ -3,6 +3,7 @@ using root::atomic;
 using root::builtin;
 using root::os::maxPathBytes;
 pub(root) module image;
+pub module lifecycle;
 
 pub enum LoadError {
     InvalidPath,
