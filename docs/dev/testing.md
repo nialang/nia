@@ -253,10 +253,14 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   `deps` that the current Cargo does not select. Check the profile inventory
   separately. Keep unrelated scratch and evidence under separate
   ownership and avoid deleting individual hashed directories by age.
-  To check growth after edits, run the isolated Cargo fixture with
-  `cargo test -p nia-maintain --test storage storage_tracks_cargo_edits_reuse_and_cleanup_preview -- --nocapture`.
-  It checks Cargo's structured freshness events, compares ordinary and
-  grouped measurements, and switches between two feature configurations.
+  An explicit `--target` separates host tools in `debug` from target
+  work in `<triple>/debug` even when the target matches the host.
+  Inspect both profiles. To reproduce this in isolated projects, run
+  `cargo test -p nia-maintain --test storage live_cargo:: -- --nocapture`.
+  The fixtures compare implicit `cargo check` with an explicit-target build
+  that compiles a host build script. They verify freshness events, grouped
+  and ordinary measurements, feature switches and package cleanup previews.
+  Editing library source alone must leave host tool storage unchanged.
   Compare consecutive warm runs within a configuration. Rustc can retain
   additional internal files after the first edit.
 - Production scratch files and directories use `nia_compat::TemporaryFile`

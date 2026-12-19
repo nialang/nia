@@ -1,8 +1,15 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
 use nia_test_support::{CommandExt, test_dir};
 use serde_json::Value;
-use std::time::{Duration, SystemTime};
+
+#[path = "storage/live_cargo.rs"]
+mod live_cargo;
 
 fn stamp(path: &Path, time: SystemTime) {
     fs::File::options()
@@ -69,124 +76,6 @@ fn cargo_profile_roles_require_real_sibling_markers() {
         assert_eq!(rows[".cargo-build-lock"], "cargo-coordination");
         assert!(!rows.contains_key("incremental-old"));
     }
-}
-
-#[test]
-fn storage_tracks_cargo_edits_reuse_and_cleanup_preview() {
-    let fixture = test_dir("storage-live-cargo");
-    fs::create_dir(fixture.join("src")).unwrap();
-    fs::write(fixture.join("src/lib.rs"), "pub fn value() -> u8 { 1 }").unwrap();
-    fs::write(
-        fixture.join("Cargo.toml"),
-        "[workspace]\n[package]\nname = \"storage-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[features]\nalternate = []\n",
-    ).unwrap();
-    let target = fixture.join("artifacts");
-    let build = fixture.join("work");
-    // Cargo compares source mtimes with the start of compilation. Put each
-    // edit unambiguously after the previous check, then settle the unchanged
-    // source before any warm checks, even with coarse clocks or VM skew.
-    let source = fixture.join("src/lib.rs");
-    let now = SystemTime::now();
-    let settled = now - Duration::from_secs(86400);
-    let changed = now + Duration::from_secs(86400);
-    stamp(&fixture.join("Cargo.toml"), settled);
-    stamp(&source, changed);
-    let cargo = |args: &[&str]| {
-        let output = Command::new(env!("CARGO"))
-            .current_dir(&fixture)
-            .args(args)
-            .arg("--offline")
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_BUILD_BUILD_DIR", &build)
-            .env("CARGO_INCREMENTAL", "1")
-            .env_remove("CARGO_BUILD_TARGET")
-            .output_timeout_for_build("isolated Cargo inventory");
-        assert!(output.status.success(), "{output:?}");
-        output.stdout
-    };
-    let check = |feature: &str, fresh: bool| {
-        let stdout = cargo(&[
-            "check",
-            "-j",
-            "1",
-            "--message-format=json",
-            "--features",
-            feature,
-        ]);
-        let artifacts: Vec<_> = serde_json::Deserializer::from_slice(&stdout)
-            .into_iter::<Value>()
-            .map(Result::unwrap)
-            .filter(|event| {
-                event["reason"] == "compiler-artifact"
-                    && event["target"]["name"] == "storage_fixture"
-            })
-            .collect();
-        assert_eq!(artifacts.len(), 1, "{artifacts:?}");
-        assert_eq!(artifacts[0]["fresh"], fresh, "features={feature:?}");
-    };
-    check("", false);
-    stamp(&source, settled);
-    let profile = build.join("debug");
-    let rows = kinds(&profile, &[]);
-    assert_eq!(rows["build"], "cargo-build-intermediates");
-    assert_eq!(
-        rows.get("incremental").map(String::as_str),
-        Some("cargo-incremental"),
-        "{rows:?}"
-    );
-    let inspect = |members: u64| {
-        let output = report(
-            &profile,
-            &[
-                "--entry",
-                "incremental",
-                "--measure-bytes",
-                "--max-depth",
-                "5",
-                "--max-entries",
-                "2000",
-                "--json",
-            ],
-        );
-        assert!(output.status.success(), "{output:?}");
-        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(rows[0]["measurement_status"], "complete");
-        let grouped = groups(&profile, "incremental", "2000");
-        assert_eq!(grouped.len(), 1, "{grouped:?}");
-        let group = &grouped[0];
-        assert_eq!(group["stem"], "storage_fixture");
-        assert_eq!(group["members"], members);
-        assert_eq!(group["distinct_hashes"], members);
-        assert_eq!(group["measurement_complete"], true);
-        assert_eq!(group["apparent_bytes"], rows[0]["apparent_bytes"]);
-        assert_eq!(
-            group["measured_entries"].as_u64().unwrap() + 1,
-            rows[0]["measured_entries"]
-        );
-        eprintln!("cargo_incremental {group}");
-        grouped
-    };
-    let before = inspect(1);
-    assert!(before[0]["apparent_bytes"].as_u64().unwrap() > 0);
-    check("", true);
-    assert_eq!(inspect(1), before);
-    for value in [12, 123, 1] {
-        fs::write(&source, format!("pub fn value() -> u8 {{ {value} }}")).unwrap();
-        stamp(&source, changed);
-        check("", false);
-        stamp(&source, settled);
-        let edited = inspect(1);
-        check("", true);
-        assert_eq!(inspect(1), edited);
-    }
-    check("alternate", false);
-    let variants = inspect(2);
-    for feature in ["", "alternate", ""] {
-        check(feature, true);
-        assert_eq!(inspect(2), variants);
-    }
-    cargo(&["clean", "--dry-run", "-p", "storage-fixture"]);
-    assert_eq!(inspect(2), variants);
 }
 
 #[test]
