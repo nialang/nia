@@ -15,7 +15,10 @@ use super::output::{
 };
 use super::*;
 use nia_compat::{TemporaryDirectory, TemporaryFile};
-use nia_linker::{ArchiveOptions, LinkOptions, LinkerFlavor, SystemImportLibrary};
+use nia_linker::{
+    ArchiveOptions, ExecutableLinker, ImageDependency, LinkOptions, LinkerFlavor, LinkerInvocation,
+    SystemImportLibrary,
+};
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
 // Keep enough headroom for the executable path and Windows' command-line
@@ -37,10 +40,68 @@ impl LinkerResponseFile {
         Ok(Self { file })
     }
 
+    fn attach(command: &mut Command, parent: &Path, arguments: &[String]) -> io::Result<Self> {
+        // The generic LLD binary dispatches to its driver before the driver
+        // expands @files. A named lld-link has no dispatch prefix.
+        let body = match arguments {
+            [flag, flavor, body @ ..] if flag == "-flavor" => {
+                command.args([flag, flavor]);
+                body
+            }
+            _ => arguments,
+        };
+        let response = Self::create(parent, body)?;
+        command.arg(response.argument());
+        Ok(response)
+    }
+
     fn argument(&self) -> OsString {
         let mut argument = OsString::from("@");
         argument.push(self.file.path());
         argument
+    }
+}
+
+fn run_linker(
+    invocation: LinkerInvocation,
+    scratch: &Path,
+    timings: TimingMode,
+) -> Result<(), DriverError> {
+    let LinkerInvocation {
+        program,
+        args,
+        flavor,
+    } = invocation;
+    let mut command = Command::new(&program);
+    let _response = if cfg!(windows) && needs_windows_response_file(&program, &args, flavor) {
+        Some(
+            LinkerResponseFile::attach(&mut command, scratch, &args).map_err(|error| {
+                DriverError::Io {
+                    path: scratch.to_path_buf(),
+                    operation: "write linker response file",
+                    error,
+                }
+            })?,
+        )
+    } else {
+        command.args(args);
+        None
+    };
+    let process = nia_timing::time_stage(
+        timings,
+        nia_timing::TimingLevel::Summary,
+        "link_invoke",
+        || run_bounded_tool(&mut command),
+    );
+    match process {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(DriverError::LinkerStatus {
+            program,
+            status: output.status,
+            stdout: output.stdout.diagnostic(),
+            stderr: output.stderr.diagnostic(),
+        }),
+        Err(error) => Err(DriverError::LinkerIo { program, error }),
     }
 }
 
@@ -377,6 +438,16 @@ impl Driver {
         }
     }
 
+    fn toolchain_linker(&self, linker: ExecutableLinker) -> ExecutableLinker {
+        if linker.program.is_empty()
+            && let Some(lld) = self.config.toolchain.bundled_lld()
+        {
+            linker.with_bundled_program(lld.to_string_lossy())
+        } else {
+            linker
+        }
+    }
+
     /// Completes caller link options with the toolchain's inputs for the
     /// artifact target: the bundled LLD for discovery and the system import
     /// libraries, placed in `import_dir`. Cache checks and links must prepare
@@ -386,16 +457,7 @@ impl Driver {
         mut link_options: LinkOptions,
         import_dir: &std::path::Path,
     ) -> Result<(LinkOptions, Vec<nia_toolchain::ImportDescription>), DriverError> {
-        // A discovered LLD falls back to the toolchain's bundled binary; an
-        // explicit program is used as given.
-        if link_options.linker.program.is_empty()
-            && let Some(lld) = self.config.toolchain.bundled_lld()
-        {
-            link_options.linker = link_options
-                .linker
-                .clone()
-                .with_bundled_program(lld.to_string_lossy());
-        }
+        link_options.linker = self.toolchain_linker(link_options.linker);
         let descriptions = self
             .config
             .toolchain
@@ -539,80 +601,65 @@ impl Driver {
             Ok(invocation) => invocation,
             Err(error) => return DriverOutput::from_error(DriverError::LinkerConfig(error)),
         };
-        let response_file = if cfg!(windows)
-            && link_options
-                .linker
-                .flavor_for(self.config.artifact_target)
-                .is_ok_and(|flavor| {
-                    needs_windows_response_file(&invocation.program, &invocation.args, flavor)
-                }) {
-            match LinkerResponseFile::create(temp.path(), &invocation.args) {
-                Ok(response_file) => Some(response_file),
-                Err(error) => {
-                    return DriverOutput::from_error(DriverError::Io {
-                        path: temp.path().to_path_buf(),
-                        operation: "write linker response file",
-                        error,
-                    });
-                }
-            }
-        } else {
-            None
-        };
-        let command_args = if let Some(response_file) = &response_file {
-            vec![response_file.argument()]
-        } else {
-            invocation.args.iter().map(OsString::from).collect()
-        };
-        let linker_output = nia_timing::time_stage(
+        if let Err(error) = run_linker(invocation, temp.path(), timings) {
+            return DriverOutput::from_error(error);
+        }
+        let cache_reference = nia_timing::time_stage(
             timings,
             nia_timing::TimingLevel::Summary,
-            "link_invoke",
-            || run_bounded_tool(Command::new(&invocation.program).args(&command_args)),
+            "link_publish_result",
+            || {
+                if let (Some(cache), Some(fingerprint)) = (&self.link_cache, link_fingerprint) {
+                    let publish_error = cache.publish(fingerprint, &output).is_err();
+                    if timings.enabled() {
+                        nia_timing::emit_counter(
+                            "link.result_cache_publish_errors",
+                            u64::from(publish_error),
+                        );
+                    }
+                    (!publish_error).then(|| ExecutableCacheReference::from(fingerprint))
+                } else {
+                    None
+                }
+            },
         );
-        match linker_output {
-            Ok(process) if process.status.success() => {
-                let cache_reference = nia_timing::time_stage(
-                    timings,
-                    nia_timing::TimingLevel::Summary,
-                    "link_publish_result",
-                    || {
-                        if let (Some(cache), Some(fingerprint)) =
-                            (&self.link_cache, link_fingerprint)
-                        {
-                            let publish_error = cache.publish(fingerprint, &output).is_err();
-                            if timings.enabled() {
-                                nia_timing::emit_counter(
-                                    "link.result_cache_publish_errors",
-                                    u64::from(publish_error),
-                                );
-                            }
-                            (!publish_error).then(|| ExecutableCacheReference::from(fingerprint))
-                        } else {
-                            None
-                        }
-                    },
-                );
-                DriverOutput::success(ExecutableArtifact {
-                    diagnostic_sources: objects.diagnostic_sources.clone(),
-                    path: output,
-                    optimization: objects.optimization,
-                    optimization_report: objects.optimization_report.clone(),
-                    diagnostics: objects.diagnostics.clone(),
-                    cache_reference,
-                })
-            }
-            Ok(process) => DriverOutput::from_error(DriverError::LinkerStatus {
-                program: invocation.program,
-                status: process.status,
-                stdout: process.stdout.diagnostic(),
-                stderr: process.stderr.diagnostic(),
-            }),
-            Err(error) => DriverOutput::from_error(DriverError::LinkerIo {
-                program: invocation.program,
+        DriverOutput::success(ExecutableArtifact {
+            diagnostic_sources: objects.diagnostic_sources.clone(),
+            path: output,
+            optimization: objects.optimization,
+            optimization_report: objects.optimization_report.clone(),
+            diagnostics: objects.diagnostics.clone(),
+            cache_reference,
+        })
+    }
+
+    /// Links a bare library in the publisher's private staging area. The
+    /// caller owns scratch and installs the image only after sealing it.
+    pub fn link_shared_library_from_objects(
+        &self,
+        objects: &ObjectArtifact,
+        scratch: &Path,
+        image: &Path,
+        query: &str,
+        inputs: &[ImageDependency],
+        timings: TimingMode,
+    ) -> Result<(), DriverError> {
+        let written = self
+            .write_native_objects(objects, &scratch.join("objects"))
+            .result?;
+        let target = self.config.artifact_target;
+        let linker = self.toolchain_linker(ExecutableLinker::default());
+        let plan = linker
+            .shared_plan(target, image, scratch, query, &written.link_inputs, inputs)
+            .map_err(DriverError::LinkerConfig)?;
+        if let Some((path, contents)) = plan.version_script {
+            write_output_file(&path, contents.as_bytes()).map_err(|error| DriverError::Io {
+                path,
+                operation: "write shared library version script",
                 error,
-            }),
+            })?;
         }
+        run_linker(plan.invocation, scratch, timings)
     }
 
     /// Archives already emitted objects into a static library.
@@ -861,6 +908,25 @@ mod tool_process_tests {
 mod response_file_tests {
     use super::*;
     use nia_test_support::test_dir;
+
+    #[test]
+    fn response_file_keeps_lld_driver_selection_on_the_command_line() {
+        let root = test_dir("driver-linker-response-flavor");
+        let inputs = ["/dll".to_owned(), "provider object.obj".to_owned()];
+        for prefix in [vec![], vec!["-flavor".to_owned(), "link".to_owned()]] {
+            let mut command = Command::new("lld");
+            let mut args = prefix.clone();
+            args.extend_from_slice(&inputs);
+            let response = LinkerResponseFile::attach(&mut command, &root, &args).unwrap();
+            let mut expected = prefix.into_iter().map(OsString::from).collect::<Vec<_>>();
+            expected.push(response.argument());
+            assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
+            assert_eq!(
+                fs::read_to_string(response.file.path()).unwrap(),
+                windows_response_file_contents(&inputs)
+            );
+        }
+    }
 
     #[test]
     fn linker_response_file_lives_through_invocation_and_is_removed_by_its_owner() {

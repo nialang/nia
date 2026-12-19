@@ -395,17 +395,19 @@ pub enum ImageDependency {
 }
 
 impl ExecutableLinker {
-    /// Links a freestanding Nia image with a single public bootstrap symbol.
-    pub fn shared_invocation(
+    /// Plans a freestanding Nia image with a single public bootstrap symbol.
+    pub fn shared_plan(
         &self,
         target: TargetConfig,
         output: &Path,
+        scratch: &Path,
         query: &str,
         objects: &IncrementalLinkInputs<PathBuf>,
         dependencies: &[ImageDependency],
-    ) -> Result<LinkerInvocation, LinkerConfigError> {
+    ) -> Result<SharedLinkPlan, LinkerConfigError> {
         let resolved = self.resolve(target)?;
         let mut args = resolved.driver_args;
+        let mut version_script = None;
         let name = output.file_name().unwrap_or_default().to_string_lossy();
         let path = output.to_string_lossy();
         match target.os() {
@@ -417,19 +419,20 @@ impl ExecutableLinker {
                 format!("/out:{path}"),
                 format!("/implib:{}", output.with_extension("lib").display()),
             ]),
-            Os::Linux => args.extend([
-                "-shared".into(),
-                "-z".into(),
-                "defs".into(),
-                "-soname".into(),
-                name.into_owned(),
-                format!(
-                    "--version-script={}",
-                    output.with_extension("map").display()
-                ),
-                "-o".into(),
-                path.into_owned(),
-            ]),
+            Os::Linux => {
+                let script = scratch.join("exports.map");
+                args.extend([
+                    "-shared".into(),
+                    "-z".into(),
+                    "defs".into(),
+                    "-soname".into(),
+                    name.into_owned(),
+                    format!("--version-script={}", script.display()),
+                    "-o".into(),
+                    path.into_owned(),
+                ]);
+                version_script = Some((script, format!("{{ global: {query}; local: *; }};\n")));
+            }
             Os::Macos => {
                 let version = target
                     .minimum_os_version()
@@ -478,9 +481,13 @@ impl ExecutableLinker {
                 path.to_string_lossy().into_owned()
             }
         }));
-        Ok(LinkerInvocation {
-            program: resolved.program,
-            args,
+        Ok(SharedLinkPlan {
+            invocation: LinkerInvocation {
+                flavor: resolved.flavor,
+                program: resolved.program,
+                args,
+            },
+            version_script,
         })
     }
 
@@ -525,6 +532,7 @@ impl ExecutableLinker {
         let mut args = resolved.driver_args;
         args.push("--version".to_owned());
         Ok(LinkerInvocation {
+            flavor: resolved.flavor,
             program: resolved.program,
             args,
         })
@@ -1365,6 +1373,7 @@ impl LinkOptions {
         args.push("-o".to_string());
         args.push(output.to_string_lossy().into_owned());
         Ok(LinkerInvocation {
+            flavor: linker.flavor,
             program: linker.program.clone(),
             args,
         })
@@ -1416,6 +1425,7 @@ impl LinkOptions {
         args.extend(self.raw_args.iter().cloned());
         args.push(format!("/OUT:{}", output.to_string_lossy()));
         LinkerInvocation {
+            flavor: linker.flavor,
             program: linker.program.clone(),
             args,
         }
@@ -1490,6 +1500,7 @@ impl LinkOptions {
         args.push("-o".to_string());
         args.push(output.to_string_lossy().into_owned());
         LinkerInvocation {
+            flavor: linker.flavor,
             program: linker.program.clone(),
             args,
         }
@@ -1690,9 +1701,20 @@ fn is_named_lld_link_driver(program: &str) -> bool {
         .is_some_and(|stem| stem.eq_ignore_ascii_case("lld-link"))
 }
 
-/// Fully resolved executable-link process invocation.
+/// Inputs to a shared link, including the ELF export policy when required.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedLinkPlan {
+    /// Process to run after staging any auxiliary inputs.
+    pub invocation: LinkerInvocation,
+    /// Scratch path and contents of the linker's version script.
+    pub version_script: Option<(PathBuf, String)>,
+}
+
+/// Fully resolved linker process invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkerInvocation {
+    /// Resolved argument dialect, also used to select response file syntax.
+    pub flavor: LinkerFlavor,
     /// Linker executable path.
     pub program: String,
     /// Ordered command-line arguments.

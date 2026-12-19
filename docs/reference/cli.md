@@ -223,6 +223,9 @@ the native files alongside the index.
 On Windows, Nia supplies stack probes for large frames in the final
 executable or DLL, including frames in linked static libraries. A host
 linking a static archive outside Nia must resolve any `__chkstk` calls.
+Explicit external services such as a host allocator must be provided at
+the final link. If a shared library is missing one, publication reports
+the linker failure (`E0701`) and leaves the output directory uninstalled.
 
 * With `linkage = "static"`, publication writes a native archive. The linker
   copies the required code into the executable. Each library keeps its

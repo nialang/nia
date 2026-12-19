@@ -3,7 +3,7 @@
 use nia_compat::TemporaryDirectory;
 use nia_driver::{CheckRequest, Driver, SourcePath};
 use nia_linker::{
-    ArchiveOptions, ExecutableForm, ExecutableLinker, ImageDependency, Interpreter, LinkOptions,
+    ArchiveOptions, ExecutableForm, ImageDependency, Interpreter, LinkOptions,
     StaticArchiveLinkInput,
 };
 use nia_package_metadata::library::{
@@ -15,7 +15,6 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
 
@@ -415,11 +414,24 @@ fn archive_link_input(library: &Library, path: PathBuf) -> Result<StaticArchiveL
     read().map_err(|error| format!("cannot read library archive {}: {error}", path.display()))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum PublicationError {
     Cpu(nia_target::CpuLevel),
     StartupRuntime,
     Library(String),
+    Driver(Box<nia_driver::DriverError>),
+}
+
+impl From<nia_driver::DriverError> for PublicationError {
+    fn from(error: nia_driver::DriverError) -> Self {
+        Self::Driver(Box::new(error))
+    }
+}
+
+impl From<String> for PublicationError {
+    fn from(message: String) -> Self {
+        Self::Library(message)
+    }
 }
 
 impl std::fmt::Display for PublicationError {
@@ -432,6 +444,7 @@ impl std::fmt::Display for PublicationError {
             ),
             Self::StartupRuntime => f.write_str("native library publication requires bare runtime"),
             Self::Library(message) => f.write_str(message),
+            Self::Driver(error) => f.write_str(&nia_driver::render_driver_error(error, None, None)),
         }
     }
 }
@@ -454,29 +467,18 @@ pub fn publish(
     if request.runtime != nia_driver::RuntimeSpec::Bare {
         return Err(PublicationError::StartupRuntime);
     }
-    publish_package(driver, request, imports, declaration, destination)
-        .map_err(PublicationError::Library)
-}
-
-fn publish_package(
-    driver: &Driver,
-    request: CheckRequest,
-    imports: &Imports,
-    declaration: &Path,
-    destination: &Path,
-) -> Result<(), String> {
     let target = driver.config().artifact_target;
-    let roots = imports
-        .call_roots(driver, &request)
-        .map_err(|error| nia_driver::render_driver_error(&error, None, None))?;
+    let roots = imports.call_roots(driver, &request)?;
     let library = Library::declaration(declaration, target, |selection| {
         driver.library_interface(&request, selection)
     })?;
     let root = std::path::absolute(destination).map_err(|e| e.to_string())?;
     if root.try_exists().map_err(|e| e.to_string())? {
-        return Err(format!("library output {} already exists", root.display()));
+        return Err(format!("library output {} already exists", root.display()).into());
     }
-    let parent = root.parent().ok_or("missing library output parent")?;
+    let parent = root
+        .parent()
+        .ok_or_else(|| "missing library output parent".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let stage = create_library_stage(parent)?;
     let output = stage.join("package");
@@ -489,7 +491,8 @@ fn publish_package(
         return Err(format!(
             "library `{}` cannot depend on its own identity",
             library.identity()
-        ));
+        )
+        .into());
     }
     let mut bundle = imports.bundle_dependencies(&output, &roots, &library)?;
     if library.linkage() != Linkage::Interface {
@@ -513,7 +516,8 @@ fn publish_package(
         )?;
     }
     library.seal_with_dependencies(&output, bundle.edges)?;
-    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))
+    fs::rename(output, root).map_err(|e| format!("cannot publish library: {e}"))?;
+    Ok(())
 }
 
 fn create_library_stage(parent: &Path) -> Result<TemporaryDirectory, String> {
@@ -529,7 +533,7 @@ fn publish_native(
     output: &Path,
     inputs: &[ImageDependency],
     checks: &[bindings::DependencyCheck],
-) -> Result<(), String> {
+) -> Result<(), PublicationError> {
     let scope = format!("@nialib/{}", library.identity());
     let namespace = nia_source::SourceIdentity::new(&scope);
     request
@@ -561,67 +565,28 @@ fn publish_native(
         )
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
-    let render = |error| nia_driver::render_driver_error(&error, None, None);
     match library.artifact_paths(output) {
         ArtifactPaths::Interface => unreachable!(),
         ArtifactPaths::Static { archive } => {
             let objects = driver
                 .emit_native_library_objects(request, &library.symbol())
-                .result
-                .map_err(render)?;
+                .result?;
             driver
                 .archive_static_library_from_objects(&objects, archive, ArchiveOptions::default())
-                .result
-                .map_err(render)?;
+                .result?;
         }
         ArtifactPaths::Shared { image, .. } => {
-            let objects = driver.emit_native_objects(request).result.map_err(render)?;
-            link_shared(driver, &objects, library, stage, &image, inputs)?;
+            let timings = request.check.timings;
+            let objects = driver.emit_native_objects(request).result?;
+            driver.link_shared_library_from_objects(
+                &objects,
+                stage,
+                &image,
+                &library.symbol(),
+                inputs,
+                timings,
+            )?;
         }
-    }
-    Ok(())
-}
-
-fn link_shared(
-    driver: &Driver,
-    objects: &nia_driver::ObjectArtifact,
-    library: &Library,
-    stage: &Path,
-    image: &Path,
-    inputs: &[ImageDependency],
-) -> Result<(), String> {
-    let written = driver
-        .write_native_objects(objects, &stage.join("objects"))
-        .result
-        .map_err(|e| format!("cannot write objects: {e:?}"))?;
-    let mut linker = ExecutableLinker::default();
-    if let Some(path) = driver.config().toolchain.bundled_lld() {
-        linker = linker.with_bundled_program(path.to_string_lossy());
-    }
-    let target = library.target;
-    let symbol = library.symbol();
-    let map = image.with_extension("map");
-    if target.os() == Os::Linux {
-        fs::write(&map, format!("{{ global: {symbol}; local: *; }};\n"))
-            .map_err(|e| e.to_string())?;
-    }
-    let invocation = linker
-        .shared_invocation(target, image, &symbol, &written.link_inputs, inputs)
-        .map_err(|e| e.to_string())?;
-    let result = Command::new(&invocation.program)
-        .args(invocation.args)
-        .output()
-        .map_err(|e| format!("{}: {e}", invocation.program))?;
-    if !result.status.success() {
-        return Err(format!(
-            "shared link failed ({}): {}{}",
-            result.status,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        ));
-    }
-    if target.os() == Os::Linux {
-        fs::remove_file(map).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -638,22 +603,10 @@ mod tests {
         let toolchain = crate::tests::test_toolchain_layout_for(target);
         let startup = RuntimeSpec::freestanding(&toolchain, &target).unwrap();
         let root = nia_test_support::test_dir("library-publication-inputs");
-        for (cpu, runtime, reason) in [
-            (
-                CpuLevel::Native,
-                RuntimeSpec::Bare,
-                PublicationError::Cpu(CpuLevel::Native),
-            ),
-            (
-                CpuLevel::X86_64V3,
-                RuntimeSpec::Bare,
-                PublicationError::Cpu(CpuLevel::X86_64V3),
-            ),
-            (
-                CpuLevel::Baseline,
-                startup,
-                PublicationError::StartupRuntime,
-            ),
+        for (cpu, runtime) in [
+            (CpuLevel::Native, RuntimeSpec::Bare),
+            (CpuLevel::X86_64V3, RuntimeSpec::Bare),
+            (CpuLevel::Baseline, startup),
         ] {
             let driver = Driver::with_config(DriverConfig::new(toolchain.clone()).with_cpu(cpu));
             let request =
@@ -665,7 +618,13 @@ mod tests {
                 &root.join("absent.toml"),
                 &root.join("output/dist"),
             );
-            assert_eq!(result.unwrap_err(), reason);
+            match result.unwrap_err() {
+                PublicationError::StartupRuntime => assert_eq!(cpu, CpuLevel::Baseline),
+                PublicationError::Cpu(actual) if cpu != CpuLevel::Baseline => {
+                    assert_eq!(actual, cpu)
+                }
+                other => panic!("unexpected publication error: {other:?}"),
+            }
             assert!(!root.join("output").exists());
         }
     }

@@ -661,6 +661,24 @@ are private to its generated source. A static archive leaves its probe
 references for the executable or shared image that links it. A non-Nia
 linker host consuming an archive must supply the target's probe as needed.
 
+Bare runtime checks that survive optimization trap directly. They do not
+request a host reporter. Explicit external functions, including allocation
+callbacks declared as external symbols, follow native linkage. The compiler
+does not supply a default host allocator. In both Debug and Release an
+archive can leave a required function unresolved. A shared publication
+must resolve its native references at link time, before any client can
+query the image. The service regression inspects the archive for two
+explicit imports and checks for unexpected references to `__nia_trap` and
+the C heap routines. It also verifies rejection of the shared image when
+neither service is available.
+
+The linker plans the export policy and any ELF version script. The driver
+stages auxiliary files outside the distribution and invokes the linker
+through the same bounded process runner used for executables. On Windows,
+large COFF command lines keep LLD driver selection outside the response
+file. Failed links preserve the linker's diagnostic and discard the private
+publication stage.
+
 Each index and client requirements record, including a requirement embedded
 in a dependency, has a mandatory `execution` table. Its `cpu` is the target's
 baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit

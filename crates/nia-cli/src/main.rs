@@ -1321,6 +1321,10 @@ fn run_emit_obj(entry: &SourceEntry, options: EmitObjOptions, context: EmitConte
             &options.out_dir,
         ) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(PublicationError::Driver(error)) => {
+                entry.report_driver_error(&error, format);
+                ExitCode::FAILURE
+            }
             Err(PublicationError::Library(message)) => library_error(message, format),
             Err(error @ (PublicationError::Cpu(_) | PublicationError::StartupRuntime)) => {
                 report_boundary_error(

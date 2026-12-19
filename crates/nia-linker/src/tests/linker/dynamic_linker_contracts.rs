@@ -24,16 +24,26 @@ fn shared_dependencies_follow_objects_and_use_image_relative_search() {
         ),
     ] {
         let invocation = |inputs: &[ImageDependency]| {
-            ExecutableLinker::with_program("lld")
-                .shared_invocation(
+            let plan = ExecutableLinker::with_program("lld")
+                .shared_plan(
                     target(triple),
                     Path::new(image),
+                    Path::new("scratch"),
                     "query",
                     &link_inputs("provider.o"),
                     inputs,
                 )
-                .unwrap()
-                .args
+                .unwrap();
+            let args = plan.invocation.args;
+            if triple.ends_with("linux") {
+                let (path, script) = plan.version_script.unwrap();
+                assert_eq!(path.parent(), Some(Path::new("scratch")));
+                assert_eq!(script, "{ global: query; local: *; };\n");
+                assert!(args.contains(&format!("--version-script={}", path.display())));
+            } else {
+                assert!(plan.version_script.is_none());
+            }
+            args
         };
         let archive = ImageDependency::Archive("private.a".into());
         let plain = invocation(std::slice::from_ref(&archive));

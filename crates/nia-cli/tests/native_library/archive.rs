@@ -7,6 +7,15 @@ use std::{path::Path, process::Command};
 const OBJECTS: [&str; 2] = ["0000_nia_compiler_builtins.o", "0001_query.o"];
 
 pub(super) fn check(directory: &Path, index: &PublishedIndex, imports: &[&str]) {
+    check_imports(directory, index, imports, &[]);
+}
+
+pub(super) fn check_imports(
+    directory: &Path,
+    index: &PublishedIndex,
+    imports: &[&str],
+    absent: &[&str],
+) {
     let format = TargetConfig::parse(&index.target).unwrap().object_format();
     let symbol = index.symbol();
     let extension = if format == ObjectFormat::Coff {
@@ -48,6 +57,18 @@ pub(super) fn check(directory: &Path, index: &PublishedIndex, imports: &[&str]) 
             symbol_count(&symbols, format, "U", import),
             1,
             "expected one unresolved {import}: {symbols}"
+        );
+        assert_eq!(
+            symbol_count(&symbols, format, "T", import),
+            0,
+            "archive also defines {import}: {symbols}"
+        );
+    }
+    for symbol in absent {
+        assert_eq!(
+            symbol_count(&symbols, format, "U", symbol),
+            0,
+            "unexpected service reference {symbol}: {symbols}"
         );
     }
 }

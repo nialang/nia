@@ -397,9 +397,10 @@ does not change whether it is present: every external definition already is.
 
 A freestanding executable links the toolchain runtime, which exports the
 platform entry symbol (`_start`, or `main` on macOS); defining the same
-external symbol in the program is a duplicate definition. A bare program
-links no runtime and may export any entry symbol its link configuration
-names.
+external symbol in the program is a duplicate definition. Bare compilation
+omits executable startup. A bare program may export any entry symbol its
+link configuration names. A published shared library exports its query
+entry and supplies no process entry.
 
 ## Static Data
 
@@ -480,6 +481,15 @@ differently is an error. `_fltused` is data, not a routine: a program defines
 it with an `extern static` of type `i32`, and defining it with a function, or
 a routine with a static, is an error. As in C, the definition must not itself copy or fill
 enough memory that the compiler calls the routine being defined.
+
+### Stack Probes
+
+The Windows x86-64 and ARM64 backends can generate calls to `__chkstk`
+for large stack frames. Each Nia executable or published DLL supplies its
+own target-specific implementation. An archive can carry an unresolved
+reference, which the final link must satisfy. The probe uses a special
+register convention and is private to the image. It is never a callable
+slot in the library query.
 
 ### Trap Reports
 
