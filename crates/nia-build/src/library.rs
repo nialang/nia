@@ -257,9 +257,7 @@ impl Imports {
                 .check_requirements(&requirements)
                 .map_err(|error| {
                     format!(
-                        "library `{}` is incompatible with the existing client requirements: {}",
-                        alias,
-                        compatibility_error(&error)
+                        "library `{alias}` is incompatible with the existing client requirements: {error}"
                     )
                 })?;
         }
@@ -305,9 +303,8 @@ fn validate_dependency_edge(edge: &NativeDependency, dependency: &Library) -> Re
             .check_requirements(requirements)
             .map_err(|error| {
                 format!(
-                    "dependency `{}` ({identity}) does not satisfy its recorded requirements: {}",
-                    edge.alias,
-                    compatibility_error(&error)
+                    "dependency `{}` ({identity}) does not satisfy its recorded requirements: {error}",
+                    edge.alias
                 )
             })?;
     }
@@ -360,35 +357,6 @@ fn requirements_path(output: &Path, module_name: &str) -> PathBuf {
     directory.push(".requirements");
     let filename = blake3::hash(module_name.as_bytes()).to_hex();
     PathBuf::from(directory).join(format!("{filename}.nialibrq"))
-}
-
-fn compatibility_error(error: &nia_package_metadata::library::CompatibilityError) -> String {
-    use nia_package_metadata::library::CompatibilityError;
-    match error {
-        CompatibilityError::Activation => "library activation requirement changed".into(),
-        CompatibilityError::Identity => "library identity changed".into(),
-        CompatibilityError::InvalidRequirements(reason) => {
-            format!("invalid client library requirements: {reason}")
-        }
-        CompatibilityError::InvalidProviderContract(reason) => {
-            format!("invalid replacement library contract: {reason}")
-        }
-        CompatibilityError::MissingExport(name) => format!("missing required export `{name}`"),
-        CompatibilityError::ContractChanged { name, difference } => {
-            format!(
-                "contract changed for required export `{name}` ({})",
-                match difference {
-                    nia_package_metadata::library::ContractDifference::Parameters => "parameters",
-                    nia_package_metadata::library::ContractDifference::Result => "result",
-                    nia_package_metadata::library::ContractDifference::Effects => "effects",
-                    nia_package_metadata::library::ContractDifference::Layout => "layout",
-                    nia_package_metadata::library::ContractDifference::NominalDefinitions => {
-                        "nominal definitions"
-                    }
-                }
-            )
-        }
-    }
 }
 
 fn require_dynamic_executable(options: &mut LinkOptions) -> Result<(), String> {
@@ -556,24 +524,20 @@ fn publish_native(
     );
     // The DLL owns its probes even for calls introduced by an archive.
     // Static providers defer to their final image to avoid duplicate owners.
-    let probe = nia_toolchain::stack_probe(&library.target)
-        .filter(|_| library.linkage() == Linkage::Shared);
-    if let Some(probe) = probe {
+    if let Some(probe) = library.image_stack_probe() {
+        let module = nia_toolchain::stack_probe_module(probe);
         let runtime = driver.config().toolchain.freestanding_runtime_package();
         request.module_map.insert_scoped(
             &namespace,
             "nia_query_stack_probe",
             SourcePath::with_identity(
-                runtime.directory().join(probe.module).to_string_lossy(),
-                runtime.identity(probe.module),
+                runtime.directory().join(module).to_string_lossy(),
+                runtime.identity(module),
             ),
         )?;
     }
     driver
-        .set_source_path(
-            request.entry_path.clone(),
-            provider(library, bootstrap, probe)?,
-        )
+        .set_source_path(request.entry_path.clone(), provider(library, bootstrap)?)
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
     match library.artifact_paths(output) {

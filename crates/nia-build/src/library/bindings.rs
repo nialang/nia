@@ -53,23 +53,19 @@ pub(super) struct Bootstrap<'a> {
     pub hooks: Option<&'a Lifecycle>,
 }
 
-pub(super) fn provider(
-    library: &Library,
-    bootstrap: Bootstrap<'_>,
-    probe: Option<nia_toolchain::StackProbe>,
-) -> Result<String, String> {
+pub(super) fn provider(library: &Library, bootstrap: Bootstrap<'_>) -> Result<String, String> {
     let mut code = String::from("using niaProvider;\n");
     for name in library.interface.records()?.keys() {
         writeln!(code, "using niaProvider::{{{name}}};").unwrap();
     }
-    if let Some(probe) = probe {
+    if let Some(probe) = library.image_stack_probe() {
         // An unused import does not select the module. A bare entry static
         // roots the exact definition without calling its special native ABI.
         writeln!(code, "using nia_query_stack_probe;").unwrap();
         writeln!(
             code,
             "static nia_query_probe: &extern fun() () = &nia_query_stack_probe::{};",
-            probe.symbol
+            probe.symbol()
         )
         .unwrap();
     }

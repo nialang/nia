@@ -1341,6 +1341,20 @@ pub fun main(init: process::Init) process::ExitCode!() {
         assert_eq!(run.status.code(), Some(41), "{image:?}: {run:?}");
     };
     reject(&foreign);
+    // Even local non-null slots are unusable if the image shifts probe
+    // responsibility to the host. The same binding must still allow retry.
+    let service = root.join("wrong-service");
+    fs::create_dir(&service).unwrap();
+    let wrong_service = query_reply("(uintptr_t)&answer, (uintptr_t)&answer").replace(
+        "*written = response_size;",
+        "response[56 + read_little(request + 48, 8) - 5] = 1; *written = response_size;",
+    );
+    reject(&build_query_probe_image(
+        &service,
+        &symbol,
+        "",
+        &wrong_service,
+    ));
     for (case, body) in [
         ("unwritten", "return 261;"),
         ("dirty", "*written = 1; return 261;"),

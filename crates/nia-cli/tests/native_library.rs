@@ -40,7 +40,24 @@ struct PublishedIndex {
     target: String,
     compiler: String,
     execution: PublishedExecution,
+    artifacts: PublishedArtifacts,
+    dependencies: Vec<PublishedDependency>,
     interface: nia_package_metadata::library::Interface,
+}
+
+#[derive(serde::Deserialize)]
+struct PublishedArtifacts {
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PublishedDependency {
+    requirements: Option<PublishedRequirements>,
+}
+
+#[derive(serde::Deserialize)]
+struct PublishedRequirements {
+    execution: PublishedExecution,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -50,6 +67,7 @@ struct PublishedExecution {
     activation: bool,
     minimum_os: Option<String>,
     runtime: String,
+    stack_probe: String,
 }
 
 impl PublishedIndex {
@@ -71,6 +89,13 @@ impl PublishedIndex {
             target.minimum_os_version().map(|v| v.to_string())
         );
         assert_eq!(index.execution.runtime, "bare");
+        let expected = match (target.os(), index.artifacts.kind.as_str()) {
+            (nia_target::Os::Windows, "static") => "final_link_chkstk",
+            (nia_target::Os::Windows, "shared") => "image_chkstk",
+            (_, "interface" | "static" | "shared") => "none",
+            (_, kind) => panic!("unexpected artifact kind {kind}"),
+        };
+        assert_eq!(index.execution.stack_probe, expected);
         index
     }
 

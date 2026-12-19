@@ -175,27 +175,13 @@ impl SourceRuntimeSpec {
 /// See "Trap Reports" in the ABI reference for its contract.
 pub const TRAP_REPORT_SYMBOL: &str = "__nia_trap";
 
-/// LLVM can introduce stack probe calls after reachability analysis.
-/// The final image owns the implementation, including for a bare DLL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StackProbe {
-    /// Source relative to the runtime package.
-    pub module: &'static str,
-    /// Native symbol retained by the image.
-    pub symbol: &'static str,
-}
-
-/// Selects the probe shared by executable startup and library publication.
-pub fn stack_probe(target: &TargetConfig) -> Option<StackProbe> {
-    let module = match (target.os(), target.arch()) {
-        (Os::Windows, Arch::X86_64) => "builtins/windows/x86_64.nia",
-        (Os::Windows, Arch::Aarch64) => "builtins/windows/aarch64.nia",
-        _ => return None,
-    };
-    Some(StackProbe {
-        module,
-        symbol: "__chkstk",
-    })
+/// Runtime resource implementing the selected target ABI. Executable
+/// startup and shared publication retain the same definition.
+pub fn stack_probe_module(probe: nia_target::StackProbe) -> &'static str {
+    match probe {
+        nia_target::StackProbe::WindowsX86_64 => "builtins/windows/x86_64.nia",
+        nia_target::StackProbe::WindowsAarch64 => "builtins/windows/aarch64.nia",
+    }
 }
 
 /// Canonical startup selection shared by driver, loader, and compiler.
@@ -246,10 +232,10 @@ impl RuntimeSpec {
             RuntimeExport::new(package.identity(startup.0), startup.1),
             RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
         ];
-        if let Some(probe) = stack_probe(target) {
+        if let Some(probe) = target.stack_probe() {
             required_exports.push(RuntimeExport::new(
-                package.identity(probe.module),
-                probe.symbol,
+                package.identity(stack_probe_module(probe)),
+                probe.symbol(),
             ));
         }
         Self::source_from_package(package, target, required_exports)

@@ -143,6 +143,70 @@ fn build_client(source: &Path, index: &Path, executable: &Path) -> std::process:
 }
 
 #[test]
+fn stack_probe_service_guards_the_existing_client_before_relinking() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("probe-replacement");
+    let publish = |linkage: &str, value: i32| {
+        let dir = root.join(linkage);
+        fs::create_dir(&dir).unwrap();
+        super::shared::publish_for(
+            &dir,
+            "frames",
+            &format!("pub fun answer() i32 {{ {value} }}"),
+            None,
+            linkage,
+            None,
+        )
+    };
+    let archive = publish("static", 41);
+    let shared = publish("shared", 42);
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(frames::answer())!
+}"#,
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let build = |dir: &Path| build_client(&source, &dir.join("interface.nialib"), &executable);
+    let original = build(&archive);
+    assert!(original.status.success(), "{original:?}");
+    let mut directory = executable.as_os_str().to_owned();
+    directory.push(".requirements");
+    let sidecar = std::path::PathBuf::from(directory)
+        .join(format!("{}.nialibrq", blake3::hash(b"frames").to_hex()));
+    let saved = fs::read(&sidecar).unwrap();
+    let before = fs::read(&executable).unwrap();
+    let changed = build(&shared);
+    if cfg!(windows) {
+        let message = String::from_utf8_lossy(&changed.stderr);
+        assert!(
+            !changed.status.success()
+                && message.contains("stack probe")
+                && message.contains("final_link_chkstk")
+                && message.contains("image_chkstk"),
+            "{changed:?}"
+        );
+        assert_eq!(fs::read(&executable).unwrap(), before);
+        assert_eq!(fs::read(&sidecar).unwrap(), saved);
+    } else {
+        assert!(changed.status.success(), "{changed:?}");
+        copy_image_to_client(&root, &shared);
+    }
+    let result = Command::new(executable)
+        .output_timeout_for_runtime("run client after probe ownership check");
+    assert_eq!(
+        result.status.code(),
+        Some(if cfg!(windows) { 41 } else { 42 }),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn plugin_load_records_all_queried_exports_but_a_state_probe_records_none() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("plugin-query-requirements");

@@ -122,6 +122,22 @@ const MACOS_MINIMUM: OsVersion = OsVersion {
     minor: 0,
 };
 
+/// Native stack probe ABI. Both Windows implementations have the same
+/// symbol but take their frame size in different registers and units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackProbe {
+    WindowsX86_64,
+    WindowsAarch64,
+}
+
+impl StackProbe {
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::WindowsX86_64 | Self::WindowsAarch64 => "__chkstk",
+        }
+    }
+}
+
 /// A maintained compilation target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TargetConfig {
@@ -285,6 +301,16 @@ impl TargetConfig {
         match self.os {
             Os::Windows => "exe",
             Os::Linux | Os::Macos => "",
+        }
+    }
+
+    /// LLVM may emit this call after semantic reachability analysis.
+    /// The final native image must provide the implementation.
+    pub const fn stack_probe(self) -> Option<StackProbe> {
+        match (self.os, self.arch) {
+            (Os::Windows, Arch::X86_64) => Some(StackProbe::WindowsX86_64),
+            (Os::Windows, Arch::Aarch64) => Some(StackProbe::WindowsAarch64),
+            _ => None,
         }
     }
 
@@ -862,6 +888,21 @@ mod tests {
                 "aarch64-pc-windows-msvc",
             ]
         );
+    }
+
+    #[test]
+    fn stack_probe_abi_is_target_specific() {
+        for target in SUPPORTED_TARGETS {
+            let expected = match target.name().as_str() {
+                "x86_64-pc-windows-msvc" => Some(StackProbe::WindowsX86_64),
+                "aarch64-pc-windows-msvc" => Some(StackProbe::WindowsAarch64),
+                _ => None,
+            };
+            assert_eq!(target.stack_probe(), expected);
+            if let Some(probe) = expected {
+                assert_eq!(probe.symbol(), "__chkstk");
+            }
+        }
     }
 
     #[test]

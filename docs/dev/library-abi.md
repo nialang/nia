@@ -105,7 +105,8 @@ contract or enumerate the supported closed instances.
 
 `nia-package-metadata::library::Library::requirements` records a sorted list
 of selected export declarations together with the publisher, library name,
-compatibility series, protocol epoch and target. The record is suitable for
+compatibility series, protocol epoch, target and execution requirements.
+The record is suitable for
 persisting beside a client build. `check_requirements` checks only those
 roots. It accepts an added unrelated export, and rejects an identity change,
 missing root or changed closed signature before native slots are selected.
@@ -661,6 +662,30 @@ are private to its generated source. A static archive leaves its probe
 references for the executable or shared image that links it. A non-Nia
 linker host consuming an archive must supply the target's probe as needed.
 
+The mandatory `execution.stack_probe` field records which image must
+supply this service. The target selects the probe ABI. Windows x64 passes
+the size in bytes in RAX and Windows ARM64 passes it in 16-byte units in
+X15. The toolchain maps that ABI to a runtime module. Neither the name of
+a module nor a symbol to call is taken from the index.
+
+| Stored value | Query byte | Responsibility |
+| --- | --- | --- |
+| `none` | 0 | No Nia probe obligation for Linux, Darwin or an interface-only package |
+| `final_link_chkstk` | 1 | The Windows archive leaves the probe to its final executable or DLL |
+| `image_chkstk` | 2 | The Windows DLL retains its own implementation |
+
+The field expresses an obligation even when a particular object needs no
+probe call. A DLL built from an archive records `image_chkstk` for itself
+and keeps `final_link_chkstk` in the archive's dependency requirement.
+The reader checks the index against its target and artifact kind. Saved
+client and dependency requirements must describe a valid native role for
+their target. Replacement checks compare that role with the candidate's
+actual role before linking. A Windows archive and a DLL cannot replace
+each other under an existing requirement. On targets with no probe
+obligation this check permits either native delivery mode. Missing or
+unknown fields require regeneration of development artifacts and client
+records. There is no implicit default for an old index.
+
 Bare runtime checks that survive optimization trap directly. They do not
 request a host reporter. Explicit external functions, including allocation
 callbacks declared as external symbols, follow native linkage. The compiler
@@ -693,7 +718,7 @@ baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit
 baseline CPU feature mask. The `runtime` field is `bare`. Only targets with
 a specified deployment floor have `minimum_os`, a major.minor string derived
 from the same target description as the linker. The reader reconstructs
-these values from the selected target and rejects any difference. This
+the baseline from the selected target and rejects any difference. This
 checks agreement on the compilation target. It does not probe the running
 machine, authenticate an image, or negotiate optional host services.
 
@@ -747,8 +772,9 @@ The current closed-export implementation uses domain record kind 1 and
 callable record kind 2, both with flags zero. The domain payload contains the
 library identity, target, compiler build digest, baseline CPU name, minimum
 OS (empty if unspecified) and startup mode, in that order as length-prefixed
-strings, one byte for activation (0 absent, 1 required), then the
-little-endian u32 baseline feature mask. A domain mismatch
+strings, one byte for activation (0 absent, 1 required), one stack probe
+service byte as listed above, then the little-endian u32 baseline feature
+mask. A domain mismatch
 returns status 2 before sizing, slot delivery or a dependency budget update.
 Each callable payload
 contains the export name and its complete closed signature, including the

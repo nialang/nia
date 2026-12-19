@@ -14,7 +14,10 @@ use std::{
 const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
 const MAX_LIBRARY_DEPENDENCIES: usize = 256;
+mod execution;
 mod record;
+use execution::ExecutionContract;
+pub use execution::StackProbeService;
 
 pub mod query;
 pub mod template;
@@ -104,6 +107,10 @@ pub struct ClientRequirements {
 pub enum CompatibilityError {
     Identity,
     Activation,
+    StackProbe {
+        required: StackProbeService,
+        provided: StackProbeService,
+    },
     InvalidRequirements(String),
     InvalidProviderContract(String),
     MissingExport(String),
@@ -111,6 +118,33 @@ pub enum CompatibilityError {
         name: String,
         difference: ContractDifference,
     },
+}
+
+impl std::fmt::Display for CompatibilityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Identity => f.write_str("library identity or target changed"),
+            Self::Activation => f.write_str("library activation requirement changed"),
+            Self::StackProbe { required, provided } => write!(
+                f,
+                "stack probe service changed (required {}, provided {})",
+                required.label(),
+                provided.label()
+            ),
+            Self::InvalidRequirements(reason) => {
+                write!(f, "invalid client library requirements: {reason}")
+            }
+            Self::InvalidProviderContract(reason) => {
+                write!(f, "invalid replacement library contract: {reason}")
+            }
+            Self::MissingExport(name) => write!(f, "missing required export `{name}`"),
+            Self::ContractChanged { name, difference } => write!(
+                f,
+                "contract changed for required export `{name}` ({})",
+                difference.label()
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +248,7 @@ impl ClientRequirements {
         }
         let target = TargetConfig::parse(&self.target)
             .map_err(|error| format!("invalid library requirements target: {error}"))?;
-        self.execution.validate(target)?;
+        self.execution.validate_requirement(target)?;
         Interface {
             publisher: self.publisher.clone(),
             name: self.name.clone(),
@@ -1756,51 +1790,6 @@ impl NativeDependency {
     }
 }
 
-/// Publication fixes the execution environment for a given target. Keep
-/// the evidence explicit at persistence and query boundaries. Never use
-/// untrusted metadata to choose codegen settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecutionContract {
-    cpu: String,
-    features: u32,
-    minimum_os: Option<String>,
-    runtime: String,
-    activation: bool,
-}
-
-impl ExecutionContract {
-    fn baseline(target: TargetConfig, activation: bool) -> Self {
-        Self {
-            cpu: target.baseline_cpu().into(),
-            features: nia_target::CpuFeatures::baseline(target).bits(),
-            minimum_os: target
-                .minimum_os_version()
-                .map(|version| version.to_string()),
-            runtime: "bare".into(),
-            activation,
-        }
-    }
-
-    fn validate(&self, target: TargetConfig) -> Result<(), String> {
-        let expected = Self::baseline(target, self.activation);
-        let field = if self.cpu != expected.cpu {
-            "CPU"
-        } else if self.features != expected.features {
-            "CPU features"
-        } else if self.minimum_os != expected.minimum_os {
-            "minimum OS"
-        } else if self.runtime != expected.runtime {
-            "runtime"
-        } else {
-            return Ok(());
-        };
-        Err(format!(
-            "library execution contract {field} mismatch for {target}"
-        ))
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -1935,25 +1924,7 @@ impl Import {
         import
             .library
             .check_requirements(requirements)
-            .map_err(|error| match error {
-                CompatibilityError::Identity => "library identity or target changed".into(),
-                CompatibilityError::Activation => "library activation requirement changed".into(),
-                CompatibilityError::InvalidRequirements(reason) => {
-                    format!("invalid client library requirements: {reason}")
-                }
-                CompatibilityError::InvalidProviderContract(reason) => {
-                    format!("invalid replacement library contract: {reason}")
-                }
-                CompatibilityError::MissingExport(name) => {
-                    format!("required library export is missing: {name}")
-                }
-                CompatibilityError::ContractChanged { name, difference } => {
-                    format!(
-                        "required library export contract changed: {name} ({})",
-                        difference.label()
-                    )
-                }
-            })?;
+            .map_err(|error| error.to_string())?;
         Ok(import)
     }
 
@@ -2348,7 +2319,7 @@ impl Library {
             series: self.interface.series.clone(),
             epoch: nia_compat::PROTOCOL_EPOCH,
             target: self.target.name(),
-            execution: ExecutionContract::baseline(self.target, self.activation),
+            execution: self.execution(),
             exports,
         })
     }
@@ -2377,9 +2348,7 @@ impl Library {
         {
             return Err(CompatibilityError::Identity);
         }
-        if requirements.execution.activation != self.activation {
-            return Err(CompatibilityError::Activation);
-        }
+        requirements.execution.check_provider(self)?;
         for required in &requirements.exports {
             let Some(provided) = self
                 .interface
@@ -2492,9 +2461,9 @@ impl Library {
         let artifacts = self.artifact_paths(root).digests()?;
         let manifest = Manifest {
             epoch: nia_compat::PROTOCOL_EPOCH,
+            execution: self.execution(),
             compiler: self.compiler,
             target: self.target.name(),
-            execution: ExecutionContract::baseline(self.target, self.activation),
             interface: self.interface,
             artifacts,
             dependencies,
@@ -2512,7 +2481,7 @@ impl Library {
                 m.epoch, m.target
             ));
         }
-        m.execution.validate(target)?;
+        m.execution.validate_index(target, m.artifacts.linkage())?;
         m.artifacts.validate(target)?;
         let lib = Self::new(
             m.interface,
@@ -2586,6 +2555,7 @@ fn validate_template_dependency_calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod execution;
 
     #[test]
     fn template_native_calls_require_a_bundled_requirement_edge() {
@@ -3820,72 +3790,6 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         )
         .unwrap();
         assert!(fieldless.layout_canonical().unwrap().contains("@-{"));
-    }
-
-    #[test]
-    fn library_and_client_records_require_the_exact_target_execution_contract() {
-        fn rewrite(bytes: &[u8], field: &str, value: toml::Value) -> Vec<u8> {
-            let mut doc: toml::Value =
-                toml::from_str(str::from_utf8(&bytes[40..]).unwrap()).unwrap();
-            let table = doc.as_table_mut().unwrap();
-            if field == "execution" {
-                table.remove(field);
-            } else if field == "activation" {
-                table
-                    .get_mut("execution")
-                    .unwrap()
-                    .as_table_mut()
-                    .unwrap()
-                    .remove(field);
-            } else {
-                table
-                    .get_mut("execution")
-                    .unwrap()
-                    .as_table_mut()
-                    .unwrap()
-                    .insert(field.into(), value);
-            }
-            let payload = toml::to_string(&doc).unwrap();
-            let mut result = bytes[..8].to_vec();
-            result.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
-            result.extend_from_slice(payload.as_bytes());
-            result
-        }
-
-        let root = nia_test_support::test_dir("library-execution-contract");
-        let path = root.join("interface.nialib");
-        for target in nia_target::SUPPORTED_TARGETS {
-            let mut library = requirements_library();
-            library.target = target;
-            library.linkage = Linkage::Static;
-            let ArtifactPaths::Static { archive } = library.artifact_paths(&root) else {
-                unreachable!()
-            };
-            fs::write(archive, b"archive").unwrap();
-            let requirements = library.requirements(&["read"]).unwrap().encode().unwrap();
-            library.seal(&root).unwrap();
-            let index = fs::read(&path).unwrap();
-            let import = Library::open(&path, target).unwrap();
-            let client = ClientRequirements::decode(&requirements, target).unwrap();
-            import.library.check_requirements(&client).unwrap();
-            for (field, bad) in [
-                ("execution", toml::Value::Boolean(false)),
-                ("activation", toml::Value::Boolean(false)),
-                ("cpu", toml::Value::String("native".into())),
-                ("features", toml::Value::Integer(1 << 31)),
-                ("minimum_os", toml::Value::String("99.0".into())),
-                ("runtime", toml::Value::String("freestanding".into())),
-            ] {
-                fs::write(&path, rewrite(&index, field, bad.clone())).unwrap();
-                let reason = Library::open(&path, target)
-                    .expect_err("mismatched library execution contract");
-                assert!(reason.contains("execution"), "{target} {field}: {reason}");
-                let reason =
-                    ClientRequirements::decode(&rewrite(&requirements, field, bad), target)
-                        .unwrap_err();
-                assert!(reason.contains("execution"), "{target} {field}: {reason}");
-            }
-        }
     }
 
     #[test]

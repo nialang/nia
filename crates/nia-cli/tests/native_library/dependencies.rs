@@ -102,6 +102,43 @@ pub fun main(init: process::Init) process::ExitCode!() {
             && error.contains("`middle -> leaf`"),
         "{conflict:?}"
     );
+    // A valid shared index for the same leaf has the wrong service owner
+    // on Windows. Resolve just the outer route so duplicate-copy checks
+    // cannot mask the recorded requirement on the nested edge.
+    #[cfg(windows)]
+    {
+        let alt = root.join("shared");
+        fs::create_dir(&alt).unwrap();
+        let shared = publish_for(
+            &alt,
+            "leaf",
+            "pub fun answer() i32 { 40 }",
+            None,
+            "shared",
+            None,
+        );
+        fs::copy(shared.join("interface.nialib"), &index).unwrap();
+        let changed = support::nia_command()
+            .args(["--diagnostics-format=json", "check"])
+            .arg(&source)
+            .arg("-M")
+            .arg(format!(
+                "outer={}",
+                moved.join("interface.nialib").display()
+            ))
+            .output_timeout_in_session("check nested archive stack service before link");
+        assert!(!changed.status.success(), "{changed:?}");
+        let report: serde_json::Value = serde_json::from_slice(&changed.stderr).unwrap();
+        let failure = report["diagnostics"][0].to_string();
+        for expected in [
+            "outer -> middle -> leaf",
+            "stack probe",
+            "final_link_chkstk",
+            "image_chkstk",
+        ] {
+            assert!(failure.contains(expected), "{report}");
+        }
+    }
     fs::write(&index, original).unwrap();
 
     let artifact = fs::read_dir(&nested)

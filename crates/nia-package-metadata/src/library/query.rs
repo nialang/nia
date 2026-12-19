@@ -120,8 +120,7 @@ pub fn domain(library: &Library) -> Vec<u8> {
     append_text(&mut bytes, &library.identity());
     append_text(&mut bytes, &library.target.name());
     append_text(&mut bytes, &library.compiler);
-    let contract =
-        super::ExecutionContract::baseline(library.target, library.requires_activation());
+    let contract = library.execution();
     append_text(&mut bytes, &contract.cpu);
     append_text(
         &mut bytes,
@@ -129,6 +128,7 @@ pub fn domain(library: &Library) -> Vec<u8> {
     );
     append_text(&mut bytes, &contract.runtime);
     bytes.push(u8::from(contract.activation));
+    bytes.push(contract.stack_probe as u8);
     bytes.extend_from_slice(&contract.features.to_le_bytes());
     bytes
 }
