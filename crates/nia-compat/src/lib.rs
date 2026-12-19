@@ -604,6 +604,10 @@ pub mod abi {
     pub const MANGLE: u64 = super::PROTOCOL_EPOCH as u64;
     /// LLVM code-generation protocol epoch.
     pub const LLVM_CODEGEN: u64 = super::PROTOCOL_EPOCH as u64;
+    /// Section placement and retention apply both to individual objects and
+    /// to cached archives or executables restored without opening their inputs.
+    pub const OBJECT_SECTION_LAYOUT: &str =
+        "function-sections+data-sections+module-local-retention";
     /// Layout algorithm version.
     ///
     /// Tracks the protocol epoch so that every incompatible release line

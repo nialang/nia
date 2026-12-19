@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reuses an LLVM target machine on the worker that owns it.
+//! Object emission owns a fresh machine. Only pre-link bitcode generation
+//! may borrow a worker-local one, since it never runs object lowering.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -24,7 +25,20 @@ thread_local! {
     static TARGET_MACHINE_CONSTRUCTIONS: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(super) fn with_target_machine<T>(
+pub(super) fn create(
+    identity: &TargetMachineIdentity,
+    optimization: OptimizationLevel,
+    timings: nia_timing::TimingMode,
+) -> LlvmResult<TargetMachine> {
+    let machine = nia_timing::time_query(timings, "llvm_codegen.native_target", || {
+        TargetMachine::for_identity(identity, optimization)
+    })?;
+    #[cfg(test)]
+    TARGET_MACHINE_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
+    Ok(machine)
+}
+
+pub(super) fn with_prelink_machine<T>(
     identity: &TargetMachineIdentity,
     optimization: OptimizationLevel,
     timings: nia_timing::TimingMode,
@@ -40,11 +54,7 @@ pub(super) fn with_target_machine<T>(
                 nia_timing::emit_counter("llvm.target_machine_cache_hits", 1);
             }
         } else {
-            let machine = nia_timing::time_query(timings, "llvm_codegen.native_target", || {
-                TargetMachine::for_identity(identity, optimization)
-            })?;
-            #[cfg(test)]
-            TARGET_MACHINE_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
+            let machine = create(identity, optimization, timings)?;
             if timings.enabled() {
                 nia_timing::emit_counter("llvm.target_machine_cache_misses", 1);
             }
@@ -71,18 +81,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caches_target_machine_per_thread_and_complete_identity() {
+    fn prelink_reuse_is_scoped_to_thread_and_complete_identity() {
         std::thread::spawn(|| {
             let identity = TargetMachine::cpu_identity("x86_64-unknown-linux-gnu", "generic");
             let initial_constructions = target_machine_constructions();
-            let first = with_target_machine(
+            let first = with_prelink_machine(
                 &identity,
                 OptimizationLevel::None,
                 nia_timing::TimingMode::Off,
                 |machine| machine.target_triple().expect("read cached target triple"),
             )
             .expect("create thread-local target machine");
-            let same = with_target_machine(
+            let same = with_prelink_machine(
                 &identity,
                 OptimizationLevel::None,
                 nia_timing::TimingMode::Off,
@@ -92,7 +102,7 @@ mod tests {
             assert_eq!(first, same);
             assert_eq!(target_machine_constructions(), initial_constructions + 1);
 
-            with_target_machine(
+            with_prelink_machine(
                 &identity,
                 OptimizationLevel::Default,
                 nia_timing::TimingMode::Off,
@@ -106,7 +116,7 @@ mod tests {
             let other_thread_identity = different_identity.clone();
             std::thread::spawn(move || {
                 assert_eq!(target_machine_constructions(), 0);
-                with_target_machine(
+                with_prelink_machine(
                     &other_thread_identity,
                     OptimizationLevel::Default,
                     nia_timing::TimingMode::Off,
@@ -118,7 +128,7 @@ mod tests {
             .join()
             .expect("secondary target-machine cache test thread");
             assert_eq!(target_machine_constructions(), initial_constructions + 2);
-            with_target_machine(
+            with_prelink_machine(
                 &different_identity,
                 OptimizationLevel::Default,
                 nia_timing::TimingMode::Off,

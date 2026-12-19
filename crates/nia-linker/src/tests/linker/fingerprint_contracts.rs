@@ -256,6 +256,15 @@ fn link_result_environment_match_tracks_toolchain_target_linker_and_options() {
         .result_environment_fingerprint(linux(), toolchain)
         .expect("environment fingerprint")
         .expect("cacheable environment");
+    let mut object_environment = QueryFingerprintBuilder::new(LINK_RESULT_TOOLCHAIN_DOMAIN);
+    for part in toolchain.parts() {
+        object_environment.write_u64(part);
+    }
+    object_environment.write_str(nia_compat::abi::OBJECT_SECTION_LAYOUT);
+    assert_eq!(
+        expected.toolchain,
+        finish_link_fingerprint(object_environment)
+    );
     let components = LinkResultFingerprintComponents {
         inputs: LinkResultFingerprint::from_parts([1, 2]),
         toolchain: expected.toolchain,

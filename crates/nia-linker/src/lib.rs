@@ -762,10 +762,7 @@ impl ArchiveOptions {
                     path: PathBuf::from(&program),
                     error,
                 })?;
-        let mut toolchain = QueryFingerprintBuilder::new(ARCHIVE_TOOLCHAIN_DOMAIN);
-        for part in toolchain_identity.parts() {
-            toolchain.write_u64(part);
-        }
+        let toolchain = native_toolchain(ARCHIVE_TOOLCHAIN_DOMAIN, toolchain_identity);
         let mut target_component = QueryFingerprintBuilder::new(ARCHIVE_TARGET_DOMAIN);
         target_component.write_str(&target.name());
         let mut tool = QueryFingerprintBuilder::new(ARCHIVE_TOOL_DOMAIN);
@@ -1118,10 +1115,7 @@ impl LinkOptions {
         let Some(linker_path) = resolved_linker_path(&linker.program) else {
             return Ok(None);
         };
-        let mut toolchain = QueryFingerprintBuilder::new(LINK_RESULT_TOOLCHAIN_DOMAIN);
-        for part in toolchain_identity.parts() {
-            toolchain.write_u64(part);
-        }
+        let toolchain = native_toolchain(LINK_RESULT_TOOLCHAIN_DOMAIN, toolchain_identity);
         let mut target_component = QueryFingerprintBuilder::new(LINK_RESULT_TARGET_DOMAIN);
         target_component.write_str(&target.name());
         let form = self.form_for(target)?;
@@ -1557,6 +1551,20 @@ fn resolved_linker_path(program: &str) -> Option<PathBuf> {
         PathBuf::from(find_program_on_path(program)?)
     };
     resolved.canonicalize().ok()
+}
+
+// A direct restore can bypass codegen and its per-object fingerprints.
+// Bind both restore paths to the same object layout as fresh emission.
+fn native_toolchain(
+    domain: FingerprintDomain,
+    identity: nia_toolchain::ToolchainIdentityFingerprint,
+) -> QueryFingerprintBuilder {
+    let mut builder = QueryFingerprintBuilder::new(domain);
+    for part in identity.parts() {
+        builder.write_u64(part);
+    }
+    builder.write_str(nia_compat::abi::OBJECT_SECTION_LAYOUT);
+    builder
 }
 
 fn finish_link_fingerprint(builder: QueryFingerprintBuilder) -> LinkResultFingerprint {

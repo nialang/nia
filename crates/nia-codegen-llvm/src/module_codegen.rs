@@ -651,15 +651,15 @@ impl<'ctx, 'a> ModuleCodegen<'ctx, 'a> {
 
     pub(super) fn emit_object(
         &mut self,
-        target: &TargetMachine,
+        target: TargetMachine,
         level: PipelineLevel,
     ) -> Result<Vec<u8>, Diagnostic> {
         time_codegen_module_stage(self.timings, "emit_module", &self.source.name, || {
             self.emit_module()
         })?;
-        self.verify_aggregate_bodies_for(target)?;
+        self.verify_aggregate_bodies_for(&target)?;
         time_codegen_module_stage(self.timings, "optimize_module", &self.source.name, || {
-            optimize_module(&self.module, target, level).map_err(Self::diagnostic_from_llvm_error)
+            optimize_module(&self.module, &target, level).map_err(Self::diagnostic_from_llvm_error)
         })?;
         self.verify_inline_always_calls()?;
         time_codegen_module_stage(self.timings, "emit_object", &self.source.name, || {

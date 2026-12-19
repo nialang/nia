@@ -42,7 +42,7 @@ mod orchestration;
 mod output;
 mod program_index;
 mod readiness;
-mod target_machine_cache;
+mod target_machine;
 mod work_product;
 
 use std::{collections::HashMap, sync::Arc};
@@ -68,7 +68,6 @@ use program_index::ProgramIndex;
 use readiness::{
     CodegenPartitionPreparation, CodegenReadinessCoordinator, PreparedCodegenPartition,
 };
-use target_machine_cache::with_target_machine;
 pub use work_product::{
     CodegenUnitFingerprintComponents, CodegenUnitFingerprintSet, CodegenWorkProductInvalidation,
     CodegenWorkProductLookup, LtoModuleWorkProductCache, LtoWorkProductCaches,
@@ -1250,7 +1249,7 @@ fn emit_lto_partition(
     let memory_permit = nia_query::acquire_llvm_memory_permit()
         .map_err(|ice| vec![nia_diagnostic::Diagnostic::from(ice)])?;
     record_memory_permit(options.timings, memory_permit.waited());
-    let bitcode = with_target_machine(
+    let bitcode = target_machine::with_prelink_machine(
         target_identity,
         llvm_pipeline_level(options.optimization.level).codegen_level(),
         options.timings,
@@ -1374,37 +1373,22 @@ fn emit_native_object_partition(
         .map_err(|ice| vec![nia_diagnostic::Diagnostic::from(ice)])?;
     record_memory_permit(options.timings, memory_permit.waited());
     let bytes = time_codegen_stage(options.timings, "llvm_codegen.object_codegen", || {
-        with_target_machine(
-            &target_identity,
-            llvm_pipeline_level(options.optimization.level).codegen_level(),
-            options.timings,
-            |target| {
-                let context = time_codegen_module_stage(
-                    options.timings,
-                    "context",
-                    &module.name,
-                    Context::create,
-                )
+        let level = llvm_pipeline_level(options.optimization.level);
+        let target =
+            target_machine::create(&target_identity, level.codegen_level(), options.timings)
                 .map_err(|error| error.diagnostic())?;
-                let mut codegen =
-                    time_codegen_module_stage(options.timings, "new_module", &module.name, || {
-                        ModuleCodegen::new(
-                            &context,
-                            module,
-                            &partition,
-                            &declarations,
-                            &index,
-                            options,
-                        )
-                    })?;
-                target
-                    .configure_module(&codegen.module)
-                    .map_err(|error| error.diagnostic())?;
-                codegen.emit_object(target, llvm_pipeline_level(options.optimization.level))
-            },
-        )
+        let context =
+            time_codegen_module_stage(options.timings, "context", &module.name, Context::create)
+                .map_err(|error| error.diagnostic())?;
+        let mut codegen =
+            time_codegen_module_stage(options.timings, "new_module", &module.name, || {
+                ModuleCodegen::new(&context, module, &partition, &declarations, &index, options)
+            })?;
+        target
+            .configure_module(&codegen.module)
+            .map_err(|error| error.diagnostic())?;
+        codegen.emit_object(target, level)
     })
-    .map_err(|error| vec![error.diagnostic()])?
     .map_err(|diagnostic| vec![diagnostic])?;
     let write_error =
         time_codegen_stage(options.timings, "llvm_codegen.object_cache_publish", || {
@@ -1466,14 +1450,11 @@ fn emit_compiler_builtins_object(
     record_memory_permit(options.timings, memory_permit.waited());
     let level = compiler_builtins::pipeline_level(options.optimization.level);
     let bytes = time_codegen_stage(options.timings, "llvm_codegen.object_codegen", || {
-        with_target_machine(
-            &target_identity,
-            level.codegen_level(),
-            options.timings,
-            |target| compiler_builtins::emit_object(target, options.target, symbols, level),
-        )
-    })
-    .map_err(|error| error.diagnostic())??;
+        let target =
+            target_machine::create(&target_identity, level.codegen_level(), options.timings)
+                .map_err(|error| error.diagnostic())?;
+        compiler_builtins::emit_object(target, options.target, symbols, level)
+    })?;
     let write_error =
         time_codegen_stage(options.timings, "llvm_codegen.object_cache_publish", || {
             publish_object_work_product(

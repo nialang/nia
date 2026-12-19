@@ -36,6 +36,15 @@ fn archive_environment_fingerprint_tracks_tool_target_and_toolchain() {
     let baseline = options
         .environment_fingerprint(linux(), toolchain)
         .expect("baseline archive fingerprint");
+    let mut object_environment = QueryFingerprintBuilder::new(ARCHIVE_TOOLCHAIN_DOMAIN);
+    for part in toolchain.parts() {
+        object_environment.write_u64(part);
+    }
+    object_environment.write_str(nia_compat::abi::OBJECT_SECTION_LAYOUT);
+    assert_eq!(
+        baseline.toolchain,
+        finish_archive_fingerprint(object_environment)
+    );
 
     let target_changed = options
         .environment_fingerprint(target("aarch64-unknown-linux"), toolchain)

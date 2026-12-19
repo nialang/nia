@@ -507,6 +507,12 @@ compiler work products from the persistent codegen cache. Reuse requires the
 expected fingerprint set and a valid payload checksum. A corrupt entry is
 retired. An invalidated entry is treated as a miss. In either case, code
 generation rebuilds the object from the checked program.
+Each native object, including compiler builtins, gets its own LLVM target
+machine. This keeps section retention local to the module that declares
+`llvm.used`. A worker can reuse its target machine for pre-link bitcode.
+The section layout identity excludes objects cached before this isolation.
+Archive and executable restore checks include it too, since a cache hit
+can bypass the individual object lookups.
 This recovery does not apply to a declared static or shared library artifact.
 Those artifacts are mandatory for native imports, and a digest mismatch fails
 link planning. Source-free clients can consume checked templates from an

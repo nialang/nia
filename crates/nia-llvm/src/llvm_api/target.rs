@@ -23,12 +23,6 @@ use super::{
     AsTypeRef, BasicType, LlvmError, LlvmResult, Module, OptimizationLevel, StructType, to_c_string,
 };
 
-/// Names the section layout of every native object Nia emits: each function
-/// and each data object in a section of its own, so the linker can drop what
-/// the program never references. Object cache keys include it; change it
-/// whenever the layout changes. The bridge's `niaUseObjectSections` sets it.
-pub const OBJECT_SECTION_LAYOUT: &str = "function-sections+data-sections";
-
 unsafe extern "C" {
     fn nia_llvm_target_machine_use_object_sections(machine: LLVMTargetMachineRef);
 }
@@ -253,7 +247,10 @@ impl TargetMachine {
     ///
     /// The module must already be configured for this target machine. The
     /// returned bytes are copied out of LLVM-owned storage before it is freed.
-    pub fn emit_object<'ctx>(&self, module: &Module<'ctx>) -> LlvmResult<Vec<u8>> {
+    /// Consume the machine even on failure. LLVM object lowering retains
+    /// module-specific state, including pointers from `llvm.used` on ELF.
+    /// A later module can allocate an unrelated function at the same address.
+    pub fn emit_object<'ctx>(self, module: &Module<'ctx>) -> LlvmResult<Vec<u8>> {
         let mut message = ptr::null_mut();
         let mut buffer = ptr::null_mut();
         let failed = unsafe {
@@ -505,6 +502,54 @@ mod tests {
     }
 
     #[test]
+    fn elf_retention_belongs_to_one_object_emission() {
+        let context = super::super::Context::create().unwrap();
+        let machine = || {
+            TargetMachine::for_identity(
+                &TargetMachine::cpu_identity("x86_64-unknown-linux-gnu", "x86-64"),
+                OptimizationLevel::None,
+            )
+            .unwrap()
+        };
+        let target = machine();
+        let module = parse_test_ir(
+            &context,
+            "retention",
+            r#"
+                @llvm.used = appending global [1 x ptr] [ptr @entry], section "llvm.metadata"
+                define void @entry() { ret void }
+            "#,
+            &target,
+        );
+        let retained = target.emit_object(&module).unwrap();
+        // Preserve the function's pointer across emissions. Dropping a
+        // module and relying on allocator address reuse makes this flaky.
+        // SAFETY: llvm.used is an unreferenced global owned by this live
+        // test module. No handle to it survives the deletion.
+        unsafe {
+            let used =
+                llvm_sys::core::LLVMGetNamedGlobal(module.as_mut_ptr(), c"llvm.used".as_ptr());
+            assert!(!used.is_null());
+            llvm_sys::core::LLVMDeleteGlobal(used);
+        }
+        module.verify().unwrap();
+        let ordinary = machine().emit_object(&module).unwrap();
+        let clean = machine();
+        let reference = parse_test_ir(
+            &context,
+            "retention",
+            "define void @entry() { ret void }",
+            &clean,
+        );
+        let fresh = clean.emit_object(&reference).unwrap();
+        // The GNU retain section flag changes EI_OSABI from SYSV to GNU.
+        assert_eq!(retained[7], 3);
+        assert_eq!(fresh[7], 0);
+        assert_eq!(ordinary[7], fresh[7]);
+        assert_eq!(ordinary, fresh);
+    }
+
+    #[test]
     fn configures_module_and_emits_native_object() {
         let context = super::super::Context::create().expect("create LLVM context");
         let module = context
@@ -558,7 +603,8 @@ mod tests {
         unsafe {
             llvm_sys::core::LLVMSetModuleInlineAsm2(module.as_mut_ptr(), "".as_ptr().cast(), 0);
         }
-        target
+        TargetMachine::for_identity(&test_host_identity(), OptimizationLevel::None)
+            .expect("create target machine after a failed emission")
             .emit_object(&module)
             .expect("valid module after an earlier error");
     }

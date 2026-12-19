@@ -26,5 +26,5 @@ llvm::lto::ThinBackend niaThinBackend(llvm::ThreadPoolStrategy Parallelism,
 // `llvm.used` retains. Every native object Nia emits has this layout: the
 // target machines code generation creates
 // (`nia_llvm_target_machine_use_object_sections`) and both LTO drivers apply
-// it. Object cache keys name it as `nia_llvm::target::OBJECT_SECTION_LAYOUT`.
+// it. Native cache keys name it as `nia_compat::abi::OBJECT_SECTION_LAYOUT`.
 void niaUseObjectSections(llvm::TargetOptions &Options);

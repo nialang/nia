@@ -594,7 +594,7 @@ pub(crate) fn pipeline_level(level: nia_opt::NiaOptimizationLevel) -> PipelineLe
 }
 
 pub(crate) fn emit_object(
-    target: &TargetMachine,
+    target: TargetMachine,
     artifact_target: nia_target::TargetConfig,
     symbols: CompilerBuiltinSymbols,
     level: PipelineLevel,
@@ -609,7 +609,7 @@ pub(crate) fn emit_object(
     emit_routines(&context, &module, symbols, artifact_target)?;
     yield_to_other_definitions(&module, symbols, artifact_target)?;
     module.verify().map_err(diagnostic_from_llvm_error)?;
-    optimize_module(&module, target, level).map_err(diagnostic_from_llvm_error)?;
+    optimize_module(&module, &target, level).map_err(diagnostic_from_llvm_error)?;
     target
         .emit_object(&module)
         .map_err(diagnostic_from_llvm_error)
