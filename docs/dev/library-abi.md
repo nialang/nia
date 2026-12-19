@@ -705,6 +705,14 @@ before reading its slot. Failure drops the loader reference before making
 the binding available again. A successful binding cannot be unloaded or
 replaced in this process.
 
+The binding contention test runs the installer on the calling thread and
+attempts another load both from inside the installer and from a second OS
+thread. It checks `Busy` on both attempts, first on a failed installation
+and again on retry. An observer thread starts before the installer writes
+its result, waits for readiness, checks the result and `AlreadyLoaded`, and
+calls a real export through a separately generated plugin binding. The
+test runs on Windows x64 and Linux x86-64. Both Darwin clients cross-link.
+
 The standard library opens a trusted absolute path. Windows limits DLL
 dependency search to the image directory and System32 and verifies the
 module containing the query address. Darwin uses `RTLD_FIRST` with local,

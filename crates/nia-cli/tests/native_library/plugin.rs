@@ -895,6 +895,67 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert_eq!(run.status.code(), Some(0), "{run:?}");
 }
 
+fn build_concurrent_plugin_client(root: &Path, target: Option<&str>) -> std::path::PathBuf {
+    let package = super::shared::publish_for(
+        root,
+        "concurrent",
+        "pub fun answer() i32 { 42 }",
+        None,
+        "shared",
+        target,
+    );
+    let index = package.join("interface.nialib");
+    let symbol = super::PublishedIndex::read(&index).symbol();
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        include_str!("plugin_concurrency.nia").replace("QUERY_SYMBOL", &symbol),
+    )
+    .unwrap();
+    let executable = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let mut command = support::nia_command();
+    if let Some(target) = target {
+        command.args(["--target", target]);
+    }
+    let built = command
+        .args(["emit", "--exe"])
+        .arg(&source)
+        .arg("--plugin")
+        .arg(format!("frames={}", index.display()))
+        .args(["--release", "-o"])
+        .arg(&executable)
+        .output_timeout_in_session("build a plugin binding contention client");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    executable
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn concurrent_plugin_client_cross_links_for_darwin() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-darwin-threads");
+    for target in ["x86_64-apple-macos", "aarch64-apple-macos"] {
+        let dir = root.join(target);
+        fs::create_dir(&dir).unwrap();
+        assert!(build_concurrent_plugin_client(&dir, Some(target)).is_file());
+    }
+}
+
+#[test]
+fn plugin_binding_rejects_reentrant_and_concurrent_installers() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-concurrent");
+    let executable = build_concurrent_plugin_client(&root, None);
+    let run = Command::new(executable)
+        .arg(shared_image(&root.join("concurrent")))
+        .output_timeout_for_runtime("contend with an active plugin installer");
+    assert_eq!(run.status.code(), Some(42), "{run:?}");
+}
+
 #[test]
 fn plugin_binds_only_a_complete_compatible_image_at_runtime() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);

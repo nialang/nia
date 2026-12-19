@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using frames;
+using std::plugin;
+using std::plugin::LoadError;
+using std::process;
+
+static mut binding: plugin::Binding = plugin::unbound;
+static mut installed: usize = 0;
+static mut observedBusy: bool = false;
+static mut observer: usize = 0;
+const symbol = b"QUERY_SYMBOL\x00";
+
+fun reject(query: plugin::Query) bool {
+    _ = query;
+    false
+}
+
+fun busy() bool {
+    if binding.isLoaded() { return false; }
+    match binding.load(b"relative", symbol, &reject) {
+        LoadError::Busy! => true,
+        _ => false,
+    }
+}
+
+fun competingLoad(ready: usize) bool {
+    if ready == 0 { return busy(); }
+    // The harness has a process timeout. Only the acquire load of ready
+    // synchronizes this reader with the installer's subsequent write.
+    while not binding.isLoaded() {}
+    if installed != 42 { return false; }
+    match binding.load(b"relative", symbol, &reject) {
+        LoadError::AlreadyLoaded! => frames::answer() == 42,
+        _ => false,
+    }
+}
+
+@[if os == "windows"]
+extern fun LoadLibraryExW(path: &u16, file: usize, flags: u32) usize;
+@[if os == "windows"]
+extern fun GetProcAddress(image: usize, name: &u8) usize;
+@[if os == "windows"]
+extern fun FreeLibrary(image: usize) i32;
+@[if os == "windows"]
+extern fun WaitForSingleObject(handle: usize, milliseconds: u32) u32;
+@[if os == "windows"]
+extern fun CloseHandle(handle: usize) i32;
+@[if os == "windows"]
+type CreateThread = &extern fun(usize, usize, &extern fun(usize) u32, usize, u32, usize) usize;
+@[if os == "windows"]
+static mut outcome: bool = false;
+@[if os == "windows"]
+extern fun worker(ready: usize) u32 {
+    outcome = competingLoad(ready);
+    0
+}
+
+@[if os == "windows"]
+fun startThread(ready: usize) usize {
+    // Resolve the test-only CreateThread outside the std import list.
+    let kernel: [u16; 13] = [107,101,114,110,101,108,51,50,46,100,108,108,0];
+    let handle = LoadLibraryExW(&kernel[0], 0, 0x800);
+    if handle == 0 { return 0; }
+    defer { _ = FreeLibrary(handle); };
+    let address = GetProcAddress(handle, &b"CreateThread\x00"[0]);
+    if address == 0 { return 0; }
+    let create = (&address as &CreateThread).*;
+    outcome = false;
+    create(0, 0, &worker, ready, 0, 0)
+}
+
+@[if os == "windows"]
+fun joinThread(thread: usize) bool {
+    defer { _ = CloseHandle(thread); };
+    WaitForSingleObject(thread, u32::MAX) == 0 and outcome
+}
+
+@[if os == "linux"]
+extern fun pthread_create(thread: &mut usize, attributes: usize, start: &extern fun(usize) usize, argument: usize) i32;
+@[if os == "linux"]
+extern fun pthread_join(thread: usize, result: &mut usize) i32;
+
+// Darwin's production libSystem stub has no test-only thread imports.
+@[if os == "macos"]
+extern fun dlsym(image: usize, name: &u8) usize;
+@[if os == "macos"]
+const defaultScope: usize = usize::MAX - 1;
+@[if os == "macos"]
+type ThreadCreate = &extern fun(&mut usize, usize, &extern fun(usize) usize, usize) i32;
+@[if os == "macos"]
+type ThreadJoin = &extern fun(usize, &mut usize) i32;
+@[if os == "macos"]
+fun pthread_create(thread: &mut usize, attributes: usize, start: &extern fun(usize) usize, argument: usize) i32 {
+    let address = dlsym(defaultScope, &b"pthread_create\x00"[0]);
+    if address == 0 { return 1; }
+    (&address as &ThreadCreate).*(thread, attributes, start, argument)
+}
+@[if os == "macos"]
+fun pthread_join(thread: usize, result: &mut usize) i32 {
+    let address = dlsym(defaultScope, &b"pthread_join\x00"[0]);
+    if address == 0 { return 1; }
+    (&address as &ThreadJoin).*(thread, result)
+}
+
+@[if os != "windows"]
+extern fun worker(ready: usize) usize {
+    if competingLoad(ready) { 1 } else { 0 }
+}
+
+@[if os != "windows"]
+fun startThread(ready: usize) usize {
+    let mut thread: usize = 0;
+    if pthread_create(&mut thread, 0, &worker, ready) != 0 { return 0; }
+    thread
+}
+
+@[if os != "windows"]
+fun joinThread(thread: usize) bool {
+    let mut result: usize = 0;
+    pthread_join(thread, &mut result) == 0 and result == 1
+}
+
+fun concurrentBusy() bool {
+    let thread = startThread(0);
+    thread != 0 and joinThread(thread)
+}
+
+fun failFirst(query: plugin::Query) bool {
+    _ = query;
+    observedBusy = busy() and concurrentBusy();
+    false
+}
+
+fun commit(query: plugin::Query) bool {
+    _ = query;
+    if not busy() or not concurrentBusy() { return false; }
+    observer = startThread(1);
+    if observer == 0 { return false; }
+    installed = frames::answer() as usize;
+    true
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) {
+        ?value => value,
+        null => return process::ExitCode(1)!,
+    };
+    match binding.load(path.bytes(), symbol, &failFirst) {
+        LoadError::Incompatible! => {},
+        _ => return process::ExitCode(2)!,
+    }
+    if not observedBusy or binding.isLoaded() { return process::ExitCode(3)!; }
+    match frames::load(path.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(4)!,
+    }
+    match binding.load(path.bytes(), symbol, &commit) {
+        !_ => {},
+        _ => return process::ExitCode(5)!,
+    }
+    if not joinThread(observer) { return process::ExitCode(6)!; }
+    process::ExitCode(42)!
+}
