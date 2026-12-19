@@ -576,27 +576,30 @@ fn output_timeout_inner(command: &mut Command, context: &str) -> Output {
         .stderr
         .take()
         .expect("stderr pipe was configured before spawn");
-    let stdout_reader = thread::spawn(move || read_pipe(stdout));
-    let stderr_reader = thread::spawn(move || read_pipe(stderr));
-
     let started = Instant::now();
+    let stdout_reader = capture_pipe(stdout);
+    let stderr_reader = capture_pipe(stderr);
     let wait = wait_child_timeout(&mut child, timeout, context);
     let run_time = started.elapsed();
-    let stdout = join_reader(stdout_reader, context, "stdout");
-    let stderr = join_reader(stderr_reader, context, "stderr");
-    let status = match wait {
-        Ok(status) => status,
-        Err(()) => panic!(
+    // A descendant may still hold either pipe after its parent exits.
+    let stdout = finish_capture(stdout_reader, timeout.saturating_sub(started.elapsed()));
+    let stderr = finish_capture(stderr_reader, timeout.saturating_sub(started.elapsed()));
+    let status = wait.unwrap_or_else(|()| {
+        let diagnostic = |stream: &io::Result<Vec<u8>>| match stream {
+            Ok(bytes) => output_tail(bytes),
+            Err(error) => error.to_string(),
+        };
+        panic!(
             "{context}: command timed out after {timeout:?}; run_time={run_time:?}\nstdout tail:\n{}\nstderr tail:\n{}",
-            output_tail(&stdout),
-            output_tail(&stderr),
-        ),
-    };
+            diagnostic(&stdout),
+            diagnostic(&stderr),
+        )
+    });
 
     Output {
         status,
-        stdout,
-        stderr,
+        stdout: stdout.unwrap_or_else(|error| panic!("{context}: stdout: {error}")),
+        stderr: stderr.unwrap_or_else(|error| panic!("{context}: stderr: {error}")),
     }
 }
 
@@ -667,20 +670,50 @@ fn acquire_command_resources(workload: TestWorkload) -> Option<TestResourceSessi
     })
 }
 
-fn read_pipe<R: Read>(mut pipe: R) -> io::Result<Vec<u8>> {
+const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_pipe<R: Read>(mut pipe: R, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes).map(|_| bytes)
+    pipe.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+    if bytes.len() == limit {
+        // Keep draining a verbose child so it can finish. Never hand a
+        // truncated diagnostic, IR dump or JSON message to an assertion.
+        let extra = io::copy(&mut pipe, &mut io::sink())?;
+        if extra != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("exceeded {limit} byte capture limit by {extra} bytes"),
+            ));
+        }
+    }
+    Ok(bytes)
 }
 
-fn join_reader(
-    reader: thread::JoinHandle<io::Result<Vec<u8>>>,
-    context: &str,
-    stream: &str,
-) -> Vec<u8> {
+fn capture_pipe(
+    pipe: impl Read + Send + 'static,
+) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(read_pipe(pipe, MAX_CAPTURE_BYTES));
+    });
+    rx
+}
+
+fn finish_capture(
+    reader: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    remaining: Duration,
+) -> io::Result<Vec<u8>> {
     reader
-        .join()
-        .unwrap_or_else(|_| panic!("{context}: {stream} reader panicked"))
-        .unwrap_or_else(|error| panic!("{context}: failed to read {stream}: {error}"))
+        .recv_timeout(remaining)
+        .map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pipe remained open past the command deadline",
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                io::Error::other("pipe reader stopped")
+            }
+        })?
 }
 
 #[cfg(unix)]
@@ -1324,6 +1357,34 @@ mod tests {
             .expect("spawn process-tree descendant");
         std::mem::forget(child);
         thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn capture_deadline_accepts_ready_bytes_without_waiting_for_an_open_pipe() {
+        let (sender, pending) = std::sync::mpsc::channel();
+        let error = finish_capture(pending, Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(sender);
+        let (sender, ready) = std::sync::mpsc::channel();
+        sender.send(Ok(vec![42])).unwrap();
+        assert_eq!(finish_capture(ready, Duration::ZERO).unwrap(), [42]);
+    }
+
+    #[test]
+    fn capture_rejects_overflow_and_drains_the_writer() {
+        for len in [0, 8191, 8192, 8193, 32768] {
+            let bytes = vec![0x81; len];
+            let mut source = bytes.as_slice();
+            let result = read_pipe(&mut source, 8192);
+            assert!(source.is_empty(), "left the writer blocked at {len}");
+            if len <= 8192 {
+                assert_eq!(result.unwrap(), bytes);
+            } else {
+                assert!(
+                    matches!(result, Err(error) if error.kind() == io::ErrorKind::FileTooLarge)
+                );
+            }
+        }
     }
 
     #[test]

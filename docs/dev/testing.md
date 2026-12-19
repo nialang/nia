@@ -117,7 +117,11 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
 - Run child commands with the `CommandExt` helpers
   (`output_timeout_for_compiler`, `output_timeout_for_build`,
   `output_timeout_for_runtime`, `output_timeout_in_session`). They apply
-  timeouts, bounded output, and process-tree cleanup. Unix commands get a
+  timeouts, bounded output, and process-tree cleanup. Each captured stream
+  has a 64 MiB limit. The reader drains excess bytes so a writer can finish,
+  then fails the test with the stream name and excess size. Assertions never
+  receive truncated output. Waiting for pipe closure shares the command
+  deadline, including when a descendant inherits a pipe. Unix commands get a
   dedicated process group that receives TERM followed by KILL. Windows
   commands get a new process group and timeout cleanup uses `taskkill /T /F`
   so descendants cannot keep captured output pipes open.
