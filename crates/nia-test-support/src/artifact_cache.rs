@@ -124,6 +124,17 @@ fn prune(base: &Path, current: &Path) -> io::Result<()> {
         }
     }
     candidates.sort_unstable();
+    #[cfg(test)]
+    if base.to_string_lossy().contains("cache-cross-process") {
+        eprintln!(
+            "registration {:?}: {:?}",
+            current.file_name(),
+            candidates
+                .iter()
+                .map(|(time, path)| (time, path.file_name()))
+                .collect::<Vec<_>>()
+        );
+    }
     let mut retained = false;
     for (_, root) in candidates.into_iter().rev() {
         if let Err(error) = retire(&root, &mut retained) {
@@ -140,12 +151,18 @@ fn retire(root: &Path, retained: &mut bool) -> io::Result<()> {
     let path = root.with_extension("lease");
     let lease = open_existing_lease(&path)?;
     match lease.try_lock() {
-        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::WouldBlock) => {
+            #[cfg(test)]
+            eprintln!("busy {:?}", root.file_name());
+            return Ok(());
+        }
         Err(fs::TryLockError::Error(error)) => return Err(error),
         Ok(()) => {}
     }
     if directory_exists(root)? {
         if !*retained {
+            #[cfg(test)]
+            eprintln!("retained {:?}", root.file_name());
             *retained = true;
             return Ok(());
         }
@@ -320,6 +337,7 @@ mod tests {
         let mut previous: Option<PathBuf> = None;
         let mut stale: Option<PathBuf> = None;
         for image in 2..=34 {
+            eprintln!("image {image} stale={stale:?} previous={previous:?}");
             fs::write(&other, [image]).unwrap();
             let current = TestCompiler::open(&other, &base).unwrap();
             assert_eq!(fs::read(active.join("product")).unwrap(), [1]);
@@ -327,6 +345,14 @@ mod tests {
             assert!(current.root.with_extension("lease").is_file());
             fs::write(current.root.join("product"), [image]).unwrap();
             stamp(&current._lease, image);
+            eprintln!(
+                "after stamping {:?} lease={:?} from path={:?}",
+                current.root.file_name(),
+                current._lease.metadata().unwrap().modified(),
+                fs::metadata(current.root.with_extension("lease"))
+                    .unwrap()
+                    .modified()
+            );
             if let Some(root) = stale {
                 assert!(!root.try_exists().unwrap());
                 assert!(!root.with_extension("lease").try_exists().unwrap());
