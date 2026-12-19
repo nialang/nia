@@ -348,6 +348,34 @@ fn cargo_hash_counts_distinguish_units_from_paths_in_mixed_profiles() {
 }
 
 #[test]
+fn incomplete_build_listing_does_not_invent_a_shorter_package_name() {
+    let root = test_dir("storage-ambiguous-build");
+    fs::write(root.join(".cargo-build-lock"), []).unwrap();
+    let package = "pkg-0123456789abcdef";
+    let dir = root.join("build").join(package);
+    fs::create_dir_all(dir.join("fedcba9876543210")).unwrap();
+    let skipped = groups(&root, "build", "3");
+    assert_eq!(skipped[0]["measurement_complete"], false);
+    assert_eq!(skipped[0]["stem"], Value::Null);
+    assert_eq!(skipped[0]["distinct_hashes"], Value::Null);
+    let partial = groups(&root, "build", "4");
+    assert_eq!(partial[0]["measurement_complete"], false);
+    assert_eq!(partial[0]["stem"], package);
+    assert_eq!(partial[0]["distinct_hashes"], 1);
+    let full = groups(&root, "build", "5");
+    assert_eq!(full[0]["measurement_complete"], true);
+    assert_eq!(full[0]["stem"], package);
+
+    // A complete direct listing is enough to identify an older build
+    // directory even if descendants could not be measured.
+    fs::rename(dir.join("fedcba9876543210"), dir.join("out")).unwrap();
+    let older = groups(&root, "build", "4");
+    assert_eq!(older[0]["measurement_complete"], false);
+    assert_eq!(older[0]["stem"], "pkg");
+    assert_eq!(older[0]["distinct_hashes"], 1);
+}
+
+#[test]
 fn grouped_storage_counts_only_hashes_seen_within_the_walk_budget() {
     let root = test_dir("storage-unit-budget");
     fs::write(root.join(".cargo-build-lock"), []).unwrap();

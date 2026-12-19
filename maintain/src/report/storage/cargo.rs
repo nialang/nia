@@ -57,7 +57,8 @@ fn stem<'a>(
     kind: Kind,
     name: &'a str,
     metadata: &Metadata,
-    unit_child: bool,
+    nested_hashes: &[String],
+    direct_children: Option<usize>,
 ) -> Option<(&'a str, Option<&'a str>)> {
     if nia_compat::is_link_or_reparse_point(metadata) {
         return None;
@@ -74,11 +75,14 @@ fn stem<'a>(
         Kind::CargoBuildIntermediates if metadata.is_dir() => {
             // Cargo 1.100 stores units under a named parent. Older build
             // script directories include the unit hash in their own name.
-            if unit_child {
-                (name, None)
-            } else {
+            if nested_hashes.is_empty() {
+                // A package name can itself end in a hash-like suffix.
+                // Rule out unseen nested units before stripping it.
+                direct_children?;
                 let (stem, hash) = hashed_stem(name)?;
                 (stem, Some(hash))
+            } else {
+                (name, None)
             }
         }
         Kind::CargoDependencies if metadata.is_file() => {
@@ -137,7 +141,7 @@ fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
     for path in reserve_level(&directory, &mut remaining)? {
         let metadata = inspect(&path)?;
         let mut children = Vec::new();
-        let (_, measurement) =
+        let (direct_children, measurement) =
             limits.row(&path, &metadata, &mut remaining, |child: &Path, meta| {
                 if kind == Kind::CargoBuildIntermediates
                     && meta.is_dir()
@@ -151,7 +155,7 @@ fn collect(options: &Options) -> MaintainResult<Vec<Group>> {
         let (name, hash) = path
             .file_name()
             .and_then(|s| s.to_str())
-            .and_then(|s| stem(kind, s, &metadata, !children.is_empty()))
+            .and_then(|s| stem(kind, s, &metadata, &children, direct_children))
             .map_or((None, None), |(name, hash)| (Some(name.to_owned()), hash));
         let (group, seen) = groups.entry(name.clone()).or_insert_with(|| {
             (

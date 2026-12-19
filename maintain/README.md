@@ -75,7 +75,10 @@ baselines.
   counts different observed filename hashes per stem, including immediate
   unit directories inside named build parents. Repeated extensions and
   codegen objects for one hash count once. The unknown group has no hash
-  count (`null` in JSON, `-` in text). Partial counts are lower bounds. Check
+  count (`null` in JSON, `-` in text). A build directory stays unknown
+  when the walk could not list all its immediate children and saw no
+  nested unit. This prevents a hash-like package suffix from being
+  counted as a unit. Partial counts are lower bounds. Check
   `incomplete_members` and `measurement_complete` before ranking groups.
   An unrecognized stem appears as `null` in JSON or `<unknown>` in text.
   The stem is a filename hint. Several packages can have a target of the

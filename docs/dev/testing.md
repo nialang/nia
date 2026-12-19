@@ -231,7 +231,10 @@ subprocess go through `nia-test-support` instead of spawning bare commands:
   unrelated crates. Compare `members` (immediate paths) with
   `distinct_hashes` (observed hashes per stem, including nested build units).
   Several codegen objects can belong to one hash. The unknown row has a
-  null hash count. Incomplete groups report lower bounds. Neither value
+  null hash count. With a tight budget, a build directory can remain
+  unknown until a nested unit is found or the direct listing finishes.
+  Raise the limit before comparing groups. Incomplete groups report lower
+  bounds. Neither value
   establishes package ownership or how much disk space can be reclaimed.
 - Cargo owns its [build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html).
   Cargo 1.100 changed the internal layout. A checkout used by different
