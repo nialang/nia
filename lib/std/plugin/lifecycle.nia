@@ -11,7 +11,7 @@ const limit: usize = 256;
 // Only the atomic phase word lives in the provider image.
 struct Node {
     phase: &mut usize,
-    init: &fun() bool,
+    init: &fun() LoadError!(),
     shutdown: &fun() (),
 }
 
@@ -54,7 +54,7 @@ extend Plan {
         }
     }
 
-    pub fun add(&mut self, phase: &mut usize, init: &fun() bool, shutdown: &fun() ()) bool {
+    pub fun add(&mut self, phase: &mut usize, init: &fun() LoadError!(), shutdown: &fun() ()) bool {
         for index in 0..self.count {
             let existing = self.entry(index);
             if existing.phase as usize == phase as usize {
@@ -103,7 +103,7 @@ extend Plan {
         }
         while completed < owned {
             let node = self.entry(completed);
-            if not node.init() { return .InitializationFailed!; }
+            node.init().?;
             completed += 1;
         }
         committed = true;

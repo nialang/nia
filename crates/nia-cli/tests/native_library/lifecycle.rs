@@ -65,13 +65,13 @@ fn shared_diamond_rolls_back_then_reuses_a_pinned_leaf() {
         r#"
 static mut events: u64 = 0;
 static mut allowed: bool = false;
-static mut failSecond: bool = true;
+static mut nextFailure: u64 = 2;
 type Observer = &fun() bool;
 static mut observeAddress: usize = 0;
 pub fun observe(check: &fun() bool) () { observeAddress = check as usize; }
 pub fun record(n: u64) bool {
     events = events * 10 + n;
-    if n == 2 and failSecond { failSecond = false; return false; }
+    if n == nextFailure and n < 4 { nextFailure += 1; return false; }
     if n == 4 {
         let check = (&observeAddress as &Observer).*;
         if not check() { events = 999; }
@@ -126,7 +126,12 @@ pub fun answer() i32 { left::answer() + right::answer() }
         true,
     );
     let source = root.join("client.nia");
-    fs::write(&source, include_str!("diamond.nia")).unwrap();
+    let identity = |name| super::PublishedIndex::read(&index(name)).identity();
+    let program = include_str!("diamond.nia")
+        .replace("LEFT_IDENTITY", &identity("left"))
+        .replace("RIGHT_IDENTITY", &identity("right"))
+        .replace("TREE_IDENTITY", &identity("tree"));
+    fs::write(&source, program).unwrap();
     let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = support::nia_command();
     cmd.args(["emit", "--exe"]).arg(&source).arg("-o").arg(&exe);

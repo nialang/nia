@@ -3,6 +3,7 @@ using frames;
 using std::plugin;
 using std::plugin::LoadError;
 using std::process;
+using std::slice;
 
 static mut binding: plugin::Binding = plugin::unbound;
 static mut installed: usize = 0;
@@ -128,14 +129,14 @@ fun concurrentBusy() bool {
 fun failFirst(query: plugin::Query) LoadError!() {
     _ = query;
     observedBusy = busy() and concurrentBusy();
-    .InitializationFailed!
+    plugin::initializationFailed(b"installer")!
 }
 
 fun commit(query: plugin::Query) LoadError!() {
     _ = query;
     if not busy() or not concurrentBusy() { return .Busy!; }
     observer = startThread(1);
-    if observer == 0 { return .InitializationFailed!; }
+    if observer == 0 { return .Incompatible!; }
     installed = frames::answer() as usize;
     !()
 }
@@ -146,7 +147,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
         null => return process::ExitCode(1)!,
     };
     match binding.load(path.bytes(), symbol, &failFirst) {
-        LoadError::InitializationFailed! => {},
+        LoadError::InitializationFailed(id)! => {
+            if not id.bytes().equals(b"installer") { return process::ExitCode(7)!; }
+        },
         _ => return process::ExitCode(2)!,
     }
     if not observedBusy or binding.isLoaded() { return process::ExitCode(3)!; }

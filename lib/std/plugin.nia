@@ -1,18 +1,44 @@
 // Runtime support for compiler-generated native library bindings.
 using root::atomic;
 using root::builtin;
+using root::slice;
 using root::os::maxPathBytes;
 pub(root) module image;
 pub module lifecycle;
+
+// Three identifiers of at most 64 bytes, three dots and a decimal u32 epoch.
+const maxIdentityBytes: usize = 3 * 64 + 3 + 10;
+
+/// An owned publisher.name.series.epoch, independent of the image lifetime.
+pub struct LibraryIdentity {
+    storage: [u8; maxIdentityBytes],
+    length: u8,
+}
+
+extend LibraryIdentity {
+    pub fun bytes(&self) &[u8] { &self.storage[0..self.length as usize] }
+}
 
 pub enum LoadError {
     InvalidPath,
     OpenFailed,
     MissingQuery,
     Incompatible,
-    InitializationFailed,
+    InitializationFailed(LibraryIdentity),
     Busy,
     AlreadyLoaded,
+}
+
+/// Generated providers copy their checked identity only on the failure path.
+/// The returned error must survive both rollback and image release.
+pub fun initializationFailed(identity: &[u8]) LoadError {
+    if identity.len() == 0 or identity.len() > maxIdentityBytes { return .Incompatible; }
+    let mut value: LibraryIdentity = .{
+        storage: [0; maxIdentityBytes],
+        length: identity.len() as u8,
+    };
+    _ = (&mut value.storage[..]).copyFrom(identity);
+    LoadError::InitializationFailed(value)
 }
 
 const empty: usize = 0;

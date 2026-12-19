@@ -2,6 +2,8 @@ using std::plugin::LoadError;
 using std::plugin::lifecycle;
 using std::plugin::lifecycle::Plan;
 using std::process;
+using std::plugin;
+using std::slice;
 
 static mut events: u64 = 0;
 static mut fail: bool = true;
@@ -11,15 +13,19 @@ static mut last: usize = 0;
 static mut many: [usize; 257] = [0; 257];
 
 fun record(n: u64) () { events = events * 10 + n; }
-fun startFirst() bool { record(1); true }
-fun startSecond() bool {
+fun startFirst() LoadError!() { record(1); !() }
+fun startSecond() LoadError!() {
     record(2);
     match lifecycle::activate(&tree) {
-        LoadError::Busy! => true,
-        _ => false,
+        LoadError::Busy! => !(),
+        _ => .Incompatible!,
     }
 }
-fun startLast() bool { record(3); not fail }
+fun startLast() LoadError!() {
+    record(3);
+    if fail { return plugin::initializationFailed(b"last")!; }
+    !()
+}
 fun stopFirst() () { record(4); }
 fun stopSecond() () { record(5); }
 fun stopLast() () { record(6); }
@@ -49,7 +55,7 @@ fun invalid(collect: lifecycle::Collect) bool {
 
 fun failed() bool {
     match lifecycle::activate(&tree) {
-        LoadError::InitializationFailed! => true,
+        LoadError::InitializationFailed(id)! => id.bytes().equals(b"last"),
         _ => false,
     }
 }
@@ -61,8 +67,26 @@ fun succeeds(collect: lifecycle::Collect) bool {
     }
 }
 
+fun rejects(identity: &[u8]) bool {
+    match plugin::initializationFailed(identity) {
+        LoadError::Incompatible => true,
+        _ => false,
+    }
+}
+
 pub fun main(init: process::Init) process::ExitCode!() {
     _ = init;
+    let longest = [b'x'; 205];
+    let tooLong = [b'x'; 206];
+    match plugin::initializationFailed(&longest[..]) {
+        LoadError::InitializationFailed(id) => {
+            if not id.bytes().equals(&longest[..]) { return process::ExitCode(9)!; }
+        },
+        _ => return process::ExitCode(10)!,
+    }
+    if not rejects(&tooLong[..]) or not rejects(b"") {
+        return process::ExitCode(11)!;
+    }
     if not invalid(&cycle) or events != 0 { return process::ExitCode(1)!; }
     if not invalid(&conflict) or events != 0 { return process::ExitCode(7)!; }
     if not invalid(&oversized) or events != 0 { return process::ExitCode(8)!; }

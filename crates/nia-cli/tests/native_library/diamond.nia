@@ -3,6 +3,7 @@ using leaf;
 using tree;
 using std::plugin::LoadError;
 using std::process;
+using std::slice;
 
 fun reenter() bool {
     if tree::isCompatible() { return false; }
@@ -26,19 +27,31 @@ pub fun main(init: process::Init) process::ExitCode!() {
         }
         if tree::isCompatible() or journal::take() != 0 { return process::ExitCode(14)!; }
     }
-    match tree::load(treePath.bytes()) {
-        LoadError::InitializationFailed! => {},
+    let left = match tree::load(treePath.bytes()) {
+        LoadError::InitializationFailed(id)! => id,
         _ => return process::ExitCode(15)!,
-    }
+    };
     if tree::isCompatible() or journal::take() != 125 { return process::ExitCode(16)!; }
+    let right = match tree::load(treePath.bytes()) {
+        LoadError::InitializationFailed(id)! => id,
+        _ => return process::ExitCode(18)!,
+    };
+    if tree::isCompatible() or journal::take() != 12365 { return process::ExitCode(19)!; }
+    if not left.bytes().equals(b"LEFT_IDENTITY") or not right.bytes().equals(b"RIGHT_IDENTITY") {
+        return process::ExitCode(20)!;
+    }
     match tree::load(treePath.bytes()) {
-        LoadError::InitializationFailed! => {},
+        LoadError::InitializationFailed(id)! => {
+            if not id.bytes().equals(b"TREE_IDENTITY") { return process::ExitCode(21)!; }
+        },
         _ => return process::ExitCode(5)!,
     }
     if tree::isCompatible() or journal::take() != 1234765 { return process::ExitCode(6)!; }
     match leaf::load(base.bytes()) { !_ => {}, _ => return process::ExitCode(7)!, }
     match tree::load(treePath.bytes()) {
-        LoadError::InitializationFailed! => {},
+        LoadError::InitializationFailed(id)! => {
+            if not id.bytes().equals(b"TREE_IDENTITY") { return process::ExitCode(21)!; }
+        },
         _ => return process::ExitCode(8)!,
     }
     if tree::isCompatible() or journal::take() != 123476 { return process::ExitCode(9)!; }
@@ -46,5 +59,8 @@ pub fun main(init: process::Init) process::ExitCode!() {
     match tree::load(treePath.bytes()) { !_ => {}, _ => return process::ExitCode(10)!, }
     if not tree::isCompatible() or journal::take() != 234 { return process::ExitCode(11)!; }
     if tree::answer() != 42 or journal::take() != 0 { return process::ExitCode(12)!; }
+    if not left.bytes().equals(b"LEFT_IDENTITY") or not right.bytes().equals(b"RIGHT_IDENTITY") {
+        return process::ExitCode(22)!;
+    }
     process::ExitCode(0)!
 }

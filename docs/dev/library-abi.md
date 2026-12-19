@@ -815,7 +815,18 @@ effects. Provider bindings join the outer transaction, so a hook can call
 its already initialized dependencies. Siblings are visited by module name.
 The installer returns `Incompatible` for an invalid table, collector or plan.
 Reentering a loading binding or encountering a reserved dependency returns
-`Busy`. A hook returning false yields `InitializationFailed` after rollback.
+`Busy`. A hook returning false yields
+`LoadError::InitializationFailed(identity)` after rollback. The generated
+adapter for the failing provider copies its own canonical
+`publisher.name.series.epoch` into a `std::plugin::LibraryIdentity` on the
+failure path. This identifies the dependency even if it was reached through
+another plugin or an archive. The identity owns its bytes and survives
+image release and later retries. `identity.bytes()` borrows that value,
+so keep the value alive while reading the slice. The maximum is 205 bytes
+(three 64-byte identifiers, three dots and ten decimal digits for the epoch).
+The compiler-facing initialization callback returns `LoadError!()`. The
+user-defined hook still returns `bool`. The activation plan stores no
+diagnostic strings, and the query wire format is unchanged.
 These failures leave slots unpublished and permit a fresh attempt. Linked
 calls trap on unsuccessful binding, including contended first activation.
 Initialize such linked entry points before sharing them across threads.

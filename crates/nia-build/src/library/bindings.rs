@@ -158,10 +158,16 @@ fun nia_query_collect(plan: &mut std::plugin::lifecycle::Plan) bool {
     if let Some(hooks) = bootstrap.hooks {
         writeln!(
             code,
-            r#"    plan.add(&mut nia_query_phase, &niaProvider::{}, &niaProvider::{})
+            r#"    plan.add(&mut nia_query_phase, &nia_query_initialize, &niaProvider::{})
 }}
-static mut nia_query_phase: usize = 0;"#,
-            hooks.init, hooks.shutdown
+static mut nia_query_phase: usize = 0;
+fun nia_query_initialize() std::plugin::LoadError!() {{
+    if not niaProvider::{}() {{ return std::plugin::initializationFailed({})!; }}
+    !()
+}}"#,
+            hooks.shutdown,
+            hooks.init,
+            literal(library.identity().as_bytes())
         )
         .unwrap();
     } else {
