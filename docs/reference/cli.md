@@ -220,6 +220,9 @@ mode. Regenerate experimental packages and client requirements together
 when their format changes.
 Checking a client requires only the index. Linking with `-M` requires
 the native files alongside the index.
+On Windows, Nia supplies stack probes for large frames in the final
+executable or DLL, including frames in linked static libraries. A host
+linking a static archive outside Nia must resolve any `__chkstk` calls.
 
 * With `linkage = "static"`, publication writes a native archive. The linker
   copies the required code into the executable. Each library keeps its

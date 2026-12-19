@@ -1,10 +1,105 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[cfg(all(windows, target_arch = "x86_64"))]
 use super::{PublishedIndex, support};
-#[cfg(all(windows, target_arch = "x86_64"))]
 use nia_test_support::{CommandExt, TestWorkload};
 #[cfg(all(windows, target_arch = "x86_64"))]
-use std::{fs, path::Path, process::Command};
+use std::path::Path;
+use std::{fs, process::Command};
+
+// The callback sees the whole allocation so LLVM cannot shrink the frame.
+const LARGE_FRAME: &str = r#"pub fun answer(write: &extern fun(&mut opaque) i32) i32 {
+    let mut bytes: [u8; 16384] = [0; 16384];
+    let value = write(&mut bytes as &mut opaque);
+    value + (bytes[16383] as i32)
+}"#;
+
+#[test]
+fn shared_image_supplies_stack_services_for_a_source_free_archive() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("shared-archive-probe");
+    // This public dependency must not collide with the generated query's
+    // private binding for its own provider.
+    let archive =
+        super::shared::publish_for(&root, "niaProvider", LARGE_FRAME, None, "static", None);
+    let index = PublishedIndex::read(&archive.join("interface.nialib"));
+    super::archive::check(
+        &archive,
+        &index,
+        if cfg!(windows) { &["__chkstk"] } else { &[] },
+    );
+    let dist = super::shared::publish_for(
+        &root,
+        "frames",
+        "using niaProvider; pub fun answer(write: &extern fun(&mut opaque) i32) i32 { niaProvider::answer(write) }",
+        Some(&archive),
+        "shared",
+        None,
+    );
+    fs::remove_dir_all(archive).unwrap();
+    let source = root.join("client.nia");
+    fs::write(
+        &source,
+        r#"using frames;
+using std::process;
+extern fun write_last(base: &mut opaque) i32 {
+    let last = ((base as usize) + 16383) as &mut u8;
+    if last.* != 0 { return 90; }
+    last.* = 2;
+    40
+}
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(frames::answer(write_last))!
+}"#,
+    )
+    .unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let link = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(source)
+        .arg("-M")
+        .arg(format!(
+            "frames={}",
+            dist.join("interface.nialib").display()
+        ))
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_in_session("link client of shared library with large archive frame");
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    super::copy_image_to_client(&root, &dist);
+    let run = Command::new(exe).output_timeout_for_runtime("exercise large archive frame");
+    assert_eq!(run.status.code(), Some(42), "{run:?}");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn windows_shared_image_resolves_large_stack_probes_locally() {
+    let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("windows-shared-probe");
+    for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+        let package = super::shared::publish_for(
+            &root,
+            target.split('-').next().unwrap(),
+            LARGE_FRAME,
+            None,
+            "shared",
+            Some(target),
+        );
+        let index = PublishedIndex::read(&package.join("interface.nialib"));
+        let table = Command::new("llvm-readobj")
+            .args(["--coff-exports", "--coff-imports"])
+            .arg(super::shared_image(&package))
+            .output_timeout_in_session("inspect shared stack probe ownership");
+        assert!(table.status.success(), "{table:?}");
+        let text = String::from_utf8(table.stdout).unwrap();
+        assert!(!text.contains("Import {"), "{text}");
+        assert_eq!(text.matches("Export {").count(), 1, "{text}");
+        assert!(text.contains(&index.symbol()), "{text}");
+    }
+}
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn publish_darwin_library(root: &Path, target: &str, linkage: &str) -> std::path::PathBuf {

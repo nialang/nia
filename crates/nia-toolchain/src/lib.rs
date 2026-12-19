@@ -175,6 +175,29 @@ impl SourceRuntimeSpec {
 /// See "Trap Reports" in the ABI reference for its contract.
 pub const TRAP_REPORT_SYMBOL: &str = "__nia_trap";
 
+/// LLVM can introduce stack probe calls after reachability analysis.
+/// The final image owns the implementation, including for a bare DLL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackProbe {
+    /// Source relative to the runtime package.
+    pub module: &'static str,
+    /// Native symbol retained by the image.
+    pub symbol: &'static str,
+}
+
+/// Selects the probe shared by executable startup and library publication.
+pub fn stack_probe(target: &TargetConfig) -> Option<StackProbe> {
+    let module = match (target.os(), target.arch()) {
+        (Os::Windows, Arch::X86_64) => "builtins/windows/x86_64.nia",
+        (Os::Windows, Arch::Aarch64) => "builtins/windows/aarch64.nia",
+        _ => return None,
+    };
+    Some(StackProbe {
+        module,
+        symbol: "__chkstk",
+    })
+}
+
 /// Canonical startup selection shared by driver, loader, and compiler.
 /// This selects Nia startup injection, independently of OS or library linkage.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -223,13 +246,10 @@ impl RuntimeSpec {
             RuntimeExport::new(package.identity(startup.0), startup.1),
             RuntimeExport::new(package.identity("builtins/trap.nia"), TRAP_REPORT_SYMBOL),
         ];
-        if matches!(
-            (target.os(), target.arch()),
-            (Os::Windows, Arch::X86_64 | Arch::Aarch64)
-        ) {
+        if let Some(probe) = stack_probe(target) {
             required_exports.push(RuntimeExport::new(
-                package.identity(&format!("builtins/windows/{}.nia", target.arch().name())),
-                "__chkstk",
+                package.identity(probe.module),
+                probe.symbol,
             ));
         }
         Self::source_from_package(package, target, required_exports)

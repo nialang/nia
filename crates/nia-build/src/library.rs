@@ -530,15 +530,35 @@ fn publish_native(
     inputs: &[ImageDependency],
     checks: &[bindings::DependencyCheck],
 ) -> Result<(), String> {
+    let scope = format!("@nialib/{}", library.identity());
+    let namespace = nia_source::SourceIdentity::new(&scope);
     request
         .module_map
-        .try_insert("niaProvider", request.entry_path.clone())?;
+        .insert_scoped(&namespace, "niaProvider", request.entry_path.clone())?;
     request.entry_path = SourcePath::with_identity(
         stage.join("query.nia").to_string_lossy(),
-        format!("@nialib/{}/query.nia", library.identity()),
+        format!("{scope}/query.nia"),
     );
+    // The DLL owns its probes even for calls introduced by an archive.
+    // Static providers defer to their final image to avoid duplicate owners.
+    let probe = nia_toolchain::stack_probe(&library.target)
+        .filter(|_| library.linkage() == Linkage::Shared);
+    if let Some(probe) = probe {
+        let runtime = driver.config().toolchain.freestanding_runtime_package();
+        request.module_map.insert_scoped(
+            &namespace,
+            "nia_query_stack_probe",
+            SourcePath::with_identity(
+                runtime.directory().join(probe.module).to_string_lossy(),
+                runtime.identity(probe.module),
+            ),
+        )?;
+    }
     driver
-        .set_source_path(request.entry_path.clone(), provider(library, checks)?)
+        .set_source_path(
+            request.entry_path.clone(),
+            provider(library, checks, probe)?,
+        )
         .map_err(|e| format!("cannot install library query: {e:?}"))?;
     let request = nia_driver::EmitObjectRequest::new(request);
     let render = |error| nia_driver::render_driver_error(&error, None, None);

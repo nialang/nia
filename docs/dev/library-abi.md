@@ -650,6 +650,17 @@ baseline and bare runtime are accepted, including for template packages.
 Bare disables executable startup injection. It does not rule out references
 to external services from the provider.
 
+On Windows, LLVM can introduce `__chkstk` calls after semantic reachability
+has been computed. Each final Nia image supplies the toolchain probe for
+its own architecture. A freestanding executable roots it through startup.
+A DLL roots the same definition through a private static in the generated
+query module, without process startup, a CRT import or an extra export.
+The reference retains the symbol only. Calling it as an ordinary C function
+would violate the target's register convention. The query's module aliases
+are private to its generated source. A static archive leaves its probe
+references for the executable or shared image that links it. A non-Nia
+linker host consuming an archive must supply the target's probe as needed.
+
 Each index and client requirements record, including a requirement embedded
 in a dependency, has a mandatory `execution` table. Its `cpu` is the target's
 baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit
