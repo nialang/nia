@@ -65,7 +65,7 @@ fn publish_escape_effect_library(root: &Path, directory: &str, retain_context: b
     fs::remove_file(selection).unwrap();
 }
 
-fn build_plugin_client(source: &Path, index: &Path, executable: &Path) {
+pub(super) fn build_plugin_client(source: &Path, index: &Path, executable: &Path) {
     let map = format!("frames={}", index.display());
     let output = support::nia_command()
         .args(["emit", "--exe"])

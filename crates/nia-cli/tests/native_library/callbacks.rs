@@ -232,17 +232,81 @@ pub fun main(init: process::Init) process::ExitCode!() {
     )
     .unwrap();
     let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
-    let link = support::nia_command()
-        .args(["emit", "--exe"])
-        .arg(client)
-        .arg("--plugin")
-        .arg(format!("frames={}", index.display()))
-        .arg("-o")
-        .arg(&exe)
-        .output_timeout_in_session("link padded tuple client from the index");
-    assert!(link.status.success(), "{link:?}");
+    super::plugin::build_plugin_client(&client, &index, &exe);
     let run = Command::new(exe)
         .arg(super::shared_image(&package))
         .output_timeout_for_runtime("round trip aligned tuple through a client callback");
+    assert_eq!(run.status.code(), Some(42), "{run:?}");
+}
+
+#[test]
+fn plugin_preserves_optional_error_and_success_tags_through_a_callback() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-tagged-callback");
+    let package = super::shared::publish_for(
+        &root,
+        "frames",
+        r#"pub fun answer(value: ?(u16!(u8, u128)), visit: &fun(?(u16!(u8, u128))) ?(u16!(u8, u128))) ?(u16!(u8, u128)) {
+    match visit(value) {
+        ?!pair => {
+            let ok: u16!(u8, u128) = !(pair.0 + 1, pair.1 + 1);
+            ?ok
+        },
+        ?code! => {
+            let err: u16!(u8, u128) = (code + 1)!;
+            ?err
+        },
+        null => null,
+    }
+}"#,
+        None,
+        "shared",
+        None,
+    );
+    let index = package.join("interface.nialib");
+    let published = super::PublishedIndex::read(&index);
+    let export = &published.interface.exports[0];
+    let layout = export.result.layout();
+    // The tuple occupies 32 bytes and each tag adds a 16-byte prefix.
+    assert_eq!((layout.size, layout.align), (64, 16));
+    assert_eq!(export.parameters[0].layout(), layout);
+    let client = root.join("client.nia");
+    fs::write(&client, r#"using frames;
+using std::process;
+
+static mut calls: i32 = 0;
+fun visit(value: ?(u16!(u8, u128))) ?(u16!(u8, u128)) {
+    calls += 1;
+    value
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) { ?v => v, null => return process::ExitCode(1)!, };
+    match frames::load(path.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(2)!,
+    }
+    let ok: u16!(u8, u128) = !(6, (1u128 << 99) + 40);
+    let err: u16!(u8, u128) = 513u16!;
+    match frames::answer(?ok, visit) {
+        ?!pair => { if pair.0 != 7 or pair.1 != (1u128 << 99) + 41 { return process::ExitCode(3)!; } },
+        _ => return process::ExitCode(4)!,
+    }
+    match frames::answer(?err, visit) {
+        ?code! => { if code != 514 { return process::ExitCode(5)!; } },
+        _ => return process::ExitCode(6)!,
+    }
+    match frames::answer(null, visit) {
+        null => {},
+        _ => return process::ExitCode(7)!,
+    }
+    if calls != 3 { return process::ExitCode(8)!; }
+    process::ExitCode(42)!
+}"#).unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    super::plugin::build_plugin_client(&client, &index, &exe);
+    let run = Command::new(exe)
+        .arg(super::shared_image(&package))
+        .output_timeout_for_runtime("round trip nested optional and error payloads");
     assert_eq!(run.status.code(), Some(42), "{run:?}");
 }
