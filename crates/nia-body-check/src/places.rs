@@ -572,6 +572,7 @@ impl<'a> BodyChecker<'a> {
                     lhs_ty,
                     TraitId::Builtin(BuiltinTrait::Slice),
                     &[range_ty],
+                    &[],
                 );
             }
             return self.error();
@@ -601,6 +602,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(BuiltinTrait::SliceMut),
                 &[range_ty],
+                &[],
             );
         }
         self.error()
@@ -631,6 +633,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(BuiltinTrait::Index),
                 &trait_args,
+                &[],
             );
             return self.error();
         }
@@ -665,6 +668,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(BuiltinTrait::IndexMut),
                 &trait_args,
+                &[],
             );
             return self.error();
         }
@@ -845,6 +849,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                     ty,
                     TraitId::Builtin(BuiltinTrait::Deref),
+                    &[],
                     &[],
                 );
                 self.error()

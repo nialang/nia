@@ -1227,7 +1227,7 @@ impl<'a> BodyChecker<'a> {
             };
             if let Some(failure) = failure {
                 let actual_self_name = self.ty_name(actual_self);
-                let trait_name = self.trait_ty_name(trait_id, &trait_args);
+                let trait_name = self.trait_ty_name(trait_id, &trait_args, &trait_const_args);
                 let explanation = explain_trait_obligation(&actual_self_name, &trait_name, failure);
                 diagnostic = diagnostic.note(explanation.note).help(explanation.help);
             } else {
@@ -1719,13 +1719,14 @@ impl<'a> BodyChecker<'a> {
         self_ty: InternedTyId,
         trait_id: TraitId,
         trait_args: &[InternedTyId],
+        trait_const_args: &[ConstGenericArg],
     ) {
-        let trait_name = self.trait_ty_name(trait_id, trait_args);
+        let trait_name = self.trait_ty_name(trait_id, trait_args, trait_const_args);
         let failure = match self.current_context_explain_trait_obligation_with_const_args(
             self_ty,
             trait_id,
             trait_args.to_vec(),
-            Vec::new(),
+            trait_const_args.to_vec(),
         ) {
             nia_trait_solve::TraitObligationResolution::Failed(failure) => {
                 Some(trait_obligation_explanation_kind(failure))
@@ -1784,42 +1785,20 @@ impl<'a> BodyChecker<'a> {
         );
     }
 
-    pub(crate) fn report_associated_type_binding_unresolved(
+    pub(crate) fn report_associated_type_binding_failure(
         &mut self,
         span: Span,
-        trait_id: TraitId,
-        trait_args: &[InternedTyId],
+        trait_name: &str,
         name: SymbolId,
+        mismatch: Option<(InternedTyId, InternedTyId)>,
     ) {
-        let trait_name = self.trait_ty_name(trait_id, trait_args);
         let name = self.symbol_name(name);
-        let explanation = nia_diagnostic::explain_associated_type_binding(&trait_name, &name, None);
-        self.diagnostics.push(
-            Diagnostic::user_error(codes::TYPE_CHECK, explanation.summary.clone())
-                .primary(span, explanation.summary)
-                .note(explanation.note)
-                .help(explanation.help)
-                .finish(),
-        );
-    }
-
-    pub(crate) fn report_associated_type_binding_mismatch(
-        &mut self,
-        span: Span,
-        trait_id: TraitId,
-        trait_args: &[InternedTyId],
-        name: SymbolId,
-        expected: InternedTyId,
-        actual: InternedTyId,
-    ) {
-        let trait_name = self.trait_ty_name(trait_id, trait_args);
-        let name = self.symbol_name(name);
-        let expected_name = self.ty_name(expected);
-        let actual_name = self.ty_name(actual);
+        let types =
+            mismatch.map(|(expected, actual)| (self.ty_name(expected), self.ty_name(actual)));
         let explanation = nia_diagnostic::explain_associated_type_binding(
-            &trait_name,
+            trait_name,
             &name,
-            Some((&expected_name, &actual_name)),
+            types.as_ref().map(|(e, a)| (e.as_str(), a.as_str())),
         );
         self.diagnostics.push(
             Diagnostic::user_error(codes::TYPE_CHECK, explanation.summary.clone())
@@ -2943,7 +2922,7 @@ impl<'a> BodyChecker<'a> {
                 def_id,
                 args,
                 const_args,
-            }) => self.nominal_ty_name_with_consts(*def_id, args, const_args),
+            }) => self.nominal_ty_name(*def_id, args, const_args),
             Some(TyKind::BuiltinTrait { trait_id, args }) => {
                 self.builtin_trait_ty_name(*trait_id, args)
             }
@@ -2952,29 +2931,35 @@ impl<'a> BodyChecker<'a> {
                 is_readonly,
                 trait_id,
                 trait_args,
+                trait_const_args,
                 associated_type_bindings,
-                ..
             }) => self.trait_object_ty_name(
                 *is_readonly,
                 *trait_id,
                 trait_args,
+                trait_const_args,
                 associated_type_bindings,
             ),
             Some(TyKind::TraitObjectPointee {
                 trait_id,
                 trait_args,
+                trait_const_args,
                 associated_type_bindings,
-                ..
-            }) => self.trait_pointee_ty_name(*trait_id, trait_args, associated_type_bindings),
+            }) => self.trait_pointee_ty_name(
+                *trait_id,
+                trait_args,
+                trait_const_args,
+                associated_type_bindings,
+            ),
             Some(TyKind::Projection {
                 self_ty,
                 trait_id,
                 trait_args,
+                trait_const_args,
                 name,
-                ..
             }) => {
                 let self_ty = self.ty_name(*self_ty);
-                let trait_name = self.trait_ty_name(*trait_id, trait_args);
+                let trait_name = self.trait_ty_name(*trait_id, trait_args, trait_const_args);
                 let name = self.symbol_name(*name);
                 format!("[{self_ty} as {trait_name}]::{name}")
             }
@@ -3101,176 +3086,48 @@ impl<'a> BodyChecker<'a> {
         checker.eval_const_generic_expr(expr, ty)
     }
 
-    pub(crate) fn nominal_ty_name(
+    /// Semantic arguments are split by kind. Use the definition that owns
+    /// the name to reconstruct declaration order for every diagnostic.
+    fn nominal_name_parts(
         &self,
         def_id: nia_ids::GlobalDefId,
         args: &[InternedTyId],
-    ) -> String {
-        self.nominal_ty_name_with_consts(def_id, args, &[])
+        const_args: &[ConstGenericArg],
+    ) -> (String, Vec<String>) {
+        let defs = self.defs_for_module(def_id.module_id);
+        let definition = defs
+            .as_ref()
+            .and_then(|defs| defs.as_ref().defs.get(def_id.def_id));
+        let mut types = args.iter().map(|arg| self.ty_name(*arg));
+        let mut consts = const_args.iter().map(|arg| self.const_arg_name(arg));
+        let mut rendered = Vec::with_capacity(args.len() + const_args.len());
+        let base = if let Some(def) = definition {
+            for param in &def.generic_params {
+                rendered.extend(match param.kind {
+                    nia_ast::GenericParamKind::Type => types.next(),
+                    nia_ast::GenericParamKind::Const { .. } => consts.next(),
+                });
+            }
+            self.symbol_name(def.name)
+        } else {
+            "<unknown type>".to_owned()
+        };
+        rendered.extend(types);
+        rendered.extend(consts);
+        (base, rendered)
     }
 
-    /// A nominal type's name with its arguments in declaration order, type
-    /// and const alike: `Holder[4]`, `Buffer[i32, N + 1]`.
-    pub(crate) fn nominal_ty_name_with_consts(
+    pub(crate) fn nominal_ty_name(
         &self,
         def_id: nia_ids::GlobalDefId,
         args: &[InternedTyId],
         const_args: &[ConstGenericArg],
     ) -> String {
-        let base = self
-            .defs_for_module(def_id.module_id)
-            .and_then(|defs| {
-                defs.as_ref()
-                    .defs
-                    .get(def_id.def_id)
-                    .map(|def| self.symbol_name(def.name))
-            })
-            .unwrap_or_else(|| "<unknown type>".to_string());
-        if args.is_empty() && const_args.is_empty() {
-            return base;
-        }
-        let mut types = args.iter().map(|arg| self.ty_name(*arg));
-        let mut consts = const_args.iter().map(|arg| self.const_arg_name(arg));
-        let mut rendered = Vec::new();
-        if let Some(params) = self.nominal_generic_params(def_id) {
-            for param in params {
-                let next = match param.kind {
-                    nia_item_signatures::GenericParamSignatureKind::Type => types.next(),
-                    nia_item_signatures::GenericParamSignatureKind::Const { .. } => consts.next(),
-                };
-                rendered.extend(next);
-            }
-        }
-        rendered.extend(types);
-        rendered.extend(consts);
-        format!("{base}[{}]", rendered.join(", "))
+        let (base, args) = self.nominal_name_parts(def_id, args, const_args);
+        Self::applied_name(base, args)
     }
 
-    /// The generic parameters of a struct, union or enum, in declaration order.
-    fn nominal_generic_params(
-        &self,
-        def_id: nia_ids::GlobalDefId,
-    ) -> Option<Vec<nia_item_signatures::GenericParamSignature>> {
-        if def_id.module_id == self.defs.module_id {
-            let local = def_id.def_id;
-            return self
-                .signatures
-                .structs
-                .get(&local)
-                .map(|signature| signature.generic_params.clone())
-                .or_else(|| {
-                    self.signatures
-                        .unions
-                        .get(&local)
-                        .map(|signature| signature.generic_params.clone())
-                })
-                .or_else(|| {
-                    self.signatures
-                        .enums
-                        .get(&local)
-                        .map(|signature| signature.generic_params.clone())
-                });
-        }
-        let scope = &self.program_signature_scope;
-        scope
-            .struct_(def_id)
-            .map(|program| program.signature.generic_params)
-            .or_else(|| {
-                scope
-                    .union(def_id)
-                    .map(|program| program.signature.generic_params)
-            })
-            .or_else(|| {
-                scope
-                    .enum_(def_id)
-                    .map(|program| program.signature.generic_params)
-            })
-    }
-
-    pub(crate) fn trait_ty_name(&self, trait_id: TraitId, args: &[InternedTyId]) -> String {
-        match trait_id {
-            TraitId::Source(def_id) => self.nominal_ty_name(def_id, args),
-            TraitId::Builtin(trait_id) => self.builtin_trait_ty_name(trait_id, args),
-        }
-    }
-
-    fn trait_object_ty_name(
-        &self,
-        is_readonly: bool,
-        trait_id: TraitId,
-        trait_args: &[InternedTyId],
-        associated_type_bindings: &[nia_ty::AssociatedTypeBindingTy],
-    ) -> String {
-        let const_part = if is_readonly { "" } else { "mut " };
-        let base = match trait_id {
-            TraitId::Source(def_id) => self
-                .defs_for_module(def_id.module_id)
-                .and_then(|defs| {
-                    defs.as_ref()
-                        .defs
-                        .get(def_id.def_id)
-                        .map(|def| self.symbol_name(def.name))
-                })
-                .unwrap_or_else(|| "<unknown trait>".to_string()),
-            TraitId::Builtin(trait_id) => trait_id.name().to_string(),
-        };
-        let mut args = trait_args
-            .iter()
-            .map(|arg| self.ty_name(*arg))
-            .collect::<Vec<_>>();
-        args.extend(associated_type_bindings.iter().map(|binding| {
-            let name = if let Some(trait_id) = binding.trait_id {
-                format!(
-                    "[Self as {}]::{}",
-                    self.trait_binding_name(trait_id, &binding.trait_args),
-                    self.symbol_name(binding.name)
-                )
-            } else {
-                self.symbol_name(binding.name)
-            };
-            format!("{name} = {}", self.ty_name(binding.ty))
-        }));
-        if args.is_empty() {
-            format!("&{const_part}{base}")
-        } else {
-            format!("&{const_part}{base}[{}]", args.join(", "))
-        }
-    }
-
-    fn trait_pointee_ty_name(
-        &self,
-        trait_id: TraitId,
-        trait_args: &[InternedTyId],
-        associated_type_bindings: &[nia_ty::AssociatedTypeBindingTy],
-    ) -> String {
-        let base = match trait_id {
-            TraitId::Source(def_id) => self
-                .defs_for_module(def_id.module_id)
-                .and_then(|defs| {
-                    defs.as_ref()
-                        .defs
-                        .get(def_id.def_id)
-                        .map(|def| self.symbol_name(def.name))
-                })
-                .unwrap_or_else(|| "<unknown trait>".to_string()),
-            TraitId::Builtin(trait_id) => trait_id.name().to_string(),
-        };
-        let mut args = trait_args
-            .iter()
-            .map(|arg| self.ty_name(*arg))
-            .collect::<Vec<_>>();
-        args.extend(associated_type_bindings.iter().map(|binding| {
-            let name = if let Some(trait_id) = binding.trait_id {
-                format!(
-                    "[Self as {}]::{}",
-                    self.trait_binding_name(trait_id, &binding.trait_args),
-                    self.symbol_name(binding.name)
-                )
-            } else {
-                self.symbol_name(binding.name)
-            };
-            format!("{name} = {}", self.ty_name(binding.ty))
-        }));
+    fn applied_name(base: String, args: Vec<String>) -> String {
         if args.is_empty() {
             base
         } else {
@@ -3278,32 +3135,56 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn trait_binding_name(&self, trait_id: TraitId, trait_args: &[InternedTyId]) -> String {
-        let base = match trait_id {
-            TraitId::Source(def_id) => self
-                .defs_for_module(def_id.module_id)
-                .and_then(|defs| {
-                    defs.as_ref()
-                        .defs
-                        .get(def_id.def_id)
-                        .map(|def| self.symbol_name(def.name))
-                })
-                .unwrap_or_else(|| "<unknown trait>".to_string()),
-            TraitId::Builtin(trait_id) => trait_id.name().to_string(),
+    pub(crate) fn trait_ty_name(
+        &self,
+        trait_id: TraitId,
+        args: &[InternedTyId],
+        const_args: &[ConstGenericArg],
+    ) -> String {
+        self.trait_pointee_ty_name(trait_id, args, const_args, &[])
+    }
+
+    fn trait_object_ty_name(
+        &self,
+        is_readonly: bool,
+        trait_id: TraitId,
+        trait_args: &[InternedTyId],
+        trait_const_args: &[ConstGenericArg],
+        bindings: &[nia_ty::AssociatedTypeBindingTy],
+    ) -> String {
+        let prefix = if is_readonly { "&" } else { "&mut " };
+        let pointee = self.trait_pointee_ty_name(trait_id, trait_args, trait_const_args, bindings);
+        format!("{prefix}{pointee}")
+    }
+
+    fn trait_pointee_ty_name(
+        &self,
+        trait_id: TraitId,
+        trait_args: &[InternedTyId],
+        trait_const_args: &[ConstGenericArg],
+        associated_type_bindings: &[nia_ty::AssociatedTypeBindingTy],
+    ) -> String {
+        let (base, mut args) = match trait_id {
+            TraitId::Source(def_id) => {
+                self.nominal_name_parts(def_id, trait_args, trait_const_args)
+            }
+            TraitId::Builtin(id) => (
+                id.name().to_owned(),
+                trait_args.iter().map(|arg| self.ty_name(*arg)).collect(),
+            ),
         };
-        if trait_args.is_empty() {
-            base
-        } else {
-            format!(
-                "{}[{}]",
-                base,
-                trait_args
-                    .iter()
-                    .map(|arg| self.ty_name(*arg))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+        for binding in associated_type_bindings {
+            let name = self.symbol_name(binding.name);
+            let name = if let Some(trait_id) = binding.trait_id {
+                let owner =
+                    self.trait_ty_name(trait_id, &binding.trait_args, &binding.trait_const_args);
+                format!("[Self as {owner}]::{name}")
+            } else {
+                name
+            };
+            args.push(format!("{name} = {}", self.ty_name(binding.ty)));
         }
+        Self::applied_name(base, args)
     }
 
     pub(crate) fn builtin_trait_ty_name(
@@ -3311,17 +3192,7 @@ impl<'a> BodyChecker<'a> {
         trait_id: nia_ty::BuiltinTrait,
         args: &[InternedTyId],
     ) -> String {
-        let base = trait_id.name();
-        if args.is_empty() {
-            base.to_string()
-        } else {
-            let args = args
-                .iter()
-                .map(|arg| self.ty_name(*arg))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{base}[{args}]")
-        }
+        self.trait_ty_name(TraitId::Builtin(trait_id), args, &[])
     }
 
     pub(crate) fn trait_id_and_args(

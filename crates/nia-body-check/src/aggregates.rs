@@ -637,7 +637,7 @@ impl<'a> BodyChecker<'a> {
                 .primary(span, summary)
                 .note(format!(
                     "the receiver has type `{}`",
-                    self.nominal_ty_name(def_id, args)
+                    self.nominal_ty_name(def_id, args, const_args)
                 ));
             if let Some((note, help)) = available_field_context(self, &fields) {
                 diagnostic = diagnostic.note(note).help(help);

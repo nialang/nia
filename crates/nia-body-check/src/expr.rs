@@ -899,7 +899,13 @@ impl<'a> BodyChecker<'a> {
             trait_args.clone(),
             trait_const_args.clone(),
         ) {
-            self.report_trait_bound_not_satisfied(expr.span, target_ty, trait_id, &trait_args);
+            self.report_trait_bound_not_satisfied(
+                expr.span,
+                target_ty,
+                trait_id,
+                &trait_args,
+                &trait_const_args,
+            );
         }
         let trait_def_id = match trait_id {
             TraitId::Source(trait_def_id) => trait_def_id,
@@ -1823,6 +1829,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
             return;
         }
@@ -1889,6 +1896,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(trait_id),
                 &[rhs_ty],
+                &[],
             );
         }
         if let Some(expected) = expected
@@ -2024,6 +2032,7 @@ impl<'a> BodyChecker<'a> {
                 lhs_ty,
                 TraitId::Builtin(finish.trait_id),
                 &trait_args,
+                &[],
             );
         }
         self.record_builtin_operator_method(finish.op, lhs_ty, trait_args.clone());
@@ -2082,7 +2091,13 @@ impl<'a> BodyChecker<'a> {
                 Vec::new(),
             )
         {
-            self.report_trait_bound_not_satisfied(span, inner_ty, TraitId::Builtin(trait_id), &[]);
+            self.report_trait_bound_not_satisfied(
+                span,
+                inner_ty,
+                TraitId::Builtin(trait_id),
+                &[],
+                &[],
+            );
         }
         self.record_builtin_operator_method(BuiltinOperatorOp::Unary(op), inner_ty, Vec::new());
         if builtin_trait_output_is_boolean(trait_id) {

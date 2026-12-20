@@ -642,6 +642,10 @@ It records method arguments from the completed substitutions, including
 inferred constants. A default instance combines the trait arguments with
 the method arguments, keeping a separate ordered list for each kind.
 Receiver methods and associated functions use the same completion step.
+Diagnostics reconstruct the declaration order of type and constant arguments
+from the owning definition. Failed bounds, associated projections, object
+types and ambiguous method candidates display the applied trait, including
+the constants that distinguish implementations.
 
 Before body checking, explicit type roots resolve both evaluated array lengths
 and symbolic const expressions. Reachability can then match an implementation

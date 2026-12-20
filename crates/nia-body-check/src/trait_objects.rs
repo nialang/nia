@@ -946,8 +946,12 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
             if binding_trait != trait_id && !self.trait_has_supertrait(trait_id, binding_trait) {
-                let object_name = self.trait_ty_name(trait_id, &[]);
-                let binding_trait_name = self.trait_ty_name(binding_trait, &[]);
+                let object_name = self.trait_ty_name(trait_id, trait_args, trait_const_args);
+                let binding_trait_name = self.trait_ty_name(
+                    binding_trait,
+                    &binding.trait_args,
+                    &binding.trait_const_args,
+                );
                 self.diagnostics.push(
                     Diagnostic::user_error(
                         codes::OBJECT_SAFETY,
@@ -1164,7 +1168,7 @@ impl<'a> BodyChecker<'a> {
                 check.span,
                 format!(
                     "trait `{}` is not object safe because associated value `{}` has no vtable contract",
-                    self.nominal_ty_name(trait_id, trait_args),
+                    self.nominal_ty_name(trait_id, trait_args,trait_const_args),
                     self.symbol_name(associated_value.name)
                 ),
             ));
@@ -1183,7 +1187,7 @@ impl<'a> BodyChecker<'a> {
                     check.span,
                     format!(
                         "trait `{}` is not object safe because method `{}` has no receiver",
-                        self.nominal_ty_name(trait_id, trait_args),
+                        self.nominal_ty_name(trait_id, trait_args, trait_const_args),
                         method_name
                     ),
                 ));
@@ -1196,7 +1200,7 @@ impl<'a> BodyChecker<'a> {
                     check.span,
                     format!(
                         "trait `{}` is not object safe because method `{}` has method generics",
-                        self.nominal_ty_name(trait_id, trait_args),
+                        self.nominal_ty_name(trait_id, trait_args, trait_const_args),
                         method_name
                     ),
                 ));
@@ -1214,7 +1218,7 @@ impl<'a> BodyChecker<'a> {
                     check.span,
                     format!(
                         "trait `{}` is not object safe because method `{}` takes `self` by value",
-                        self.nominal_ty_name(trait_id, trait_args),
+                        self.nominal_ty_name(trait_id, trait_args, trait_const_args),
                         method_name
                     ),
                 ));
@@ -1235,7 +1239,7 @@ impl<'a> BodyChecker<'a> {
                         check.span,
                         format!(
                             "trait `{}` is not object safe because method `{}` mentions `Self` outside the receiver",
-                            self.nominal_ty_name(trait_id, trait_args),
+                            self.nominal_ty_name(trait_id, trait_args,trait_const_args),
                             method_name
                         ),
                     ));
@@ -1255,7 +1259,7 @@ impl<'a> BodyChecker<'a> {
                     check.span,
                     format!(
                         "trait `{}` is not object safe because method `{}` returns `Self`",
-                        self.nominal_ty_name(trait_id, trait_args),
+                        self.nominal_ty_name(trait_id, trait_args, trait_const_args),
                         method_name
                     ),
                 ));
@@ -1299,7 +1303,7 @@ impl<'a> BodyChecker<'a> {
                         check.span,
                         format!(
                             "trait `{}` is not object safe because it has `Sized` as a supertrait",
-                            self.nominal_ty_name(trait_id, trait_args)
+                            self.nominal_ty_name(trait_id, trait_args, trait_const_args)
                         ),
                     ));
                 } else {
@@ -1308,7 +1312,7 @@ impl<'a> BodyChecker<'a> {
                         check.span,
                         format!(
                             "trait `{}` is not object safe because builtin supertrait `{}` is not supported by trait objects",
-                            self.nominal_ty_name(trait_id, trait_args),
+                            self.nominal_ty_name(trait_id, trait_args,trait_const_args),
                             builtin_trait_id.name()
                         ),
                     ));

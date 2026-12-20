@@ -266,16 +266,20 @@ impl<'a> BodyChecker<'a> {
             let Some(implied_by) = bound.implied_by else {
                 continue;
             };
-            let (Some((subtrait, _, _)), Some((supertrait, _, _))) = (
+            let (
+                Some((subtrait, sub_args, sub_consts)),
+                Some((supertrait, super_args, super_consts)),
+            ) = (
                 self.trait_id_and_args(implied_by),
                 self.trait_id_and_args(bound.trait_ty),
-            ) else {
+            )
+            else {
                 // Type lowering already reported a path that names no trait.
                 continue;
             };
             if !self.trait_has_supertrait(subtrait, supertrait) {
-                let subtrait_name = self.trait_ty_name(subtrait, &[]);
-                let supertrait_name = self.trait_ty_name(supertrait, &[]);
+                let subtrait_name = self.trait_ty_name(subtrait, &sub_args, &sub_consts);
+                let supertrait_name = self.trait_ty_name(supertrait, &super_args, &super_consts);
                 self.diagnostics
                     .push(nia_item_signatures::implied_bound_not_supertrait(
                         bound,
@@ -2102,14 +2106,14 @@ impl<'a> BodyChecker<'a> {
         required: &TraitObligation,
         failure: nia_trait_solve::TraitObligationFailure,
     ) {
+        let trait_name = self.trait_ty_name(
+            required.trait_id,
+            &required.trait_args,
+            &required.trait_const_args,
+        );
         match failure {
             nia_trait_solve::TraitObligationFailure::AssociatedTypeMissing { name } => {
-                self.report_associated_type_binding_unresolved(
-                    span,
-                    required.trait_id,
-                    &required.trait_args,
-                    name,
-                );
+                self.report_associated_type_binding_failure(span, &trait_name, name, None);
             }
             nia_trait_solve::TraitObligationFailure::AssociatedTypeMismatch {
                 name,
@@ -2118,17 +2122,14 @@ impl<'a> BodyChecker<'a> {
             } => {
                 let expected = self.normalize_projection(expected);
                 let actual = self.normalize_projection(actual);
-                self.report_associated_type_binding_mismatch(
+                self.report_associated_type_binding_failure(
                     span,
-                    required.trait_id,
-                    &required.trait_args,
+                    &trait_name,
                     name,
-                    expected,
-                    actual,
+                    Some((expected, actual)),
                 );
             }
             failure => {
-                let trait_name = self.trait_ty_name(required.trait_id, &required.trait_args);
                 self.report_trait_bound_not_satisfied_with_solver_failure(
                     span,
                     required.self_ty,

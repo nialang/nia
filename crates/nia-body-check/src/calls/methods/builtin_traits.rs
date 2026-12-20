@@ -140,6 +140,7 @@ impl<'a> BodyChecker<'a> {
                 call.receiver_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
             return Some(self.error());
         }
@@ -200,6 +201,7 @@ impl<'a> BodyChecker<'a> {
                 call.receiver_ty,
                 TraitId::Builtin(BuiltinTrait::IntoError),
                 &trait_args,
+                &[],
             );
             return Some(self.error());
         }
@@ -328,6 +330,7 @@ impl<'a> BodyChecker<'a> {
                 target_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
         }
         let output = self.builtin_trait_method_output(target_ty, trait_id, trait_args.clone());
@@ -376,6 +379,7 @@ impl<'a> BodyChecker<'a> {
                 call.receiver_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
             return Some(self.error());
         }
@@ -432,6 +436,7 @@ impl<'a> BodyChecker<'a> {
                 call.target_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
         }
         let output = self.builtin_trait_method_output(call.target_ty, trait_id, trait_args);
@@ -530,6 +535,7 @@ impl<'a> BodyChecker<'a> {
                 call.target_ty,
                 TraitId::Builtin(trait_id),
                 &trait_args,
+                &[],
             );
         }
         let output =

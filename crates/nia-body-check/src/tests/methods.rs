@@ -402,7 +402,7 @@ fun main[T](value: T) i32 where T: Both { value.rank() }
         assert!(
             related
                 .message
-                .contains(&format!("const arguments: {value}")),
+                .contains(&format!("SizedRank[{value}]::rank")),
             "{related:?}"
         );
     }
@@ -3293,4 +3293,51 @@ fun useIt(r:i32,h:bool) bool { r.write(h,h) }
         .find(|i| i.self_arg.is_some())
         .unwrap();
     assert_eq!(instance.args, [method[0], method[0]]);
+}
+
+#[test]
+fn missing_trait_witness_reports_interleaved_arguments_in_declaration_order() {
+    let checked = pipeline(
+        r#"
+trait Select[N:usize,A,B:bool] { const Value: i32; }
+extend u8 : Select[3,i32,true] { const Value:i32=1; }
+fun choose[R,N:usize,A,B:bool](r:R) i32 where R:Select[N,A,B] { [R as Select[N,A,B]]::Value }
+fun run(x:u8) i32 { choose[u8,4,i32,true](x) }
+"#,
+    );
+    let diagnostic = checked
+        .diagnostics
+        .iter()
+        .find(|d| d.summary.contains("trait bound not satisfied"))
+        .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
+    assert_eq!(
+        diagnostic.summary,
+        "trait bound not satisfied: u8: Select[4, i32, true]"
+    );
+    assert!(
+        diagnostic
+            .notes
+            .iter()
+            .any(|note| note.contains("Select[4, i32, true]")),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
+fn associated_constant_projection_reports_the_missing_trait_instance() {
+    let checked = pipeline(
+        r#"
+trait Measure[N:usize] { const Value:usize; }
+extend i32 : Measure[2] { const Value:usize=2; }
+fun run() usize { [i32 as Measure[4]]::Value }
+"#,
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.summary == "trait bound not satisfied: i32: Measure[4]"),
+        "{:?}",
+        checked.diagnostics
+    );
 }

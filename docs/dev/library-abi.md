@@ -562,6 +562,12 @@ and matches the complete witness, including constant values. For example,
 Inherited bounds substitute both kinds before matching the parent witness.
 A runtime integer cannot occupy a constant slot.
 
+The `const_witness_client_edits_preserve_results_and_missing_instance_diagnostics`
+test changes one of two client implementations that differ only by a
+constant. It checks executable reuse before editing and compares the edited
+result with a fresh build. Requesting a third instance must identify
+`Select[4, i32]` at the same call site with both caches.
+
 A method signature uses the same postfix type operations as a function,
 including arrays and projections.
 Trait parameters come first in a signature or default body. An override

@@ -887,20 +887,11 @@ impl<'a> BodyChecker<'a> {
         const_args: &[ConstGenericArg],
         name: &SymbolId,
     ) -> String {
-        let mut identity = format!(
+        format!(
             "{}::{}",
-            self.trait_ty_name(trait_id, args),
+            self.trait_ty_name(trait_id, args, const_args),
             self.symbol_name(*name)
-        );
-        if !const_args.is_empty() {
-            let values = const_args
-                .iter()
-                .map(|arg| self.const_generic_value_name(&arg.value))
-                .collect::<Vec<_>>()
-                .join(", ");
-            identity.push_str(&format!(" (const arguments: {values})"));
-        }
-        identity
+        )
     }
 
     fn trait_method_candidate_more_specific(
