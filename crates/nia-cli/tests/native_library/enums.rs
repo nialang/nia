@@ -19,6 +19,8 @@ pub enum Event: i16 {
     Last,
 }
 
+pub enum Wide: u64 { Zero = 0, Last = 18446744073709551615, }
+pub fun keep_wide(value: Wide) Wide { value }
 pub fun keep_event(value: Event) Event { value }
 "#,
     )
@@ -29,7 +31,7 @@ pub fun keep_event(value: Event) Event { value }
 name = "events"
 series = "stable"
 linkage = "static"
-exports = ["keep_event"]
+exports = ["keep_event", "keep_wide"]
 "#,
     )
     .unwrap();
@@ -67,7 +69,11 @@ pub fun main(init: process::Init) process::ExitCode!() {
         events::Event::Named { flag, count } => flag and count == 13u32,
         _ => false,
     };
-    if tuple_ok and named_ok {
+    let wide_ok = match events::keep_wide(.Last) {
+        events::Wide::Last => true,
+        _ => false,
+    };
+    if tuple_ok and named_ok and wide_ok {
         process::ExitCode(0)!
     } else {
         process::ExitCode(3)!

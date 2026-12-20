@@ -30,7 +30,13 @@ impl Record {
     }
 
     pub(super) fn encode(self, value: &impl Serialize) -> Result<Vec<u8>, String> {
-        let payload = toml::to_string(value).map_err(|error| error.to_string())?;
+        // Preserve the full unsigned words used by enum tags and template
+        // literals. toml::Value would narrow integers to signed 64 bits.
+        let mut payload = String::from("record = ");
+        value
+            .serialize(toml::ser::ValueSerializer::new(&mut payload))
+            .map_err(|error| error.to_string())?;
+        payload.push('\n');
         if payload.len() > MAX_RECORD {
             return Err(self.limit_error());
         }
@@ -51,7 +57,13 @@ impl Record {
         if &header[..8] != self.magic() || &header[8..] != blake3::hash(payload).as_bytes() {
             return Err(format!("{} integrity check failed", self.name()));
         }
-        toml::from_str(str::from_utf8(payload).map_err(|error| error.to_string())?)
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Document<T> {
+            record: T,
+        }
+        toml::from_str::<Document<T>>(str::from_utf8(payload).map_err(|error| error.to_string())?)
+            .map(|document| document.record)
             .map_err(|error| format!("invalid {}: {error}", self.name()))
     }
 

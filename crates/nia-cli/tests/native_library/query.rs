@@ -891,7 +891,7 @@ fn template_dependency_client(republish: bool) {
     let wrapper_index = wrapper_package.join("interface.nialib");
     let bytes = fs::read(&wrapper_index).unwrap();
     let manifest: toml::Value = toml::from_str(std::str::from_utf8(&bytes[40..]).unwrap()).unwrap();
-    let dependency = manifest["dependencies"]
+    let dependency = manifest["record"]["dependencies"]
         .as_array()
         .unwrap()
         .iter()
@@ -938,7 +938,7 @@ fn template_dependency_client(republish: bool) {
         let index = package.join("interface.nialib");
         let bytes = fs::read(&index).unwrap();
         let manifest: toml::Value = toml::from_str(str::from_utf8(&bytes[40..]).unwrap()).unwrap();
-        let edge = manifest["dependencies"]
+        let edge = manifest["record"]["dependencies"]
             .as_array()
             .unwrap()
             .iter()

@@ -84,7 +84,12 @@ impl PublishedIndex {
         let (header, payload) = bytes.split_at_checked(40).unwrap();
         assert_eq!(&header[..8], nia_compat::formats::LIBRARY_INTERFACE.magic);
         assert_eq!(&header[8..], blake3::hash(payload).as_bytes());
-        let index: Self = toml::from_str(str::from_utf8(payload).unwrap()).unwrap();
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Document {
+            record: PublishedIndex,
+        }
+        let Document { record: index } = toml::from_str(str::from_utf8(payload).unwrap()).unwrap();
         assert_eq!(index.epoch, nia_compat::PROTOCOL_EPOCH);
         let target = nia_target::TargetConfig::parse(&index.target).unwrap();
         assert_eq!(index.execution.cpu, target.baseline_cpu());

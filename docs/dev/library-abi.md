@@ -26,9 +26,21 @@ padding placement change for a consumed value.
 
 Each native parameter and result is a table with two required fields.
 `parts` is a bounded prefix sequence describing exactly one type.
-`layout` contains its physical evidence. The decoder rejects the former
-array representation and missing evidence. Regenerate development indexes
-and client requirements together.
+`layout` records physical evidence as a nonempty preorder sequence. Each
+row gives size and alignment. A product also lists field names and offsets
+in physical order, followed by one subtree per field. An enum row lists
+variant names, discriminants and field descriptors, plus a payload offset
+when needed. The tag subtree follows the enum row. Each variant then
+contributes its payload layout followed by its field subtrees. Missing,
+extra or over-deep rows invalidate the record.
+
+Both index and requirements payloads use one TOML `record` field with an
+inline table under the same 256 KiB limit. The encoder writes unsigned
+64-bit words directly, including both halves of a 128-bit discriminant.
+Readers must preserve their full range. Flattening the layout keeps the
+TOML nesting depth independent of the 32-level type limit. This encoding does not change canonical layout
+identity in the native query. Regenerate development indexes and client
+requirements together.
 
 When opening an index or reading a client requirement, including one
 embedded in a dependency, the reader recomputes the expected layout from

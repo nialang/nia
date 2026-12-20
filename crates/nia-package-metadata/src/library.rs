@@ -17,6 +17,7 @@ const MAX_LIBRARY_DEPENDENCIES: usize = 256;
 mod execution;
 mod physical;
 mod record;
+mod wire;
 use execution::ExecutionContract;
 pub use execution::StackProbeService;
 use nia_abi_layout::TargetDataLayout;
@@ -422,45 +423,36 @@ pub enum EnumPayload {
 
 /// A target-specific physical representation contract for one value.
 ///
-/// Children are named by their source field, tuple index, or the fixed
-/// `element` spelling for an array. Offsets are relative to this node. The
-/// representation is deliberately independent of compiler/session IDs.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+/// Field offsets are relative to this node. The disk representation uses
+/// a bounded preorder stream independent of compiler or session IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutNode {
     pub size: u64,
     pub align: u64,
-    #[serde(default)]
     pub fields: Vec<LayoutField>,
-    #[serde(default)]
     pub tag: Option<Box<LayoutNode>>,
-    #[serde(default)]
     pub payload_offset: Option<u64>,
-    #[serde(default)]
     pub variants: Vec<LayoutVariant>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutField {
     pub name: String,
     pub offset: u64,
     pub layout: LayoutNode,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutVariant {
     pub name: String,
     pub tag: EnumTag,
     pub payload: LayoutNode,
-    #[serde(default)]
     pub fields: Vec<LayoutField>,
 }
 
 impl LayoutNode {
     fn validate(&self, depth: usize) -> Result<(), String> {
-        if depth >= 32 || self.align == 0 || self.fields.len() > 64 {
+        if depth >= MAX_VALUE_DEPTH || self.align == 0 || self.fields.len() > 64 {
             return Err("invalid library physical layout".into());
         }
         if self.variants.len() > 256 || (self.variants.is_empty() != self.tag.is_none()) {
@@ -653,7 +645,7 @@ impl CompatibilityFlow {
 
 impl ValueType {
     fn parse(parts: &[ValuePart], next: &mut usize, depth: usize) -> Result<Self, String> {
-        if depth >= 32 {
+        if depth >= MAX_VALUE_DEPTH {
             return Err("library value exceeds type nesting limit".into());
         }
         let part = parts.get(*next).ok_or("missing library type operand")?;
@@ -1497,6 +1489,7 @@ pub struct Value {
     layout: LayoutNode,
 }
 
+const MAX_VALUE_DEPTH: usize = 32;
 pub const MAX_VALUE_PARTS: usize = 256;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -2446,6 +2439,7 @@ fn validate_template_dependency_calls(
 mod tests {
     use super::*;
     mod execution;
+    mod storage;
 
     fn host_value(parts: Vec<ValuePart>) -> Result<Value, String> {
         Value::for_target(TargetConfig::host().unwrap(), parts)
@@ -2819,8 +2813,8 @@ name="frames"
 series="stable"
 [[exports]]
 name="swap"
-parameters=[{parts=[{kind="scalar", ty="i32"}], layout={size=4, align=4}}]
-result={parts=[{kind="scalar", ty="i32"}], layout={size=4, align=4}}
+parameters=[{parts=[{kind="scalar", ty="i32"}], layout=[{size=4, align=4}]}]
+result={parts=[{kind="scalar", ty="i32"}], layout=[{size=4, align=4}]}
 effects={returned_value_parameters=[], returned_error_parameters=[], retained_parameters=[], returned_value_captured_address_parameters=[], returned_error_captured_address_parameters=[], retained_captured_address_parameters=[]}"#;
         let mut spec: Interface = toml::from_str(text).unwrap();
         spec.validate(TargetConfig::host().unwrap()).unwrap();
@@ -3343,8 +3337,8 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     #[test]
     fn export_effect_records_are_required_and_well_formed() {
         let export_without_effects = r#"name = "read"
-parameters = [{ parts = [{kind="scalar", ty="i32"}], layout = {size=4, align=4} }]
-result = { parts = [{kind="scalar", ty="i32"}], layout = {size=4, align=4} }"#;
+parameters = [{ parts = [{kind="scalar", ty="i32"}], layout = [{size=4, align=4}] }]
+result = { parts = [{kind="scalar", ty="i32"}], layout = [{size=4, align=4}] }"#;
         assert!(
             toml::from_str::<Export>(export_without_effects)
                 .unwrap_err()
@@ -3656,10 +3650,7 @@ result = { parts = [{kind="scalar", ty="i32"}], layout = {size=4, align=4} }"#;
             "retained_parameters".into(),
             toml::Value::Array(vec![toml::Value::Integer(0), toml::Value::Integer(0)]),
         );
-        let payload = toml::to_string(&document).unwrap();
-        let mut encoded = nia_compat::formats::LIBRARY_REQUIREMENTS.magic.to_vec();
-        encoded.extend_from_slice(blake3::hash(payload.as_bytes()).as_bytes());
-        encoded.extend_from_slice(payload.as_bytes());
+        let encoded = Record::Requirements.encode(&document).unwrap();
 
         let error = ClientRequirements::decode(&encoded, library.target).unwrap_err();
         assert!(error.contains("invalid or out-of-range export parameter effect"));

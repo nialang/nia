@@ -360,12 +360,12 @@ pub fun main(init: process::Init) process::ExitCode!() {
         let mut payload: toml::Value =
             toml::from_str(str::from_utf8(&saved[40..]).unwrap()).unwrap();
         let exports = if table == "interface" {
-            &mut payload["interface"]["exports"]
+            &mut payload["record"]["interface"]["exports"]
         } else {
-            &mut payload["exports"]
+            &mut payload["record"]["exports"]
         };
         assert_eq!(exports[0]["name"].as_str(), Some("answer"));
-        let layout = &mut exports[0]["result"]["layout"];
+        let layout = &mut exports[0]["result"]["layout"][0];
         assert_eq!(layout["size"].as_integer(), Some(4));
         layout["size"] = 8.into();
         let body = toml::to_string(&payload).unwrap();
