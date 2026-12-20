@@ -66,6 +66,9 @@ pub fn bindings(
         }
         let decl = &traits[slot];
         pending.extend(references(&decl.predicates));
+        for method in &decl.methods {
+            pending.extend(references(&method.predicates));
+        }
         pending.extend(
             decl.supertraits
                 .iter()
@@ -165,12 +168,7 @@ impl Template {
         stack: &mut Vec<(Term, usize)>,
         depth: &mut usize,
     ) -> Result<Term, String> {
-        if self.binders.len() > 64
-            || self.parameters.len() > 64
-            || values as usize != self.parameters.len()
-            || types as usize != self.binders.iter().filter(|b| **b == Binder::Type).count()
-            || constants as usize != self.binders.len() - types as usize
-        {
+        if self.parameters.len() > 64 || values as usize != self.parameters.len() {
             return Err("template call arity mismatch".into());
         }
         let mut args = Vec::new();
@@ -178,33 +176,8 @@ impl Template {
             args.push(pop(stack, depth)?.into_value()?);
         }
         args.reverse();
-        let mut lengths = Vec::new();
-        for _ in 0..constants {
-            let Term::Const(length) = pop(stack, depth)? else {
-                return Err("template call requires a constant".into());
-            };
-            lengths.push(length);
-        }
-        let mut shapes = Vec::new();
-        for _ in 0..types {
-            shapes.push(pop(stack, depth)?.into_type()?);
-        }
-        let mut substitutions = Vec::new();
-        let mut generics = Vec::new();
-        for binder in &self.binders {
-            match binder {
-                Binder::Type => {
-                    let ty = shapes.pop().ok_or("missing template type")?;
-                    generics.push(ty.spelling());
-                    substitutions.push(Term::Type(ty));
-                }
-                Binder::Usize => {
-                    let length = lengths.pop().ok_or("missing template constant")?;
-                    generics.push(length.spelling());
-                    substitutions.push(Term::Const(length));
-                }
-            }
-        }
+        let (substitutions, generics) =
+            generic_arguments(&self.binders, types, constants, stack, depth)?;
         let callee = super::Scope::new(&self.binders, caller.target);
         let callee_constraints =
             super::Constraints::decode(&callee, &self.predicates, caller_constraints.traits)?;
@@ -214,7 +187,11 @@ impl Template {
             callee
                 .decode(ops, &[], &callee_constraints, &[])?
                 .into_type()?;
-            let expanded = Substitution::Call(&substitutions).expand(ops)?;
+            let expanded = Substitution {
+                owner: None,
+                arguments: &substitutions,
+            }
+            .expand(ops)?;
             caller
                 .decode(&expanded, &[], caller_constraints, &[])?
                 .into_type()
@@ -226,11 +203,6 @@ impl Template {
             }
             arguments.push(text);
         }
-        let generics = if generics.is_empty() {
-            String::new()
-        } else {
-            format!("[{}]", generics.join(", "))
-        };
         Ok(Term::Value(
             instantiate(&self.result)?,
             format!(
@@ -240,4 +212,54 @@ impl Template {
             ),
         ))
     }
+}
+
+// Typed calls group type arguments before constants. Restore the declaration
+// order only after validating both counts, before reading any generic operand.
+pub(super) fn generic_arguments(
+    binders: &[Binder],
+    types: u32,
+    constants: u32,
+    stack: &mut Vec<(Term, usize)>,
+    depth: &mut usize,
+) -> Result<(Vec<Term>, String), String> {
+    if binders.len() > 64
+        || types as usize != binders.iter().filter(|b| **b == Binder::Type).count()
+        || constants as usize != binders.len() - types as usize
+    {
+        return Err("template call arity mismatch".into());
+    }
+    let mut lengths = Vec::new();
+    for _ in 0..constants {
+        let Term::Const(length) = pop(stack, depth)? else {
+            return Err("template call requires a constant".into());
+        };
+        lengths.push(length);
+    }
+    let mut shapes = Vec::new();
+    for _ in 0..types {
+        shapes.push(pop(stack, depth)?.into_type()?);
+    }
+    let mut substitutions = Vec::new();
+    let mut generics = Vec::new();
+    for binder in binders {
+        match binder {
+            Binder::Type => {
+                let ty = shapes.pop().ok_or("missing template type")?;
+                generics.push(ty.spelling());
+                substitutions.push(Term::Type(ty));
+            }
+            Binder::Usize => {
+                let length = lengths.pop().ok_or("missing template constant")?;
+                generics.push(length.spelling());
+                substitutions.push(Term::Const(length));
+            }
+        }
+    }
+    let generics = if generics.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", generics.join(", "))
+    };
+    Ok((substitutions, generics))
 }

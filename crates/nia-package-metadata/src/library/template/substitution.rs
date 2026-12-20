@@ -3,38 +3,72 @@
 //! then let the caller decode the combined type and check its depth.
 use super::{Length, MAX_VALUE_PARTS, Op, Shape, Term, bounds::Constraint};
 
-pub(super) enum Substitution<'a> {
-    Call(&'a [Term]),
-    Trait(&'a Constraint),
+/// Trait binders form a type-only prefix. The remaining indices belong
+/// to the function or method and preserve type/constant interleaving.
+pub(super) struct Substitution<'a> {
+    pub(super) owner: Option<&'a Constraint>,
+    pub(super) arguments: &'a [Term],
 }
 
 impl Substitution<'_> {
+    pub(super) fn method_type(
+        &self,
+        scope: &super::Scope<'_>,
+        ops: &[Op],
+        constraints: &super::Constraints<'_>,
+    ) -> Result<Shape, String> {
+        // Never dispatch from a signature. An untrusted record could otherwise
+        // recursively instantiate the very method currently being validated.
+        if ops.iter().any(|op| {
+            !matches!(
+                op,
+                Op::Param { .. }
+                    | Op::SelfType
+                    | Op::Constant { .. }
+                    | Op::Literal { .. }
+                    | Op::Primitive { .. }
+                    | Op::Array
+                    | Op::TupleType { .. }
+                    | Op::Layout { .. }
+                    | Op::Binary { .. }
+                    | Op::Projection { .. }
+                    | Op::ConstProjection { .. }
+            )
+        }) {
+            return Err("invalid trait method type operation".into());
+        }
+        scope
+            .decode(&self.expand(ops)?, &[], constraints, &[])?
+            .into_type()
+    }
+
     pub(super) fn expand(&self, ops: &[Op]) -> Result<Vec<Op>, String> {
         let mut result = Vec::new();
+        let prefix = self
+            .owner
+            .map_or(&[][..], |owner| owner.arguments.as_slice());
         for op in ops {
-            match (self, op) {
-                (Self::Trait(owner), Op::SelfType) => owner.subject.append(&mut result)?,
-                (Self::Trait(owner), Op::Param { index }) => owner
-                    .arguments
-                    .get(*index as usize)
-                    .ok_or("invalid trait parameter")?
+            match op {
+                Op::SelfType => self
+                    .owner
+                    .ok_or("Self outside method")?
+                    .subject
                     .append(&mut result)?,
-                // Trait parameters are type-only. An implementation's const
-                // binder may occur in a replacement, never in the declaration.
-                (Self::Trait(_), Op::Constant { .. }) => {
-                    return Err("invalid trait constant binder".into());
-                }
-                (Self::Call(args), Op::Param { index }) => {
-                    let Some(Term::Type(ty)) = args.get(*index as usize) else {
-                        return Err("invalid template type argument".into());
-                    };
-                    ty.append(&mut result)?;
-                }
-                (Self::Call(args), Op::Constant { index }) => {
-                    let Some(Term::Const(length)) = args.get(*index as usize) else {
-                        return Err("invalid template constant argument".into());
-                    };
-                    length.append(&mut result)?;
+                Op::Param { index } | Op::Constant { index } => {
+                    let index = *index as usize;
+                    let ty = matches!(op, Op::Param { .. });
+                    if let Some(argument) = prefix.get(index) {
+                        if !ty {
+                            return Err("invalid trait constant binder".into());
+                        }
+                        argument.append(&mut result)?;
+                        continue;
+                    }
+                    match (ty, self.arguments.get(index - prefix.len())) {
+                        (true, Some(Term::Type(shape))) => shape.append(&mut result)?,
+                        (false, Some(Term::Const(length))) => length.append(&mut result)?,
+                        _ => return Err("invalid generic binder".into()),
+                    }
                 }
                 _ => push(&mut result, op.clone())?,
             }

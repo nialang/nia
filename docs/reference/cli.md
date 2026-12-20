@@ -436,11 +436,12 @@ initializer deferred until specialization must have an explicit `usize`
 type and use supported length arithmetic, layout queries, constants or
 projections available through its bounds. The index carries the value or
 the operations needed to compute it. No provider source is required.
-Non-generic trait methods can declare `where` bounds. Source-free indexes
-preserve these bounds on the trait declaration, default body and override,
-and reject an override whose method signature omits or changes them. Generic
-trait methods, const parameters on traits and methods, and mutable receivers
-are currently rejected.
+Trait methods can declare type and `usize` parameters in any order and use
+them in signatures, `where` bounds, defaults and overrides. Source-free
+indexes preserve the method contract and the client specializes the call.
+Trait declarations themselves accept type parameters only. Mutable
+receivers are currently rejected. Republish development indexes containing
+trait methods with the current compiler before importing them.
 
 #### Library contract and reuse
 

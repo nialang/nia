@@ -63,10 +63,10 @@ impl<'a> Constraints<'a> {
         scope: &Scope<'_>,
         predicates: &[Predicate],
         traits: &'a [Trait],
-        owner: &Constraint,
+        substitution: &super::Substitution<'_>,
     ) -> Result<Self, String> {
         Self::decode_with(scope, predicates, traits, |ops| {
-            owner.instantiate(scope, ops)
+            scope.shape(&substitution.expand(ops)?)
         })
     }
 
@@ -334,7 +334,13 @@ impl Constraints<'_> {
 
 impl Constraint {
     fn instantiate(&self, scope: &Scope<'_>, ops: &[Op]) -> Result<Shape, String> {
-        scope.shape(&super::Substitution::Trait(self).expand(ops)?)
+        scope.shape(
+            &super::Substitution {
+                owner: Some(self),
+                arguments: &[],
+            }
+            .expand(ops)?,
+        )
     }
 
     pub(super) fn associated(&self, name: &str) -> Option<&Shape> {

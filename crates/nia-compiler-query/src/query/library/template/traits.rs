@@ -228,60 +228,45 @@ impl Traits {
             }
         };
         declaration.predicates = predicates;
-        for (method, signature) in declaration.methods.iter_mut().zip(&sig.methods) {
+        let checked = if sig.methods.iter().any(|m| m.has_default) {
+            Some(db.db.get(super::BodyCheckQuery(owner))?)
+        } else {
+            None
+        };
+        for (index, method) in sig.methods.iter().enumerate() {
+            let Some(method_name) = db.source_symbol_text(method.name) else {
+                return Ok(Err("missing method name".into()));
+            };
+            let f = &method.signature;
+            let generics = [sig.generic_params.as_slice(), f.generic_params.as_slice()].concat();
             let mut encoder = super::Encoder {
                 definitions: functions,
                 traits: self,
-                generics: &sig.generic_params,
+                generics: &generics,
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
                 native_functions: &native_functions,
             };
-            method.predicates = match encoder.predicates(&signature.signature.where_predicates) {
+            let signature = match encode_method(&mut encoder, f, method_name.to_string()) {
                 Ok(value) => value,
-                Err(reason) => return Ok(Err(reason.into())),
+                Err(reason) => return Ok(Err(format!("unsupported method of `{name}`: {reason}"))),
             };
-        }
-        self.declarations[slot] = declaration;
-        if sig.methods.iter().any(|m| m.has_default) {
-            let checked = db.db.get(super::BodyCheckQuery(owner))?;
-            let lengths = db.db.get(super::ConstArrayLengthsQuery(owner))?;
-            let mut encoder = super::Encoder {
-                definitions: functions,
-                traits: self,
-                generics: &sig.generic_params,
-                params: Vec::new(),
-                lengths: &lengths,
-                kind,
-                native_functions: &native_functions,
-            };
-            let mut defaults = Vec::new();
-            for (index, method) in sig
-                .methods
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.has_default)
-            {
+            if method.has_default {
                 let key = GlobalDefId {
                     module_id: owner,
                     def_id: method.def_id,
                 };
-                let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
+                let Some(body) = checked
+                    .as_ref()
+                    .and_then(|checked| checked.semantic.ir.function_bodies.get(&key))
+                else {
                     return Ok(Err(format!("missing checked default method for `{name}`")));
                 };
-                let predicates = match encoder.predicates(&method.signature.where_predicates) {
-                    Ok(value) => value,
-                    Err(reason) => {
-                        return Ok(Err(format!(
-                            "unsupported default method of `{name}`: {reason}"
-                        )));
-                    }
-                };
-                match encoder.body(&method.signature, body) {
-                    Ok(body) => defaults.push(MethodBody {
+                match encoder.body(f, body) {
+                    Ok(body) => declaration.defaults.push(MethodBody {
                         method: index as u32,
-                        predicates,
+                        predicates: signature.predicates.clone(),
                         body,
                     }),
                     Err(reason) => {
@@ -291,8 +276,9 @@ impl Traits {
                     }
                 }
             }
-            self.declarations[slot].defaults = defaults;
+            declaration.methods.push(signature);
         }
+        self.declarations[slot] = declaration;
         let candidates = db
             .db
             .get(super::super::super::ExtensionTraitImplsForTraitQuery(
@@ -421,38 +407,6 @@ fn declaration<'a>(
             _ => return Err("unsupported trait member type"),
         })
     };
-    let mut methods = Vec::new();
-    for method in &sig.methods {
-        let f = &method.signature;
-        if f.is_const
-            || f.is_extern
-            || f.is_variadic
-            || !f.attributes.is_empty()
-            || !f.generic_params.is_empty()
-        {
-            return Err("expected runtime methods without generic parameters or attributes");
-        }
-        let receiver = match f.params.first().and_then(|p| p.receiver) {
-            Some(ReceiverKind::Value) => Receiver::Value,
-            Some(ReceiverKind::RefReadOnly) => Receiver::ReadOnly,
-            Some(ReceiverKind::Ref) => {
-                return Err("mutable trait receivers require writable places");
-            }
-            None => Receiver::None,
-        };
-        methods.push(Method {
-            name: text(method.name)?,
-            receiver,
-            predicates: Vec::new(),
-            parameters: f
-                .params
-                .iter()
-                .filter(|p| p.receiver.is_none())
-                .map(|p| ty(p.ty))
-                .collect::<Result<_, _>>()?,
-            result: ty(f.return_type)?,
-        });
-    }
     Ok(Trait {
         name,
         arity: sig.generics.len() as u32,
@@ -468,10 +422,39 @@ fn declaration<'a>(
                 })
             })
             .collect::<Result<_, &'static str>>()?,
-        methods,
+        methods: Vec::new(),
         supertraits: Vec::new(),
         defaults: Vec::new(),
         implementations: Vec::new(),
+    })
+}
+
+fn encode_method<'a>(
+    encoder: &mut super::Encoder<'_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
+    f: &super::FunctionSignature,
+    name: String,
+) -> Result<Method, &'static str> {
+    if f.is_const || f.is_extern || f.is_variadic || !f.attributes.is_empty() {
+        return Err("expected runtime methods without attributes");
+    }
+    let receiver = match f.params.first().and_then(|p| p.receiver) {
+        Some(ReceiverKind::Value) => Receiver::Value,
+        Some(ReceiverKind::RefReadOnly) => Receiver::ReadOnly,
+        Some(ReceiverKind::Ref) => return Err("mutable trait receivers require writable places"),
+        None => Receiver::None,
+    };
+    Ok(Method {
+        name,
+        receiver,
+        binders: encoder.binder_kinds(&f.generic_params)?,
+        predicates: encoder.predicates(&f.where_predicates)?,
+        parameters: f
+            .params
+            .iter()
+            .filter(|p| p.receiver.is_none())
+            .map(|p| encoder.encode(super::Input::Type(p.ty)))
+            .collect::<Result<_, _>>()?,
+        result: encoder.encode(super::Input::Type(f.return_type))?,
     })
 }
 
@@ -578,25 +561,37 @@ fn encode_impl<'a>(
             .functions
             .get(&key.def_id)
             .ok_or("missing method signature")?;
-        if f.is_const
-            || f.is_variadic
-            || f.is_extern
-            || !f.attributes.is_empty()
-            || !f.generic_params.is_empty()
-        {
+        if f.is_const || f.is_variadic || f.is_extern || !f.attributes.is_empty() {
             return Err("unsupported implementation method signature".into());
         }
         let body = bodies.get(&key).ok_or("missing checked method")?;
-        let method_predicates = declaration
+        let contract = declaration
             .methods
             .get(index)
-            .ok_or("missing trait method declaration")?
-            .predicates
-            .clone();
+            .ok_or("missing trait method declaration")?;
+        if encoder.binder_kinds(&f.generic_params)? != contract.binders {
+            return Err("implementation method binder mismatch".into());
+        }
+        // The contract uses trait slots. The checked body uses implementation
+        // slots, followed by the method's own binders in declaration order.
+        let generics = [
+            candidate.generic_params.as_slice(),
+            f.generic_params.as_slice(),
+        ]
+        .concat();
+        let mut method_encoder = super::Encoder {
+            definitions: encoder.definitions,
+            traits: encoder.traits,
+            generics: &generics,
+            params: Vec::new(),
+            lengths: encoder.lengths,
+            kind: &encoder.kind,
+            native_functions: encoder.native_functions,
+        };
         methods.push(MethodBody {
             method: index as u32,
-            predicates: method_predicates,
-            body: encoder.body(f, body)?,
+            predicates: contract.predicates.clone(),
+            body: method_encoder.body(f, body)?,
         });
     }
     Ok(Implementation {

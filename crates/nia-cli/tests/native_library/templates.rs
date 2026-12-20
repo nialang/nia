@@ -1037,3 +1037,95 @@ pub fun main(init: process::Init) process::ExitCode!() {
     .unwrap();
     run(&root, 42);
 }
+
+#[test]
+fn generic_methods_preserve_mixed_binders_in_defaults_and_overrides() {
+    compare_generic_methods(
+        "['read']",
+        r#"
+pub trait Mark[A] {}
+extend bool : Mark[i32] {}
+pub trait Pick[A,B] {
+    fun select[T,N:usize,U](self, a:A, b:B, values:[T;N], marker:U) T where T:Sized, U:Sized + Mark[A] { values[0] }
+}
+extend[Y] (u8,Y) : Pick[Y,u8] {
+    fun select[T,N:usize,U](self, a:Y, b:u8, values:[T;N], marker:U) T where T:Sized, U:Sized + Mark[Y] { values[N-1] }
+}
+extend usize : Pick[i32,u8] {}
+pub fun read[R,A,B,T,N:usize,U](r:R,a:A,b:B,values:[T;N],marker:U) T where R:Pick[A,B], T:Sized, U:Sized + Mark[A] {
+    r.select[T,N,U](a,b,values,marker)
+}
+"#,
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::read[usize,i32,u8,i32,2,bool](0,1,2,[30,5],true);
+    let b = data::read[(u8,i32),i32,u8,i32,2,bool]((1,2),3,4,[6,12],false);
+    process::ExitCode(a+b)!
+}
+"#,
+    );
+}
+
+#[test]
+fn generic_methods_dispatch_from_a_default_to_a_client_override() {
+    compare_generic_methods(
+        "['via','first']",
+        r#"
+pub trait Lookup[A] {
+    fun get[N:usize,T](self, v:[T;N]) T where T:Sized;
+    fun forward[T,N:usize](self,v:[T;N]) T where T:Sized { self.get[N,T](v) }
+    fun first[T,N:usize](v:[T;N]) T where T:Sized { v[0] }
+}
+pub fun via[R,A,T,N:usize](r:R,marker:A,v:[T;N]) T where R:Lookup[A], T:Sized {
+    r.forward(v)
+}
+pub fun first[R,A,T,N:usize](r:R,marker:A,v:[T;N]) T where R:Lookup[A], T:Sized {
+    [R]::first(v)
+}
+"#,
+        r#"using data;
+using std::process;
+struct Client {}
+extend Client : data::Lookup[u8] {
+    fun get[N:usize,T](self,v:[T;N]) T where T:Sized { v[N-1] }
+}
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::via[Client,u8,i32,2](Client {},0,[1,12]);
+    let b = data::first[Client,u8,i32,2](Client {},0,[30,2]);
+    process::ExitCode(a+b)!
+}
+"#,
+    );
+}
+
+fn compare_generic_methods(exports: &str, provider: &str, client: &str) {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-generic-methods");
+    fs::write(root.join("app.nia"), client).unwrap();
+    let source = root.join("data.nia");
+    fs::write(&source, provider).unwrap();
+    let exe = root.join(format!("source{}", std::env::consts::EXE_SUFFIX));
+    success(
+        support::nia_command()
+            .args(["emit", "--exe"])
+            .arg(root.join("app.nia"))
+            .arg("-M")
+            .arg(format!("data={}", source.display()))
+            .arg("-o")
+            .arg(&exe)
+            .output_timeout_in_session("compile generic methods from source"),
+    );
+    let run_source = Command::new(exe).output_timeout_for_runtime("run source generic methods");
+    assert_eq!(run_source.status.code(), Some(42), "{run_source:?}");
+    fs::remove_file(source).unwrap();
+    success(publish(
+        &root,
+        "dist",
+        provider,
+        &format!("linkage='interface'\ntemplates={exports}"),
+    ));
+    run(&root, 42);
+}

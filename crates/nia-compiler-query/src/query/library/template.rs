@@ -288,7 +288,14 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
     }
 
     fn binders(&self) -> Result<Vec<Binder>, &'static str> {
-        self.generics
+        self.binder_kinds(self.generics)
+    }
+
+    fn binder_kinds(
+        &self,
+        params: &[nia_item_signatures::GenericParamSignature],
+    ) -> Result<Vec<Binder>, &'static str> {
+        params
             .iter()
             .map(|p| match p.kind {
                 GenericParamSignatureKind::Type => Ok(Binder::Type),
@@ -398,6 +405,22 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             .position(|p| p.name == key)
             .map(|i| i as u32)
             .ok_or("unknown binder")
+    }
+
+    fn call_arguments(
+        &self,
+        types: &[InternedTyId],
+        const_args: &[nia_ty::ConstGenericArg],
+        stack: &mut Vec<Input<'_>>,
+    ) -> Result<(), &'static str> {
+        stack.extend(types.iter().copied().map(Input::Type));
+        for arg in const_args {
+            if !self.is_usize(arg.ty) {
+                return Err("expected usize template call argument");
+            }
+            stack.push(Input::Const(arg.value.clone()));
+        }
+        Ok(())
     }
 
     fn is_usize(&self, ty: InternedTyId) -> bool {
@@ -750,12 +773,13 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     }),
                 args,
             } => {
-                if !types.is_empty() || !trait_const_args.is_empty() || !const_args.is_empty() {
-                    return Err("unsupported generic method arguments");
+                if !trait_const_args.is_empty() {
+                    return Err("unsupported trait constant arguments");
                 }
                 let (slot, method) = self.traits.method(*trait_id, *method_id)?;
                 stack.push(Input::Type(*self_ty));
                 stack.extend(trait_args.iter().copied().map(Input::Type));
+                self.call_arguments(types, const_args, stack)?;
                 if let TypedCallee::TraitMethod { receiver, .. } = callee {
                     stack.push(Input::Expr(receiver));
                 }
@@ -763,6 +787,8 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 Op::Dispatch {
                     slot,
                     method,
+                    types: types.len() as u32,
+                    constants: const_args.len() as u32,
                     values: args.len() as u32,
                 }
             }
@@ -797,13 +823,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     }
                     return self.external_call(&function, args, stack);
                 }
-                stack.extend(types.iter().copied().map(Input::Type));
-                for arg in const_args {
-                    if !self.is_usize(arg.ty) {
-                        return Err("expected usize template call argument");
-                    }
-                    stack.push(Input::Const(arg.value.clone()));
-                }
+                self.call_arguments(types, const_args, stack)?;
                 stack.extend(args.iter().map(Input::Expr));
                 Op::Call {
                     target: self.definitions.reference(*def_id)?,

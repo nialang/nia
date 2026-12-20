@@ -25,6 +25,8 @@ fn fixture() -> (Template, Trait) {
             param[0].clone(),
             Op::Argument { index: 0 },
             Op::Dispatch {
+                types: 0,
+                constants: 0,
                 slot: 0,
                 method: 0,
                 values: 0,
@@ -38,11 +40,19 @@ fn fixture() -> (Template, Trait) {
         associated: vec!["Item".into()],
         associated_values: vec![],
         methods: vec![Method {
+            binders: vec![],
             name: "get".into(),
             receiver: Receiver::Value,
             predicates: vec![],
             parameters: vec![],
-            result: MemberType::Associated { index: 0 },
+            result: vec![
+                Op::SelfType,
+                Op::Projection {
+                    slot: 0,
+                    associated: 0,
+                    arguments: 0,
+                },
+            ],
         }],
         supertraits: vec![],
         defaults: vec![],
@@ -61,16 +71,22 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
     assert!(check(&invalid).is_err());
     for op in [
         Op::Dispatch {
+            types: 0,
+            constants: 0,
             slot: 1,
             method: 0,
             values: 0,
         },
         Op::Dispatch {
+            types: 0,
+            constants: 0,
             slot: 0,
             method: 1,
             values: 0,
         },
         Op::Dispatch {
+            types: 0,
+            constants: 0,
             slot: 0,
             method: 0,
             values: u32::MAX,
@@ -84,7 +100,14 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
     invalid.body[0] = Op::Primitive { ty: Scalar::Usize };
     assert!(check(&invalid).is_err());
     let mut invalid = decl.clone();
-    invalid.methods[0].result = MemberType::Associated { index: u32::MAX };
+    invalid.methods[0].result = vec![
+        Op::SelfType,
+        Op::Projection {
+            slot: 0,
+            associated: u32::MAX,
+            arguments: 0,
+        },
+    ];
     assert!(bindings(std::slice::from_ref(&root), &[invalid]).is_err());
     let mut invalid = decl.clone();
     invalid.methods[0].name = "x() {}".into();
@@ -94,13 +117,16 @@ fn dispatch_requires_an_exact_bound_and_declared_method() {
 #[test]
 fn serialized_method_predicate_records_are_required() {
     let method = Method {
+        binders: vec![],
         name: "get".into(),
         receiver: Receiver::Value,
         predicates: vec![],
         parameters: vec![],
-        result: MemberType::Primitive { ty: Scalar::Usize },
+        result: vec![Op::Primitive { ty: Scalar::Usize }],
     };
     let encoded = toml::to_string(&method).unwrap();
+    let missing_binders = encoded.replacen("binders = []\n", "", 1);
+    assert!(toml::from_str::<Method>(&missing_binders).is_err());
     assert!(encoded.contains("predicates = []"));
     let missing = encoded.replacen("predicates = []\n", "", 1);
     assert_ne!(missing, encoded);
@@ -506,7 +532,7 @@ fn implementation_bodies_validate_helper_calls_and_signatures() {
 #[test]
 fn generic_defaults_check_binders_and_override_slots() {
     let (root, mut decl) = fixture();
-    decl.methods[0].result = MemberType::SelfType;
+    decl.methods[0].result = vec![Op::SelfType];
     let mut root = root;
     root.result = root.parameters[0].clone();
     let check = |d: &Trait| bindings(std::slice::from_ref(&root), std::slice::from_ref(d));
@@ -550,11 +576,19 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
         associated: vec!["Item".into()],
         associated_values: vec![],
         methods: vec![Method {
+            binders: vec![],
             name: "get".into(),
             receiver: Receiver::Value,
             predicates: vec![],
             parameters: vec![],
-            result: MemberType::Associated { index: 0 },
+            result: vec![
+                Op::SelfType,
+                Op::Projection {
+                    slot: 1,
+                    associated: 0,
+                    arguments: 0,
+                },
+            ],
         }],
         supertraits: vec![],
         defaults: vec![],
@@ -595,6 +629,8 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
             param[0].clone(),
             Op::Argument { index: 0 },
             Op::Dispatch {
+                types: 0,
+                constants: 0,
                 slot: 1,
                 method: 0,
                 values: 0,
@@ -724,6 +760,7 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
 fn override_predicates_use_trait_arguments_once_in_every_position() {
     let (_, mut decl) = fixture();
     decl.arity = 2;
+    decl.methods[0].result = vec![Op::Primitive { ty: Scalar::Usize }];
     let param = |index| vec![Op::Param { index }];
     let predicate = Predicate {
         subject: param(0),
@@ -872,4 +909,83 @@ fn supertrait_expansion_shares_the_direct_bound_budget() {
     );
     traits[0].supertraits.pop();
     assert_eq!(check(&traits).unwrap(), 64);
+}
+
+#[test]
+fn dispatch_checks_method_binders_before_decoding_arguments() {
+    let (mut root, mut decl) = fixture();
+    let method = &mut decl.methods[0];
+    method.binders = vec![Binder::Type, Binder::Usize, Binder::Type];
+    method.parameters = vec![vec![
+        Op::Param { index: 0 },
+        Op::Constant { index: 1 },
+        Op::Array,
+    ]];
+    method.result = vec![Op::Param { index: 2 }];
+    let byte = Op::Primitive { ty: Scalar::U8 };
+    let len = Op::Literal { value: 2 };
+    let word = Op::Primitive { ty: Scalar::Usize };
+    root.parameters
+        .push(vec![byte.clone(), len.clone(), Op::Array]);
+    let dispatch = |types, constants| Op::Dispatch {
+        slot: 0,
+        method: 0,
+        types,
+        constants,
+        values: 1,
+    };
+    root.body = vec![
+        Op::Param { index: 0 },
+        byte.clone(),
+        word.clone(),
+        len,
+        Op::Argument { index: 0 },
+        Op::Argument { index: 1 },
+        dispatch(2, 1),
+    ];
+    let check =
+        |r: &Template, d: &Trait| bindings(std::slice::from_ref(r), std::slice::from_ref(d));
+    let code = check(&root, &decl).unwrap();
+    assert!(code.contains("get[u8, 2usize, usize](arg1)"), "{code}");
+    for (index, bad) in [
+        (6, dispatch(1, 2)),
+        (6, dispatch(u32::MAX, 1)),
+        (3, word.clone()),
+        (3, Op::Literal { value: 3 }),
+        (1, word),
+        (2, byte),
+    ] {
+        let mut broken = root.clone();
+        broken.body[index] = bad;
+        assert!(check(&broken, &decl).is_err());
+    }
+    for bad in [
+        vec![Op::Param { index: 1 }],
+        vec![Op::Param { index: 3 }],
+        vec![dispatch(2, 1)],
+        vec![Op::Argument { index: 0 }],
+    ] {
+        let mut broken = decl.clone();
+        broken.methods[0].result = bad;
+        assert!(check(&root, &broken).is_err());
+    }
+    decl.methods[0].binders = vec![Binder::Type; 65];
+    assert!(check(&root, &decl).is_err());
+}
+
+#[test]
+fn method_only_constraints_keep_their_trait_reachable() {
+    let (root, mut decl) = fixture();
+    decl.methods[0].predicates.push(Predicate {
+        subject: vec![Op::SelfType],
+        bounds: vec![Bound {
+            target: TraitRef::Declared { slot: 1 },
+            arguments: vec![],
+            bindings: vec![],
+        }],
+    });
+    let (_, mut extra) = fixture();
+    extra.name = "Extra".into();
+    extra.methods.clear();
+    bindings(&[root], &[decl, extra]).unwrap();
 }

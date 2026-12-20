@@ -64,8 +64,9 @@ pub struct Method {
     pub name: String,
     pub receiver: Receiver,
     pub predicates: Vec<Predicate>,
-    pub parameters: Vec<MemberType>,
-    pub result: MemberType,
+    pub binders: Vec<Binder>,
+    pub parameters: Vec<Vec<Op>>,
+    pub result: Vec<Op>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +169,7 @@ pub(super) fn declarations(
             if !identifier(&method.name)
                 || !members.insert(&method.name)
                 || method.parameters.len() > 64
+                || method.binders.len() > 64
             {
                 return Err("invalid trait method".into());
             }
@@ -306,9 +308,10 @@ impl Constraints<'_> {
 
     pub(super) fn dispatch(
         &self,
+        scope: &Scope<'_>,
         slot: u32,
         method: u32,
-        values: u32,
+        [types, constants, values]: [u32; 3],
         stack: &mut Vec<(Term, usize)>,
         depth: &mut usize,
     ) -> Result<Term, String> {
@@ -317,7 +320,7 @@ impl Constraints<'_> {
             .methods
             .get(method as usize)
             .ok_or("unknown trait method")?;
-        if values as usize != method.parameters.len() {
+        if values as usize != method.parameters.len() || values > 64 {
             return Err("trait method arity mismatch".into());
         }
         let mut args = Vec::new();
@@ -329,12 +332,18 @@ impl Constraints<'_> {
         } else {
             Some(pop(stack, depth)?.into_value()?)
         };
+        let (arguments, generics) =
+            super::calls::generic_arguments(&method.binders, types, constants, stack, depth)?;
         let (_, bound) = self.projected_bound(slot, decl.arity, stack, depth)?;
         let subject = &bound.subject;
-        let resolve = |ty| bound.member_type(decl, ty);
+        let substitution = super::Substitution {
+            owner: Some(bound),
+            arguments: &arguments,
+        };
+        let resolve = |ty: &[Op]| substitution.method_type(scope, ty, self);
         let mut values = Vec::new();
         for ((actual, text), formal) in args.into_iter().rev().zip(&method.parameters) {
-            if actual != resolve(*formal)? {
+            if actual != resolve(formal)? {
                 return Err("trait method parameter mismatch".into());
             }
             values.push(text);
@@ -345,8 +354,8 @@ impl Constraints<'_> {
             _ => return Err("invalid trait method receiver".into()),
         };
         Ok(Term::Value(
-            resolve(method.result)?,
-            format!("{prefix}{}({})", method.name, values.join(", ")),
+            resolve(&method.result)?,
+            format!("{prefix}{}{generics}({})", method.name, values.join(", ")),
         ))
     }
 }
@@ -399,9 +408,30 @@ impl Methods<'_> {
             }
             let mut params = Vec::new();
             let mut types = Vec::new();
+            let start = self.binders.len();
+            let binders = [self.binders, method.binders.as_slice()].concat();
+            if binders.len() > 64 {
+                return Err("too many trait method binders".into());
+            }
+            let arguments = method
+                .binders
+                .iter()
+                .enumerate()
+                .map(|(i, binder)| {
+                    let index = (start + i) as u32;
+                    match binder {
+                        Binder::Type => Term::Type(Shape::Param(index)),
+                        Binder::Usize => Term::Const(super::Length::Param(index)),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let substitution = super::Substitution {
+                owner: Some(&self.own_bound),
+                arguments: &arguments,
+            };
             let scope = Scope {
                 target: self.target,
-                binders: self.binders,
+                binders: &binders,
                 self_ty: Some(self.own_bound.subject.clone()),
                 receiver: method.receiver != Receiver::None,
             };
@@ -413,12 +443,6 @@ impl Methods<'_> {
                 });
                 types.push(self.own_bound.subject.clone());
             }
-            for ty in &method.parameters {
-                let ty = self.own_bound.member_type(self.decl, *ty)?;
-                params.push(format!("arg{}: {}", types.len(), ty.spelling()));
-                types.push(ty);
-            }
-            let result = self.own_bound.member_type(self.decl, method.result)?;
             if let Some(body) = body
                 && !predicates_match(&method.predicates, &body.predicates)
             {
@@ -431,7 +455,7 @@ impl Methods<'_> {
                 &scope,
                 &method.predicates,
                 self.constraints.traits,
-                &self.own_bound,
+                &substitution,
             )?;
             let mut body_constraints = Constraints {
                 traits: self.constraints.traits,
@@ -441,20 +465,20 @@ impl Methods<'_> {
             body_constraints
                 .entries
                 .extend(method_constraints.entries.iter().cloned());
-            body_constraints
-                .clauses
-                .extend(method_constraints.clauses.iter().cloned());
+            for ops in &method.parameters {
+                let ty = substitution.method_type(&scope, ops, &body_constraints)?;
+                params.push(format!("arg{}: {}", types.len(), ty.spelling()));
+                types.push(ty);
+            }
+            let result = substitution.method_type(&scope, &method.result, &body_constraints)?;
             write!(
                 code,
-                "fun {}({}) {}{}",
+                "fun {}{}({}) {}{}",
                 method.name,
+                scope.generics_from(start),
                 params.join(", "),
                 result.spelling(),
-                if declaration || !method.predicates.is_empty() {
-                    method_constraints.clause()
-                } else {
-                    String::new()
-                }
+                method_constraints.clause()
             )
             .unwrap();
             if let Some(body) = body {

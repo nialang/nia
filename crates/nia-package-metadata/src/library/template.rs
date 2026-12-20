@@ -4,9 +4,9 @@
 mod bounds;
 mod calls;
 mod substitution;
-use substitution::Substitution;
 mod traits;
 pub use calls::{bindings, native_library_calls};
+use substitution::Substitution;
 pub use traits::{
     AssociatedValue, Implementation, MemberType, Method, MethodBody, Receiver, Trait, TraitRef,
 };
@@ -111,6 +111,8 @@ pub enum Op {
     Dispatch {
         slot: u32,
         method: u32,
+        types: u32,
+        constants: u32,
         values: u32,
     },
     Call {
@@ -371,10 +373,15 @@ impl<'a> Scope<'a> {
         }
     }
     fn generics(&self) -> String {
+        self.generics_from(0)
+    }
+
+    fn generics_from(&self, start: usize) -> String {
         let generics = self
             .binders
             .iter()
             .enumerate()
+            .skip(start)
             .map(|(i, b)| match b {
                 Binder::Type => format!("G{i}"),
                 Binder::Usize => format!("G{i}: usize"),
@@ -496,8 +503,17 @@ impl<'a> Scope<'a> {
                 Op::Dispatch {
                     slot,
                     method,
+                    types,
+                    constants,
                     values,
-                } => constraints.dispatch(slot, method, values, &mut stack, &mut depth)?,
+                } => constraints.dispatch(
+                    self,
+                    slot,
+                    method,
+                    [types, constants, values],
+                    &mut stack,
+                    &mut depth,
+                )?,
                 Op::Call {
                     target,
                     types,

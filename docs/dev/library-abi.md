@@ -493,8 +493,12 @@ unresolved projection when the generic context does not state an equality.
 The producer interns public source traits by defining module and definition.
 Each distinct trait supplies one public declaration in the generated module.
 Conflicting public names fail publication. A dispatch record selects the
-trait and method by slot and carries the subject, trait arguments and value
-operands. The reader requires a unique matching bound and substitutes its
+trait and method by slot. The operand sequence is the subject, trait
+arguments, method type arguments, method constants, optional receiver and
+ordinary value arguments. The record carries separate type, constant and
+value counts. The reader checks them against the declaration and restores
+the interleaving of type and constant arguments before emitting a call.
+The reader requires a unique matching bound and substitutes its
 subject, arguments and associated equalities into the method signature.
 Clients can implement these declarations for their own types.
 
@@ -520,8 +524,8 @@ path as directly written bounds.
 ### Current template boundary
 
 Source traits can declare associated types and constants, runtime methods,
-defaults and supertraits. A constant declaration uses the same member type
-as a method signature. Each implementation supplies exactly one value per
+defaults and supertraits. A constant declaration uses a scalar, Self, a
+trait type parameter or an associated type. Each implementation supplies exactly one value per
 constant, in declaration order. A closed value comes from the checked const
 result, including when a private definition contributed to that result.
 The record stores an integer sign and two magnitude words, a Unicode scalar,
@@ -538,11 +542,19 @@ under exactly one bound. A projected `usize` can enter an array length or a
 value expression. Other scalar projections produce values. Specialization
 selects the witness and evaluates open lengths in the client.
 
-Generic trait methods and trait or method const parameters remain outside
-the dispatch record. Mutable receivers require a writable place and are
-rejected at publication.
+A trait can have type parameters. Its methods can independently declare
+type and `usize` parameters in any order. A method signature uses the same
+postfix type operations as a function, including arrays and projections.
+Trait parameters come first in a signature or default body. An override
+body starts with the implementation parameters instead. Both scopes append
+the method's own parameters. The combined limit is 64. The reader maps
+the declaration's method slots into the body scope even when the trait and
+implementation have different arities. The method binder list and dispatch
+counts are mandatory. Regenerate older development indexes containing
+these records. Trait-level const parameters, mutable receivers and
+runtime-shared generic bodies remain unsupported.
 
-Non-generic trait methods may declare `where` predicates. The index stores
+Trait methods may declare `where` predicates. The index stores
 them relative to the trait declaration and carries the same contract for
 default bodies and implementation overrides. Import validates that each
 body retains the declared predicates, then checks the body with both the
@@ -552,7 +564,16 @@ implementation `Read[i32]` supplies `i32: Extra`. The reader substitutes
 the trait arguments once in subjects, bound arguments, associated bindings
 and nested layout expressions. An inserted argument already uses the
 implementation's binder numbering. Supertraits use the same substitution.
-Generic trait methods remain unsupported, including method-specific binders.
+The source-free test
+`generic_methods_preserve_mixed_binders_in_defaults_and_overrides`
+compares an ordinary source import with an interface-only import after
+removing the provider. It instantiates `select[T, N: usize, U]` with a
+bound on `U` that refers to a trait argument. A default reads the first
+array element and an override reads the last.
+`generic_methods_dispatch_from_a_default_to_a_client_override` also checks
+inferred arguments, including the array length of a default associated
+function. A default receiver method dispatches back to the client's
+implementation. Both paths use ordinary static trait selection.
 
 Generic function bodies use a deliberately bounded expression set. Their
 types are primitives, type parameters, tuples, arrays and associated type
