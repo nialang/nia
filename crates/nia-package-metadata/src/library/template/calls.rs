@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct calls retain the callee's own binders and evaluation boundary.
 use super::super::library_binding_module_name;
-use super::{Binder, Length, MAX_DEFINITIONS, MAX_VALUE_PARTS, Op, Shape, Template, Term, pop};
+use super::{Binder, MAX_DEFINITIONS, Op, Shape, Substitution, Template, Term, pop};
 use std::fmt::Write;
 
 pub fn bindings(
@@ -192,20 +192,18 @@ impl Template {
         let mut substitutions = Vec::new();
         let mut generics = Vec::new();
         for binder in &self.binders {
-            let mut ops = Vec::new();
             match binder {
                 Binder::Type => {
                     let ty = shapes.pop().ok_or("missing template type")?;
-                    ty.append(&mut ops)?;
                     generics.push(ty.spelling());
+                    substitutions.push(Term::Type(ty));
                 }
                 Binder::Usize => {
                     let length = lengths.pop().ok_or("missing template constant")?;
-                    length.append(&mut ops)?;
                     generics.push(length.spelling());
+                    substitutions.push(Term::Const(length));
                 }
             }
-            substitutions.push(ops);
         }
         let callee = super::Scope::new(&self.binders, caller.target);
         let callee_constraints =
@@ -216,18 +214,7 @@ impl Template {
             callee
                 .decode(ops, &[], &callee_constraints, &[])?
                 .into_type()?;
-            let mut expanded = Vec::new();
-            for op in ops {
-                match op {
-                    Op::Param { index } | Op::Constant { index } => {
-                        expanded.extend_from_slice(&substitutions[*index as usize])
-                    }
-                    _ => expanded.push(op.clone()),
-                }
-                if expanded.len() > MAX_VALUE_PARTS {
-                    return Err("expanded template type too large".into());
-                }
-            }
+            let expanded = Substitution::Call(&substitutions).expand(ops)?;
             caller
                 .decode(&expanded, &[], caller_constraints, &[])?
                 .into_type()
@@ -252,94 +239,5 @@ impl Template {
                 arguments.join(", ")
             ),
         ))
-    }
-}
-
-fn push(ops: &mut Vec<Op>, op: Op) -> Result<(), String> {
-    if ops.len() >= MAX_VALUE_PARTS {
-        return Err("template call operand too large".into());
-    }
-    ops.push(op);
-    Ok(())
-}
-impl Shape {
-    fn append(&self, ops: &mut Vec<Op>) -> Result<(), String> {
-        let op = match self {
-            Self::SelfType => Op::SelfType,
-            Self::Projection {
-                slot,
-                associated_index,
-                subject,
-                arguments,
-                ..
-            } => {
-                subject.append(ops)?;
-                for argument in arguments {
-                    argument.append(ops)?;
-                }
-                push(
-                    ops,
-                    Op::Projection {
-                        slot: *slot,
-                        associated: *associated_index,
-                        arguments: arguments.len() as u32,
-                    },
-                )?;
-                return Ok(());
-            }
-            Self::Param(index) => Op::Param { index: *index },
-            Self::Primitive(ty) => Op::Primitive { ty: *ty },
-            Self::Tuple(fields) => {
-                for field in fields {
-                    field.append(ops)?;
-                }
-                Op::TupleType {
-                    fields: fields.len() as u32,
-                }
-            }
-            Self::Array(elem, len) => {
-                elem.append(ops)?;
-                len.append(ops)?;
-                Op::Array
-            }
-        };
-        push(ops, op)
-    }
-}
-impl Length {
-    fn append(&self, ops: &mut Vec<Op>) -> Result<(), String> {
-        let op = match self {
-            Self::Param(index) => Op::Constant { index: *index },
-            Self::Literal(value) => Op::Literal { value: *value },
-            Self::Layout(query, ty) => {
-                ty.append(ops)?;
-                Op::Layout {
-                    builtin: query.stable_tag(),
-                }
-            }
-            Self::AssociatedConst {
-                slot,
-                associated,
-                subject,
-                arguments,
-                ..
-            } => {
-                subject.append(ops)?;
-                for argument in arguments {
-                    argument.append(ops)?;
-                }
-                Op::ConstProjection {
-                    slot: *slot,
-                    associated: *associated,
-                    arguments: arguments.len() as u32,
-                }
-            }
-            Self::Binary(op, l, r) => {
-                l.append(ops)?;
-                r.append(ops)?;
-                Op::Binary { op: *op }
-            }
-        };
-        push(ops, op)
     }
 }

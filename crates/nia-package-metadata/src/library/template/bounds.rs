@@ -4,6 +4,8 @@ use super::{Arithmetic, Op, Scope, Shape, Trait, TraitRef};
 use nia_ids::BuiltinTrait;
 use serde::{Deserialize, Serialize};
 
+const MAX_BOUNDS: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Predicate {
@@ -54,15 +56,37 @@ impl<'a> Constraints<'a> {
         predicates: &[Predicate],
         traits: &'a [Trait],
     ) -> Result<Self, String> {
+        Self::decode_with(template, predicates, traits, |ops| template.shape(ops))
+    }
+
+    pub(super) fn method(
+        scope: &Scope<'_>,
+        predicates: &[Predicate],
+        traits: &'a [Trait],
+        owner: &Constraint,
+    ) -> Result<Self, String> {
+        Self::decode_with(scope, predicates, traits, |ops| {
+            owner.instantiate(scope, ops)
+        })
+    }
+
+    fn decode_with(
+        scope: &Scope<'_>,
+        predicates: &[Predicate],
+        traits: &'a [Trait],
+        shape: impl Fn(&[Op]) -> Result<Shape, String>,
+    ) -> Result<Self, String> {
         let mut result = Self {
             traits,
             ..Self::default()
         };
         for predicate in predicates {
-            if predicate.bounds.is_empty() || predicate.bounds.len() > 64 - result.entries.len() {
+            if predicate.bounds.is_empty()
+                || predicate.bounds.len() > MAX_BOUNDS - result.entries.len()
+            {
                 return Err("invalid number of template bounds".into());
             }
-            let subject = template.shape(&predicate.subject)?;
+            let subject = shape(&predicate.subject)?;
             let mut bounds = Vec::new();
             for bound in &predicate.bounds {
                 let (name, arity, associated) = match bound.target {
@@ -95,7 +119,7 @@ impl<'a> Constraints<'a> {
                 let arguments = bound
                     .arguments
                     .iter()
-                    .map(|ops| template.shape(ops))
+                    .map(|ops| shape(ops))
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut parts = arguments.iter().map(Shape::spelling).collect::<Vec<_>>();
                 let mut bindings = Vec::new();
@@ -107,7 +131,7 @@ impl<'a> Constraints<'a> {
                     if bound.bindings[..i].iter().any(|b| b.name == name) {
                         return Err("duplicate template associated type".into());
                     }
-                    let ty = template.shape(&binding.ty)?;
+                    let ty = shape(&binding.ty)?;
                     parts.push(format!("{name} = {}", ty.spelling()));
                     bindings.push((name.to_owned(), ty));
                 }
@@ -127,17 +151,12 @@ impl<'a> Constraints<'a> {
                 .clauses
                 .push(format!("{}: {}", subject.spelling(), bounds.join(" + ")));
         }
+        // Count traversals, including repeated paths through a diamond.
+        // Limiting the merged result alone leaves expansion unbounded.
+        let mut remaining = MAX_BOUNDS - result.entries.len();
         let direct = result.entries.clone();
         for entry in direct {
-            let mut active = Vec::new();
-            result.expand(
-                entry.target,
-                entry.subject,
-                entry.arguments,
-                entry.bindings,
-                &mut active,
-                template.target,
-            )?;
+            result.expand(&entry, &mut Vec::new(), scope, &mut remaining)?;
         }
         Ok(result)
     }
@@ -223,14 +242,12 @@ impl<'a> Constraints<'a> {
 
     fn expand(
         &mut self,
-        target: TraitRef,
-        subject: Shape,
-        arguments: Vec<Shape>,
-        bindings: Vec<(String, Shape)>,
+        entry: &Constraint,
         active: &mut Vec<u32>,
-        config: nia_target::TargetConfig,
+        scope: &Scope<'_>,
+        remaining: &mut usize,
     ) -> Result<(), String> {
-        let TraitRef::Declared { slot } = target else {
+        let TraitRef::Declared { slot } = entry.target else {
             return Ok(());
         };
         if active.len() > 32 || active.contains(&slot) {
@@ -240,19 +257,22 @@ impl<'a> Constraints<'a> {
             .traits
             .get(slot as usize)
             .ok_or("missing template trait")?;
-        if arguments.len() != decl.arity as usize {
+        if entry.arguments.len() != decl.arity as usize {
             return Err("supertrait argument arity mismatch".into());
         }
+        *remaining = remaining
+            .checked_sub(decl.supertraits.len())
+            .ok_or("invalid number of template bounds")?;
         active.push(slot);
         for bound in &decl.supertraits {
             let next_args = bound
                 .arguments
                 .iter()
-                .map(|ops| instantiate(ops, &arguments, &subject, decl.arity, config))
+                .map(|ops| entry.instantiate(scope, ops))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut next_bindings = Vec::new();
             for binding in &bound.bindings {
-                let ty = instantiate(&binding.ty, &arguments, &subject, decl.arity, config)?;
+                let ty = entry.instantiate(scope, &binding.ty)?;
                 next_bindings.push((binding.name.clone(), ty));
             }
             let names = match bound.target {
@@ -269,85 +289,25 @@ impl<'a> Constraints<'a> {
                     .associated
                     .clone(),
             };
-            for (name, ty) in &bindings {
+            for (name, ty) in &entry.bindings {
                 if names.contains(name) && !next_bindings.iter().any(|(n, _)| n == name) {
                     next_bindings.push((name.clone(), ty.clone()));
                 }
             }
-            self.insert(Constraint {
-                subject: subject.clone(),
+            let next = Constraint {
+                subject: entry.subject.clone(),
                 target: bound.target,
-                arguments: next_args.clone(),
-                bindings: next_bindings.clone(),
-            })?;
-            self.expand(
-                bound.target,
-                subject.clone(),
-                next_args,
-                next_bindings,
-                active,
-                config,
-            )?;
+                arguments: next_args,
+                bindings: next_bindings,
+            };
+            self.insert(next.clone())?;
+            self.expand(&next, active, scope, remaining)?;
         }
         active.pop();
         Ok(())
     }
 }
 
-fn instantiate(
-    ops: &[Op],
-    arguments: &[Shape],
-    subject: &Shape,
-    arity: u32,
-    target: nia_target::TargetConfig,
-) -> Result<Shape, String> {
-    let binders = vec![super::Binder::Type; arity as usize];
-    let scope = Scope {
-        target,
-        binders: &binders,
-        self_ty: Some(Shape::SelfType),
-        receiver: false,
-    };
-    let original = scope.shape(ops)?;
-    fn subst(shape: &Shape, arguments: &[Shape], subject: &Shape) -> Result<Shape, String> {
-        Ok(match shape {
-            Shape::Param(i) => arguments
-                .get(*i as usize)
-                .ok_or("invalid supertrait binder")?
-                .clone(),
-            Shape::SelfType => subject.clone(),
-            Shape::Primitive(p) => Shape::Primitive(*p),
-            Shape::Projection {
-                slot,
-                associated_index,
-                subject: projection_subject,
-                trait_name,
-                arguments: projection_arguments,
-                associated,
-            } => Shape::Projection {
-                slot: *slot,
-                associated_index: *associated_index,
-                subject: Box::new(subst(projection_subject, arguments, subject)?),
-                trait_name: trait_name.clone(),
-                arguments: projection_arguments
-                    .iter()
-                    .map(|argument| subst(argument, arguments, subject))
-                    .collect::<Result<_, _>>()?,
-                associated: associated.clone(),
-            },
-            Shape::Tuple(fields) => Shape::Tuple(
-                fields
-                    .iter()
-                    .map(|t| subst(t, arguments, subject))
-                    .collect::<Result<_, _>>()?,
-            ),
-            Shape::Array(elem, len) => {
-                Shape::Array(Box::new(subst(elem, arguments, subject)?), len.clone())
-            }
-        })
-    }
-    subst(&original, arguments, subject)
-}
 impl Constraints<'_> {
     fn insert(&mut self, mut value: Constraint) -> Result<(), String> {
         if let Some(existing) = self.entries.iter_mut().find(|entry| {
@@ -373,6 +333,10 @@ impl Constraints<'_> {
 }
 
 impl Constraint {
+    fn instantiate(&self, scope: &Scope<'_>, ops: &[Op]) -> Result<Shape, String> {
+        scope.shape(&super::Substitution::Trait(self).expand(ops)?)
+    }
+
     pub(super) fn associated(&self, name: &str) -> Option<&Shape> {
         self.bindings
             .iter()

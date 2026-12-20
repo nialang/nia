@@ -3,6 +3,8 @@
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
 mod bounds;
 mod calls;
+mod substitution;
+use substitution::Substitution;
 mod traits;
 pub use calls::{bindings, native_library_calls};
 pub use traits::{

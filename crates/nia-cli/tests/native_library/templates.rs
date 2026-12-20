@@ -1003,3 +1003,37 @@ pub fun main(init: process::Init) process::ExitCode!() {
     .unwrap();
     run(&root, 43);
 }
+
+#[test]
+fn method_predicate_on_a_concrete_trait_argument_survives_publication() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("template-method-argument");
+    success(publish(
+        &root,
+        "dist",
+        r#"
+pub trait Extra {}
+extend i32 : Extra {}
+pub trait Read[A] {
+    fun get(self, x:A) A where A:Extra;
+}
+extend usize : Read[i32] {
+    fun get(self, x:i32) i32 where i32:Extra { x }
+}
+pub fun read[T,A](value:T, x:A) A where T:Read[A], A:Extra { value.get(x) }
+"#,
+        "linkage='interface'\ntemplates=['read']",
+    ));
+    fs::write(
+        root.join("app.nia"),
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::read[usize,i32](0,42))!
+}
+"#,
+    )
+    .unwrap();
+    run(&root, 42);
+}

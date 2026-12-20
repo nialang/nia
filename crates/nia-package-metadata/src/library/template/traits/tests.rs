@@ -719,3 +719,157 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
         assert!(decode(op.clone()).is_err(), "{op:?}");
     }
 }
+
+#[test]
+fn override_predicates_use_trait_arguments_once_in_every_position() {
+    let (_, mut decl) = fixture();
+    decl.arity = 2;
+    let param = |index| vec![Op::Param { index }];
+    let predicate = Predicate {
+        subject: param(0),
+        bounds: vec![Bound {
+            target: TraitRef::Builtin {
+                tag: nia_ids::BuiltinTrait::Add.stable_tag(),
+            },
+            arguments: vec![param(1)],
+            bindings: vec![Binding {
+                name: "Output".into(),
+                ty: param(0),
+            }],
+        }],
+    };
+    decl.methods[0].predicates.push(predicate.clone());
+    decl.implementations.push(Implementation {
+        binders: vec![Binder::Type, Binder::Type],
+        predicates: vec![],
+        subject: vec![
+            Op::Param { index: 0 },
+            Op::Param { index: 1 },
+            Op::TupleType { fields: 2 },
+        ],
+        arguments: vec![param(1), param(0)],
+        associated: vec![vec![Op::Primitive { ty: Scalar::Usize }]],
+        associated_values: vec![],
+        bodies: vec![MethodBody {
+            method: 0,
+            predicates: vec![predicate],
+            body: vec![Op::Literal { value: 13 }],
+        }],
+    });
+    let render = |decl: &Trait| {
+        declarations(
+            std::slice::from_ref(decl),
+            &[],
+            TargetConfig::host().unwrap(),
+        )
+    };
+    let code = render(&decl).unwrap();
+    assert!(code.contains("where G1: Add[G0, Output = G1]"), "{code}");
+    let implementation = &mut decl.implementations[0];
+    implementation.binders.clear();
+    implementation.subject = vec![Op::Primitive { ty: Scalar::Usize }];
+    implementation.arguments = vec![
+        vec![Op::Primitive { ty: Scalar::I32 }],
+        vec![Op::Primitive { ty: Scalar::U8 }],
+    ];
+    let code = render(&decl).unwrap();
+    assert!(code.contains("where i32: Add[u8, Output = i32]"), "{code}");
+}
+
+#[test]
+fn inherited_bounds_instantiate_layout_operands_and_limit_expansion() {
+    let (_, mut parent) = fixture();
+    parent.arity = 1;
+    let (_, mut child) = fixture();
+    child.name = "Child".into();
+    child.arity = 1;
+    let byte = Op::Primitive { ty: Scalar::U8 };
+    child.supertraits.push(Bound {
+        target: TraitRef::Declared { slot: 0 },
+        arguments: vec![vec![
+            byte.clone(),
+            Op::Param { index: 0 },
+            Op::Layout {
+                builtin: nia_ids::LayoutBuiltin::Size.stable_tag(),
+            },
+            Op::Array,
+        ]],
+        bindings: vec![],
+    });
+    let traits = [parent, child];
+    let target = TargetConfig::host().unwrap();
+    let instantiate = |arg| {
+        Constraints::decode(
+            &Scope::new(&[], target),
+            &[Predicate {
+                subject: vec![byte.clone()],
+                bounds: vec![Bound {
+                    target: TraitRef::Declared { slot: 1 },
+                    arguments: vec![arg],
+                    bindings: vec![],
+                }],
+            }],
+            &traits,
+        )
+    };
+    let constraints = instantiate(vec![Op::Primitive { ty: Scalar::I32 }]).unwrap();
+    assert_eq!(
+        constraints.entries[1].arguments[0].spelling(),
+        "[u8; std::builtin::size[i32]()]"
+    );
+    let mut wide = vec![byte.clone(); 64];
+    wide.push(Op::TupleType { fields: 64 });
+    let mut arg = Vec::new();
+    for _ in 0..3 {
+        arg.extend(wide.iter().cloned());
+    }
+    arg.extend(vec![byte.clone(); 56]);
+    arg.push(Op::TupleType { fields: 56 });
+    arg.push(Op::TupleType { fields: 4 });
+    assert_eq!(arg.len(), 253);
+    instantiate(arg.clone()).unwrap();
+    arg.insert(0, byte.clone());
+    *arg.last_mut().unwrap() = Op::TupleType { fields: 5 };
+    assert_eq!(
+        instantiate(arg).err().unwrap(),
+        "expanded template type too large"
+    );
+    let mut deep = vec![byte.clone()];
+    for _ in 0..30 {
+        deep.extend([Op::Literal { value: 1 }, Op::Array]);
+    }
+    assert_eq!(
+        instantiate(deep).err().unwrap(),
+        "template expression too deep"
+    );
+}
+
+#[test]
+fn supertrait_expansion_shares_the_direct_bound_budget() {
+    let (_, mut child) = fixture();
+    let bound = |slot| Bound {
+        target: TraitRef::Declared { slot },
+        arguments: vec![],
+        bindings: vec![],
+    };
+    child.supertraits = (1..=64).map(bound).collect();
+    let mut traits = vec![child];
+    traits.extend((1..=64).map(|_| fixture().1));
+    let check = |traits: &[Trait]| {
+        Constraints::decode(
+            &Scope::new(&[], TargetConfig::host().unwrap()),
+            &[Predicate {
+                subject: vec![Op::Primitive { ty: Scalar::I32 }],
+                bounds: vec![bound(0)],
+            }],
+            traits,
+        )
+        .map(|facts| facts.entries.len())
+    };
+    assert_eq!(
+        check(&traits).unwrap_err(),
+        "invalid number of template bounds"
+    );
+    traits[0].supertraits.pop();
+    assert_eq!(check(&traits).unwrap(), 64);
+}

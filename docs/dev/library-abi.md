@@ -547,6 +547,11 @@ them relative to the trait declaration and carries the same contract for
 default bodies and implementation overrides. Import validates that each
 body retains the declared predicates, then checks the body with both the
 enclosing trait/implementation constraints and the method constraints.
+For an override of a method on `Read[A]` with `where A: Extra`, the
+implementation `Read[i32]` supplies `i32: Extra`. The reader substitutes
+the trait arguments once in subjects, bound arguments, associated bindings
+and nested layout expressions. An inserted argument already uses the
+implementation's binder numbering. Supertraits use the same substitution.
 Generic trait methods remain unsupported, including method-specific binders.
 
 Generic function bodies use a deliberately bounded expression set. Their
@@ -563,8 +568,10 @@ and their implementations. Implementation predicates can introduce further
 traits. Calls from defaults and overrides pull in private helpers. The reader
 rejects unreachable entries, including detached groups of dependencies.
 
-Each sequence allows up to 256 operations and depth 32. Tuples, binders,
-parameters and the total number of bounds each allow up to 64 entries.
+Each sequence allows up to 256 operations and depth 32, including after
+substitution. Tuples, binders and parameters each allow up to 64 entries.
+Each set of predicates allows 64 bounds in total, counting direct bounds
+and inherited edges, including repeated paths to the same supertrait.
 
 The source-free CLI regression `source_free_template_instances_canonicalize_const_arguments`
 compares cold clients that instantiate one template with `N=4`, with both

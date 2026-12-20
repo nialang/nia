@@ -427,8 +427,12 @@ impl Methods<'_> {
                     method.name
                 ));
             }
-            let method_constraints =
-                Constraints::decode(&scope, &method.predicates, self.constraints.traits)?;
+            let method_constraints = Constraints::method(
+                &scope,
+                &method.predicates,
+                self.constraints.traits,
+                &self.own_bound,
+            )?;
             let mut body_constraints = Constraints {
                 traits: self.constraints.traits,
                 entries: self.constraints.entries.clone(),
