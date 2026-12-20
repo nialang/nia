@@ -651,6 +651,26 @@ baseline and bare runtime are accepted, including for template packages.
 Bare disables executable startup injection. It does not rule out references
 to external services from the provider.
 
+Every index and saved requirement carries the same mandatory
+`execution.services` table. The library ABI has one supported policy for
+each of the first three services. A reader rejects unknown fields, missing
+policies and unsupported values. The query compares all four tags before
+returning a size, writing slots or updating a dependency traversal budget.
+
+| Field | Stored value | Query byte | Contract |
+| --- | --- | --- | --- |
+| `startup` | `bare` | 1 | No injected executable startup |
+| `trap` | `direct` | 1 | Failed checks that remain in native library code trap without reporting or unwinding |
+| `allocator` | `explicit` | 1 | No implicit heap or host allocator supplied by the compiler |
+| `stack_probe` | Target and artifact dependent | 0–2 | See the ownership table below |
+
+The first three bytes reserve zero for an unspecified policy, which is
+invalid. The table describes compiler obligations. It neither lists every
+external symbol nor grants a consumer permission to free a producer's
+storage. An explicit callback, a native import or a provider-owned destroy
+operation still needs its own contract. Code instantiated from a template
+in the client follows the client's code generation settings.
+
 On Windows, LLVM can introduce `__chkstk` calls after semantic reachability
 has been computed. Each final Nia image supplies the toolchain probe for
 its own architecture. A freestanding executable roots it through startup.
@@ -662,7 +682,7 @@ are private to its generated source. A static archive leaves its probe
 references for the executable or shared image that links it. A non-Nia
 linker host consuming an archive must supply the target's probe as needed.
 
-The mandatory `execution.stack_probe` field records which image must
+The mandatory `execution.services.stack_probe` field records which image must
 supply this service. The target selects the probe ABI. Windows x64 passes
 the size in bytes in RAX and Windows ARM64 passes it in 16-byte units in
 X15. The toolchain maps that ABI to a runtime module. Neither the name of
@@ -694,8 +714,10 @@ archive can leave a required function unresolved. A shared publication
 must resolve its native references at link time, before any client can
 query the image. The service regression inspects the archive for two
 explicit imports and checks for unexpected references to `__nia_trap` and
-the C heap routines. It also verifies rejection of the shared image when
-neither service is available.
+the C heap routines. It verifies rejection of the shared image when
+neither service is available. A second test supplies both definitions in
+the shared image, checks the bundled archive's saved service requirement,
+removes the original archive and calls the linked code from a new client.
 
 The linker plans the export policy and any ELF version script. The driver
 stages auxiliary files outside the distribution and invokes the linker
@@ -715,7 +737,7 @@ in one checkout. It implies no address stability across processes.
 Each index and client requirements record, including a requirement embedded
 in a dependency, has a mandatory `execution` table. Its `cpu` is the target's
 baseline LLVM CPU name. The `features` field contains Nia's stable 32-bit
-baseline CPU feature mask. The `runtime` field is `bare`. Only targets with
+baseline CPU feature mask. Only targets with
 a specified deployment floor have `minimum_os`, a major.minor string derived
 from the same target description as the linker. The reader reconstructs
 the baseline from the selected target and rejects any difference. This
@@ -771,9 +793,9 @@ require a negotiated target mapping.
 The current closed-export implementation uses domain record kind 1 and
 callable record kind 2, both with flags zero. The domain payload contains the
 library identity, target, compiler build digest, baseline CPU name, minimum
-OS (empty if unspecified) and startup mode, in that order as length-prefixed
-strings, one byte for activation (0 absent, 1 required), one stack probe
-service byte as listed above, then the little-endian u32 baseline feature
+OS (empty if unspecified), in that order as length-prefixed strings,
+one byte for activation (0 absent, 1 required), four service bytes in
+startup, trap, allocator and stack probe order, then the little-endian u32 baseline feature
 mask. A domain mismatch
 returns status 2 before sizing, slot delivery or a dependency budget update.
 Each callable payload

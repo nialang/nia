@@ -90,10 +90,13 @@ fn domain_record(index: &PublishedIndex, execution: &super::PublishedExecution) 
         &index.compiler,
         &execution.cpu,
         execution.minimum_os.as_deref().unwrap_or_default(),
-        &execution.runtime,
     ]);
     payload.push(u8::from(execution.activation));
-    payload.push(match execution.stack_probe.as_str() {
+    let services = &execution.services;
+    payload.push(u8::from(services.startup == "bare"));
+    payload.push(u8::from(services.trap == "direct"));
+    payload.push(u8::from(services.allocator == "explicit"));
+    payload.push(match services.stack_probe.as_str() {
         "none" => 0,
         "final_link_chkstk" => 1,
         "image_chkstk" => 2,
@@ -239,10 +242,12 @@ fn dependency_validation_has_bounded_work_and_never_returns_slots() {
     run(&edge, 33, 2, 280, 4);
     // No budget update on service mismatch, even in a diagnostic request.
     for (bytes, depth, capacity) in [(&mut check, 1, 8), (&mut diagnostic, 0, 280)] {
-        let service = 40 + domain.len() - 5;
-        bytes[service] ^= 1;
-        run(bytes, depth, 2, capacity, 2);
-        bytes[service] ^= 1;
+        for offset in 5..=8 {
+            let service = 40 + domain.len() - offset;
+            bytes[service] ^= 1;
+            run(bytes, depth, 2, capacity, 2);
+            bytes[service] ^= 1;
+        }
     }
     // The last byte of the domain is part of the CPU feature mask.
     check[40 + domain.len() - 1] ^= 0x80;
@@ -328,11 +333,13 @@ fn loaded_image_returns_a_complete_validated_table() {
     let incompatible_domains = [
         changed_domain(|e| e.cpu = "native".into()),
         changed_domain(|e| e.minimum_os = Some("99.0".into())),
-        changed_domain(|e| e.runtime = "freestanding".into()),
+        changed_domain(|e| e.services.startup = "freestanding".into()),
+        changed_domain(|e| e.services.trap = "report".into()),
+        changed_domain(|e| e.services.allocator = "host".into()),
         changed_domain(|e| e.features ^= 1),
         changed_domain(|e| e.activation = !e.activation),
-        changed_domain(|e| e.stack_probe = "final_link_chkstk".into()),
-        changed_domain(|e| e.stack_probe = "unknown".into()),
+        changed_domain(|e| e.services.stack_probe = "final_link_chkstk".into()),
+        changed_domain(|e| e.services.stack_probe = "unknown".into()),
     ];
     let interface = index.interface;
     let callable = |name: &str| {
@@ -568,9 +575,10 @@ extern fun {symbol}(request: usize, length: usize, response: usize,
     if test == 5 {{ ((response + slot_offset) as &mut usize).* = 0; }}
     if test == 6 {{ ((response + slot_offset + word) as &mut usize).* = 0; }}
     if test == 7 {{ ((response + 40) as &mut u8).* = 0xff; }}
-    if test == 10 {{
+    if test >= 10 and test < 14 {{
         let domain_end = 56 + (read_little(request + 48, 8) as usize);
-        ((response + domain_end - 5) as &mut u8).* = 1;
+        let service = (response + domain_end - 5 - (test - 10)) as &mut u8;
+        service.* = service.* ^ 1;
     }}
     if test == 9 {{
         let domain_end = 56 + (read_little(request + 48, 8) as usize);
@@ -585,7 +593,7 @@ extern fun {symbol}(request: usize, length: usize, response: usize,
 pub fun main(init: process::Init) process::ExitCode!() {{
     _ = init;
     let mut test: usize = 0;
-    while test < 11 {{
+    while test < 14 {{
         if frames::isCompatible() {{ return process::ExitCode((70 + test) as i32)!; }}
         test += 1;
     }}

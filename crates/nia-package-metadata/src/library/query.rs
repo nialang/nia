@@ -126,9 +126,8 @@ pub fn domain(library: &Library) -> Vec<u8> {
         &mut bytes,
         contract.minimum_os.as_deref().unwrap_or_default(),
     );
-    append_text(&mut bytes, &contract.runtime);
     bytes.push(u8::from(contract.activation));
-    bytes.push(contract.stack_probe as u8);
+    bytes.extend(contract.services.query_tags());
     bytes.extend_from_slice(&contract.features.to_le_bytes());
     bytes
 }

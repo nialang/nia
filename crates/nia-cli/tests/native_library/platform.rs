@@ -26,7 +26,7 @@ fn shared_image_supplies_stack_services_for_a_source_free_archive() {
     } else {
         "none"
     };
-    assert_eq!(index.execution.stack_probe, expected);
+    assert_eq!(index.execution.services.stack_probe, expected);
     super::archive::check(
         &archive,
         &index,
@@ -42,7 +42,7 @@ fn shared_image_supplies_stack_services_for_a_source_free_archive() {
     );
     let published = PublishedIndex::read(&dist.join("interface.nialib"));
     assert_eq!(
-        published.execution.stack_probe,
+        published.execution.services.stack_probe,
         if cfg!(windows) {
             "image_chkstk"
         } else {
@@ -51,7 +51,7 @@ fn shared_image_supplies_stack_services_for_a_source_free_archive() {
     );
     assert_eq!(published.dependencies.len(), 1);
     let required = published.dependencies[0].requirements.as_ref().unwrap();
-    assert_eq!(required.execution.stack_probe, expected);
+    assert_eq!(required.execution.services.stack_probe, expected);
     fs::remove_dir_all(archive).unwrap();
     let source = root.join("client.nia");
     fs::write(
@@ -110,7 +110,7 @@ fn windows_shared_image_resolves_large_stack_probes_locally() {
         };
         let package = publish();
         let index = PublishedIndex::read(&package.join("interface.nialib"));
-        assert_eq!(index.execution.stack_probe, "image_chkstk");
+        assert_eq!(index.execution.services.stack_probe, "image_chkstk");
         let image = super::shared_image(&package);
         support::assert_zero_pe_timestamp(&fs::read(&image).unwrap());
         let table = Command::new("llvm-readobj")

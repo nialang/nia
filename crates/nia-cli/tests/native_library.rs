@@ -66,7 +66,15 @@ struct PublishedExecution {
     features: u32,
     activation: bool,
     minimum_os: Option<String>,
-    runtime: String,
+    services: PublishedServices,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedServices {
+    startup: String,
+    trap: String,
+    allocator: String,
     stack_probe: String,
 }
 
@@ -88,14 +96,17 @@ impl PublishedIndex {
             index.execution.minimum_os,
             target.minimum_os_version().map(|v| v.to_string())
         );
-        assert_eq!(index.execution.runtime, "bare");
+        let services = &index.execution.services;
+        assert_eq!(services.startup, "bare");
+        assert_eq!(services.trap, "direct");
+        assert_eq!(services.allocator, "explicit");
         let expected = match (target.os(), index.artifacts.kind.as_str()) {
             (nia_target::Os::Windows, "static") => "final_link_chkstk",
             (nia_target::Os::Windows, "shared") => "image_chkstk",
             (_, "interface" | "static" | "shared") => "none",
             (_, kind) => panic!("unexpected artifact kind {kind}"),
         };
-        assert_eq!(index.execution.stack_probe, expected);
+        assert_eq!(services.stack_probe, expected);
         index
     }
 

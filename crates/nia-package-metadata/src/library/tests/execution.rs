@@ -76,8 +76,20 @@ fn library_and_client_records_require_the_exact_target_execution_contract() {
         } else {
             ("none", "none", "image_chkstk")
         };
-        assert_eq!(index["execution"]["stack_probe"].as_str(), Some(shared));
-        assert_eq!(saved["execution"]["stack_probe"].as_str(), Some(archive));
+        assert_eq!(
+            index["execution"]["services"]["stack_probe"].as_str(),
+            Some(shared)
+        );
+        assert_eq!(
+            saved["execution"]["services"]["stack_probe"].as_str(),
+            Some(archive)
+        );
+        for record in [&index, &saved] {
+            let services = &record["execution"]["services"];
+            assert_eq!(services["startup"].as_str(), Some("bare"));
+            assert_eq!(services["trap"].as_str(), Some("direct"));
+            assert_eq!(services["allocator"].as_str(), Some("explicit"));
+        }
         assert_eq!(index["dependencies"][0]["requirements"], saved);
         for (field, value) in [
             ("execution", None),
@@ -85,7 +97,17 @@ fn library_and_client_records_require_the_exact_target_execution_contract() {
             ("cpu", Some(toml::Value::String("native".into()))),
             ("features", Some(toml::Value::Integer(1 << 31))),
             ("minimum_os", Some(toml::Value::String("99.0".into()))),
-            ("runtime", Some(toml::Value::String("freestanding".into()))),
+            ("services", None),
+            ("services", Some("bare".into())),
+            ("startup", None),
+            ("startup", Some("freestanding".into())),
+            ("startup", Some(1.into())),
+            ("trap", None),
+            ("trap", Some("report".into())),
+            ("trap", Some(1.into())),
+            ("allocator", None),
+            ("allocator", Some("host".into())),
+            ("allocator", Some(1.into())),
             ("stack_probe", None),
             ("stack_probe", Some(toml::Value::String("unknown".into()))),
             ("stack_probe", Some(toml::Value::String(invalid.into()))),
@@ -94,6 +116,8 @@ fn library_and_client_records_require_the_exact_target_execution_contract() {
             let change = |record: &mut toml::Value| {
                 let table = if field == "execution" {
                     record.as_table_mut().unwrap()
+                } else if matches!(field, "startup" | "trap" | "allocator" | "stack_probe") {
+                    record["execution"]["services"].as_table_mut().unwrap()
                 } else {
                     record["execution"].as_table_mut().unwrap()
                 };
@@ -106,7 +130,10 @@ fn library_and_client_records_require_the_exact_target_execution_contract() {
             change(&mut requirements);
             let bytes = Record::Requirements.encode(&requirements).unwrap();
             let error = ClientRequirements::decode(&bytes, target).unwrap_err();
-            let expected = if field == "stack_probe" {
+            let expected = if matches!(
+                field,
+                "services" | "startup" | "trap" | "allocator" | "stack_probe"
+            ) {
                 field
             } else {
                 "execution"
@@ -129,7 +156,7 @@ fn library_and_client_records_require_the_exact_target_execution_contract() {
         }
         if target.os() == Os::Windows {
             let mut modified = index;
-            modified["execution"]["stack_probe"] = archive.into();
+            modified["execution"]["services"]["stack_probe"] = archive.into();
             fs::write(&path, Record::Index.encode(&modified).unwrap()).unwrap();
             let error = Library::open(&path, target).unwrap_err();
             assert!(error.contains("stack_probe"), "{error}");
