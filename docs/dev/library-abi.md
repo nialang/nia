@@ -23,6 +23,16 @@ variant tags, and per-variant payload fields. The compiler obtains these facts f
 existing physical field reordering, and the query contract carries their
 canonical encoding. Requirements reject any size, alignment, field-offset, or
 padding placement change for a consumed value.
+
+Tuple fields stay in declaration order. The layout engine aligns the start
+of each field, advances by its storage size, then rounds the total size up
+to the largest alignment. Publication uses that same placement rule and
+checks the resulting size and alignment against the semantic layout.
+For example, `(u8, u128, (), (u8, u32))` has offsets 0, 16, 32 and 32.
+The inner tuple has offsets 0 and 4. The full value occupies 48 bytes at
+alignment 16. The unit field needs no storage. A unit argument still
+evaluates in source order when its call slot is omitted.
+
 Closed native exports currently admit public, local, non-generic enums with a
 closed variant set and evaluated discriminants. Unit, tuple, and named payloads
 retain their complete declarations. Explicit and implicit tags are serialized

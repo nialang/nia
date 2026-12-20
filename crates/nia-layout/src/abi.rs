@@ -56,23 +56,47 @@ pub fn range_layout(kind: RangeTyKind, bound: Option<&TypeLayout>) -> Option<Typ
     }
 }
 
-/// Computes the layout of fields placed sequentially in declaration order.
-///
-/// This is the common ABI rule for tuples, closure environments, and other
-/// anonymous product types whose consumers do not need individual offsets.
+/// Checked placement in physical field order. Callers choose the order
+/// before placing fields and can retain each offset without a second pass.
+pub struct SequentialLayout {
+    end: u64,
+    align: u64,
+}
+
+impl Default for SequentialLayout {
+    fn default() -> Self {
+        Self { end: 0, align: 1 }
+    }
+}
+
+impl SequentialLayout {
+    /// Return the aligned start of this field and advance past its storage.
+    /// A zero-sized field still contributes alignment.
+    pub fn place(&mut self, field: &TypeLayout) -> Option<u64> {
+        let offset = align_to(self.end, field.align)?;
+        self.end = offset.checked_add(field.size)?;
+        self.align = self.align.max(field.align);
+        Some(offset)
+    }
+
+    /// Include tail padding so adjacent array elements remain aligned.
+    pub fn finish(self) -> Option<TypeLayout> {
+        Some(TypeLayout {
+            size: align_to(self.end, self.align)?,
+            align: self.align,
+        })
+    }
+}
+
+/// Computes the layout of a sequential product without retaining offsets.
 pub fn sequential_layout<'a>(
     fields: impl IntoIterator<Item = &'a TypeLayout>,
 ) -> Option<TypeLayout> {
-    let mut size = 0u64;
-    let mut max_align = 1u64;
+    let mut layout = SequentialLayout::default();
     for field in fields {
-        size = align_to(size, field.align)?.checked_add(field.size)?;
-        max_align = max_align.max(field.align);
+        layout.place(field)?;
     }
-    Some(TypeLayout {
-        size: align_to(size, max_align)?,
-        align: max_align,
-    })
+    layout.finish()
 }
 
 /// Computes the storage contract for a native vector.
@@ -164,6 +188,30 @@ mod tests {
         assert_eq!(align_to(u64::MAX, 1), Some(u64::MAX));
         assert_eq!(align_to(9, 8), Some(16));
         assert_eq!(align_to(9, 0), None);
+    }
+
+    #[test]
+    fn sequential_placement_aligns_each_field_and_pads_the_tail() {
+        let mut fields = SequentialLayout::default();
+        let byte = TypeLayout { size: 1, align: 1 };
+        let wide = TypeLayout {
+            size: 16,
+            align: 16,
+        };
+        let empty = TypeLayout { size: 0, align: 8 };
+        assert_eq!(fields.place(&byte), Some(0));
+        assert_eq!(fields.place(&empty), Some(8));
+        assert_eq!(fields.place(&wide), Some(16));
+        assert_eq!(fields.place(&byte), Some(32));
+        assert_eq!(
+            fields.finish(),
+            Some(TypeLayout {
+                size: 48,
+                align: 16
+            })
+        );
+        assert_eq!(sequential_layout([&empty]), Some(empty));
+        assert_eq!(sequential_layout([&TypeLayout { size: 1, align: 0 }]), None);
     }
 
     #[test]

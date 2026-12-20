@@ -109,22 +109,22 @@ fn layout_node(ty: nia_ids::InternedTyId, context: &LayoutContext<'_>) -> Option
     let mut result = empty(layout);
     match store.get(normalized_ty)? {
         TyKind::Tuple(elements) => {
+            let mut placement = nia_layout::SequentialLayout::default();
             for (index, element) in elements.iter().enumerate() {
                 let child = layout_node(*element, context)?;
-                let offset = elements
-                    .iter()
-                    .take(index)
-                    .try_fold(0u64, |offset, prior| {
-                        let prior = layout_node(*prior, context)?;
-                        let aligned = offset
-                            .checked_add((prior.align - offset % prior.align) % prior.align)?;
-                        aligned.checked_add(prior.size)
-                    })?;
+                let offset = placement.place(&nia_layout::TypeLayout {
+                    size: child.size,
+                    align: child.align,
+                })?;
                 result.fields.push(LayoutField {
                     name: index.to_string(),
                     offset,
                     layout: child,
                 });
+            }
+            let placed = placement.finish()?;
+            if (placed.size, placed.align) != (result.size, result.align) {
+                return None;
             }
         }
         TyKind::Nominal {

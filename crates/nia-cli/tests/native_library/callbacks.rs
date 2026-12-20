@@ -160,3 +160,89 @@ pub fun main(init: process::Init) process::ExitCode!() {
         Command::new(executable).output_timeout_for_runtime("run source-free callback client");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
+
+#[test]
+fn plugin_round_trips_padded_tuples_and_evaluates_omitted_arguments() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("plugin-padded-tuple");
+    let package = super::shared::publish_for(
+        &root,
+        "frames",
+        r#"pub fun answer(
+    first: (),
+    value: (u8, u128, (), (u8, u32)),
+    last: (),
+    visit: &fun((u8, u128, (), (u8, u32))) (u8, u128, (), (u8, u32)),
+) (u8, u128, (), (u8, u32)) {
+    _ = first;
+    _ = last;
+    if (&value as usize) % 16 != 0 { return (0, 0, (), (0, 0)); }
+    let result = visit(value);
+    (result.0, result.1 + 1, (), result.3)
+}"#,
+        None,
+        "shared",
+        None,
+    );
+    let index = package.join("interface.nialib");
+    let published = super::PublishedIndex::read(&index);
+    let export = &published.interface.exports[0];
+    let layout = export.parameters[1].layout().unwrap();
+    assert_eq!(export.result.layout(), Some(layout));
+    assert_eq!((layout.size, layout.align), (48, 16));
+    let offsets = |node: &nia_package_metadata::library::LayoutNode| {
+        node.fields
+            .iter()
+            .map(|field| field.offset)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offsets(layout), [0, 16, 32, 32]);
+    assert_eq!(offsets(&layout.fields[3].layout), [0, 4]);
+
+    let client = root.join("client.nia");
+    fs::write(
+        &client,
+        r#"using frames;
+using std::process;
+
+static mut order: i32 = 0;
+fun mark(n: i32) () { order = order * 10 + n; }
+fun make() (u8, u128, (), (u8, u32)) {
+    mark(2);
+    (7, (1u128 << 99) + 40, (), (9, 13))
+}
+fun visit(value: (u8, u128, (), (u8, u32))) (u8, u128, (), (u8, u32)) {
+    mark(4);
+    if (&value as usize) % 16 != 0 { return (0, 0, (), (0, 0)); }
+    (value.0 + 1, value.1 + 1, (), (value.3.0, value.3.1 + 2))
+}
+
+pub fun main(init: process::Init) process::ExitCode!() {
+    let path = match init.args().get(1) { ?v => v, null => return process::ExitCode(1)!, };
+    match frames::load(path.bytes()) {
+        !_ => {},
+        _ => return process::ExitCode(2)!,
+    }
+    let result = frames::answer(mark(1), make(), mark(3), visit);
+    if order != 1234 { return process::ExitCode(3)!; }
+    if result.0 != 8 or result.1 != (1u128 << 99) + 42 { return process::ExitCode(4)!; }
+    if result.3.0 != 9 or result.3.1 != 15 { return process::ExitCode(5)!; }
+    process::ExitCode(42)!
+}"#,
+    )
+    .unwrap();
+    let exe = root.join(format!("client{}", std::env::consts::EXE_SUFFIX));
+    let link = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(client)
+        .arg("--plugin")
+        .arg(format!("frames={}", index.display()))
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_in_session("link padded tuple client from the index");
+    assert!(link.status.success(), "{link:?}");
+    let run = Command::new(exe)
+        .arg(super::shared_image(&package))
+        .output_timeout_for_runtime("round trip aligned tuple through a client callback");
+    assert_eq!(run.status.code(), Some(42), "{run:?}");
+}

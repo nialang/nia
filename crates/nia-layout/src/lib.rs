@@ -49,11 +49,11 @@ use nia_ty::{
 mod abi;
 mod aggregate;
 
-use abi::{align_to, tagged_union_layout_with_tag};
 pub use abi::{
-    array_layout, fat_pointer_layout, primitive_layout, range_layout, sequential_layout,
-    tagged_union_layout, union_layout_from_fields, vector_layout,
+    SequentialLayout, array_layout, fat_pointer_layout, primitive_layout, range_layout,
+    sequential_layout, tagged_union_layout, union_layout_from_fields, vector_layout,
 };
+use abi::{align_to, tagged_union_layout_with_tag};
 use aggregate::{
     PendingEnumFieldLayout, PendingFieldLayout, place_enum_fields, place_struct_fields,
 };

@@ -2,7 +2,7 @@
 
 use nia_defs::DefId;
 
-use super::{EnumFieldLayout, FieldLayout, StructLayout, TypeLayout, abi::align_to};
+use super::{EnumFieldLayout, FieldLayout, SequentialLayout, StructLayout, TypeLayout};
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingFieldLayout {
@@ -23,25 +23,15 @@ pub(super) fn place_enum_fields(
     fields: Vec<PendingEnumFieldLayout>,
 ) -> Option<(TypeLayout, Vec<EnumFieldLayout>)> {
     let mut placed = Vec::with_capacity(fields.len());
-    let mut offset = 0u64;
-    let mut max_align = 1u64;
+    let mut layout = SequentialLayout::default();
     for field in fields {
-        offset = align_to(offset, field.layout.align)?;
         placed.push(EnumFieldLayout {
             def_id: field.def_id,
-            offset,
-            layout: field.layout.clone(),
+            offset: layout.place(&field.layout)?,
+            layout: field.layout,
         });
-        offset = offset.checked_add(field.layout.size)?;
-        max_align = max_align.max(field.layout.align);
     }
-    Some((
-        TypeLayout {
-            size: align_to(offset, max_align)?,
-            align: max_align,
-        },
-        placed,
-    ))
+    Some((layout.finish()?, placed))
 }
 
 /// Places fields in the physical order selected by the layout computer.
@@ -51,24 +41,16 @@ pub(super) fn place_enum_fields(
 /// lowering and codegen.
 pub(super) fn place_struct_fields(fields: Vec<PendingFieldLayout>) -> Option<StructLayout> {
     let mut placed = Vec::with_capacity(fields.len());
-    let mut offset = 0u64;
-    let mut max_align = 1u64;
+    let mut layout = SequentialLayout::default();
     for field in fields {
-        offset = align_to(offset, field.layout.align)?;
         placed.push(FieldLayout {
             def_id: field.def_id,
-            offset,
-            layout: field.layout.clone(),
+            offset: layout.place(&field.layout)?,
+            layout: field.layout,
         });
-        offset = offset.checked_add(field.layout.size)?;
-        max_align = max_align.max(field.layout.align);
     }
-    let layout = TypeLayout {
-        size: align_to(offset, max_align)?,
-        align: max_align,
-    };
     Some(StructLayout {
-        layout,
+        layout: layout.finish()?,
         fields: placed,
     })
 }
