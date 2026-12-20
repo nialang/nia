@@ -2063,48 +2063,51 @@ pub fun main(init: process::Init) process::ExitCode!() {
             return process::ExitCode(2)!;
         },
     };
-    let mut spins = 0usize;
-    while spins < 100000usize {
-        let maybe = match child.tryWait() {
-            !value => {
-                value
-            },
-            error! => {
-                return process::ExitCode(3)!;
-            },
-        };
-        match maybe {
-            ?term => {
-                if not term.succeeded() {
-                    return process::ExitCode(4)!;
-                }
-                let again = match child.tryWait() {
-                    !value => {
-                        value
-                    },
-                    error! => {
-                        return process::ExitCode(5)!;
-                    },
-                };
-                match again {
-                    ?cached => {
-                        if not cached.succeeded() {
-                            return process::ExitCode(6)!;
-                        }
-                    },
-                    null => {
-                        return process::ExitCode(7)!;
-                    },
-                }
-                return !();
-            },
-            null => {},
-        }
-        spins += 1usize;
+    // Observe the exit without reaping it. Only tryWait may consume the
+    // child's status. The harness bounds the entire process tree.
+    let mut info: [u64; INFO_WORDS] = [0; INFO_WORDS];
+    let mut ready: isize = -INTERRUPTED;
+    while ready == -INTERRUPTED {
+        ready = std::os::linux::syscall::syscall5(
+            WAIT_ID, BY_PID, child.pid().raw() as usize,
+            &mut info as usize, EXITED_NO_REAP, 0,
+        );
     }
-    return process::ExitCode(8)!;
+    if ready != 0 { return process::ExitCode(8)!; }
+    let first = match child.tryWait() {
+        !value => value,
+        error! => return process::ExitCode(3)!,
+    };
+    match first {
+        ?term => {
+            if not term.succeeded() { return process::ExitCode(4)!; }
+        },
+        null => return process::ExitCode(9)!,
+    }
+    let again = match child.tryWait() {
+        !value => value,
+        error! => return process::ExitCode(5)!,
+    };
+    match again {
+        ?cached => {
+            if not cached.succeeded() { return process::ExitCode(6)!; }
+        },
+        null => return process::ExitCode(7)!,
+    }
+    !()
 }
-"#,
+"#
+        .replace(
+            "INFO_WORDS",
+            &size_of::<libc::siginfo_t>().div_ceil(8).to_string(),
+        )
+        .replace("INTERRUPTED", &libc::EINTR.to_string())
+        .replace("WAIT_ID", &libc::SYS_waitid.to_string())
+        .replace("BY_PID", &libc::P_PID.to_string())
+        .replace(
+            "EXITED_NO_REAP",
+            &(libc::WEXITED | libc::WNOWAIT).to_string(),
+        ),
     )
     .expect("write test source");
 
@@ -2123,7 +2126,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     let output = Command::new(&exe)
         .output_timeout_for_runtime("run emitted std process try wait executable");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[cfg(target_os = "linux")]
