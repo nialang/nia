@@ -1531,7 +1531,6 @@ impl<'a> BodyChecker<'a> {
                     trait_method_id: method_id,
                     method_id,
                     self_ty,
-                    trait_generics: trait_signature.generics.clone(),
                     trait_args: trait_args.clone(),
                     trait_const_args: trait_const_args.clone(),
                     signature: method.signature.clone(),

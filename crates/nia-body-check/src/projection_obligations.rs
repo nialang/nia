@@ -516,39 +516,44 @@ impl<'a> BodyChecker<'a> {
         substitutions: &SymbolMap<InternedTyId>,
         const_substitutions: &SymbolMap<ConstGenericArg>,
     ) -> WherePredicateSignature {
-        WherePredicateSignature {
-            ty: self.substitute_generics_and_consts(
-                predicate.ty,
+        self.substitute_required_types(predicate, substitutions, const_substitutions, None)
+    }
+
+    fn substitute_required_types(
+        &mut self,
+        predicate: &WherePredicateSignature,
+        substitutions: &SymbolMap<InternedTyId>,
+        const_substitutions: &SymbolMap<ConstGenericArg>,
+        self_ty: Option<InternedTyId>,
+    ) -> WherePredicateSignature {
+        let mut substitute = |ty| match self_ty {
+            Some(receiver) => self.substitute_generics_and_consts_with_self(
+                ty,
                 substitutions,
                 const_substitutions,
+                receiver,
             ),
+            None => self.substitute_generics_and_consts(ty, substitutions, const_substitutions),
+        };
+        WherePredicateSignature {
+            ty: substitute(predicate.ty),
             bounds: predicate
                 .bounds
                 .iter()
                 .map(|bound| nia_item_signatures::WhereBoundSignature {
-                    trait_ty: self.substitute_generics_and_consts(
-                        bound.trait_ty,
-                        substitutions,
-                        const_substitutions,
-                    ),
+                    trait_ty: substitute(bound.trait_ty),
                     associated_type_bindings: bound
                         .associated_type_bindings
                         .iter()
                         .map(
                             |binding| nia_item_signatures::AssociatedTypeBindingSignature {
                                 name: binding.name,
-                                ty: self.substitute_generics_and_consts(
-                                    binding.ty,
-                                    substitutions,
-                                    const_substitutions,
-                                ),
+                                ty: substitute(binding.ty),
                                 span: binding.span,
                             },
                         )
                         .collect(),
-                    implied_by: bound.implied_by.map(|ty| {
-                        self.substitute_generics_and_consts(ty, substitutions, const_substitutions)
-                    }),
+                    implied_by: bound.implied_by.map(&mut substitute),
                     span: bound.span,
                 })
                 .collect(),
@@ -567,12 +572,10 @@ impl<'a> BodyChecker<'a> {
         predicate: &WherePredicateSignature,
         substitutions: &SymbolMap<InternedTyId>,
         const_substitutions: &SymbolMap<ConstGenericArg>,
+        self_ty: Option<InternedTyId>,
     ) -> WherePredicateSignature {
-        let mut predicate = self.substitute_where_predicate_with_consts(
-            predicate,
-            substitutions,
-            const_substitutions,
-        );
+        let mut predicate =
+            self.substitute_required_types(predicate, substitutions, const_substitutions, self_ty);
         predicate.ty = self.normalize_projection(predicate.ty);
         for bound in &mut predicate.bounds {
             bound.trait_ty = self.normalize_projection(bound.trait_ty);
@@ -590,6 +593,23 @@ impl<'a> BodyChecker<'a> {
         const_substitutions: &SymbolMap<ConstGenericArg>,
         span: Span,
     ) {
+        self.check_where_predicates_for_receiver(
+            predicates,
+            substitutions,
+            const_substitutions,
+            None,
+            span,
+        );
+    }
+
+    pub(crate) fn check_where_predicates_for_receiver(
+        &mut self,
+        predicates: &[WherePredicateSignature],
+        substitutions: &SymbolMap<InternedTyId>,
+        const_substitutions: &SymbolMap<ConstGenericArg>,
+        self_ty: Option<InternedTyId>,
+        span: Span,
+    ) {
         let predicates = predicates
             .iter()
             .map(|predicate| {
@@ -597,6 +617,7 @@ impl<'a> BodyChecker<'a> {
                     predicate,
                     substitutions,
                     const_substitutions,
+                    self_ty,
                 )
             })
             .collect::<Vec<_>>();
@@ -1647,6 +1668,7 @@ impl<'a> BodyChecker<'a> {
                     predicate,
                     substitutions,
                     const_substitutions,
+                    None,
                 );
                 let predicate_ty = this.normalize_aliases_in_type(predicate.ty);
                 if matches!(
@@ -2034,6 +2056,7 @@ impl<'a> BodyChecker<'a> {
                     predicate,
                     &substitutions,
                     &const_substitutions,
+                    None,
                 )
             })
             .collect::<Vec<_>>();

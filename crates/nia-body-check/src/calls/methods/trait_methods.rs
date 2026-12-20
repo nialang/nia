@@ -3,13 +3,135 @@ use super::*;
 use crate::calls::args::CallTarget;
 
 impl<'a> BodyChecker<'a> {
+    pub(super) fn trait_call_params(
+        &mut self,
+        candidate: &mut TraitMethodCandidate,
+        span: Span,
+        args: &[Expr],
+        infer: bool,
+        substitutions: &mut SymbolMap<InternedTyId>,
+        const_substitutions: &mut SymbolMap<ConstGenericArg>,
+    ) -> Option<Vec<InternedTyId>> {
+        let signature = &candidate.signature;
+        let params = |checker: &mut Self,
+                      types: &SymbolMap<InternedTyId>,
+                      constants: &SymbolMap<ConstGenericArg>| {
+            signature
+                .params
+                .iter()
+                .filter(|param| param.receiver.is_none())
+                .map(|param| {
+                    checker.substitute_generics_and_consts_with_self(
+                        param.ty,
+                        types,
+                        constants,
+                        candidate.self_ty,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let patterns = params(self, substitutions, const_substitutions);
+        if !infer {
+            return Some(patterns);
+        }
+        let inferable = InferableGenerics::of(&signature.generic_params);
+        self.infer_method_generics_from_args(
+            args,
+            &patterns,
+            substitutions,
+            &inferable,
+            &signature.where_predicates,
+            const_substitutions,
+        );
+        if !self.inferable_generics_are_complete(
+            span,
+            &inferable,
+            substitutions,
+            const_substitutions,
+        ) {
+            self.check_call_arg_count(span, args.len(), patterns.len(), false);
+            return None;
+        }
+        // An impl can leave parameters open after matching the receiver
+        // (extend[H] i32 : Hash[H]). An assumed bound already contains
+        // caller arguments, whose names can coincide with callee binders.
+        if !candidate.is_assumed {
+            for ty in &mut candidate.trait_args {
+                *ty = self.substitute_generics_and_consts_with_self(
+                    *ty,
+                    substitutions,
+                    const_substitutions,
+                    candidate.self_ty,
+                );
+            }
+            for arg in &mut candidate.trait_const_args {
+                *arg = self.substitute_const_generic_arg_with_self(
+                    arg.clone(),
+                    substitutions,
+                    const_substitutions,
+                    candidate.self_ty,
+                );
+            }
+            let (owner_types, owner_consts) = self.generic_substitutions_and_consts_for_def(
+                candidate.trait_id,
+                &candidate.trait_args,
+                &candidate.trait_const_args,
+            );
+            substitutions.extend(owner_types);
+            const_substitutions.extend(owner_consts);
+        }
+        Some(params(self, substitutions, const_substitutions))
+    }
+
+    /// Record method arguments after inference for both call forms.
+    pub(super) fn complete_trait_call(
+        &mut self,
+        candidate: &TraitMethodCandidate,
+        span: Span,
+        self_ty: InternedTyId,
+        substitutions: &SymbolMap<InternedTyId>,
+        const_substitutions: &SymbolMap<ConstGenericArg>,
+    ) -> Option<(Vec<InternedTyId>, Vec<ConstGenericArg>)> {
+        let signature = &candidate.signature;
+        let generics = InferableGenerics::of(&signature.generic_params);
+        let args =
+            self.complete_instance_args_for_generics(span, &generics.types, substitutions)?;
+        let const_args = self.complete_const_instance_args_for_generic_params(
+            span,
+            &signature.generic_params,
+            const_substitutions,
+        )?;
+        self.check_where_predicates_for_receiver(
+            &signature.where_predicates,
+            substitutions,
+            const_substitutions,
+            Some(self_ty),
+            span,
+        );
+        if candidate.has_default {
+            let mut instance_args = candidate.trait_args.clone();
+            instance_args.extend_from_slice(&args);
+            let mut instance_consts = candidate.trait_const_args.clone();
+            instance_consts.extend_from_slice(&const_args);
+            self.record_generic_instantiation_with_self_and_const_args(
+                candidate.method_id,
+                Some(self_ty),
+                &instance_args,
+                &instance_consts,
+                span,
+            );
+        }
+        Some((args, const_args))
+    }
+
     pub(in crate::calls::methods) fn check_trait_method_call_with_receiver_ty(
         &mut self,
         call: MethodCall<'_>,
         candidates: Vec<TraitMethodCandidate>,
     ) -> Option<InternedTyId> {
         let candidates = self.trait_method_candidates_matching_expected(&call, &candidates);
-        let Some(candidate) = self.single_trait_method_candidate(call.span, call.name, &candidates)
+        let Some(mut candidate) =
+            self.single_trait_method_candidate(call.span, call.name, &candidates)
         else {
             if candidates.is_empty() {
                 return None;
@@ -64,13 +186,12 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(self.error());
         };
-        let trait_substitutions =
-            self.generic_substitutions(&candidate.trait_generics, &candidate.trait_args);
-        let trait_const_substitutions = self.trait_const_substitutions_for_candidate(
-            candidate.trait_id,
-            &candidate.trait_args,
-            &candidate.trait_const_args,
-        );
+        let (trait_substitutions, trait_const_substitutions) = self
+            .generic_substitutions_and_consts_for_def(
+                candidate.trait_id,
+                &candidate.trait_args,
+                &candidate.trait_const_args,
+            );
         let Some((mut substitutions, mut const_substitutions)) = self.method_generic_substitutions(
             MethodGenericContext {
                 span: call.span,
@@ -89,54 +210,16 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(self.error());
         };
-        let mut params: Vec<InternedTyId> = candidate
-            .signature
-            .params
-            .iter()
-            .skip(1)
-            .map(|param| {
-                self.substitute_generics_and_consts_with_self(
-                    param.ty,
-                    &substitutions,
-                    &const_substitutions,
-                    candidate.self_ty,
-                )
-            })
-            .collect();
-        if call.type_args.is_none() {
-            let inferable = InferableGenerics::of(&candidate.signature.generic_params);
-            self.infer_method_generics_from_args(
-                call.args,
-                &params,
-                &mut substitutions,
-                &inferable,
-                &candidate.signature.where_predicates,
-                &mut const_substitutions,
-            );
-            if !self.inferable_generics_are_complete(
-                call.span,
-                &inferable,
-                &substitutions,
-                &const_substitutions,
-            ) {
-                self.check_call_arg_count(call.span, call.args.len(), params.len(), false);
-                return Some(self.error());
-            }
-            params = candidate
-                .signature
-                .params
-                .iter()
-                .skip(1)
-                .map(|param| {
-                    self.substitute_generics_and_consts_with_self(
-                        param.ty,
-                        &substitutions,
-                        &const_substitutions,
-                        candidate.self_ty,
-                    )
-                })
-                .collect();
-        }
+        let Some(params) = self.trait_call_params(
+            &mut candidate,
+            call.span,
+            call.args,
+            call.type_args.is_none(),
+            &mut substitutions,
+            &mut const_substitutions,
+        ) else {
+            return Some(self.error());
+        };
         let callable_bounds = candidate
             .signature
             .params
@@ -166,66 +249,18 @@ impl<'a> BodyChecker<'a> {
             &callable_bounds,
             false,
         );
-        let trait_args = candidate
-            .trait_args
-            .iter()
-            .map(|arg| {
-                self.substitute_generics_and_consts_with_self(
-                    *arg,
-                    &substitutions,
-                    &const_substitutions,
-                    candidate.self_ty,
-                )
-            })
-            .collect::<Vec<_>>();
-        let trait_const_args = candidate
-            .trait_const_args
-            .iter()
-            .cloned()
-            .map(|arg| {
-                self.substitute_const_generic_arg_with_self(
-                    arg,
-                    &substitutions,
-                    &const_substitutions,
-                    candidate.self_ty,
-                )
-            })
-            .collect();
-        if candidate.has_default {
-            let default_self_ty = self
-                .trait_receiver_self_ty(call.receiver_ty)
-                .unwrap_or(candidate.self_ty);
-            for (name, arg) in candidate
-                .trait_generics
-                .iter()
-                .zip(candidate.trait_args.iter())
-            {
-                substitutions.insert(*name, *arg);
-            }
-            for (name, arg) in candidate
-                .trait_generics
-                .iter()
-                .zip(candidate.trait_const_args.iter())
-            {
-                const_substitutions.insert(*name, arg.clone());
-            }
-            if let Some((instance_args, instance_const_args)) = self
-                .complete_instance_args_and_const_args_for_def(
-                    call.span,
-                    candidate.method_id,
-                    &substitutions,
-                    &const_substitutions,
-                )
-            {
-                self.record_generic_instantiation_with_self_and_const_args(
-                    candidate.method_id,
-                    Some(default_self_ty),
-                    &instance_args,
-                    &instance_const_args,
-                    call.span,
-                );
-            }
-        }
+        let default_self_ty = self
+            .trait_receiver_self_ty(call.receiver_ty)
+            .unwrap_or(candidate.self_ty);
+        let Some((method_args, method_constants)) = self.complete_trait_call(
+            &candidate,
+            call.span,
+            default_self_ty,
+            &substitutions,
+            &const_substitutions,
+        ) else {
+            return Some(self.error());
+        };
         self.record_resolved_node_call(
             call.span,
             call.node_key,
@@ -234,10 +269,10 @@ impl<'a> BodyChecker<'a> {
                 method_id: candidate.method_id,
                 method_name: *call.name,
                 self_ty: candidate.self_ty,
-                trait_args,
-                trait_const_args,
-                args: method_instantiation_args,
-                const_args: method_const_args,
+                trait_args: candidate.trait_args,
+                trait_const_args: candidate.trait_const_args,
+                args: method_args,
+                const_args: method_constants,
                 receiver_kind,
             },
         );
@@ -711,16 +746,6 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn trait_const_substitutions_for_candidate(
-        &mut self,
-        trait_id: GlobalDefId,
-        trait_args: &[InternedTyId],
-        trait_const_args: &[ConstGenericArg],
-    ) -> SymbolMap<ConstGenericArg> {
-        self.generic_substitutions_and_consts_for_def(trait_id, trait_args, trait_const_args)
-            .1
-    }
-
     fn trait_const_substitutions_for_trait_id(
         &mut self,
         trait_id: TraitId,
@@ -779,13 +804,12 @@ impl<'a> BodyChecker<'a> {
         let filtered = candidates
             .iter()
             .filter(|candidate| {
-                let substitutions =
-                    self.generic_substitutions(&candidate.trait_generics, &candidate.trait_args);
-                let const_substitutions = self.trait_const_substitutions_for_candidate(
-                    candidate.trait_id,
-                    &candidate.trait_args,
-                    &candidate.trait_const_args,
-                );
+                let (substitutions, const_substitutions) = self
+                    .generic_substitutions_and_consts_for_def(
+                        candidate.trait_id,
+                        &candidate.trait_args,
+                        &candidate.trait_const_args,
+                    );
                 let return_type = self.substitute_generics_and_consts_with_self(
                     candidate.signature.return_type,
                     &substitutions,

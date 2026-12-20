@@ -623,6 +623,15 @@ named method parameters. Substitution covers parameters, return types, predicate
 trait arguments, and associated type bindings. Predicate comparison ignores
 source spans and declaration order while preserving the required constraints.
 
+At a static trait call, arguments from an assumed bound belong to the caller.
+An implementation can leave arguments open after receiver matching. Body
+checking infers those from call arguments, updates the trait instance once
+and checks the method predicates with the receiver substituted for `Self`.
+It records method arguments from the completed substitutions, including
+inferred constants. A default instance combines the trait arguments with
+the method arguments, keeping a separate ordered list for each kind.
+Receiver methods and associated functions use the same completion step.
+
 Types synthesized during body checking use the same recursive alias normalizer
 as explicit types, including aliases nested in callable signatures and trait
 arguments. A body-local cache retains these additional normalized identities;

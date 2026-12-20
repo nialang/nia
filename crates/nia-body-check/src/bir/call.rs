@@ -416,12 +416,8 @@ impl<'a> BodyChecker<'a> {
         SymbolMap<nia_ids::InternedTyId>,
         SymbolMap<nia_ty::ConstGenericArg>,
     ) {
-        let trait_signature = self.resolved_trait_signature(trait_id);
-        let trait_generics = trait_signature
-            .as_ref()
-            .map(|signature| signature.generics.clone())
-            .unwrap_or_default();
-        let mut substitutions = self.generic_substitutions(&trait_generics, trait_args);
+        let (mut substitutions, mut const_substitutions) =
+            self.generic_substitutions_and_consts_for_def(trait_id, trait_args, trait_const_args);
         for (name, arg) in method_signature
             .generic_params
             .iter()
@@ -436,9 +432,6 @@ impl<'a> BodyChecker<'a> {
         {
             substitutions.insert(name, arg);
         }
-        let (_, const_substitutions) =
-            self.generic_substitutions_and_consts_for_def(trait_id, trait_args, trait_const_args);
-        let mut const_substitutions = const_substitutions;
         for (name, arg) in method_signature
             .generic_params
             .iter()

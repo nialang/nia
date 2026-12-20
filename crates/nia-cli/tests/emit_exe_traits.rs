@@ -56,7 +56,7 @@ using root::traits::{Hasher, Hash};
 extend[H] u64 : Hash[H] where H: Hasher {
     pub fun hash(&self, hasher: &mut H) () { hasher.write(self.*); }
 }
-pub fun tag[H, T, N: usize](hasher: &H, value: &T) u64 where H: Hasher {
+pub fun tag[H, T, N: usize](hasher: &H, value: &T) u64 where H: Hasher, T: Sized {
     hasher.tagged[T, N](value)
 }
 "#,

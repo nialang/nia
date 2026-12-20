@@ -2140,7 +2140,9 @@ where T: Ord[U] + Eq[U], U: Sized {
 Generic code may use only what its bounds provide, including operators (see
 [Traits](#traits)). `std::builtin::size[T]()` and `align[T]()` need
 `T: Sized`. A method's generic parameters must not reuse a name declared by the
-enclosing trait or `extend` block.
+enclosing trait or `extend` block. A call to a trait method or associated
+function must satisfy the method's own `where` clause after substitution,
+including when the caller infers the type and constant arguments.
 
 ## Methods
 

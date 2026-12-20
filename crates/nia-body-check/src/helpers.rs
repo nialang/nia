@@ -613,20 +613,6 @@ impl<'a> BodyChecker<'a> {
         self.substitute_generics_and_consts(ty, substitutions, &SymbolMap::default())
     }
 
-    pub(crate) fn substitute_generics_with_self(
-        &mut self,
-        ty: InternedTyId,
-        substitutions: &SymbolMap<InternedTyId>,
-        self_ty: InternedTyId,
-    ) -> InternedTyId {
-        self.substitute_generics_and_consts_with_self(
-            ty,
-            substitutions,
-            &SymbolMap::default(),
-            self_ty,
-        )
-    }
-
     pub(crate) fn substitute_generics_and_consts(
         &mut self,
         ty: InternedTyId,

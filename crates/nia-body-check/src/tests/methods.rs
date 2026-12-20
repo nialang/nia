@@ -3127,3 +3127,170 @@ fun main() () {
         checked.diagnostics
     );
 }
+
+#[test]
+fn trait_call_facts_preserve_inferred_and_explicit_method_binders() {
+    for call in [
+        "r.get(v)",
+        "[R]::first(v)",
+        "r.get[i32,2](v)",
+        "[R]::first[i32,2](v)",
+    ] {
+        let checked = pipeline(&format!(
+            r#"
+trait Pick[A] {{
+    fun get[T,N:usize](self,v:[T;N]) T where T:Sized {{ v[0] }}
+    fun first[T,N:usize](v:[T;N]) T where T:Sized {{ v[0] }}
+}}
+fun read[R](r:R,v:[i32;2]) i32 where R:Pick[u8] {{ {call} }}
+"#
+        ));
+        assert!(
+            checked.diagnostics.is_empty(),
+            "{call}: {:?}",
+            checked.diagnostics
+        );
+        let (types, constants) = checked
+            .facts
+            .iter_node_resolved_calls()
+            .find_map(|(_, c)| match c {
+                nia_sema_ir::ResolvedCall::TraitMethod {
+                    args, const_args, ..
+                }
+                | nia_sema_ir::ResolvedCall::TraitAssociatedFunction {
+                    args, const_args, ..
+                } => Some((args.clone(), const_args.clone())),
+                _ => None,
+            })
+            .expect("resolved trait call");
+        assert_eq!(types.len(), 1, "{call}");
+        assert_eq!(constants.len(), 1, "{call}");
+        assert_eq!(
+            constants[0].value,
+            nia_ty::ConstGenericValue::Int(nia_ty::IntConst::unsigned(2))
+        );
+        let instance = checked
+            .facts
+            .iter_generic_instantiations()
+            .find(|i| i.self_arg.is_some())
+            .unwrap();
+        assert_eq!(instance.args.len(), 2, "{call}");
+        assert_eq!(&instance.args[1..], types, "{call}");
+        assert_eq!(instance.const_args, constants, "{call}");
+    }
+}
+
+#[test]
+fn trait_call_checks_method_predicates_at_the_call() {
+    for call in ["r.get[bool](true)", "[R]::first[bool](true)"] {
+        let checked = pipeline(&format!(
+            r#"
+trait Mark[A] {{}}
+trait Pick[A] {{
+    fun get[T](self,x:T) T where T:Mark[A] {{ x }}
+    fun first[T](x:T) T where T:Mark[A] {{ x }}
+}}
+fun read[R](r:R) bool where R:Pick[u8] {{ {call} }}
+"#
+        ));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.summary.contains("Mark") && d.summary.contains("bool")),
+            "{call}: {:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
+fn trait_call_interleaves_trait_and_method_binders_without_recapturing_arguments() {
+    let checked = pipeline(
+        r#"
+pub trait Mixed[N:usize,A] {
+    fun pick[T,M:usize](self, values:[A;N], unused:[T;M]) A where A:Sized,T:Sized { values[0] }
+}
+pub fun read[R](r:R,values:[i32;2],extra:[u8;3]) i32 where R:Mixed[2,i32] {
+    r.pick[u8,3](values,extra)
+}
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let instance = checked
+        .facts
+        .iter_generic_instantiations()
+        .find(|i| i.self_arg.is_some())
+        .unwrap();
+    assert_eq!(instance.args.len(), 2);
+    assert_eq!(instance.const_args.len(), 2);
+    for (arg, expected) in instance.const_args.iter().zip([2, 3]) {
+        assert_eq!(
+            arg.value,
+            nia_ty::ConstGenericValue::Int(nia_ty::IntConst::unsigned(expected))
+        );
+    }
+
+    let checked = pipeline(
+        r#"
+trait Swap[A,B] { fun pick[T](self,a:A,b:B,t:T) T { t } }
+fun useIt[R,B,T,U](r:R,b:B,t:T,u:U) U where R:Swap[B,T] {
+    r.pick[U](b,t,u)
+}
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let (owner, method) = checked
+        .facts
+        .iter_node_resolved_calls()
+        .find_map(|(_, c)| match c {
+            nia_sema_ir::ResolvedCall::TraitMethod {
+                trait_args, args, ..
+            } => Some((trait_args, args)),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(owner[0], owner[1]);
+    assert_ne!(owner[1], method[0]);
+    let instance = checked
+        .facts
+        .iter_generic_instantiations()
+        .find(|i| i.self_arg.is_some())
+        .unwrap();
+    assert_eq!(
+        instance.args,
+        [owner.as_slice(), method.as_slice()].concat()
+    );
+}
+
+#[test]
+fn trait_call_completes_impl_parameters_inferred_from_arguments() {
+    let checked = pipeline(
+        r#"
+trait Write[H] {
+    fun write[T](self,h:H,t:T) T { t }
+}
+extend[H] i32:Write[H] {}
+fun useIt(r:i32,h:bool) bool { r.write(h,h) }
+"#,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let (owner, method) = checked
+        .facts
+        .iter_node_resolved_calls()
+        .find_map(|(_, c)| match c {
+            nia_sema_ir::ResolvedCall::TraitMethod {
+                trait_args, args, ..
+            } => Some((trait_args, args)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner, method);
+    let instance = checked
+        .facts
+        .iter_generic_instantiations()
+        .find(|i| i.self_arg.is_some())
+        .unwrap();
+    assert_eq!(instance.args, [method[0], method[0]]);
+}

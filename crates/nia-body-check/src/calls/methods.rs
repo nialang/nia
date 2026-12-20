@@ -66,7 +66,6 @@ pub(super) struct TraitMethodCandidate {
     pub(super) trait_method_id: GlobalDefId,
     pub(super) method_id: GlobalDefId,
     pub(super) self_ty: InternedTyId,
-    pub(super) trait_generics: Vec<SymbolId>,
     pub(super) trait_args: Vec<InternedTyId>,
     pub(super) trait_const_args: Vec<ConstGenericArg>,
     pub(super) signature: FunctionSignature,
@@ -296,13 +295,12 @@ impl<'a> BodyChecker<'a> {
         }
 
         let candidate = resolution.trait_candidates.first()?;
-        let target_substitutions =
-            self.generic_substitutions(&candidate.trait_generics, &candidate.trait_args);
-        let target_const_substitutions = self.trait_const_substitutions_for_candidate(
-            candidate.trait_id,
-            &candidate.trait_args,
-            &candidate.trait_const_args,
-        );
+        let (target_substitutions, target_const_substitutions) = self
+            .generic_substitutions_and_consts_for_def(
+                candidate.trait_id,
+                &candidate.trait_args,
+                &candidate.trait_const_args,
+            );
         let params = candidate
             .signature
             .params

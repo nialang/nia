@@ -920,22 +920,6 @@ impl<'a> BodyChecker<'a> {
         complete.then_some((args, const_args))
     }
 
-    pub(crate) fn record_generic_instantiation_with_self_arg(
-        &mut self,
-        def_id: GlobalDefId,
-        self_arg: Option<InternedTyId>,
-        args: &[InternedTyId],
-        span: Span,
-    ) {
-        self.record_generic_instantiation_with_self_and_const_args(
-            def_id,
-            self_arg,
-            args,
-            &[],
-            span,
-        );
-    }
-
     pub(crate) fn record_generic_instantiation_with_const_args(
         &mut self,
         def_id: GlobalDefId,

@@ -323,13 +323,13 @@ impl<'a> BodyChecker<'a> {
             expected,
             candidates,
         } = call;
-        let candidates = candidates
+        let mut candidates = candidates
             .into_iter()
             .filter(|candidate| {
                 self.trait_associated_candidate_matches_args(candidate, target_ty, args)
             })
             .collect::<Vec<_>>();
-        let candidate = match candidates.as_slice() {
+        let candidate = match candidates.as_mut_slice() {
             [candidate] => candidate,
             [] => return None,
             _ => {
@@ -373,13 +373,12 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(self.error());
         };
-        let trait_substitutions =
-            self.generic_substitutions(&candidate.trait_generics, &candidate.trait_args);
-        let trait_const_substitutions = self.trait_const_substitutions_for_candidate(
-            candidate.trait_id,
-            &candidate.trait_args,
-            &candidate.trait_const_args,
-        );
+        let (trait_substitutions, trait_const_substitutions) = self
+            .generic_substitutions_and_consts_for_def(
+                candidate.trait_id,
+                &candidate.trait_args,
+                &candidate.trait_const_args,
+            );
         let Some((mut substitutions, mut const_substitutions)) = self.method_generic_substitutions(
             MethodGenericContext {
                 span: expr.span,
@@ -398,52 +397,16 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(self.error());
         };
-        let mut params: Vec<InternedTyId> = candidate
-            .signature
-            .params
-            .iter()
-            .map(|param| {
-                self.substitute_generics_and_consts_with_self(
-                    param.ty,
-                    &substitutions,
-                    &const_substitutions,
-                    target_ty,
-                )
-            })
-            .collect();
-        if method_type_args.is_none() {
-            let inferable = InferableGenerics::of(&candidate.signature.generic_params);
-            self.infer_method_generics_from_args(
-                args,
-                &params,
-                &mut substitutions,
-                &inferable,
-                &candidate.signature.where_predicates,
-                &mut const_substitutions,
-            );
-            if !self.inferable_generics_are_complete(
-                expr.span,
-                &inferable,
-                &substitutions,
-                &const_substitutions,
-            ) {
-                self.check_call_arg_count(expr.span, args.len(), params.len(), false);
-                return Some(self.error());
-            }
-            params = candidate
-                .signature
-                .params
-                .iter()
-                .map(|param| {
-                    self.substitute_generics_and_consts_with_self(
-                        param.ty,
-                        &substitutions,
-                        &const_substitutions,
-                        target_ty,
-                    )
-                })
-                .collect();
-        }
+        let Some(params) = self.trait_call_params(
+            candidate,
+            expr.span,
+            args,
+            method_type_args.is_none(),
+            &mut substitutions,
+            &mut const_substitutions,
+        ) else {
+            return Some(self.error());
+        };
         self.check_direct_call_args(
             expr.span,
             CallTarget::function(candidate.method_id),
@@ -451,41 +414,15 @@ impl<'a> BodyChecker<'a> {
             &params,
             false,
         );
-        let trait_args = candidate
-            .trait_args
-            .iter()
-            .map(|arg| {
-                self.substitute_generics_and_consts_with_self(
-                    *arg,
-                    &substitutions,
-                    &const_substitutions,
-                    target_ty,
-                )
-            })
-            .collect::<Vec<_>>();
-        let trait_const_args = candidate
-            .trait_const_args
-            .iter()
-            .cloned()
-            .map(|arg| {
-                self.substitute_const_generic_arg_with_self(
-                    arg,
-                    &substitutions,
-                    &const_substitutions,
-                    target_ty,
-                )
-            })
-            .collect();
-        if candidate.has_default {
-            let mut instance_args = trait_args.clone();
-            instance_args.extend(method_instantiation_args.iter().copied());
-            self.record_generic_instantiation_with_self_arg(
-                candidate.method_id,
-                Some(target_ty),
-                &instance_args,
-                expr.span,
-            );
-        }
+        let Some((method_args, method_constants)) = self.complete_trait_call(
+            candidate,
+            expr.span,
+            target_ty,
+            &substitutions,
+            &const_substitutions,
+        ) else {
+            return Some(self.error());
+        };
         self.record_resolved_node_call(
             expr.span,
             &expr.node_key,
@@ -494,10 +431,10 @@ impl<'a> BodyChecker<'a> {
                 method_id: candidate.method_id,
                 method_name: *name,
                 self_ty: target_ty,
-                trait_args,
-                trait_const_args,
-                args: method_instantiation_args,
-                const_args: method_const_args,
+                trait_args: candidate.trait_args.clone(),
+                trait_const_args: candidate.trait_const_args.clone(),
+                args: method_args,
+                const_args: method_constants,
             },
         );
         let return_type = self.substitute_generics_and_consts_with_self(
@@ -516,13 +453,21 @@ impl<'a> BodyChecker<'a> {
         target_ty: InternedTyId,
         args: &[Expr],
     ) -> bool {
-        let substitutions =
-            self.generic_substitutions(&candidate.trait_generics, &candidate.trait_args);
+        let (substitutions, const_substitutions) = self.generic_substitutions_and_consts_for_def(
+            candidate.trait_id,
+            &candidate.trait_args,
+            &candidate.trait_const_args,
+        );
         for (index, arg) in args.iter().enumerate() {
             let Some(param) = candidate.signature.params.get(index) else {
                 continue;
             };
-            let expected = self.substitute_generics_with_self(param.ty, &substitutions, target_ty);
+            let expected = self.substitute_generics_and_consts_with_self(
+                param.ty,
+                &substitutions,
+                &const_substitutions,
+                target_ty,
+            );
             if self.type_contains_generic_param(expected) {
                 continue;
             }
