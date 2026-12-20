@@ -753,7 +753,8 @@ crate-level rustdoc is the detailed reference.
 | `nia-function-lower` | Lowering of checked Body IR into validated function-level control-flow IR. |
 | `nia-function-opt` | Policy-driven function-local optimization passes. |
 | **Semantic analysis** | |
-| `nia-layout` | Size, alignment, and field offsets for concrete types. |
+| `nia-abi-layout` | Checked target layout arithmetic shared by the compiler and library record readers. |
+| `nia-layout` | Semantic type resolution, concrete layouts and field offsets using `nia-abi-layout`. |
 | `nia-abi-check` | C ABI boundary validation and internal Nia signature classification. |
 | `nia-trait-solve` | Trait selection, associated types and consts, intrinsic trait semantics. |
 | `nia-program-signatures` | Program-wide signature views, extension discovery, trait-impl indexes. |

@@ -828,6 +828,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nia-abi-layout"
+version = "0.4.0-dev"
+dependencies = [
+ "nia-target",
+ "nia-ty",
+]
+
+[[package]]
 name = "nia-alloc"
 version = "0.4.0-dev"
 dependencies = [
@@ -1545,6 +1553,7 @@ dependencies = [
 name = "nia-layout"
 version = "0.4.0-dev"
 dependencies = [
+ "nia-abi-layout",
  "nia-ast",
  "nia-const-check",
  "nia-defs",
@@ -1804,12 +1813,14 @@ dependencies = [
  "flate2",
  "glob",
  "libc",
+ "nia-abi-layout",
  "nia-compat",
  "nia-git",
  "nia-ids",
  "nia-query",
  "nia-target",
  "nia-test-support",
+ "nia-ty",
  "semver",
  "serde",
  "toml",

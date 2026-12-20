@@ -187,8 +187,8 @@ fn plugin_round_trips_padded_tuples_and_evaluates_omitted_arguments() {
     let index = package.join("interface.nialib");
     let published = super::PublishedIndex::read(&index);
     let export = &published.interface.exports[0];
-    let layout = export.parameters[1].layout().unwrap();
-    assert_eq!(export.result.layout(), Some(layout));
+    let layout = export.parameters[1].layout();
+    assert_eq!(export.result.layout(), layout);
     assert_eq!((layout.size, layout.align), (48, 16));
     let offsets = |node: &nia_package_metadata::library::LayoutNode| {
         node.fields

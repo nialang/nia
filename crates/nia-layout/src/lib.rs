@@ -42,77 +42,19 @@ use nia_item_signatures::{
 };
 use nia_span::Span;
 use nia_symbol::{SymbolId, SymbolMap, SymbolText, symbol_text_from_optional_resolver};
-use nia_ty::{
-    ArrayLenTy, BuiltinTrait, ConstGenericArg, LayoutBuiltin, PrimitiveTy, RangeTyKind, TyKind,
-};
+use nia_ty::{ArrayLenTy, BuiltinTrait, ConstGenericArg, PrimitiveTy, RangeTyKind, TyKind};
 
-mod abi;
 mod aggregate;
 
-pub use abi::{
-    SequentialLayout, array_layout, fat_pointer_layout, primitive_layout, range_layout,
-    sequential_layout, tagged_union_layout, union_layout_from_fields, vector_layout,
-};
-use abi::{align_to, tagged_union_layout_with_tag};
 use aggregate::{
     PendingEnumFieldLayout, PendingFieldLayout, place_enum_fields, place_struct_fields,
 };
-
-/// Pointer representation parameters used by target-dependent layouts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TargetDataLayout {
-    /// Pointer storage width in bytes.
-    pub pointer_size: u64,
-    /// Required pointer alignment in bytes.
-    pub pointer_align: u64,
-    /// Alignment of the 8-byte scalars `i64`, `u64` and `f64`. The i386
-    /// System V data model aligns them to 4, every other maintained target to
-    /// 8, so Nia and C aggregates share one placement rule on every target.
-    pub wide_scalar_align: u64,
-}
-
-impl TargetDataLayout {
-    /// The conventional 64-bit pointer layout used by LP64 targets.
-    pub const LP64: Self = Self {
-        pointer_size: 8,
-        pointer_align: 8,
-        wide_scalar_align: 8,
-    };
-
-    /// The data layout of a maintained target.
-    pub fn for_target(target: nia_target::TargetConfig) -> Self {
-        let pointer_size = u64::from(target.pointer_width() / 8);
-        Self {
-            pointer_size,
-            pointer_align: pointer_size,
-            wide_scalar_align: if target.arch() == nia_target::Arch::X86 {
-                4
-            } else {
-                8
-            },
-        }
-    }
-}
-
-/// Size and ABI alignment of one concrete type, measured in bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypeLayout {
-    /// Storage occupied by the type, including tail padding.
-    pub size: u64,
-    /// Required starting alignment. Valid computed layouts always use a
-    /// positive value.
-    pub align: u64,
-}
-
-impl TypeLayout {
-    /// Selects the numeric value exposed by a layout builtin.
-    pub fn builtin_value(&self, builtin: LayoutBuiltin) -> u64 {
-        match builtin {
-            LayoutBuiltin::Size => self.size,
-            LayoutBuiltin::Align => self.align,
-        }
-    }
-}
+use nia_abi_layout::tagged_union_layout_with_tag;
+pub use nia_abi_layout::{
+    SequentialLayout, TargetDataLayout, TypeLayout, array_layout, fat_pointer_layout,
+    primitive_layout, range_layout, sequential_layout, tagged_union_layout,
+    union_layout_from_fields, vector_layout,
+};
 
 /// Concrete aggregate layout and the physical placement of its fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -843,10 +785,7 @@ impl<'a> LayoutComputer<'a> {
                 TyKind::Pointer { .. }
                 | TyKind::VolatilePointer { .. }
                 | TyKind::FunctionPointer { .. },
-            ) => Some(TypeLayout {
-                size: self.target.pointer_size,
-                align: self.target.pointer_align,
-            }),
+            ) => Some(self.target.pointer()),
             Some(TyKind::FunctionItem { .. }) => Some(TypeLayout { size: 0, align: 1 }),
             Some(TyKind::Slice { .. } | TyKind::TraitObject { .. } | TyKind::Callable { .. }) => {
                 fat_pointer_layout(self.target)
@@ -1671,32 +1610,17 @@ impl<'a> LayoutComputer<'a> {
             });
         }
         let has_payload = variants.iter().any(|variant| !variant.fields.is_empty());
-        let layout = if has_payload {
-            let Some(layout) = tagged_union_layout_with_tag(
-                &tag,
-                &variants
-                    .iter()
-                    .map(|variant| variant.payload.clone())
-                    .collect::<Vec<_>>(),
-            ) else {
+        let (layout, payload_offset) = if has_payload {
+            let payloads = variants
+                .iter()
+                .map(|v| v.payload.clone())
+                .collect::<Vec<_>>();
+            let Some((layout, offset)) = tagged_union_layout_with_tag(&tag, &payloads) else {
                 return self.layout_overflow(span, "enum");
             };
-            layout
+            (layout, Some(offset))
         } else {
-            tag.clone()
-        };
-        let payload_offset = if has_payload {
-            let payload_align = variants
-                .iter()
-                .map(|variant| variant.payload.align)
-                .max()
-                .unwrap_or(1);
-            let Some(offset) = align_to(tag.size, payload_align) else {
-                return self.layout_overflow(span, "enum payload offset");
-            };
-            Some(offset)
-        } else {
-            None
+            (tag.clone(), None)
         };
         let enum_layout = EnumLayout {
             layout: layout.clone(),
@@ -1889,14 +1813,7 @@ impl<'a> LayoutComputer<'a> {
     ) -> Option<StructLayout> {
         let mut fields =
             self.layout_fields(key, &signature.fields, substitutions, const_substitutions)?;
-        fields.sort_by(|left, right| {
-            right
-                .layout
-                .align
-                .cmp(&left.layout.align)
-                .then_with(|| right.layout.size.cmp(&left.layout.size))
-                .then_with(|| left.source_index.cmp(&right.source_index))
-        });
+        fields.sort_by_key(|field| field.layout.record_key());
         let Some(layout) = place_struct_fields(fields) else {
             self.visiting_structs.remove(key);
             return self.layout_overflow(signature.span, "struct");
@@ -1912,7 +1829,7 @@ impl<'a> LayoutComputer<'a> {
         const_substitutions: &SymbolMap<ConstGenericArg>,
     ) -> Option<Vec<PendingFieldLayout>> {
         let mut layouts = Vec::new();
-        for (source_index, field) in fields.iter().enumerate() {
+        for field in fields {
             let field_ty = self.normalize_ty(field.ty);
             let field_ty = self.substitute_ty(field_ty, substitutions, const_substitutions);
             let Some(field_layout) = self.layout_ty(field_ty, field.span) else {
@@ -1921,7 +1838,6 @@ impl<'a> LayoutComputer<'a> {
             };
             layouts.push(PendingFieldLayout {
                 def_id: field.def_id,
-                source_index,
                 layout: field_layout,
             });
         }
@@ -1991,7 +1907,7 @@ mod tests {
         lower_module_const,
     };
     use nia_defs::{ModuleId, collect_module_defs};
-    use nia_ids::ModuleIdAllocator;
+    use nia_ids::{LayoutBuiltin, ModuleIdAllocator};
     use nia_item_signatures::{ItemSignatureInput, ItemSignatureSource, collect_item_signatures};
     use nia_item_tree::{ActiveModuleItemTree, ModuleItemTree};
     use nia_local_resolve::resolve_module_locals;

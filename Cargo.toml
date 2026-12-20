@@ -71,6 +71,7 @@ members = [
     "crates/nia-backend-lower",
     "crates/nia-llvm",
     "crates/nia-codegen-llvm",
+    "crates/nia-abi-layout",
     "crates/nia-layout",
     "crates/nia-abi-check",
     "crates/nia-flow-check",
@@ -183,6 +184,7 @@ nia-backend-ir = { path = "crates/nia-backend-ir" }
 nia-backend-lower = { path = "crates/nia-backend-lower" }
 nia-llvm = { path = "crates/nia-llvm", default-features = false }
 nia-codegen-llvm = { path = "crates/nia-codegen-llvm", default-features = false }
+nia-abi-layout = { path = "crates/nia-abi-layout" }
 nia-layout = { path = "crates/nia-layout" }
 nia-abi-check = { path = "crates/nia-abi-check" }
 nia-flow-check = { path = "crates/nia-flow-check" }

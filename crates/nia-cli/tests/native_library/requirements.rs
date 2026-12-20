@@ -353,6 +353,37 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
     let prior = fs::read(&sidecar).unwrap();
     let original = blake3::hash(&fs::read(&executable).unwrap());
+    // A valid envelope cannot vouch for the physical contract inside it.
+    // Corrupt one side at a time and leave the previous output intact.
+    for (path, table) in [(&first_index, "interface"), (&sidecar, "requirements")] {
+        let saved = fs::read(path).unwrap();
+        let mut payload: toml::Value =
+            toml::from_str(str::from_utf8(&saved[40..]).unwrap()).unwrap();
+        let exports = if table == "interface" {
+            &mut payload["interface"]["exports"]
+        } else {
+            &mut payload["exports"]
+        };
+        assert_eq!(exports[0]["name"].as_str(), Some("answer"));
+        let layout = &mut exports[0]["result"]["layout"];
+        assert_eq!(layout["size"].as_integer(), Some(4));
+        layout["size"] = 8.into();
+        let body = toml::to_string(&payload).unwrap();
+        let mut forged = saved[..8].to_vec();
+        forged.extend(blake3::hash(body.as_bytes()).as_bytes());
+        forged.extend(body.as_bytes());
+        fs::write(path, &forged).unwrap();
+        let rejected = build_client(&source, &first_index, &executable);
+        let log = String::from_utf8_lossy(&rejected.stderr);
+        assert!(!rejected.status.success(), "{table}: {rejected:?}");
+        for detail in ["physical layout", "answer", "result"] {
+            assert!(log.contains(detail), "{table}: {log}");
+        }
+        assert_eq!(blake3::hash(&fs::read(&executable).unwrap()), original);
+        assert_eq!(fs::read(path).unwrap(), forged);
+        fs::write(path, saved).unwrap();
+        assert_eq!(fs::read(&sidecar).unwrap(), prior);
+    }
     let oversized = 256 * 1024 + 41;
     fs::OpenOptions::new()
         .write(true)

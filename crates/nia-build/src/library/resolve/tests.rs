@@ -22,7 +22,10 @@ fn package(root: &Path, name: &str, children: &[(&str, &str)]) -> PathBuf {
                 exports: vec![Export {
                     name: "answer".into(),
                     parameters: vec![],
-                    result: Value::try_from(vec![ValuePart::Scalar { ty: Scalar::I32 }])?,
+                    result: Value::for_target(
+                        TargetConfig::host().unwrap(),
+                        vec![ValuePart::Scalar { ty: Scalar::I32 }],
+                    )?,
                     effects: Default::default(),
                 }],
                 templates: vec![],

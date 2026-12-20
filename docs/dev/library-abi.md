@@ -24,6 +24,28 @@ existing physical field reordering, and the query contract carries their
 canonical encoding. Requirements reject any size, alignment, field-offset, or
 padding placement change for a consumed value.
 
+Each native parameter and result is a table with two required fields.
+`parts` is a bounded prefix sequence describing exactly one type.
+`layout` contains its physical evidence. The decoder rejects the former
+array representation and missing evidence. Regenerate development indexes
+and client requirements together.
+
+When opening an index or reading a client requirement, including one
+embedded in a dependency, the reader recomputes the expected layout from
+the type and the recorded target. It uses the same `nia-abi-layout` rules
+as the compiler for scalar and pointer widths, vector storage, products,
+arrays and tagged unions. Named Nia records use descending alignment and
+size, with ties in declaration order. Enum payload fields use declaration
+order. A callback occupies one pointer, and its parameter and result types
+must have representable storage. These checks apply even if the checksum
+matches and all field ranges fit inside the recorded size.
+
+An inconsistent value invalidates its containing provider or requirements
+record. The replacement check compares the original evidence of two
+independently validated contracts. A reader never repairs missing or
+inconsistent evidence using the replacement. This remains a development
+format with no cross-compiler stability guarantee.
+
 Tuple fields stay in declaration order. The layout engine aligns the start
 of each field, advances by its storage size, then rounds the total size up
 to the largest alignment. Publication uses that same placement rule and
@@ -332,7 +354,7 @@ volatile access, alignment and bounds obligations. Mutable access alone gives
 no uniqueness guarantee. A slice carries the address and element count,
 including zero-sized elements.
 
-Use `nia-layout` and `nia-abi-check` as the only classifiers. For each closed
+Use `nia-layout` and `nia-abi-check` as the compiler classifiers. For each closed
 call preserve source types separately from passing modes. Replace interned
 IDs with canonical type keys. Include target, convention, extension and
 register rules, variadic status, hidden positions and backend attributes.

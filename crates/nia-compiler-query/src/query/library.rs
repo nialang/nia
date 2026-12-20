@@ -486,16 +486,7 @@ impl CompilerDatabase {
                 };
                 parts.push(part);
             }
-            let Some(value) = Value::try_from(parts).ok() else {
-                return Ok(None);
-            };
-            let Some(layout) = layout_node(ty, &layout_context) else {
-                return Ok(None);
-            };
-            let Ok(value) = value.with_layout(layout) else {
-                return Ok(None);
-            };
-            Ok(Some(value))
+            Ok(Value::from_compiler(parts, || layout_node(ty, &layout_context)).ok())
         };
         let definition = |name: &str| {
             let symbol = SymbolId::from_stable_hash(stable_hash(name));

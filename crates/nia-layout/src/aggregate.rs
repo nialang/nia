@@ -7,7 +7,6 @@ use super::{EnumFieldLayout, FieldLayout, SequentialLayout, StructLayout, TypeLa
 #[derive(Debug, Clone)]
 pub(super) struct PendingFieldLayout {
     pub(super) def_id: DefId,
-    pub(super) source_index: usize,
     pub(super) layout: TypeLayout,
 }
 
@@ -62,7 +61,6 @@ mod tests {
     fn field(def_id: u64, size: u64, align: u64) -> PendingFieldLayout {
         PendingFieldLayout {
             def_id: DefId(def_id),
-            source_index: def_id as usize,
             layout: TypeLayout { size, align },
         }
     }

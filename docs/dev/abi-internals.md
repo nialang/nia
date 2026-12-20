@@ -12,7 +12,10 @@ The checked program owns the ABI; backends consume it.
 - `nia-layout` computes the one canonical size, alignment, field offsets, and
   aggregate classification of every runtime type for a target, from an explicit
   `TargetDataLayout` (`pointer_size`, `pointer_align`, `wide_scalar_align`).
-  No phase may fall back to host assumptions.
+  No phase may fall back to host assumptions. The target data model and
+  checked arithmetic live in `nia-abi-layout`. This lets the independent
+  library reader verify a closed type without loading compiler queries,
+  source definitions or an LLVM target machine.
 - `nia-abi-check` validates C boundaries and produces the cacheable
   `AbiSignature` product for every function in both domains: ABI domain, target
   data model, parameter modes, return mode, and an ordered hidden-parameter

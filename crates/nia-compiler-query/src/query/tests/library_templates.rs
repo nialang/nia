@@ -261,9 +261,7 @@ pub fun pair(value: Pair) Pair { value }
         .library_interface(&selection)
         .expect("query layout library interface")
         .expect("publish layout library interface");
-    let layout = interface.exports[0].parameters[0]
-        .layout()
-        .expect("record layout evidence");
+    let layout = interface.exports[0].parameters[0].layout();
     assert_eq!((layout.size, layout.align), (8, 4));
     assert_eq!(
         layout
@@ -306,7 +304,7 @@ pub fun keep_event(value: Event) Event { value }
         .expect("publish closed enum export");
     let value = &interface.exports[0].parameters[0];
     assert_eq!(value.spelling(), "Event");
-    let layout = value.layout().expect("enum physical layout");
+    let layout = value.layout();
     assert_eq!((layout.size, layout.align), (12, 4));
     assert_eq!(
         layout.tag.as_ref().map(|tag| (tag.size, tag.align)),

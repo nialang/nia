@@ -1,0 +1,13 @@
+[package]
+name = "nia-abi-layout"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+nia-target.workspace = true
+nia-ty.workspace = true
+
+[lib]
+path = "src/lib.rs"

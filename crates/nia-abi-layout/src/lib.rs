@@ -1,8 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Stateless ABI layout arithmetic shared by semantic layout consumers.
 
-use nia_ty::{PrimitiveTy, RangeTyKind};
+use nia_ty::{LayoutBuiltin, PrimitiveTy, RangeTyKind};
 
-use super::{TargetDataLayout, TypeLayout};
+/// Pointer representation parameters used by target-dependent layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetDataLayout {
+    /// Pointer storage width in bytes.
+    pub pointer_size: u64,
+    /// Required pointer alignment in bytes.
+    pub pointer_align: u64,
+    /// Alignment of the 8-byte scalars `i64`, `u64` and `f64`. The i386
+    /// System V data model aligns them to 4, every other maintained target to
+    /// 8, so Nia and C aggregates share one placement rule on every target.
+    pub wide_scalar_align: u64,
+}
+
+impl TargetDataLayout {
+    /// Storage for a thin data or function pointer.
+    pub fn pointer(self) -> TypeLayout {
+        TypeLayout {
+            size: self.pointer_size,
+            align: self.pointer_align,
+        }
+    }
+
+    /// The conventional 64-bit pointer layout used by LP64 targets.
+    pub const LP64: Self = Self {
+        pointer_size: 8,
+        pointer_align: 8,
+        wide_scalar_align: 8,
+    };
+
+    /// The data layout of a maintained target.
+    pub fn for_target(target: nia_target::TargetConfig) -> Self {
+        let pointer_size = u64::from(target.pointer_width() / 8);
+        Self {
+            pointer_size,
+            pointer_align: pointer_size,
+            wide_scalar_align: if target.arch() == nia_target::Arch::X86 {
+                4
+            } else {
+                8
+            },
+        }
+    }
+}
+
+/// Size and ABI alignment of one concrete type, measured in bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLayout {
+    /// Storage occupied by the type, including tail padding.
+    pub size: u64,
+    /// Required starting alignment. Valid computed layouts always use a
+    /// positive value.
+    pub align: u64,
+}
+
+impl TypeLayout {
+    /// Selects the numeric value exposed by a layout builtin.
+    pub fn builtin_value(&self, builtin: LayoutBuiltin) -> u64 {
+        match builtin {
+            LayoutBuiltin::Size => self.size,
+            LayoutBuiltin::Align => self.align,
+        }
+    }
+}
+
+impl TypeLayout {
+    /// Stable sort key for named Nia records. Equal keys retain declaration order.
+    pub fn record_key(&self) -> std::cmp::Reverse<(u64, u64)> {
+        std::cmp::Reverse((self.align, self.size))
+    }
+}
 
 /// Computes the scalar representation for one primitive type.
 pub fn primitive_layout(primitive: PrimitiveTy, target: TargetDataLayout) -> TypeLayout {
@@ -142,7 +212,7 @@ pub fn union_layout_from_fields<'a>(
     })
 }
 
-pub(super) fn align_to(value: u64, align: u64) -> Option<u64> {
+fn align_to(value: u64, align: u64) -> Option<u64> {
     if align == 0 {
         return None;
     }
@@ -157,13 +227,14 @@ pub(super) fn align_to(value: u64, align: u64) -> Option<u64> {
 /// Computes a tagged-union representation with a one-byte discriminant.
 pub fn tagged_union_layout(payloads: &[TypeLayout]) -> Option<TypeLayout> {
     let tag = TypeLayout { size: 1, align: 1 };
-    tagged_union_layout_with_tag(&tag, payloads)
+    tagged_union_layout_with_tag(&tag, payloads).map(|(layout, _)| layout)
 }
 
-pub(super) fn tagged_union_layout_with_tag(
+/// Return the padded union and its payload start, even for zero-sized payloads.
+pub fn tagged_union_layout_with_tag(
     tag: &TypeLayout,
     payloads: &[TypeLayout],
-) -> Option<TypeLayout> {
+) -> Option<(TypeLayout, u64)> {
     let payload_size = payloads.iter().map(|layout| layout.size).max().unwrap_or(0);
     let payload_align = payloads
         .iter()
@@ -172,10 +243,13 @@ pub(super) fn tagged_union_layout_with_tag(
         .unwrap_or(1);
     let align = tag.align.max(payload_align);
     let payload_offset = align_to(tag.size, payload_align)?;
-    Some(TypeLayout {
-        size: align_to(payload_offset.checked_add(payload_size)?, align)?,
-        align,
-    })
+    Some((
+        TypeLayout {
+            size: align_to(payload_offset.checked_add(payload_size)?, align)?,
+            align,
+        },
+        payload_offset,
+    ))
 }
 
 #[cfg(test)]

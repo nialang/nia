@@ -214,7 +214,13 @@ mod tests {
 
     #[test]
     fn callable_query_carries_canonical_parameter_effect_masks() {
-        let integer = || Value::try_from(vec![ValuePart::Scalar { ty: Scalar::Usize }]).unwrap();
+        let integer = || {
+            Value::for_target(
+                nia_target::TargetConfig::host().unwrap(),
+                vec![ValuePart::Scalar { ty: Scalar::Usize }],
+            )
+            .unwrap()
+        };
         let export = Export {
             name: "read".into(),
             parameters: vec![integer(), integer()],

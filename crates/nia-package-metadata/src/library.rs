@@ -15,9 +15,11 @@ const MAX_RECORD: usize = 256 * 1024;
 const MAX_EXPORTS: usize = 256;
 const MAX_LIBRARY_DEPENDENCIES: usize = 256;
 mod execution;
+mod physical;
 mod record;
 use execution::ExecutionContract;
 pub use execution::StackProbeService;
+use nia_abi_layout::TargetDataLayout;
 
 pub mod query;
 pub mod template;
@@ -305,12 +307,6 @@ pub struct ExportEffects {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValuePart {
-    /// Physical representation facts for the complete value immediately
-    /// following this marker. The marker is kept in the prefix encoding so
-    /// serialized values carry the same evidence used by replacement checks.
-    Layout {
-        layout: LayoutNode,
-    },
     Scalar {
         ty: Scalar,
     },
@@ -970,63 +966,6 @@ impl ValueType {
         }
     }
 
-    fn validate_layout_for_target(
-        &self,
-        layout: &LayoutNode,
-        target: TargetConfig,
-    ) -> Result<(), String> {
-        self.validate_layout(layout)?;
-        match self {
-            Self::Tuple(fields) => {
-                for (index, ty) in fields.iter().enumerate() {
-                    let name = index.to_string();
-                    let field = layout
-                        .fields
-                        .iter()
-                        .find(|field| field.name == name)
-                        .ok_or("tuple type is missing a physical field")?;
-                    ty.validate_layout_for_target(&field.layout, target)?;
-                }
-            }
-            Self::Record { fields, .. } => {
-                for (name, ty) in fields {
-                    let field = layout
-                        .fields
-                        .iter()
-                        .find(|field| field.name == *name)
-                        .ok_or("record type is missing a physical field")?;
-                    ty.validate_layout_for_target(&field.layout, target)?;
-                }
-            }
-            Self::Enum {
-                backing, variants, ..
-            } => {
-                let tag = layout
-                    .tag
-                    .as_deref()
-                    .ok_or("enum type is missing its physical tag layout")?;
-                let bits = backing
-                    .integer_bits(target)
-                    .ok_or("enum backing type must be an integer")?;
-                if tag.size != u64::from(bits / 8) {
-                    return Err("enum tag layout disagrees with its backing type".into());
-                }
-                for ((_, fields), physical) in variants.iter().zip(&layout.variants) {
-                    for (name, ty) in fields {
-                        let field = physical
-                            .fields
-                            .iter()
-                            .find(|field| field.name == *name)
-                            .ok_or("enum payload is missing a physical field")?;
-                        ty.validate_layout_for_target(&field.layout, target)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     fn contains_enum(&self) -> bool {
         match self {
             Self::Enum { .. } => true,
@@ -1547,7 +1486,6 @@ impl ValueType {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(transparent)]
 pub struct Value {
     parts: Vec<ValuePart>,
     #[serde(skip)]
@@ -1556,8 +1494,7 @@ pub struct Value {
     records: BTreeMap<String, String>,
     #[serde(skip)]
     ty: ValueType,
-    #[serde(skip)]
-    layout: Option<LayoutNode>,
+    layout: LayoutNode,
 }
 
 pub const MAX_VALUE_PARTS: usize = 256;
@@ -1661,81 +1598,65 @@ impl Value {
         self.ty.may_carry_address_provenance()
     }
 
-    /// Physical layout evidence carried by a compiler-produced value.
-    pub fn layout(&self) -> Option<&LayoutNode> {
-        self.layout.as_ref()
+    /// Physical evidence is mandatory for every closed native value.
+    pub fn layout(&self) -> &LayoutNode {
+        &self.layout
     }
 
-    fn layout_canonical(&self) -> Option<String> {
+    fn layout_canonical(&self) -> String {
         let mut result = String::new();
-        self.layout.as_ref()?.canonical(&mut result);
-        Some(result)
+        self.layout.canonical(&mut result);
+        result
     }
 
-    /// Build a value while retaining target-specific layout evidence produced
-    /// by the compiler's layout query.
+    /// Build a closed contract without a compiler session, using the selected
+    /// artifact target. Decoders must always supply the recorded layout.
+    pub fn for_target(target: TargetConfig, parts: Vec<ValuePart>) -> Result<Self, String> {
+        let ty = Self::parse_type(&parts)?;
+        let layout = ty
+            .physical_layout(TargetDataLayout::for_target(target))
+            .ok_or("unrepresentable physical layout")?;
+        Self::new(parts, ty, layout)
+    }
+
+    /// Check the bounded prefix before asking the compiler to walk the corresponding
+    /// layout tree. A recursive or over-deep type must fail before that walk.
+    pub fn from_compiler(
+        parts: Vec<ValuePart>,
+        layout: impl FnOnce() -> Option<LayoutNode>,
+    ) -> Result<Self, String> {
+        let ty = Self::parse_type(&parts)?;
+        Self::new(parts, ty, layout().ok_or("missing compiler layout")?)
+    }
+
+    /// Retain the layout observed by the compiler. Interface validation
+    /// compares it against the contract reconstructed for the target.
     pub fn try_from_parts_with_layout(
         parts: Vec<ValuePart>,
         layout: LayoutNode,
     ) -> Result<Self, String> {
-        Self::try_from(parts)?.with_layout(layout)
+        Self::from_compiler(parts, || Some(layout))
     }
 
-    pub fn with_layout(mut self, layout: LayoutNode) -> Result<Self, String> {
-        layout.validate(0)?;
-        if self.layout.is_some() {
-            return Err("library value already contains layout evidence".into());
-        }
-        self.ty.validate_layout(&layout)?;
-        self.parts.insert(
-            0,
-            ValuePart::Layout {
-                layout: layout.clone(),
-            },
-        );
-        self.layout = Some(layout);
-        Ok(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Value {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::try_from(Vec::<ValuePart>::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-impl TryFrom<Vec<ValuePart>> for Value {
-    type Error = String;
-
-    fn try_from(parts: Vec<ValuePart>) -> Result<Self, String> {
+    fn parse_type(parts: &[ValuePart]) -> Result<ValueType, String> {
         if parts.len() > MAX_VALUE_PARTS {
             return Err("library value exceeds type size limit".into());
         }
-        let mut layout = None;
-        let mut type_parts = Vec::with_capacity(parts.len());
-        for (index, part) in parts.iter().enumerate() {
-            if let ValuePart::Layout { layout: candidate } = part {
-                if index != 0 || layout.replace(candidate.clone()).is_some() {
-                    return Err("library value has duplicate or misplaced layout evidence".into());
-                }
-                candidate.validate(0)?;
-            } else {
-                type_parts.push(part.clone());
-            }
-        }
         let mut next = 0;
-        let ty = ValueType::parse(&type_parts, &mut next, 0)?;
-        if next != type_parts.len() {
+        let ty = ValueType::parse(parts, &mut next, 0)?;
+        if next != parts.len() {
             return Err("expected one complete library value".into());
         }
         if ty.is_unsized() {
             return Err("opaque library value must be behind a pointer".into());
         }
+        Ok(ty)
+    }
+
+    fn new(parts: Vec<ValuePart>, ty: ValueType, layout: LayoutNode) -> Result<Self, String> {
+        layout.validate(0)?;
+        ty.validate_layout(&layout)?;
         let spelling = ty.spelling();
-        if let Some(layout) = &layout {
-            ty.validate_layout(layout)?;
-        }
         let mut records = BTreeMap::new();
         ty.collect_records(&mut records)?;
         Ok(Self {
@@ -1745,6 +1666,37 @@ impl TryFrom<Vec<ValuePart>> for Value {
             ty,
             layout,
         })
+    }
+
+    fn validate_contract(&self, target: TargetConfig) -> Result<(), String> {
+        self.validate_callbacks(target)?;
+        self.validate_enum_tags(target)?;
+        self.ty.validate_boundary()?;
+        let expected = self
+            .ty
+            .physical_layout(TargetDataLayout::for_target(target))
+            .ok_or("unrepresentable physical layout")?;
+        if self.layout != expected {
+            return Err(format!(
+                "inconsistent physical layout for {} on {target}",
+                self.spelling
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Encoded {
+            parts: Vec<ValuePart>,
+            layout: LayoutNode,
+        }
+        let value = Encoded::deserialize(deserializer)?;
+        Self::try_from_parts_with_layout(value.parts, value.layout)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -1987,6 +1939,54 @@ fn reserved_binding_name(name: &str) -> bool {
 }
 
 impl Export {
+    // Compare evidence retained by each side only after independently
+    // validating both records. Never replace a client's evidence with ours.
+    fn difference(&self, provided: &Export) -> Option<ContractDifference> {
+        let required = self;
+        let mut seen = BTreeSet::new();
+        let parameters_compatible =
+            required.parameters.len() == provided.parameters.len()
+                && required.parameters.iter().zip(&provided.parameters).all(
+                    |(old, replacement)| {
+                        ValueType::compatible(
+                            &old.ty,
+                            &replacement.ty,
+                            CompatibilityFlow::ProviderConsumes,
+                            false,
+                            &mut seen,
+                        )
+                    },
+                );
+        let result_compatible = ValueType::compatible(
+            &required.result.ty,
+            &provided.result.ty,
+            CompatibilityFlow::ProviderProduces,
+            false,
+            &mut seen,
+        );
+        let required_definitions = required.records().collect::<BTreeMap<_, _>>();
+        let provided_definitions = provided.records().collect::<BTreeMap<_, _>>();
+        let layout_compatible = required
+            .parameters
+            .iter()
+            .zip(&provided.parameters)
+            .all(|(old, replacement)| old.layout == replacement.layout)
+            && required.result.layout == provided.result.layout;
+        if !parameters_compatible {
+            Some(ContractDifference::Parameters)
+        } else if !result_compatible {
+            Some(ContractDifference::Result)
+        } else if !provided.effects.refines(&required.effects) {
+            Some(ContractDifference::Effects)
+        } else if !layout_compatible {
+            Some(ContractDifference::Layout)
+        } else if provided_definitions != required_definitions {
+            Some(ContractDifference::NominalDefinitions)
+        } else {
+            None
+        }
+    }
+
     fn records(&self) -> impl Iterator<Item = (&str, &str)> {
         self.parameters
             .iter()
@@ -2009,7 +2009,7 @@ impl Export {
             .parameters
             .iter()
             .chain(std::iter::once(&self.result))
-            .map(|value| value.layout_canonical().unwrap_or_else(|| "-".into()))
+            .map(Value::layout_canonical)
             .collect::<Vec<_>>()
             .join(",");
         let definitions = self
@@ -2144,82 +2144,16 @@ impl Interface {
             }
             export.effects.validate(export.parameters.len())?;
             for (index, value) in export.parameters.iter().enumerate() {
-                value.validate_callbacks(target)?;
-                value.validate_enum_tags(target).map_err(|reason| {
+                value.validate_contract(target).map_err(|reason| {
                     format!(
-                        "invalid enum contract in `{}` parameter {}: {reason}",
-                        export.name,
-                        index + 1
-                    )
-                })?;
-                if let Some(layout) = value.layout() {
-                    layout.validate(0).map_err(|reason| {
-                        format!(
-                            "invalid physical layout in `{}` parameter {}: {reason}",
-                            export.name,
-                            index + 1
-                        )
-                    })?;
-                    value
-                        .ty
-                        .validate_layout_for_target(layout, target)
-                        .map_err(|reason| {
-                            format!(
-                                "inconsistent physical layout in `{}` parameter {}: {reason}",
-                                export.name,
-                                index + 1
-                            )
-                        })?;
-                } else if value.ty.contains_enum() {
-                    return Err(format!(
-                        "enum type in `{}` parameter {} requires physical layout evidence",
-                        export.name,
-                        index + 1
-                    ));
-                }
-                value.ty.validate_boundary().map_err(|reason| {
-                    format!(
-                        "unsupported library type in `{}` parameter {}: {reason}",
+                        "invalid contract in `{}` parameter {}: {reason}",
                         export.name,
                         index + 1
                     )
                 })?;
             }
-            export.result.validate_callbacks(target)?;
-            export.result.validate_enum_tags(target).map_err(|reason| {
-                format!(
-                    "invalid enum contract in `{}` result: {reason}",
-                    export.name
-                )
-            })?;
-            if let Some(layout) = export.result.layout() {
-                layout.validate(0).map_err(|reason| {
-                    format!(
-                        "invalid physical layout in `{}` result: {reason}",
-                        export.name
-                    )
-                })?;
-                export
-                    .result
-                    .ty
-                    .validate_layout_for_target(layout, target)
-                    .map_err(|reason| {
-                        format!(
-                            "inconsistent physical layout in `{}` result: {reason}",
-                            export.name
-                        )
-                    })?;
-            } else if export.result.ty.contains_enum() {
-                return Err(format!(
-                    "enum type in `{}` result requires physical layout evidence",
-                    export.name
-                ));
-            }
-            export.result.ty.validate_boundary().map_err(|reason| {
-                format!(
-                    "unsupported library type in `{}` result: {reason}",
-                    export.name
-                )
+            export.result.validate_contract(target).map_err(|reason| {
+                format!("invalid contract in `{}` result: {reason}", export.name)
             })?;
         }
         Ok(())
@@ -2358,51 +2292,7 @@ impl Library {
             else {
                 return Err(CompatibilityError::MissingExport(required.name.clone()));
             };
-            let mut seen = BTreeSet::new();
-            let parameters_compatible = required.parameters.len() == provided.parameters.len()
-                && required.parameters.iter().zip(&provided.parameters).all(
-                    |(old, replacement)| {
-                        ValueType::compatible(
-                            &old.ty,
-                            &replacement.ty,
-                            CompatibilityFlow::ProviderConsumes,
-                            false,
-                            &mut seen,
-                        )
-                    },
-                );
-            let result_compatible = ValueType::compatible(
-                &required.result.ty,
-                &provided.result.ty,
-                CompatibilityFlow::ProviderProduces,
-                false,
-                &mut seen,
-            );
-            let required_definitions = required.records().collect::<BTreeMap<_, _>>();
-            let provided_definitions = provided.records().collect::<BTreeMap<_, _>>();
-            let layout_compatible = required
-                .parameters
-                .iter()
-                .zip(&provided.parameters)
-                .all(|(old, replacement)| old.layout == replacement.layout)
-                && required.result.layout == provided.result.layout;
-            let difference = if !parameters_compatible {
-                ContractDifference::Parameters
-            } else if !result_compatible {
-                ContractDifference::Result
-            } else if !provided.effects.refines(&required.effects) {
-                ContractDifference::Effects
-            } else if !layout_compatible {
-                ContractDifference::Layout
-            } else {
-                ContractDifference::NominalDefinitions
-            };
-            if !parameters_compatible
-                || !result_compatible
-                || !provided.effects.refines(&required.effects)
-                || !layout_compatible
-                || provided_definitions != required_definitions
-            {
+            if let Some(difference) = required.difference(provided) {
                 return Err(CompatibilityError::ContractChanged {
                     name: required.name.clone(),
                     difference,
@@ -2557,6 +2447,10 @@ mod tests {
     use super::*;
     mod execution;
 
+    fn host_value(parts: Vec<ValuePart>) -> Result<Value, String> {
+        Value::for_target(TargetConfig::host().unwrap(), parts)
+    }
+
     #[test]
     fn template_native_calls_require_a_bundled_requirement_edge() {
         let provider = requirements_library();
@@ -2637,12 +2531,12 @@ mod tests {
             vec![Opaque],
             vec![int(); MAX_VALUE_PARTS + 1],
         ] {
-            assert!(Value::try_from(parts).is_err());
+            assert!(host_value(parts).is_err());
         }
         let mut deep = vec![Optional; 32];
         deep.push(int());
-        assert!(Value::try_from(deep).is_err());
-        let value = Value::try_from(vec![
+        assert!(host_value(deep).is_err());
+        let value = host_value(vec![
             callback,
             pair,
             int(),
@@ -2654,7 +2548,7 @@ mod tests {
         .unwrap();
         assert_eq!(value.spelling(), "&fun((i32, i32)) ?[i32; 3]");
 
-        let c_callback = Value::try_from(vec![
+        let c_callback = host_value(vec![
             Callback {
                 parameters: 2,
                 abi: CallbackAbi::C,
@@ -2667,7 +2561,7 @@ mod tests {
         .unwrap();
         assert_eq!(c_callback.spelling(), "&extern fun(i32, &mut opaque) i32");
 
-        let fallible_callback = Value::try_from(vec![
+        let fallible_callback = host_value(vec![
             Callback {
                 parameters: 1,
                 abi: CallbackAbi::Nia,
@@ -2681,7 +2575,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(fallible_callback.spelling(), "&fun(i32) u8!i32");
-        let fallible = Value::try_from(vec![
+        let fallible = host_value(vec![
             ErrorUnion,
             ValuePart::Scalar {
                 ty: super::Scalar::U8,
@@ -2701,7 +2595,7 @@ mod tests {
                 abi: CallbackAbi::C,
             }];
             all.extend(parts);
-            Value::try_from(all).unwrap()
+            host_value(all).unwrap()
         };
         let valid = callback(
             2,
@@ -2759,7 +2653,7 @@ mod tests {
     fn field_renames_change_only_contracts_that_use_the_record() {
         let contracts = |field: &str| {
             let int = ValuePart::Scalar { ty: Scalar::I32 };
-            let point = Value::try_from(vec![
+            let point = host_value(vec![
                 ValuePart::Record {
                     name: "Point".into(),
                     fields: vec![field.into()],
@@ -2784,7 +2678,7 @@ mod tests {
                         Export {
                             name: "count".into(),
                             parameters: vec![],
-                            result: Value::try_from(vec![int]).unwrap(),
+                            result: host_value(vec![int]).unwrap(),
                             effects: ExportEffects::default(),
                         },
                     ],
@@ -2809,7 +2703,7 @@ mod tests {
     #[test]
     fn record_identity_requires_consistent_fields_across_exports() {
         let point = |field: &str| {
-            Value::try_from(vec![
+            host_value(vec![
                 ValuePart::Record {
                     name: "Point".into(),
                     fields: vec![field.into()],
@@ -2847,7 +2741,7 @@ mod tests {
         let field = ValuePart::Scalar { ty: Scalar::I32 };
         for fields in [vec!["x".into(), "x".into()], vec!["x".into()]] {
             assert!(
-                Value::try_from(vec![
+                host_value(vec![
                     ValuePart::Record {
                         name: "Point".into(),
                         fields
@@ -2925,8 +2819,8 @@ name="frames"
 series="stable"
 [[exports]]
 name="swap"
-parameters=[[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]]
-result=[{kind="tuple", fields=2}, {kind="scalar", ty="i32"}, {kind="scalar", ty="i32"}]
+parameters=[{parts=[{kind="scalar", ty="i32"}], layout={size=4, align=4}}]
+result={parts=[{kind="scalar", ty="i32"}], layout={size=4, align=4}}
 effects={returned_value_parameters=[], returned_error_parameters=[], retained_parameters=[], returned_value_captured_address_parameters=[], returned_error_captured_address_parameters=[], retained_captured_address_parameters=[]}"#;
         let mut spec: Interface = toml::from_str(text).unwrap();
         spec.validate(TargetConfig::host().unwrap()).unwrap();
@@ -2944,7 +2838,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     }
 
     fn requirements_library() -> Library {
-        let i32_value = || Value::try_from(vec![ValuePart::Scalar { ty: Scalar::I32 }]).unwrap();
+        let i32_value = || host_value(vec![ValuePart::Scalar { ty: Scalar::I32 }]).unwrap();
         Library {
             interface: Interface {
                 publisher: "example".into(),
@@ -3094,7 +2988,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
         let mut replacement = requirements_library();
         replacement.interface.exports[1].name = "new_export".into();
         replacement.interface.exports[1].result =
-            Value::try_from(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
+            host_value(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
         assert_eq!(replacement.check_requirements(&requirements), Ok(()));
     }
 
@@ -3115,7 +3009,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
 
         let mut changed = requirements_library();
         changed.interface.exports[0].result =
-            Value::try_from(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
+            host_value(vec![ValuePart::Scalar { ty: Scalar::U64 }]).unwrap();
         assert_eq!(
             changed.check_requirements(&requirements),
             Err(CompatibilityError::ContractChanged {
@@ -3173,103 +3067,37 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     }
 
     #[test]
-    fn client_requirements_reject_physical_layout_changes() {
-        let scalar = || {
-            Value::try_from_parts_with_layout(
-                vec![ValuePart::Scalar { ty: Scalar::I32 }],
-                LayoutNode {
-                    size: 4,
-                    align: 4,
-                    fields: vec![],
-                    tag: None,
-                    payload_offset: None,
-                    variants: vec![],
-                },
-            )
-            .unwrap()
+    fn layout_comparison_retains_the_original_evidence_after_validation() {
+        let export = |name: &str| {
+            let target = TargetConfig::parse(name).unwrap();
+            let mut provider = requirements_library();
+            provider.target = target;
+            provider.interface.exports[0].result =
+                Value::for_target(target, vec![ValuePart::Scalar { ty: Scalar::Usize }]).unwrap();
+            provider.interface.validate(target).unwrap();
+            provider
         };
-        let tuple = |offset| {
-            Value::try_from_parts_with_layout(
-                vec![
-                    ValuePart::Tuple { fields: 2 },
-                    ValuePart::Scalar { ty: Scalar::I32 },
-                    ValuePart::Scalar { ty: Scalar::I32 },
-                ],
-                LayoutNode {
-                    size: offset + 4,
-                    align: 4,
-                    fields: vec![
-                        LayoutField {
-                            name: "0".into(),
-                            offset: 0,
-                            layout: LayoutNode {
-                                size: 4,
-                                align: 4,
-                                fields: vec![],
-                                tag: None,
-                                payload_offset: None,
-                                variants: vec![],
-                            },
-                        },
-                        LayoutField {
-                            name: "1".into(),
-                            offset,
-                            layout: LayoutNode {
-                                size: 4,
-                                align: 4,
-                                fields: vec![],
-                                tag: None,
-                                payload_offset: None,
-                                variants: vec![],
-                            },
-                        },
-                    ],
-                    tag: None,
-                    payload_offset: None,
-                    variants: vec![],
-                },
-            )
-            .unwrap()
-        };
-        let mut old = requirements_library();
-        old.interface.exports[0].parameters = vec![scalar()];
-        old.interface.exports[0].result = tuple(4);
-        let requirements = old.requirements(&["read"]).unwrap();
+        let narrow = export("x86-unknown-linux");
+        let wide = export("x86_64-unknown-linux");
+        let saved = narrow.requirements(&["read"]).unwrap();
+        let old = &saved.exports[0];
+        let new = &wide.interface.exports[0];
+        // Isolate the layout comparison using two independently valid layouts.
+        // The public comparator checks target identity before comparing roots.
+        assert_eq!(old.difference(new), Some(ContractDifference::Layout));
+        assert_eq!(new.difference(old), Some(ContractDifference::Layout));
+        assert_eq!(
+            wide.check_requirements(&saved),
+            Err(CompatibilityError::Identity)
+        );
 
-        let mut changed_scalar = requirements_library();
-        changed_scalar.interface.exports[0].parameters = vec![
-            Value::try_from_parts_with_layout(
-                vec![ValuePart::Scalar { ty: Scalar::I32 }],
-                LayoutNode {
-                    size: 8,
-                    align: 8,
-                    fields: vec![],
-                    tag: None,
-                    payload_offset: None,
-                    variants: vec![],
-                },
-            )
-            .unwrap(),
-        ];
-        changed_scalar.interface.exports[0].result = tuple(4);
+        let mut forged = saved.clone();
+        forged.exports[0] = new.clone();
         assert!(matches!(
-            changed_scalar.check_requirements(&requirements),
-            Err(CompatibilityError::ContractChanged {
-                difference: ContractDifference::Layout,
-                ..
-            })
+            narrow.check_requirements(&forged),
+            Err(CompatibilityError::InvalidRequirements(_))
         ));
-
-        let mut changed_tuple = requirements_library();
-        changed_tuple.interface.exports[0].parameters = vec![scalar()];
-        changed_tuple.interface.exports[0].result = tuple(8);
-        assert!(matches!(
-            changed_tuple.check_requirements(&requirements),
-            Err(CompatibilityError::ContractChanged {
-                difference: ContractDifference::Layout,
-                ..
-            })
-        ));
+        assert!(forged.encode().is_err());
     }
 
     #[test]
@@ -3336,13 +3164,11 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
 
         let mut changed_layout = requirements_library();
         changed_layout.interface.exports[0].parameters = vec![enum_value(3, 2, 2)];
-        assert_eq!(
+        assert!(matches!(
             changed_layout.check_requirements(&requirements),
-            Err(CompatibilityError::ContractChanged {
-                name: "read".into(),
-                difference: ContractDifference::Layout,
-            })
-        );
+            Err(CompatibilityError::InvalidProviderContract(reason))
+                if reason.contains("physical layout")
+        ));
     }
 
     #[test]
@@ -3486,11 +3312,11 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
             },
         )
         .unwrap();
-        assert!(value.layout_canonical().unwrap().contains("tag=1:1[]@4"));
+        assert!(value.layout_canonical().contains("tag=1:1[]@4"));
 
-        let mut duplicate = value.layout.clone().unwrap();
+        let mut duplicate = value.layout.clone();
         duplicate.variants[1].tag = duplicate.variants[0].tag;
-        assert!(Value::try_from_parts_with_layout(value.parts[1..].to_vec(), duplicate,).is_err());
+        assert!(Value::try_from_parts_with_layout(value.parts.clone(), duplicate,).is_err());
     }
 
     #[test]
@@ -3517,9 +3343,14 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
     #[test]
     fn export_effect_records_are_required_and_well_formed() {
         let export_without_effects = r#"name = "read"
-parameters = [[{ kind = "scalar", ty = "i32" }]]
-result = [{ kind = "scalar", ty = "i32" }]"#;
-        assert!(toml::from_str::<Export>(export_without_effects).is_err());
+parameters = [{ parts = [{kind="scalar", ty="i32"}], layout = {size=4, align=4} }]
+result = { parts = [{kind="scalar", ty="i32"}], layout = {size=4, align=4} }"#;
+        assert!(
+            toml::from_str::<Export>(export_without_effects)
+                .unwrap_err()
+                .to_string()
+                .contains("missing field `effects`")
+        );
         assert!(toml::from_str::<ExportEffects>("").is_err());
 
         for indices in [vec![1], vec![0, 0], vec![1, 0]] {
@@ -3553,7 +3384,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             } else {
                 parts.push(ValuePart::Scalar { ty: Scalar::I32 });
             }
-            Value::try_from(parts).unwrap()
+            host_value(parts).unwrap()
         };
         let mut old = requirements_library();
         old.interface.exports[0].parameters = vec![callback(CallbackAbi::Nia, None)];
@@ -3583,7 +3414,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
     #[test]
     fn callback_pointer_mutability_uses_the_reversed_call_direction() {
         let callback_parameter = |is_mutable| {
-            Value::try_from(vec![
+            host_value(vec![
                 ValuePart::Callback {
                     parameters: 1,
                     abi: CallbackAbi::Nia,
@@ -3618,7 +3449,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
         ));
 
         let callback_result = |is_mutable| {
-            Value::try_from(vec![
+            host_value(vec![
                 ValuePart::Callback {
                     parameters: 0,
                     abi: CallbackAbi::Nia,
@@ -3678,7 +3509,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             tag,
             payload: EnumPayload::Unit,
         };
-        let out_of_range = Value::try_from(vec![ValuePart::Enum {
+        let out_of_range = host_value(vec![ValuePart::Enum {
             name: "Small".into(),
             backing: Scalar::I8,
             variants: vec![variant(EnumTag {
@@ -3695,7 +3526,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             exports: vec![Export {
                 name: "read".into(),
                 parameters: vec![out_of_range],
-                result: Value::try_from(vec![ValuePart::Tuple { fields: 0 }]).unwrap(),
+                result: host_value(vec![ValuePart::Tuple { fields: 0 }]).unwrap(),
                 effects: ExportEffects::default(),
             }],
             templates: Vec::new(),
@@ -3789,7 +3620,7 @@ result = [{ kind = "scalar", ty = "i32" }]"#;
             },
         )
         .unwrap();
-        assert!(fieldless.layout_canonical().unwrap().contains("@-{"));
+        assert!(fieldless.layout_canonical().contains("@-{"));
     }
 
     #[test]

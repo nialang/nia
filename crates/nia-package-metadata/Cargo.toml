@@ -6,6 +6,8 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+nia-abi-layout.workspace = true
+nia-ty.workspace = true
 blake3.workspace = true
 nia-compat = { workspace = true }
 nia-ids = { workspace = true }
