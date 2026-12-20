@@ -359,30 +359,60 @@ pub fun main(init: process::Init) process::ExitCode!() {
         let saved = fs::read(path).unwrap();
         let mut payload: toml::Value =
             toml::from_str(str::from_utf8(&saved[40..]).unwrap()).unwrap();
-        let exports = if table == "interface" {
-            &mut payload["record"]["interface"]["exports"]
-        } else {
-            &mut payload["record"]["exports"]
+        let mutate = |payload: &mut toml::Value, field: &str| {
+            let contents = if table == "interface" {
+                &mut payload["record"]["interface"]
+            } else {
+                &mut payload["record"]
+            };
+            let export = &mut contents["exports"][0];
+            assert_eq!(export["name"].as_str(), Some("answer"));
+            let layout = export["result"]["layout"][0].as_table_mut().unwrap();
+            assert_eq!(layout["size"].as_integer(), Some(4));
+            layout.insert(field.into(), 8.into());
         };
-        assert_eq!(exports[0]["name"].as_str(), Some("answer"));
-        let layout = &mut exports[0]["result"]["layout"][0];
-        assert_eq!(layout["size"].as_integer(), Some(4));
-        layout["size"] = 8.into();
-        let body = toml::to_string(&payload).unwrap();
-        let mut forged = saved[..8].to_vec();
-        forged.extend(blake3::hash(body.as_bytes()).as_bytes());
-        forged.extend(body.as_bytes());
-        fs::write(path, &forged).unwrap();
-        let rejected = build_client(&source, &first_index, &executable);
-        let log = String::from_utf8_lossy(&rejected.stderr);
-        assert!(!rejected.status.success(), "{table}: {rejected:?}");
-        for detail in ["physical layout", "answer", "result"] {
-            assert!(log.contains(detail), "{table}: {log}");
-        }
-        assert_eq!(blake3::hash(&fs::read(&executable).unwrap()), original);
-        assert_eq!(fs::read(path).unwrap(), forged);
-        fs::write(path, saved).unwrap();
-        assert_eq!(fs::read(&sidecar).unwrap(), prior);
+        let reject = |body: &str, expected: &[&str]| {
+            let mut forged = saved[..8].to_vec();
+            forged.extend(blake3::hash(body.as_bytes()).as_bytes());
+            forged.extend(body.as_bytes());
+            fs::write(path, &forged).unwrap();
+            let rejected = build_client(&source, &first_index, &executable);
+            let log = String::from_utf8_lossy(&rejected.stderr);
+            assert!(!rejected.status.success(), "{table} was accepted");
+            assert!(log.len() < 4096, "{table} emitted {} bytes", log.len());
+            assert!(!log.contains("unrelated-provider-text"), "{table}: {log}");
+            for detail in expected {
+                assert!(log.contains(detail), "{table}: {log}");
+            }
+            assert_eq!(blake3::hash(&fs::read(&executable).unwrap()), original);
+            assert_eq!(fs::read(path).unwrap(), forged);
+            fs::write(path, &saved).unwrap();
+            assert_eq!(fs::read(&sidecar).unwrap(), prior);
+        };
+        let mut wrong_size = payload.clone();
+        mutate(&mut wrong_size, "size");
+        reject(
+            &toml::to_string(&wrong_size).unwrap(),
+            &["physical layout", "answer", "result"],
+        );
+
+        let label = if table == "interface" {
+            "library index"
+        } else {
+            "library requirements"
+        };
+        mutate(&mut payload, "unknown_layout_field");
+        let mut body = format!("record = {} # unrelated-provider-text", payload["record"]);
+        body.push_str(&".".repeat(256 * 1024 - body.len()));
+        reject(
+            &body,
+            &[
+                label,
+                "payload byte",
+                "unknown field `unknown_layout_field`",
+                "result.layout",
+            ],
+        );
     }
     let oversized = 256 * 1024 + 41;
     fs::OpenOptions::new()

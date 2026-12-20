@@ -228,12 +228,13 @@ impl ClientRequirements {
 
     /// Decode and validate a requirements record without trusting its roots.
     pub fn decode(bytes: &[u8], target: TargetConfig) -> Result<Self, String> {
-        let requirements: Self = Record::Requirements.decode(bytes)?;
-        requirements.validate()?;
-        if requirements.target != target.name() {
-            return Err("library requirements target mismatch".into());
-        }
-        Ok(requirements)
+        Record::Requirements.decode(bytes, |requirements: Self| {
+            requirements.validate()?;
+            if requirements.target != target.name() {
+                return Err("library requirements target mismatch".into());
+            }
+            Ok(requirements)
+        })
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -1902,15 +1903,15 @@ impl Import {
     }
 }
 
-fn read_declaration(path: &Path) -> Result<String, String> {
-    let mut text = String::new();
+fn read_declaration(path: &Path) -> Result<Selection, String> {
+    let mut text = Vec::new();
     fs::File::open(path)
-        .and_then(|f| f.take(MAX_RECORD as u64 + 1).read_to_string(&mut text))
+        .and_then(|f| f.take(MAX_RECORD as u64 + 1).read_to_end(&mut text))
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if text.len() > MAX_RECORD {
         return Err("library record exceeds size limit".into());
     }
-    Ok(text)
+    record::parse("library declaration", &text)
 }
 
 fn digest(path: &Path) -> Result<String, String> {
@@ -2194,8 +2195,7 @@ impl Library {
         inherited_activation: bool,
         resolve: impl FnOnce(&Selection) -> Result<Interface, String>,
     ) -> Result<(Self, Option<Lifecycle>), String> {
-        let selection: Selection = toml::from_str(&read_declaration(path)?)
-            .map_err(|e| format!("invalid library declaration: {e}"))?;
+        let selection = read_declaration(path)?;
         if !(1..=MAX_EXPORTS).contains(&(selection.exports.len() + selection.templates.len())) {
             return Err("invalid library export count".into());
         }
@@ -2357,7 +2357,12 @@ impl Library {
 
     pub fn open(path: &Path, target: TargetConfig) -> Result<Import, String> {
         let bytes = Record::Index.read(path)?;
-        let m: Manifest = Record::Index.decode(&bytes)?;
+        Record::Index.decode(&bytes, |manifest| {
+            Self::from_manifest(manifest, target, &bytes)
+        })
+    }
+
+    fn from_manifest(m: Manifest, target: TargetConfig, bytes: &[u8]) -> Result<Import, String> {
         if m.epoch != nia_compat::PROTOCOL_EPOCH || m.target != target.name() {
             return Err(format!(
                 "incompatible library epoch or target: {} {}",
@@ -2380,7 +2385,7 @@ impl Library {
             library: lib,
             artifacts: m.artifacts,
             dependencies: m.dependencies,
-            index_fingerprint: *blake3::hash(&bytes).as_bytes(),
+            index_fingerprint: *blake3::hash(bytes).as_bytes(),
         })
     }
 }

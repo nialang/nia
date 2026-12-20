@@ -163,9 +163,9 @@ fn records(root: &std::path::Path, target: TargetConfig) -> (toml::Value, toml::
         imported.dependencies()[0].requirements.as_ref(),
         Some(&client)
     );
-    let index: toml::Value = Record::Index.decode(&fs::read(&path).unwrap()).unwrap();
+    let index: toml::Value = Record::Index.decode(&fs::read(&path).unwrap(), Ok).unwrap();
     let saved: toml::Value = Record::Requirements
-        .decode(&client.encode().unwrap())
+        .decode(&client.encode().unwrap(), Ok)
         .unwrap();
 
     (index, saved)

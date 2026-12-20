@@ -8,6 +8,42 @@ use std::{fs, io::Read, path::Path};
 const HEADER_BYTES: usize = 8 + blake3::OUT_LEN;
 const MAX_BYTES: usize = HEADER_BYTES + MAX_RECORD;
 
+// A single inline record may occupy the entire input budget. Never render
+// its source line, even for a syntactically valid but ill-typed document.
+const MAX_DIAGNOSTIC_BYTES: usize = 512;
+
+fn bounded_reason(text: &str) -> String {
+    let mut result = String::new();
+    for ch in text.trim_end().chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if result.len() + ch.len_utf8() > MAX_DIAGNOSTIC_BYTES {
+            result.truncate(result.floor_char_boundary(MAX_DIAGNOSTIC_BYTES - 3));
+            result.push_str("...");
+            break;
+        }
+        result.push(ch);
+    }
+    result
+}
+
+pub(super) fn parse<T: DeserializeOwned>(name: &str, payload: &[u8]) -> Result<T, String> {
+    let text = str::from_utf8(payload).map_err(|error| {
+        format!(
+            "invalid {name} at payload byte {}: invalid UTF-8",
+            error.valid_up_to()
+        )
+    })?;
+    toml::from_str(text).map_err(|mut error| {
+        let location = error
+            .span()
+            .map(|span| format!(" at payload byte {}", span.start))
+            .unwrap_or_default();
+        // Detaching the source also makes TOML report the nested key path.
+        error.set_input(None);
+        bounded_reason(&format!("invalid {name}{location}: {error}"))
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Record {
     Index,
@@ -47,7 +83,11 @@ impl Record {
         Ok(bytes)
     }
 
-    pub(super) fn decode<T: DeserializeOwned>(self, bytes: &[u8]) -> Result<T, String> {
+    pub(super) fn decode<T: DeserializeOwned, R>(
+        self,
+        bytes: &[u8],
+        validate: impl FnOnce(T) -> Result<R, String>,
+    ) -> Result<R, String> {
         if bytes.len() > MAX_BYTES {
             return Err(self.limit_error());
         }
@@ -62,9 +102,8 @@ impl Record {
         struct Document<T> {
             record: T,
         }
-        toml::from_str::<Document<T>>(str::from_utf8(payload).map_err(|error| error.to_string())?)
-            .map(|document| document.record)
-            .map_err(|error| format!("invalid {}: {error}", self.name()))
+        let document: Document<T> = parse(self.name(), payload)?;
+        validate(document.record).map_err(|reason| bounded_reason(&reason))
     }
 
     fn limit_error(self) -> String {

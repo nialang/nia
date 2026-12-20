@@ -175,7 +175,15 @@ ordering, closed value shapes, target and execution contract before use.
 Indexes and client requirements share a bounded record reader. Each regular
 file contains an eight-byte format magic, a 32-byte BLAKE3 digest and up to
 256 KiB of TOML. The reader consumes at most one extra byte to detect an
-oversized record. Only a missing sidecar allows first use. An unreadable,
+oversized record. Parse diagnostics identify the document and report a
+zero-based byte offset when available, relative to the UTF-8 payload and
+excluding the header. The reader omits the input line and includes the
+nested TOML key path when available. Parsing and record validation limit
+the reason to one line of at most 512 UTF-8 bytes before callers add
+paths or dependency context. The same parsing rules apply to publication
+declarations, which have no header.
+
+Only a missing sidecar allows first use. An unreadable,
 dangling, malformed or oversized sidecar stops emission before link or
 executable cache restoration.
 `ClientRequirements::write` publishes a complete sidecar and
