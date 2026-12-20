@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct calls retain the callee's own binders and evaluation boundary.
 use super::super::library_binding_module_name;
-use super::{Binder, MAX_DEFINITIONS, Op, Shape, Substitution, Template, Term, pop};
+use super::{Argument, Binder, MAX_DEFINITIONS, Op, Shape, Substitution, Template, Term, pop};
 use std::fmt::Write;
 
 pub fn bindings(
@@ -222,7 +222,7 @@ pub(super) fn generic_arguments(
     constants: u32,
     stack: &mut Vec<(Term, usize)>,
     depth: &mut usize,
-) -> Result<(Vec<Term>, String), String> {
+) -> Result<(Vec<Argument>, String), String> {
     if binders.len() > 64
         || types as usize != binders.iter().filter(|b| **b == Binder::Type).count()
         || constants as usize != binders.len() - types as usize
@@ -241,25 +241,12 @@ pub(super) fn generic_arguments(
         shapes.push(pop(stack, depth)?.into_type()?);
     }
     let mut substitutions = Vec::new();
-    let mut generics = Vec::new();
     for binder in binders {
-        match binder {
-            Binder::Type => {
-                let ty = shapes.pop().ok_or("missing template type")?;
-                generics.push(ty.spelling());
-                substitutions.push(Term::Type(ty));
-            }
-            Binder::Usize => {
-                let length = lengths.pop().ok_or("missing template constant")?;
-                generics.push(length.spelling());
-                substitutions.push(Term::Const(length));
-            }
-        }
+        substitutions.push(match binder {
+            Binder::Type => Argument::Type(shapes.pop().ok_or("missing template type")?),
+            Binder::Usize => Argument::Const(lengths.pop().ok_or("missing template constant")?),
+        });
     }
-    let generics = if generics.is_empty() {
-        String::new()
-    } else {
-        format!("[{}]", generics.join(", "))
-    };
+    let generics = super::generic_suffix(&substitutions);
     Ok((substitutions, generics))
 }

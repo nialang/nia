@@ -174,9 +174,6 @@ impl Traits {
                     else {
                         return Err(format!("unsupported supertrait of {name}"));
                     };
-                    if !const_args.is_empty() {
-                        return Err("const supertrait arguments are unsupported".into());
-                    }
                     let target = self.slot(*def_id)?;
                     let associated_names = self.declarations[target as usize].associated.clone();
                     let mut bindings = Vec::new();
@@ -198,11 +195,11 @@ impl Traits {
                         target: nia_package_metadata::library::template::TraitRef::Declared {
                             slot: target,
                         },
-                        arguments: args
-                            .iter()
-                            .map(|&ty| encoder.encode(super::Input::Type(ty)))
-                            .collect::<Result<_, _>>()
-                            .map_err(str::to_owned)?,
+                        arguments: encoder.trait_arguments(
+                            &self.declarations[target as usize].binders,
+                            args,
+                            const_args,
+                        )?,
                         bindings,
                     });
                 }
@@ -350,14 +347,10 @@ fn declaration<'a>(
     sig: &TraitSignature,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
 ) -> Result<Trait, &'static str> {
-    if sig.builtin.is_some()
-        || sig
-            .generic_params
-            .iter()
-            .any(|p| !matches!(p.kind, GenericParamSignatureKind::Type))
-    {
-        return Err("expected a source trait with type parameters");
+    if sig.builtin.is_some() {
+        return Err("expected a source trait");
     }
+    let binders = super::binder_kinds(&kind, &sig.generic_params)?;
     let text = |s: SymbolId| {
         db.source_symbol_text(s)
             .map(|s| s.to_string())
@@ -376,9 +369,11 @@ fn declaration<'a>(
             },
             Some(TyKind::GenericParam(sym)) => MemberType::Parameter {
                 index: sig
-                    .generics
+                    .generic_params
                     .iter()
-                    .position(|s| s == sym)
+                    .position(|p| {
+                        p.name == *sym && matches!(p.kind, GenericParamSignatureKind::Type)
+                    })
                     .ok_or("unknown trait parameter")? as u32,
             },
             Some(TyKind::Projection {
@@ -388,14 +383,22 @@ fn declaration<'a>(
                 trait_const_args,
                 name,
             }) if *trait_id == TraitId::Source(id)
-                && matches!(kind(*self_ty), Some(TyKind::SelfParam))
-                && trait_const_args.is_empty()
-                && trait_args.len() == sig.generics.len()
-                && trait_args
-                    .iter()
-                    .zip(&sig.generics)
-                    .all(|(&arg, s)| matches!(kind(arg),Some(TyKind::GenericParam(g)) if g==s)) =>
+                && matches!(kind(*self_ty), Some(TyKind::SelfParam)) =>
             {
+                let arguments = super::trait_inputs(&kind, &binders, trait_args, trait_const_args)?;
+                for (input, param) in arguments.iter().zip(&sig.generic_params) {
+                    let name = match input {
+                        super::Input::Type(ty) => match kind(*ty) {
+                            Some(TyKind::GenericParam(name)) => *name,
+                            _ => return Err("expected trait type parameter"),
+                        },
+                        super::Input::Const(nia_ty::ConstGenericValue::GenericParam(name)) => *name,
+                        _ => return Err("expected trait constant parameter"),
+                    };
+                    if name != param.name {
+                        return Err("expected identity trait projection");
+                    }
+                }
                 MemberType::Associated {
                     index: sig
                         .associated_types
@@ -409,7 +412,6 @@ fn declaration<'a>(
     };
     Ok(Trait {
         name,
-        arity: sig.generics.len() as u32,
         predicates: Vec::new(),
         associated,
         associated_values: sig
@@ -422,6 +424,7 @@ fn declaration<'a>(
                 })
             })
             .collect::<Result<_, &'static str>>()?,
+        binders,
         methods: Vec::new(),
         supertraits: Vec::new(),
         defaults: Vec::new(),
@@ -446,7 +449,7 @@ fn encode_method<'a>(
     Ok(Method {
         name,
         receiver,
-        binders: encoder.binder_kinds(&f.generic_params)?,
+        binders: super::binder_kinds(&encoder.kind, &f.generic_params)?,
         predicates: encoder.predicates(&f.where_predicates)?,
         parameters: f
             .params
@@ -479,15 +482,15 @@ fn encode_impl<'a>(
         const_values,
         const_module,
     } = facts;
-    if !candidate.trait_const_args.is_empty() || candidate.builtin.is_some() {
-        return Err("unsupported trait arguments or builtin implementation".into());
+    if candidate.builtin.is_some() {
+        return Err("unsupported builtin implementation".into());
     }
     let subject = encoder.encode(super::Input::Type(candidate.target_ty))?;
-    let arguments = candidate
-        .trait_args
-        .iter()
-        .map(|&ty| encoder.encode(super::Input::Type(ty)))
-        .collect::<Result<_, _>>()?;
+    let arguments = encoder.trait_arguments(
+        &declaration.binders,
+        &candidate.trait_args,
+        &candidate.trait_const_args,
+    )?;
     let mut associated = Vec::new();
     for a in &sig.associated_types {
         let binding = candidate
@@ -569,7 +572,7 @@ fn encode_impl<'a>(
             .methods
             .get(index)
             .ok_or("missing trait method declaration")?;
-        if encoder.binder_kinds(&f.generic_params)? != contract.binders {
+        if super::binder_kinds(&encoder.kind, &f.generic_params)? != contract.binders {
             return Err("implementation method binder mismatch".into());
         }
         // The contract uses trait slots. The checked body uses implementation

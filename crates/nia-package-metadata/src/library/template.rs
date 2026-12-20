@@ -148,7 +148,7 @@ enum Shape {
         associated_index: u32,
         subject: Box<Shape>,
         trait_name: String,
-        arguments: Vec<Shape>,
+        arguments: Vec<Argument>,
         associated: String,
     },
     Param(u32),
@@ -167,7 +167,7 @@ enum Length {
         associated: u32,
         subject: Box<Shape>,
         trait_name: String,
-        arguments: Vec<Shape>,
+        arguments: Vec<Argument>,
         name: String,
     },
     Binary(Arithmetic, Box<Length>, Box<Length>),
@@ -188,18 +188,7 @@ impl Length {
                 name,
                 ..
             } => {
-                let arguments = if arguments.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "[{}]",
-                        arguments
-                            .iter()
-                            .map(Shape::spelling)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
+                let arguments = generic_suffix(arguments);
                 format!(
                     "[{} as {trait_name}{arguments}]::{name}",
                     subject.spelling()
@@ -227,18 +216,7 @@ impl Shape {
                 arguments,
                 associated,
             } => {
-                let arguments = if arguments.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "[{}]",
-                        arguments
-                            .iter()
-                            .map(Shape::spelling)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
+                let arguments = generic_suffix(arguments);
                 format!(
                     "[{} as {trait_name}{arguments}]::{associated}",
                     subject.spelling()
@@ -255,6 +233,50 @@ impl Shape {
             ),
             Self::Array(elem, len) => format!("[{}; {}]", elem.spelling(), len.spelling()),
         }
+    }
+}
+
+/// Declaration-order substitutions never contain runtime values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Argument {
+    Type(Shape),
+    Const(Length),
+}
+
+impl Argument {
+    fn parameter(index: usize, binder: Binder) -> Self {
+        match binder {
+            Binder::Type => Self::Type(Shape::Param(index as u32)),
+            Binder::Usize => Self::Const(Length::Param(index as u32)),
+        }
+    }
+    fn spelling(&self) -> String {
+        match self {
+            Self::Type(ty) => ty.spelling(),
+            Self::Const(value) => value.spelling(),
+        }
+    }
+    fn checked(binder: Binder, term: Term) -> Result<Self, String> {
+        match (binder, term) {
+            (Binder::Type, Term::Type(ty)) => Ok(Self::Type(ty)),
+            (Binder::Usize, Term::Const(n)) => Ok(Self::Const(n)),
+            _ => Err("template argument kind mismatch".into()),
+        }
+    }
+}
+
+fn generic_suffix(arguments: &[Argument]) -> String {
+    if arguments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "[{}]",
+            arguments
+                .iter()
+                .map(Argument::spelling)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
 }
 

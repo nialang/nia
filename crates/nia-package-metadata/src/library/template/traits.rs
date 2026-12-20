@@ -3,8 +3,8 @@
 #[cfg(test)]
 mod tests;
 use super::{
-    Binder, Bound, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape, Template,
-    Term, identifier, pop, reserved_binding_name,
+    Argument, Binder, Bound, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape,
+    Template, Term, identifier, pop, reserved_binding_name,
 };
 use nia_target::TargetConfig;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ pub enum TraitRef {
 #[serde(deny_unknown_fields)]
 pub struct Trait {
     pub name: String,
-    pub arity: u32,
+    pub binders: Vec<Binder>,
     pub predicates: Vec<Predicate>,
     pub associated: Vec<String>,
     pub associated_values: Vec<AssociatedValue>,
@@ -101,7 +101,7 @@ pub(super) fn declarations(
             || reserved_binding_name(&decl.name)
             || !names.insert(&decl.name)
             || nia_ids::BuiltinTrait::from_name(&decl.name).is_some()
-            || decl.arity > 64
+            || decl.binders.len() > 64
             || decl.associated.len() > 64
             || decl.associated_values.len() > 64
             || decl.methods.len() > 64
@@ -111,25 +111,14 @@ pub(super) fn declarations(
                 decl.name
             ));
         }
-        let generics = if decl.arity == 0 {
-            String::new()
-        } else {
-            format!(
-                "[{}]",
-                (0..decl.arity)
-                    .map(|i| format!("G{i}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        let path = format!("{}{generics}", decl.name);
-        let binders = vec![Binder::Type; decl.arity as usize];
+        let binders = &decl.binders;
         let scope = Scope {
             target,
-            binders: &binders,
+            binders,
             self_ty: Some(Shape::SelfType),
             receiver: false,
         };
+        let path = format!("{}{}", decl.name, scope.generics());
         let super_predicate = Predicate {
             subject: vec![Op::SelfType],
             bounds: decl.supertraits.clone(),
@@ -178,7 +167,11 @@ pub(super) fn declarations(
             traits,
             ..Constraints::default()
         };
-        let arguments = (0..decl.arity).map(Shape::Param).collect::<Vec<_>>();
+        let arguments = binders
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Argument::parameter(i, *b))
+            .collect::<Vec<_>>();
         let associated = decl
             .associated
             .iter()
@@ -217,7 +210,7 @@ pub(super) fn declarations(
             target,
             decl,
             definitions,
-            binders: &binders,
+            binders,
             constraints,
             own_bound,
         }
@@ -248,11 +241,10 @@ impl super::bounds::Constraint {
         Ok(match ty {
             MemberType::SelfType => self.subject.clone(),
             MemberType::Primitive { ty } => Shape::Primitive(ty),
-            MemberType::Parameter { index } => self
-                .arguments
-                .get(index as usize)
-                .ok_or("invalid trait parameter")?
-                .clone(),
+            MemberType::Parameter { index } => match self.arguments.get(index as usize) {
+                Some(Argument::Type(ty)) => ty.clone(),
+                _ => return Err("invalid trait parameter".into()),
+            },
             MemberType::Associated { index } => {
                 let name = decl
                     .associated
@@ -334,7 +326,7 @@ impl Constraints<'_> {
         };
         let (arguments, generics) =
             super::calls::generic_arguments(&method.binders, types, constants, stack, depth)?;
-        let (_, bound) = self.projected_bound(slot, decl.arity, stack, depth)?;
+        let (_, bound) = self.projected_bound(slot, decl.binders.len() as u32, stack, depth)?;
         let subject = &bound.subject;
         let substitution = super::Substitution {
             owner: Some(bound),
@@ -417,13 +409,7 @@ impl Methods<'_> {
                 .binders
                 .iter()
                 .enumerate()
-                .map(|(i, binder)| {
-                    let index = (start + i) as u32;
-                    match binder {
-                        Binder::Type => Term::Type(Shape::Param(index)),
-                        Binder::Usize => Term::Const(super::Length::Param(index)),
-                    }
-                })
+                .map(|(i, binder)| Argument::parameter(start + i, *binder))
                 .collect::<Vec<_>>();
             let substitution = super::Substitution {
                 owner: Some(&self.own_bound),
@@ -570,7 +556,7 @@ impl Implementation {
         code: &mut String,
     ) -> Result<String, String> {
         if self.binders.len() > 64
-            || self.arguments.len() != decl.arity as usize
+            || self.arguments.len() != decl.binders.len()
             || self.associated.len() != decl.associated.len()
             || self.associated_values.len() != decl.associated_values.len()
         {
@@ -578,29 +564,14 @@ impl Implementation {
         }
         let scope = Scope::new(&self.binders, target);
         let subject = scope.shape(&self.subject)?;
-        let arguments = self
-            .arguments
-            .iter()
-            .map(|ops| scope.shape(ops))
-            .collect::<Result<Vec<_>, _>>()?;
+        let arguments = scope.trait_arguments(&decl.binders, &self.arguments, None)?;
         let associated = self
             .associated
             .iter()
             .map(|ops| scope.shape(ops))
             .collect::<Result<Vec<_>, _>>()?;
         let mut constraints = Constraints::decode(&scope, &self.predicates, traits)?;
-        let args = if arguments.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "[{}]",
-                arguments
-                    .iter()
-                    .map(Shape::spelling)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
+        let args = super::generic_suffix(&arguments);
         let header = format!(
             "extend{} {} : {}{args}{}",
             scope.generics(),

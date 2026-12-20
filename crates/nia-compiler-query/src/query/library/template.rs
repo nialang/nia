@@ -252,6 +252,53 @@ fn extract<'a>(
     })
 }
 
+fn binder_kinds<'a>(
+    kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
+    params: &[nia_item_signatures::GenericParamSignature],
+) -> Result<Vec<Binder>, &'static str> {
+    params
+        .iter()
+        .map(|p| match p.kind {
+            GenericParamSignatureKind::Type => Ok(Binder::Type),
+            GenericParamSignatureKind::Const { ty }
+                if matches!(kind(ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) =>
+            {
+                Ok(Binder::Usize)
+            }
+            _ => Err("expected a type or usize binder"),
+        })
+        .collect::<Result<Vec<_>, _>>()
+}
+
+// The semantic IR groups types and constants separately. Every trait
+// witness in the index uses the declaration order, including projections.
+fn trait_inputs<'a, 'b>(
+    kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
+    binders: &[Binder],
+    types: &[InternedTyId],
+    constants: &[nia_ty::ConstGenericArg],
+) -> Result<Vec<Input<'b>>, &'static str> {
+    let mut types = types.iter();
+    let mut constants = constants.iter();
+    let mut inputs = Vec::with_capacity(binders.len());
+    for binder in binders {
+        inputs.push(match binder {
+            Binder::Type => Input::Type(*types.next().ok_or("missing trait type argument")?),
+            Binder::Usize => {
+                let arg = constants.next().ok_or("missing trait constant argument")?;
+                if !matches!(kind(arg.ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) {
+                    return Err("expected usize trait argument");
+                }
+                Input::Const(arg.value.clone())
+            }
+        });
+    }
+    if types.next().is_some() || constants.next().is_some() {
+        return Err("excess trait arguments");
+    }
+    Ok(inputs)
+}
+
 struct Encoder<'a, F> {
     definitions: &'a mut Functions,
     traits: &'a traits::Traits,
@@ -288,25 +335,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
     }
 
     fn binders(&self) -> Result<Vec<Binder>, &'static str> {
-        self.binder_kinds(self.generics)
-    }
-
-    fn binder_kinds(
-        &self,
-        params: &[nia_item_signatures::GenericParamSignature],
-    ) -> Result<Vec<Binder>, &'static str> {
-        params
-            .iter()
-            .map(|p| match p.kind {
-                GenericParamSignatureKind::Type => Ok(Binder::Type),
-                GenericParamSignatureKind::Const { ty }
-                    if matches!((self.kind)(ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) =>
-                {
-                    Ok(Binder::Usize)
-                }
-                _ => Err("expected a type or usize binder"),
-            })
-            .collect::<Result<Vec<_>, _>>()
+        binder_kinds(&self.kind, self.generics)
     }
 
     fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, &'static str> {
@@ -344,12 +373,14 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         for predicate in clauses {
             let mut bounds = Vec::new();
             for bound in &predicate.bounds {
-                let (target, args, names) = match (self.kind)(bound.trait_ty) {
+                let (target, arguments, names) = match (self.kind)(bound.trait_ty) {
                     Some(TyKind::BuiltinTrait { trait_id, args }) => (
                         TraitRef::Builtin {
                             tag: trait_id.stable_tag(),
                         },
-                        args,
+                        args.iter()
+                            .map(|&ty| self.encode(Input::Type(ty)))
+                            .collect::<Result<Vec<_>, _>>()?,
                         trait_id
                             .associated_types()
                             .iter()
@@ -360,11 +391,15 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                         def_id,
                         args,
                         const_args,
-                    }) if const_args.is_empty() => {
+                    }) => {
                         let slot = self.traits.slot(*def_id)?;
                         (
                             TraitRef::Declared { slot },
-                            args,
+                            self.trait_arguments(
+                                &self.traits.declarations[slot as usize].binders,
+                                args,
+                                const_args,
+                            )?,
                             self.traits.declarations[slot as usize].associated.clone(),
                         )
                     }
@@ -383,10 +418,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 }
                 bounds.push(Bound {
                     target,
-                    arguments: args
-                        .iter()
-                        .map(|&ty| self.encode(Input::Type(ty)))
-                        .collect::<Result<_, _>>()?,
+                    arguments,
                     bindings,
                 });
             }
@@ -405,6 +437,18 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             .position(|p| p.name == key)
             .map(|i| i as u32)
             .ok_or("unknown binder")
+    }
+
+    fn trait_arguments(
+        &mut self,
+        binders: &[Binder],
+        types: &[InternedTyId],
+        constants: &[nia_ty::ConstGenericArg],
+    ) -> Result<Vec<Vec<Op>>, &'static str> {
+        trait_inputs(&self.kind, binders, types, constants)?
+            .into_iter()
+            .map(|input| self.encode(input))
+            .collect()
     }
 
     fn call_arguments(
@@ -459,7 +503,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 trait_args,
                 trait_const_args,
                 name,
-            }) if trait_const_args.is_empty() => {
+            }) => {
                 let slot = self.traits.slot(*def_id)?;
                 let declaration = &self.traits.declarations[slot as usize];
                 let associated = declaration
@@ -467,15 +511,17 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .iter()
                     .position(|member| SymbolId::from_stable_hash(stable_hash(member)) == *name)
                     .ok_or("unknown projected associated type")?;
-                if trait_args.len() != declaration.arity as usize {
-                    return Err("associated type trait arity mismatch");
-                }
                 stack.push(Input::Type(*self_ty));
-                stack.extend(trait_args.iter().copied().map(Input::Type));
+                stack.extend(trait_inputs(
+                    &self.kind,
+                    &self.traits.declarations[slot as usize].binders,
+                    trait_args,
+                    trait_const_args,
+                )?);
                 Op::Projection {
                     slot,
                     associated: associated as u32,
-                    arguments: trait_args.len() as u32,
+                    arguments: declaration.binders.len() as u32,
                 }
             }
             Some(TyKind::Primitive(p)) => Op::Primitive {
@@ -553,20 +599,19 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         let nia_ids::TraitId::Source(trait_id) = projection.trait_id else {
             return Err("builtin associated constants are not template projections");
         };
-        if !projection.trait_const_args.is_empty() {
-            return Err("const-generic associated value projections are unsupported");
-        }
         let (slot, associated) = self.traits.associated_value(trait_id, projection.name)?;
         let declaration = &self.traits.declarations[slot as usize];
-        if projection.trait_args.len() != declaration.arity as usize {
-            return Err("associated value trait arity mismatch");
-        }
         stack.push(Input::Type(projection.self_ty));
-        stack.extend(projection.trait_args.iter().copied().map(Input::Type));
+        stack.extend(trait_inputs(
+            &self.kind,
+            &declaration.binders,
+            &projection.trait_args,
+            &projection.trait_const_args,
+        )?);
         Ok(Op::ConstProjection {
             slot,
             associated,
-            arguments: projection.trait_args.len() as u32,
+            arguments: declaration.binders.len() as u32,
         })
     }
 
@@ -773,12 +818,14 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     }),
                 args,
             } => {
-                if !trait_const_args.is_empty() {
-                    return Err("unsupported trait constant arguments");
-                }
                 let (slot, method) = self.traits.method(*trait_id, *method_id)?;
                 stack.push(Input::Type(*self_ty));
-                stack.extend(trait_args.iter().copied().map(Input::Type));
+                stack.extend(trait_inputs(
+                    &self.kind,
+                    &self.traits.declarations[slot as usize].binders,
+                    trait_args,
+                    trait_const_args,
+                )?);
                 self.call_arguments(types, const_args, stack)?;
                 if let TypedCallee::TraitMethod { receiver, .. } = callee {
                     stack.push(Input::Expr(receiver));

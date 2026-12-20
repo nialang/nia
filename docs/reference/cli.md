@@ -405,8 +405,8 @@ pub fun read[T](x:T) i32 where T: Read { x.get() }
 ```
 
 A client importing this library as `data` can implement `data::Read` for
-its own type and call `data::read`. Traits can have type parameters and
-associated types. Methods can use `self`, `&self` or no receiver.
+its own type and call `data::read`. Traits can have type and `usize`
+parameters in any order, along with associated types. Methods can use `self`, `&self` or no receiver.
 Their arguments and results can use scalars, `Self`, trait parameters and
 associated types fixed by the calling bound. Supertraits and their associated
 type bindings are preserved, including projection keys that bind a supertrait
@@ -439,9 +439,11 @@ the operations needed to compute it. No provider source is required.
 Trait methods can declare type and `usize` parameters in any order and use
 them in signatures, `where` bounds, defaults and overrides. Source-free
 indexes preserve the method contract and the client specializes the call.
-Trait declarations themselves accept type parameters only. Mutable
-receivers are currently rejected. Republish development indexes containing
-trait methods with the current compiler before importing them.
+For example, `Pick[N: usize, A]` can declare a method `pick[T, M: usize]`
+taking arrays of lengths `N` and `M`. The client supplies the trait arguments
+in declaration order, as in `where R: Pick[2, i32]`. Mutable receivers are
+currently rejected. Republish development indexes containing traits with
+the current compiler before importing them.
 
 #### Library contract and reuse
 

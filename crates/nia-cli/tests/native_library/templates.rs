@@ -641,6 +641,10 @@ fn unsupported_templates_do_not_publish_partial_indices() {
     for (source, reason) in [
         ("fun read[T](x:T) T { x }", "must be public"),
         (
+            "pub trait Mark[B:bool] {} pub fun read[T](x:T) T where T:Mark[true] { x }",
+            "expected a type or usize binder",
+        ),
+        (
             "trait Mark {} pub fun read[T](x:T) T where T: Mark { x }",
             "public top-level",
         ),
@@ -1128,4 +1132,98 @@ fn compare_generic_methods(exports: &str, provider: &str, client: &str) {
         &format!("linkage='interface'\ntemplates={exports}"),
     ));
     run(&root, 42);
+}
+
+#[test]
+fn mixed_trait_binders_specialize_defaults_and_reordered_overrides() {
+    compare_generic_methods(
+        "['read']",
+        r#"
+pub trait Pick[N:usize,A] {
+    fun pick[T,M:usize](self,values:[A;N],extra:[T;M]) A where A:Sized,T:Sized { values[0] }
+}
+extend usize : Pick[2,i32] {}
+extend[Y,K:usize] (Y,[u8;K]) : Pick[K,Y] {
+    fun pick[T,M:usize](self,values:[Y;K],extra:[T;M]) Y where Y:Sized,T:Sized { values[K-1] }
+}
+pub fun read[R,N:usize,A,T,M:usize](r:R,values:[A;N],extra:[T;M]) A where R:Pick[N,A],A:Sized,T:Sized {
+    r.pick[T,M](values,extra)
+}
+"#,
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::read[usize,2,i32,u8,3](0,[30,2],[1,2,3]);
+    let b = data::read[(i32,[u8;2]),2,i32,u8,3]((0,[1,2]),[3,12],[1,2,3]);
+    process::ExitCode(a+b)!
+}
+"#,
+    );
+}
+
+#[test]
+fn mixed_trait_binders_preserve_inherited_projections_and_client_constants() {
+    compare_generic_methods(
+        "['read','offset']",
+        r#"
+pub trait Base[N:usize,A] {
+    type Item;
+    fun get(&self,values:[A;N]) [Self as Base[N,A]]::Item where A:Sized;
+}
+pub trait Child[A,N:usize] : Base[N,A] {}
+pub trait Offset[N:usize,A] { const Value:A; }
+pub fun read[R,A,N:usize,B](r:R,values:[A;N]) B where R:Child[A,N,[Self as Base[N,A]]::Item=B],A:Sized {
+    r.get(values)
+}
+pub fun offset[R,N:usize](r:R) i32 where R:Offset[N,i32] { [R as Offset[N,i32]]::Value }
+"#,
+        r#"using data;
+using std::process;
+struct Client {}
+extend Client : data::Base[2,i32] {
+    type Item=i32;
+    fun get(&self,values:[i32;2]) i32 where i32:Sized { values[1] }
+}
+extend Client : data::Child[i32,2] {}
+extend Client : data::Offset[2,i32] { const Value:i32=12; }
+extend Client : data::Offset[3,i32] { const Value:i32=5; }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::read[Client,i32,2,i32](Client {},[1,30]);
+    let b = data::offset[Client,2](Client {});
+    process::ExitCode(a+b)!
+}
+"#,
+    );
+}
+
+#[test]
+fn mixed_trait_binders_substitute_in_method_predicates() {
+    compare_generic_methods(
+        "['select','sizeOf']",
+        r#"
+pub trait Mark[N:usize,A] {}
+extend bool : Mark[2,i32] {}
+pub trait Pick[N:usize,A] {
+    fun select[T](values:[A;N], marker:T) A where A:Sized, T:Mark[N,A] { values[N-1] }
+}
+extend usize : Pick[2,i32] {}
+pub trait Size[N:usize] { const Value:usize; }
+extend[K:usize] [u8;K] : Size[K] { const Value:usize=K+1; }
+pub fun select[R,A,N:usize,T](r:R,values:[A;N],marker:T) A where R:Pick[N,A], A:Sized, T:Mark[N,A] {
+    [R]::select[T](values,marker)
+}
+pub fun sizeOf[R,N:usize](r:R) usize where R:Size[N] { [R as Size[N]]::Value }
+"#,
+        r#"using data;
+using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = data::select[usize,i32,2,bool](0,[1,39],true);
+    let b = data::sizeOf[[u8;2],2]([0,1]);
+    process::ExitCode(a+(b as i32))!
+}
+"#,
+    );
 }

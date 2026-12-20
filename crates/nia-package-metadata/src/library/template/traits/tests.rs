@@ -35,7 +35,7 @@ fn fixture() -> (Template, Trait) {
     };
     let decl = Trait {
         name: "Read".into(),
-        arity: 0,
+        binders: vec![],
         predicates: vec![],
         associated: vec!["Item".into()],
         associated_values: vec![],
@@ -261,7 +261,7 @@ fn associated_const_projection_round_trips_types_and_requires_a_bound() {
     let parameter = |index| Op::Param { index };
     let mut decl = Trait {
         name: "Measure".into(),
-        arity: 1,
+        binders: vec![Binder::Type],
         predicates: vec![],
         associated: vec![],
         associated_values: vec![AssociatedValue {
@@ -393,7 +393,7 @@ fn associated_const_array_lengths_require_a_usize_projection_and_bound() {
     };
     let decl = Trait {
         name: "Measure".into(),
-        arity: 0,
+        binders: vec![],
         predicates: vec![],
         associated: vec![],
         associated_values: vec![AssociatedValue {
@@ -571,7 +571,7 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
     let item = vec![Op::Primitive { ty: Scalar::I32 }];
     let parent = Trait {
         name: "Base".into(),
-        arity: 0,
+        binders: vec![],
         predicates: vec![],
         associated: vec!["Item".into()],
         associated_values: vec![],
@@ -596,7 +596,7 @@ fn supertrait_bounds_expand_and_reject_cycles_or_conflicts() {
     };
     let child = Trait {
         name: "Child".into(),
-        arity: 0,
+        binders: vec![],
         predicates: vec![],
         associated: vec![],
         associated_values: vec![],
@@ -759,7 +759,7 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
 #[test]
 fn override_predicates_use_trait_arguments_once_in_every_position() {
     let (_, mut decl) = fixture();
-    decl.arity = 2;
+    decl.binders = vec![Binder::Type; 2];
     decl.methods[0].result = vec![Op::Primitive { ty: Scalar::Usize }];
     let param = |index| vec![Op::Param { index }];
     let predicate = Predicate {
@@ -816,10 +816,10 @@ fn override_predicates_use_trait_arguments_once_in_every_position() {
 #[test]
 fn inherited_bounds_instantiate_layout_operands_and_limit_expansion() {
     let (_, mut parent) = fixture();
-    parent.arity = 1;
+    parent.binders = vec![Binder::Type];
     let (_, mut child) = fixture();
     child.name = "Child".into();
-    child.arity = 1;
+    child.binders = vec![Binder::Type];
     let byte = Op::Primitive { ty: Scalar::U8 };
     child.supertraits.push(Bound {
         target: TraitRef::Declared { slot: 0 },
@@ -988,4 +988,53 @@ fn method_only_constraints_keep_their_trait_reachable() {
     extra.name = "Extra".into();
     extra.methods.clear();
     bindings(&[root], &[decl, extra]).unwrap();
+}
+
+#[test]
+fn mixed_trait_binders_validate_witness_kinds_and_values() {
+    let (mut root, mut decl) = fixture();
+    decl.binders = vec![Binder::Usize, Binder::Type];
+    let ty = Op::Primitive { ty: Scalar::Usize };
+    let n = Op::Literal { value: 2 };
+    root.predicates[0].bounds[0].arguments = vec![vec![n.clone()], vec![ty.clone()]];
+    root.body.splice(1..1, [n.clone(), ty.clone()]);
+    decl.methods[0].result = vec![
+        Op::SelfType,
+        Op::Constant { index: 0 },
+        Op::Param { index: 1 },
+        Op::Projection {
+            slot: 0,
+            associated: 0,
+            arguments: 2,
+        },
+    ];
+    let check =
+        |t: &Template, d: &Trait| bindings(std::slice::from_ref(t), std::slice::from_ref(d));
+    let text = check(&root, &decl).unwrap();
+    assert!(text.contains("trait Read[G0: usize, G1]"), "{text}");
+    assert!(text.contains("[Self as Read[G0, G1]]::Item"), "{text}");
+    assert!(text.contains("Read[2usize, usize, Item = usize]"), "{text}");
+    let mut wrong = root.clone();
+    wrong.body[1] = Op::Literal { value: 3 };
+    assert!(check(&wrong, &decl).is_err());
+    wrong.body[1] = ty.clone();
+    assert!(check(&wrong, &decl).is_err());
+    let mut wrong = root.clone();
+    wrong.predicates[0].bounds[0].arguments.swap(0, 1);
+    assert!(check(&wrong, &decl).is_err());
+    let mut bad = decl.clone();
+    bad.methods[0].result[1] = Op::Param { index: 0 };
+    assert!(check(&root, &bad).is_err());
+    let mut bad = decl.clone();
+    bad.associated_values.push(AssociatedValue {
+        name: "Value".into(),
+        ty: MemberType::Parameter { index: 0 },
+    });
+    assert!(check(&root, &bad).is_err());
+    let mut bad = decl.clone();
+    bad.binders = vec![Binder::Usize; 65];
+    assert!(check(&root, &bad).is_err());
+    let serialized = toml::to_string(&decl).unwrap();
+    assert_eq!(toml::from_str::<Trait>(&serialized).unwrap(), decl);
+    assert!(toml::from_str::<Trait>(&serialized.replacen("binders =", "arity =", 1)).is_err());
 }

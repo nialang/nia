@@ -505,8 +505,8 @@ The producer interns public source traits by defining module and definition.
 Each distinct trait supplies one public declaration in the generated module.
 Conflicting public names fail publication. A dispatch record selects the
 trait and method by slot. The operand sequence is the subject, trait
-arguments, method type arguments, method constants, optional receiver and
-ordinary value arguments. The record carries separate type, constant and
+arguments in declaration order, method type arguments, method constants,
+optional receiver and ordinary value arguments. The record carries separate type, constant and
 value counts. The reader checks them against the declaration and restores
 the interleaving of type and constant arguments before emitting a call.
 The reader requires a unique matching bound and substitutes its
@@ -523,7 +523,7 @@ duplicate bodies, missing requirements and type mismatches in that scope.
 The client's normal solver selects the implementation.
 
 Supertrait edges use the same trait slots and bound records, including type
-arguments and associated-type equalities. The reader preserves the declared
+and `usize` arguments and associated-type equalities. The reader preserves the declared
 supertrait list and expands inherited bounds when validating method calls.
 Trait registration follows definition identity and shared ancestors occupy one
 slot. Trait-level predicates and their referenced declarations are preserved
@@ -553,17 +553,25 @@ under exactly one bound. A projected `usize` can enter an array length or a
 value expression. Other scalar projections produce values. Specialization
 selects the witness and evaluates open lengths in the client.
 
-A trait can have type parameters. Its methods can independently declare
-type and `usize` parameters in any order. A method signature uses the same
-postfix type operations as a function, including arrays and projections.
+Trait declarations and their methods can each mix type and `usize`
+parameters in any order. The trait record carries the ordered binder kinds.
+Every bound, implementation, projection and dispatch supplies one argument
+per trait binder in that order. The reader checks the kind of each operand
+and matches the complete witness, including constant values. For example,
+`Offset[2, i32]` and `Offset[3, i32]` select distinct associated constants.
+Inherited bounds substitute both kinds before matching the parent witness.
+A runtime integer cannot occupy a constant slot.
+
+A method signature uses the same postfix type operations as a function,
+including arrays and projections.
 Trait parameters come first in a signature or default body. An override
 body starts with the implementation parameters instead. Both scopes append
 the method's own parameters. The combined limit is 64. The reader maps
 the declaration's method slots into the body scope even when the trait and
 implementation have different arities. The method binder list and dispatch
 counts are mandatory. Regenerate older development indexes containing
-these records. Trait-level const parameters, mutable receivers and
-runtime-shared generic bodies remain unsupported.
+trait declarations. Mutable receivers and runtime-shared generic bodies
+remain unsupported.
 
 Trait methods may declare `where` predicates. The index stores
 them relative to the trait declaration and carries the same contract for

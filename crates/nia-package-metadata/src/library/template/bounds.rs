@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Portable where clauses. Resolve all names from validated declarations.
-use super::{Arithmetic, Op, Scope, Shape, Trait, TraitRef};
+use super::{Argument, Arithmetic, Binder, Op, Scope, Shape, Substitution, Trait, TraitRef};
 use nia_ids::BuiltinTrait;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub struct Binding {
 pub(super) struct Constraint {
     pub(super) subject: Shape,
     pub(super) target: TraitRef,
-    pub(super) arguments: Vec<Shape>,
+    pub(super) arguments: Vec<Argument>,
     pub(super) bindings: Vec<(String, Shape)>,
 }
 
@@ -41,6 +41,64 @@ pub(super) struct Constraints<'a> {
     pub(super) traits: &'a [Trait],
     pub(super) entries: Vec<Constraint>,
     pub(super) clauses: Vec<String>,
+}
+
+impl Scope<'_> {
+    pub(super) fn trait_arguments(
+        &self,
+        binders: &[Binder],
+        arguments: &[Vec<Op>],
+        substitution: Option<&Substitution<'_>>,
+    ) -> Result<Vec<Argument>, String> {
+        if binders.len() > 64 || binders.len() != arguments.len() {
+            return Err("invalid template trait arity".into());
+        }
+        binders
+            .iter()
+            .zip(arguments)
+            .map(|(&binder, ops)| {
+                let expanded;
+                let ops = if let Some(substitution) = substitution {
+                    expanded = substitution.expand(ops)?;
+                    &expanded
+                } else {
+                    ops
+                };
+                Argument::checked(binder, self.decode(ops, &[], &Constraints::default(), &[])?)
+            })
+            .collect()
+    }
+}
+
+struct TraitContract<'a> {
+    name: &'a str,
+    binders: std::borrow::Cow<'a, [Binder]>,
+    associated: Vec<&'a str>,
+}
+
+impl TraitRef {
+    fn contract(self, traits: &[Trait]) -> Result<TraitContract<'_>, String> {
+        Ok(match self {
+            Self::Builtin { tag } => {
+                let id = BuiltinTrait::from_stable_tag(tag).ok_or("invalid template trait")?;
+                TraitContract {
+                    name: id.name(),
+                    binders: std::borrow::Cow::Owned(vec![Binder::Type; id.generic_count()]),
+                    associated: id.associated_types().iter().map(|a| a.name()).collect(),
+                }
+            }
+            Self::Declared { slot } => {
+                let decl = traits
+                    .get(slot as usize)
+                    .ok_or("missing template trait declaration")?;
+                TraitContract {
+                    name: &decl.name,
+                    binders: std::borrow::Cow::Borrowed(&decl.binders),
+                    associated: decl.associated.iter().map(String::as_str).collect(),
+                }
+            }
+        })
+    }
 }
 
 impl<'a> Constraints<'a> {
@@ -56,7 +114,7 @@ impl<'a> Constraints<'a> {
         predicates: &[Predicate],
         traits: &'a [Trait],
     ) -> Result<Self, String> {
-        Self::decode_with(template, predicates, traits, |ops| template.shape(ops))
+        Self::decode_with(template, predicates, traits, None)
     }
 
     pub(super) fn method(
@@ -65,17 +123,19 @@ impl<'a> Constraints<'a> {
         traits: &'a [Trait],
         substitution: &super::Substitution<'_>,
     ) -> Result<Self, String> {
-        Self::decode_with(scope, predicates, traits, |ops| {
-            scope.shape(&substitution.expand(ops)?)
-        })
+        Self::decode_with(scope, predicates, traits, Some(substitution))
     }
 
     fn decode_with(
         scope: &Scope<'_>,
         predicates: &[Predicate],
         traits: &'a [Trait],
-        shape: impl Fn(&[Op]) -> Result<Shape, String>,
+        substitution: Option<&Substitution<'_>>,
     ) -> Result<Self, String> {
+        let shape = |ops: &[Op]| match substitution {
+            Some(substitution) => scope.shape(&substitution.expand(ops)?),
+            None => scope.shape(ops),
+        };
         let mut result = Self {
             traits,
             ..Self::default()
@@ -89,39 +149,16 @@ impl<'a> Constraints<'a> {
             let subject = shape(&predicate.subject)?;
             let mut bounds = Vec::new();
             for bound in &predicate.bounds {
-                let (name, arity, associated) = match bound.target {
-                    TraitRef::Builtin { tag } => {
-                        let id =
-                            BuiltinTrait::from_stable_tag(tag).ok_or("invalid template trait")?;
-                        (
-                            id.name(),
-                            id.generic_count(),
-                            id.associated_types()
-                                .iter()
-                                .map(|a| a.name())
-                                .collect::<Vec<_>>(),
-                        )
-                    }
-                    TraitRef::Declared { slot } => {
-                        let decl = traits
-                            .get(slot as usize)
-                            .ok_or("missing template trait declaration")?;
-                        (
-                            decl.name.as_str(),
-                            decl.arity as usize,
-                            decl.associated.iter().map(String::as_str).collect(),
-                        )
-                    }
-                };
-                if bound.arguments.len() != arity || bound.bindings.len() > associated.len() {
+                let TraitContract {
+                    name,
+                    binders,
+                    associated,
+                } = bound.target.contract(traits)?;
+                if bound.bindings.len() > associated.len() {
                     return Err("invalid template trait arity".into());
                 }
-                let arguments = bound
-                    .arguments
-                    .iter()
-                    .map(|ops| shape(ops))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut parts = arguments.iter().map(Shape::spelling).collect::<Vec<_>>();
+                let arguments = scope.trait_arguments(&binders, &bound.arguments, substitution)?;
+                let mut parts = arguments.iter().map(Argument::spelling).collect::<Vec<_>>();
                 let mut bindings = Vec::new();
                 for (i, binding) in bound.bindings.iter().enumerate() {
                     let name = *associated
@@ -180,7 +217,7 @@ impl<'a> Constraints<'a> {
                     tag: trait_id.stable_tag(),
                 })
                 && &c.subject == lhs
-                && c.arguments == std::slice::from_ref(rhs)
+                && matches!(c.arguments.as_slice(),[Argument::Type(ty)] if ty==rhs)
         });
         let result = matches
             .next()
@@ -204,12 +241,12 @@ impl<'a> Constraints<'a> {
             .traits
             .get(slot as usize)
             .ok_or("unknown projection trait")?;
-        if arguments != declaration.arity || arguments > 64 {
+        if arguments as usize != declaration.binders.len() || arguments > 64 {
             return Err("projection trait arity mismatch".into());
         }
         let mut actual = Vec::new();
-        for _ in 0..arguments {
-            actual.push(super::pop(stack, depth)?.into_type()?);
+        for &binder in declaration.binders.iter().rev() {
+            actual.push(Argument::checked(binder, super::pop(stack, depth)?)?);
         }
         actual.reverse();
         let subject = super::pop(stack, depth)?.into_type()?;
@@ -257,7 +294,7 @@ impl<'a> Constraints<'a> {
             .traits
             .get(slot as usize)
             .ok_or("missing template trait")?;
-        if entry.arguments.len() != decl.arity as usize {
+        if entry.arguments.len() != decl.binders.len() {
             return Err("supertrait argument arity mismatch".into());
         }
         *remaining = remaining
@@ -265,32 +302,24 @@ impl<'a> Constraints<'a> {
             .ok_or("invalid number of template bounds")?;
         active.push(slot);
         for bound in &decl.supertraits {
-            let next_args = bound
-                .arguments
-                .iter()
-                .map(|ops| entry.instantiate(scope, ops))
-                .collect::<Result<Vec<_>, _>>()?;
+            let contract = bound.target.contract(self.traits)?;
+            let next_args = scope.trait_arguments(
+                &contract.binders,
+                &bound.arguments,
+                Some(&Substitution {
+                    owner: Some(entry),
+                    arguments: &[],
+                }),
+            )?;
             let mut next_bindings = Vec::new();
             for binding in &bound.bindings {
                 let ty = entry.instantiate(scope, &binding.ty)?;
                 next_bindings.push((binding.name.clone(), ty));
             }
-            let names = match bound.target {
-                TraitRef::Builtin { tag } => nia_ids::BuiltinTrait::from_stable_tag(tag)
-                    .ok_or("invalid supertrait")?
-                    .associated_types()
-                    .iter()
-                    .map(|a| a.name().to_owned())
-                    .collect::<Vec<_>>(),
-                TraitRef::Declared { slot } => self
-                    .traits
-                    .get(slot as usize)
-                    .ok_or("missing supertrait")?
-                    .associated
-                    .clone(),
-            };
             for (name, ty) in &entry.bindings {
-                if names.contains(name) && !next_bindings.iter().any(|(n, _)| n == name) {
+                if contract.associated.contains(&name.as_str())
+                    && !next_bindings.iter().any(|(n, _)| n == name)
+                {
                     next_bindings.push((name.clone(), ty.clone()));
                 }
             }

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A replacement already belongs to the caller. Splice it exactly once,
 //! then let the caller decode the combined type and check its depth.
-use super::{Length, MAX_VALUE_PARTS, Op, Shape, Term, bounds::Constraint};
+use super::{Argument, Length, MAX_VALUE_PARTS, Op, Shape, bounds::Constraint};
 
-/// Trait binders form a type-only prefix. The remaining indices belong
+/// Trait binders form a declaration-order prefix. The remaining indices belong
 /// to the function or method and preserve type/constant interleaving.
 pub(super) struct Substitution<'a> {
     pub(super) owner: Option<&'a Constraint>,
-    pub(super) arguments: &'a [Term],
+    pub(super) arguments: &'a [Argument],
 }
 
 impl Substitution<'_> {
@@ -57,18 +57,17 @@ impl Substitution<'_> {
                 Op::Param { index } | Op::Constant { index } => {
                     let index = *index as usize;
                     let ty = matches!(op, Op::Param { .. });
-                    if let Some(argument) = prefix.get(index) {
-                        if !ty {
-                            return Err("invalid trait constant binder".into());
-                        }
-                        argument.append(&mut result)?;
-                        continue;
+                    let argument = if index < prefix.len() {
+                        &prefix[index]
+                    } else {
+                        self.arguments
+                            .get(index - prefix.len())
+                            .ok_or("invalid generic binder")?
+                    };
+                    if ty != matches!(argument, Argument::Type(_)) {
+                        return Err("invalid generic binder".into());
                     }
-                    match (ty, self.arguments.get(index - prefix.len())) {
-                        (true, Some(Term::Type(shape))) => shape.append(&mut result)?,
-                        (false, Some(Term::Const(length))) => length.append(&mut result)?,
-                        _ => return Err("invalid generic binder".into()),
-                    }
+                    argument.append(&mut result)?;
                 }
                 _ => push(&mut result, op.clone())?,
             }
@@ -83,6 +82,15 @@ fn push(ops: &mut Vec<Op>, op: Op) -> Result<(), String> {
     }
     ops.push(op);
     Ok(())
+}
+
+impl Argument {
+    fn append(&self, ops: &mut Vec<Op>) -> Result<(), String> {
+        match self {
+            Self::Type(ty) => ty.append(ops),
+            Self::Const(n) => n.append(ops),
+        }
+    }
 }
 
 impl Shape {
