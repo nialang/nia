@@ -30,7 +30,7 @@ use nia_symbol_table::SymbolTable;
 use nia_syntax::ParseError;
 use nia_target::TargetConfig;
 use nia_target_config::{BuildProfile, CompilationMode};
-use nia_toolchain::ToolchainIdentityFingerprint;
+use nia_toolchain::ToolchainCacheFingerprint;
 
 pub use frontend_fingerprint::*;
 pub use nia_provider_summary::{
@@ -308,8 +308,8 @@ pub trait LoaderFactProvider: Send + Sync {
         CompilationMode::default()
     }
     fn runtime(&self) -> RuntimeSpec;
-    fn toolchain_identity(&self) -> ToolchainIdentityFingerprint {
-        ToolchainIdentityFingerprint::current()
+    fn toolchain_identity(&self) -> ToolchainCacheFingerprint {
+        ToolchainCacheFingerprint::current()
     }
 }
 
@@ -324,7 +324,7 @@ pub struct LoadedProgram {
     pub profile: BuildProfile,
     pub compilation_mode: CompilationMode,
     pub runtime: RuntimeSpec,
-    pub toolchain_identity: ToolchainIdentityFingerprint,
+    pub toolchain_identity: ToolchainCacheFingerprint,
     pub modules: Vec<LoadedModule>,
     pub diagnostics: Vec<ProgramDiagnostic>,
 }
@@ -485,7 +485,7 @@ impl LoaderFactProvider for LoadedProgram {
     fn runtime(&self) -> RuntimeSpec {
         self.runtime.clone()
     }
-    fn toolchain_identity(&self) -> ToolchainIdentityFingerprint {
+    fn toolchain_identity(&self) -> ToolchainCacheFingerprint {
         self.toolchain_identity
     }
 }

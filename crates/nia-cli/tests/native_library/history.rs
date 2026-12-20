@@ -170,11 +170,7 @@ pub fun main(init: process::Init) process::ExitCode!() {{
     run(&exe, 42);
 }
 
-#[test]
-#[ignore = "requires NIA_TEST_PREVIOUS_COMPILER with matching schema and resources"]
-fn same_schema_compilers_exchange_historical_requirements() {
-    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
-    let root = nia_test_support::test_dir("native-library-history");
+fn previous_compiler() -> PathBuf {
     let previous = PathBuf::from(
         std::env::var_os("NIA_TEST_PREVIOUS_COMPILER").expect("set NIA_TEST_PREVIOUS_COMPILER"),
     );
@@ -182,6 +178,15 @@ fn same_schema_compilers_exchange_historical_requirements() {
         previous.is_absolute(),
         "provide an absolute path to the historical compiler"
     );
+    previous
+}
+
+#[test]
+#[ignore = "requires NIA_TEST_PREVIOUS_COMPILER with matching schema and resources"]
+fn same_schema_compilers_exchange_historical_requirements() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("native-library-history");
+    let previous = previous_compiler();
     let old = Release::publish(previous, &root.join("old"), "upgrade", "downgrade");
     let new = Release::publish(
         env!("CARGO_BIN_EXE_nia").into(),
@@ -213,4 +218,127 @@ fn warm_executable_cannot_replace_a_stricter_client_contract() {
     );
     let second = Release::publish(compiler, &root.join("second"), "downgrade", "upgrade");
     exchange(&root, "upgrade", &first, &second);
+}
+
+#[test]
+#[ignore = "requires NIA_TEST_PREVIOUS_COMPILER with matching resources"]
+fn distinct_compilers_do_not_share_semantic_or_native_products() {
+    let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
+    let root = nia_test_support::test_dir("distinct-compiler-cache");
+    let previous = previous_compiler();
+    let current = Path::new(env!("CARGO_BIN_EXE_nia"));
+    let cache = root.join("cache");
+    let main = root.join("main.nia");
+    fs::write(
+        &main,
+        r#"using std::process;
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(42)!
+}
+"#,
+    )
+    .unwrap();
+    let check = |binary: &Path, source: &Path, dir: &Path| {
+        command(binary)
+            .arg("check")
+            .arg(source)
+            .arg("--cache-dir")
+            .arg(dir)
+            .args([
+                "--timings=detail",
+                "--timings-format=json",
+                "--diagnostics-format=json",
+            ])
+            .output_timeout_in_session("check compiler-specific facts")
+    };
+    let counters = |output: Output| {
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|v| v["counters"].is_object())
+            .unwrap()["counters"]
+            .take()
+    };
+    for (binary, hit) in [
+        (previous.as_path(), 0),
+        (previous.as_path(), 1),
+        (current, 0),
+        (current, 1),
+    ] {
+        let values = counters(check(binary, &main, &cache));
+        assert_eq!(
+            values["compiler.check_certificate_hits"], hit,
+            "{binary:?} {values}"
+        );
+    }
+    // Different output paths bypass the final standalone action. Inspect the
+    // object and link layers independently of its compiler key.
+    for (binary, name, hit) in [
+        (previous.as_path(), "old", false),
+        (current, "new", false),
+        (current, "again", true),
+    ] {
+        let exe = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let values = counters(
+            command(binary)
+                .args(["emit", "--exe"])
+                .arg(&main)
+                .arg("--cache-dir")
+                .arg(&cache)
+                .arg("-o")
+                .arg(&exe)
+                .args(["--timings=detail", "--timings-format=json"])
+                .output_timeout_in_session("link compiler-specific products"),
+        );
+        assert_eq!(values["build.standalone_emit_hits"], 0, "{values}");
+        assert_eq!(values["link.result_reuse_hits"], u64::from(hit), "{values}");
+        assert_eq!(
+            values["llvm.object_reuse_hits"].as_u64().unwrap() > 0,
+            hit,
+            "{values}"
+        );
+        run(&exe, 42);
+    }
+
+    // A previous checker may accept this unsatisfied method bound. Its
+    // certificate must never suppress the current checker's error.
+    let bad = root.join("bad.nia");
+    fs::write(
+        &bad,
+        r#"trait Mark[A] {}
+trait Pick[A] {
+    fun get[T](self,x:T) T where T:Mark[A] { x }
+}
+fun read[R](r:R) bool where R:Pick[u8] { r.get[bool](true) }
+"#,
+    )
+    .unwrap();
+    let previous_result = check(&previous, &bad, &cache);
+    let diagnostic = |output: Output| {
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|v| v["diagnostics"].is_array())
+            .unwrap()
+    };
+    if !previous_result.status.success() {
+        assert_eq!(
+            diagnostic(previous_result)["diagnostics"][0]["code"],
+            "E0301"
+        );
+    }
+    let clean = diagnostic(check(current, &bad, &root.join("clean")));
+    assert_eq!(clean["diagnostics"][0]["code"], "E0301");
+    assert!(
+        clean["diagnostics"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Mark[u8]")
+    );
+    assert_eq!(diagnostic(check(current, &bad, &cache)), clean);
 }

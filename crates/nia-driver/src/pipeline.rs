@@ -80,7 +80,7 @@ impl Driver {
             )
         });
         let thin_lto_backend_cache_directory = config.artifact_cache_dir.as_ref().map(|path| {
-            let [first, second] = nia_toolchain::ToolchainIdentityFingerprint::current().parts();
+            let [first, second] = nia_toolchain::ToolchainCacheFingerprint::current().parts();
             path.join("artifacts")
                 .join("thin-lto-backends")
                 .join(nia_compat::formats::THIN_LTO_BACKEND_CACHE.path_component)
@@ -522,7 +522,7 @@ pub enum DriverError {
 fn codegen_options(
     optimization: OptimizationPolicy,
     timings: TimingMode,
-    toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+    toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     target: nia_target::TargetConfig,
     cpu: nia_target::CpuLevel,
 ) -> nia_codegen_llvm::LlvmCodegenOptions {

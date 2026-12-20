@@ -32,10 +32,7 @@ pub fn emit_executable(
     };
     let cpu = driver.cpu_identity()?;
     let cache = CompilerEmitCache::new_with_lock_observer(root.clone(), None);
-    // A development compiler can change without a version or epoch bump.
-    let Some(action) = standalone_action(&request) else {
-        return driver.link_executable(request).result.map(Some);
-    };
+    let action = standalone_action(&request, config.toolchain.identity());
     let identity = |manifest: &SourceInputManifest| {
         standalone_identity(driver, &request, &action, &cpu, environment, manifest)
     };
@@ -110,17 +107,21 @@ pub fn emit_executable(
     Ok(Some(linked.artifact))
 }
 
-fn standalone_action(request: &LinkExecutableRequest) -> Option<Vec<u8>> {
-    let compiler = nia_package_metadata::compiler_image_digest().ok()?;
+fn standalone_action(
+    request: &LinkExecutableRequest,
+    toolchain: &nia_toolchain::ToolchainIdentity,
+) -> Vec<u8> {
     // Plan actions use ACTION_IDENTITY. Standalone actions are scoped to
     // the existing executable binding format and its compiler image.
     let mut action = COMPILER_EMIT_ENTRY.magic.to_vec();
-    action.extend_from_slice(compiler.as_bytes());
+    for part in toolchain.cache_fingerprint().parts() {
+        action.extend_from_slice(&part.to_le_bytes());
+    }
     write_text(
         &mut action,
         request.check.entry_path.identity_ref().normalized_path(),
     );
-    Some(action)
+    action
 }
 
 fn standalone_identity(

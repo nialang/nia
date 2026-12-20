@@ -27,7 +27,7 @@ impl Driver {
             options.matches_result_environment(
                 self.config.artifact_target,
                 reference.fingerprints.components,
-                self.config.toolchain.identity().fingerprint(),
+                self.config.toolchain.identity().cache_fingerprint(),
             ),
             Ok(true)
         ) {
@@ -95,7 +95,7 @@ impl Driver {
         link_options
             .result_environment_fingerprint(
                 self.config.artifact_target,
-                self.config.toolchain.identity().fingerprint(),
+                self.config.toolchain.identity().cache_fingerprint(),
             )
             .ok()?
             .map(|fingerprint| ExecutableCacheEnvironment { fingerprint })
@@ -115,7 +115,7 @@ impl Driver {
             options.matches_result_environment(
                 self.config.artifact_target,
                 reference.fingerprints.components,
-                self.config.toolchain.identity().fingerprint(),
+                self.config.toolchain.identity().cache_fingerprint(),
             ),
             Ok(true)
         ) {
@@ -144,7 +144,7 @@ impl Driver {
         ArchiveOptions::default()
             .environment_fingerprint(
                 self.config.artifact_target,
-                self.config.toolchain.identity().fingerprint(),
+                self.config.toolchain.identity().cache_fingerprint(),
             )
             .ok()
             .map(|fingerprint| StaticArchiveCacheEnvironment { fingerprint })

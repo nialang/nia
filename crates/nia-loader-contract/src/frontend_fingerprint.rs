@@ -430,7 +430,7 @@ impl FrontendCacheNamespace {
     /// dependency facts, the root names of that source.
     pub fn for_source_facts(
         conditions: nia_target_config::ConditionContext,
-        toolchain: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Self {
         Self::for_inputs(
             &conditions.target,
@@ -452,7 +452,7 @@ impl FrontendCacheNamespace {
             runtime,
             nia_target_config::BuildProfile::default(),
             nia_target_config::CompilationMode::Normal,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
     }
 
@@ -465,7 +465,7 @@ impl FrontendCacheNamespace {
         runtime: RuntimeSpec,
         profile: nia_target_config::BuildProfile,
         mode: nia_target_config::CompilationMode,
-        toolchain: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Self {
         let mut builder = QueryFingerprintBuilder::new(CACHE_NAMESPACE_DOMAIN);
         builder.write_u64(u64::from(FRONTEND_CACHE.protocol_epoch));
@@ -879,7 +879,7 @@ extend Value {
                 RuntimeSpec::Bare,
                 nia_target_config::BuildProfile::Debug,
                 nia_target_config::CompilationMode::Normal,
-                nia_toolchain::ToolchainIdentityFingerprint::from_parts([9, 11]),
+                nia_toolchain::ToolchainCacheFingerprint::from_parts([9, 11]),
             )
         );
         assert_ne!(
@@ -890,7 +890,7 @@ extend Value {
                 RuntimeSpec::Bare,
                 nia_target_config::BuildProfile::Release,
                 nia_target_config::CompilationMode::Normal,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
         );
         assert_ne!(
@@ -901,7 +901,7 @@ extend Value {
                 RuntimeSpec::Bare,
                 nia_target_config::BuildProfile::Debug,
                 nia_target_config::CompilationMode::Test,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
         );
         assert_eq!(

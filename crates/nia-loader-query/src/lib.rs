@@ -295,8 +295,8 @@ impl LoaderDatabase {
         let toolchain_identity = request
             .toolchain
             .as_deref()
-            .map(|toolchain| toolchain.identity().fingerprint())
-            .unwrap_or_else(nia_toolchain::ToolchainIdentityFingerprint::current);
+            .map(|toolchain| toolchain.identity().cache_fingerprint())
+            .unwrap_or_else(nia_toolchain::ToolchainCacheFingerprint::current);
         let cpu_features = request
             .cpu_features
             .unwrap_or_else(|| nia_target::CpuFeatures::baseline(target));
@@ -1130,7 +1130,7 @@ impl LoaderFactProvider for LoaderDatabase {
         self.db.context().runtime.clone()
     }
 
-    fn toolchain_identity(&self) -> nia_toolchain::ToolchainIdentityFingerprint {
+    fn toolchain_identity(&self) -> nia_toolchain::ToolchainCacheFingerprint {
         self.db.context().toolchain_identity
     }
 }
@@ -1322,7 +1322,9 @@ fn load_program_trace(
         RuntimeSpec::Bare,
         BuildProfile::Debug,
         CompilationMode::Normal,
-        tests::test_toolchain_layout().identity().fingerprint(),
+        tests::test_toolchain_layout()
+            .identity()
+            .cache_fingerprint(),
     );
     let db = QueryDb::new_registered(
         LoaderContext {
@@ -1347,7 +1349,9 @@ fn load_program_trace(
             profile: BuildProfile::default(),
             compilation_mode: CompilationMode::default(),
             runtime: RuntimeSpec::Bare,
-            toolchain_identity: tests::test_toolchain_layout().identity().fingerprint(),
+            toolchain_identity: tests::test_toolchain_layout()
+                .identity()
+                .cache_fingerprint(),
             // The same inputs as the fields above, as a loader derives it.
             frontend_cache_namespace: namespace,
             source_facts_cache_namespace: namespace,
@@ -1412,7 +1416,7 @@ pub(crate) struct LoaderContext {
     pub(crate) profile: BuildProfile,
     pub(crate) compilation_mode: CompilationMode,
     pub(crate) runtime: RuntimeSpec,
-    pub(crate) toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+    pub(crate) toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     frontend_cache_namespace: FrontendCacheNamespace,
     source_facts_cache_namespace: FrontendCacheNamespace,
     pub(crate) package_roots_with_used_paths: HashSet<nia_symbol::SymbolId>,

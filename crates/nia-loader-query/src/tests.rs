@@ -266,7 +266,7 @@ fn test_loader_context(
         RuntimeSpec::Bare,
         BuildProfile::Debug,
         CompilationMode::Normal,
-        test_toolchain_layout().identity().fingerprint(),
+        test_toolchain_layout().identity().cache_fingerprint(),
     );
     LoaderContext {
         entry_path: entry_path.clone(),
@@ -295,7 +295,7 @@ fn test_loader_context(
         profile: nia_target_config::BuildProfile::Debug,
         compilation_mode: nia_target_config::CompilationMode::Normal,
         runtime: RuntimeSpec::Bare,
-        toolchain_identity: test_toolchain_layout().identity().fingerprint(),
+        toolchain_identity: test_toolchain_layout().identity().cache_fingerprint(),
         // The same inputs as the fields above, as a loader derives it.
         frontend_cache_namespace: namespace,
         source_facts_cache_namespace: namespace,

@@ -129,7 +129,7 @@ pub struct LlvmCodegenOptions {
     /// Timing and counter emission mode.
     pub timings: nia_timing::TimingMode,
     /// Exact toolchain identity included in target fingerprints.
-    pub toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+    pub toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     /// Artifact target whose machine generates code; never the build host.
     pub target: nia_target::TargetConfig,
     /// Oldest processor of the target that the code may run on, already
@@ -170,7 +170,7 @@ impl Default for LlvmCodegenOptions {
         Self {
             optimization: OptimizationPolicy::default(),
             timings: nia_timing::TimingMode::Off,
-            toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint::current(),
+            toolchain_identity: nia_toolchain::ToolchainCacheFingerprint::current(),
             target: nia_target::TargetConfig::parse("x86_64-unknown-linux")
                 .expect("maintained target"),
             cpu: nia_target::CpuLevel::Baseline,

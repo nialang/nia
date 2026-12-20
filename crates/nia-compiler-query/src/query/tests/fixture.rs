@@ -335,7 +335,7 @@ impl LoadedProgramFixture {
             profile: nia_target_config::BuildProfile::Debug,
             compilation_mode: nia_target_config::CompilationMode::Normal,
             runtime: RuntimeSpec::Bare,
-            toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint::current(),
+            toolchain_identity: nia_toolchain::ToolchainCacheFingerprint::current(),
             modules: self.modules.clone(),
             diagnostics: Vec::new(),
         }

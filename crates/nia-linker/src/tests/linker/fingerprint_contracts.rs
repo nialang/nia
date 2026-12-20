@@ -18,14 +18,14 @@ fn link_result_fingerprint_depends_on_typed_identity_not_object_representation()
             .result_fingerprint(
                 linux(),
                 &paths,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
             .expect("path fingerprint"),
         options
             .result_fingerprint(
                 linux(),
                 &bytes,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
             .expect("bytes fingerprint")
     );
@@ -41,7 +41,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
         .result_fingerprint(
             linux(),
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("baseline fingerprint")
         .expect("cacheable link");
@@ -52,7 +52,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
     .result_fingerprint(
         linux(),
         &inputs,
-        nia_toolchain::ToolchainIdentityFingerprint::current(),
+        nia_toolchain::ToolchainCacheFingerprint::current(),
     )
     .expect("changed entry fingerprint")
     .expect("cacheable link");
@@ -66,7 +66,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
         .result_fingerprint(
             linux(),
             &changed_inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("changed object fingerprint")
         .expect("cacheable link");
@@ -74,7 +74,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
         .result_fingerprint(
             target("aarch64-unknown-linux"),
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("changed target fingerprint")
         .expect("cacheable link");
@@ -82,7 +82,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
         .result_fingerprint(
             linux(),
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::from_parts([9, 11]),
+            nia_toolchain::ToolchainCacheFingerprint::from_parts([9, 11]),
         )
         .expect("changed toolchain fingerprint")
         .expect("cacheable link");
@@ -91,7 +91,7 @@ fn link_result_fingerprint_tracks_inputs_options_and_linker_binary() {
         .result_fingerprint(
             linux(),
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("changed linker fingerprint")
         .expect("cacheable link");
@@ -164,7 +164,7 @@ fn static_archive_fingerprints_track_identity_and_contents_but_not_physical_path
             .result_fingerprint(
                 linux(),
                 &inputs,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
             .expect("static archive fingerprint")
             .expect("cacheable static archive link")
@@ -215,7 +215,7 @@ fn link_result_fingerprint_rejects_untracked_external_inputs() {
             .result_fingerprint(
                 linux(),
                 &inputs,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
             .expect("library cacheability"),
         None
@@ -226,7 +226,7 @@ fn link_result_fingerprint_rejects_untracked_external_inputs() {
             .result_fingerprint(
                 linux(),
                 &inputs,
-                nia_toolchain::ToolchainIdentityFingerprint::current(),
+                nia_toolchain::ToolchainCacheFingerprint::current(),
             )
             .expect("raw input cacheability"),
         None
@@ -239,7 +239,7 @@ fn link_result_fingerprint_rejects_untracked_external_inputs() {
         .result_fingerprint(
             linux(),
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("sysroot cacheability"),
         None
@@ -251,7 +251,7 @@ fn link_result_environment_match_tracks_toolchain_target_linker_and_options() {
     let root = nia_test_support::test_dir("linker-environment-match");
     let linker = fingerprint_linker(&root, b"linker-v1");
     let options = fingerprint_options(&linker);
-    let toolchain = nia_toolchain::ToolchainIdentityFingerprint::current();
+    let toolchain = nia_toolchain::ToolchainCacheFingerprint::current();
     let expected = options
         .result_environment_fingerprint(linux(), toolchain)
         .expect("environment fingerprint")
@@ -283,7 +283,7 @@ fn link_result_environment_match_tracks_toolchain_target_linker_and_options() {
             .matches_result_environment(
                 linux(),
                 components,
-                nia_toolchain::ToolchainIdentityFingerprint::from_parts([9, 10]),
+                nia_toolchain::ToolchainCacheFingerprint::from_parts([9, 10]),
             )
             .expect("changed toolchain environment")
     );
@@ -327,7 +327,7 @@ fn system_import_descriptions_are_target_identity_but_paths_are_not() {
         .result_fingerprint(
             windows,
             &inputs,
-            nia_toolchain::ToolchainIdentityFingerprint::current(),
+            nia_toolchain::ToolchainCacheFingerprint::current(),
         )
         .expect("system import fingerprint")
         .expect("cacheable link")

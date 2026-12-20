@@ -76,7 +76,7 @@ struct ToolchainComponents {
 impl ToolchainComponents {
     fn new(identity: &ToolchainIdentity) -> Self {
         Self {
-            compiler: text_fingerprint(COMPILER_CHECK_COMPILER_DOMAIN, identity.compiler_version()),
+            compiler: super::compiler_component(COMPILER_CHECK_COMPILER_DOMAIN, identity),
             resource_layout: integer_fingerprint(
                 COMPILER_CHECK_RESOURCE_LAYOUT_DOMAIN,
                 u64::from(identity.protocol_epoch()),
@@ -1027,12 +1027,6 @@ fn artifact_configuration_identity(configuration: &ArtifactConfiguration) -> Vec
 pub(super) fn bytes_fingerprint(domain: FingerprintDomain, bytes: &[u8]) -> QueryFingerprint {
     let mut builder = QueryFingerprintBuilder::new(domain);
     builder.write_bytes(bytes);
-    builder.finish()
-}
-
-fn text_fingerprint(domain: FingerprintDomain, text: &str) -> QueryFingerprint {
-    let mut builder = QueryFingerprintBuilder::new(domain);
-    builder.write_str(text);
     builder.finish()
 }
 

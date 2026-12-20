@@ -508,7 +508,7 @@ impl Driver {
         let link_fingerprint = match link_options.result_fingerprint(
             self.config.artifact_target,
             &objects.link_inputs,
-            self.config.toolchain.identity().fingerprint(),
+            self.config.toolchain.identity().cache_fingerprint(),
         ) {
             Ok(fingerprint) => fingerprint,
             Err(error) => return DriverOutput::from_error(DriverError::LinkerConfig(error)),
@@ -672,7 +672,7 @@ impl Driver {
         let archive_fingerprint = match archive_options.result_fingerprint(
             self.config.artifact_target,
             &objects.link_inputs,
-            self.config.toolchain.identity().fingerprint(),
+            self.config.toolchain.identity().cache_fingerprint(),
         ) {
             Ok(fingerprint) => fingerprint,
             Err(error) => return DriverOutput::from_error(DriverError::ArchiveConfig(error)),

@@ -76,7 +76,7 @@ pub(crate) struct LoadedProgramValue {
     pub(crate) profile: nia_target_config::BuildProfile,
     pub(crate) compilation_mode: nia_target_config::CompilationMode,
     pub(crate) runtime: RuntimeSpec,
-    pub(crate) toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+    pub(crate) toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     pub(crate) modules: Vec<LoadedModule>,
     pub(crate) diagnostics: ProgramDiagnosticBundles,
 }

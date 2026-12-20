@@ -768,7 +768,7 @@ impl ArchiveOptions {
     pub fn environment_fingerprint(
         &self,
         target: TargetConfig,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<ArchiveEnvironmentFingerprint, LinkerConfigError> {
         let program = self.tool.resolve()?;
         let program_path =
@@ -805,7 +805,7 @@ impl ArchiveOptions {
         &self,
         target: TargetConfig,
         inputs: &IncrementalLinkInputs<T>,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<ArchiveFingerprintSet, LinkerConfigError> {
         let environment = self.environment_fingerprint(target, toolchain_identity)?;
         let mut cache_key = QueryFingerprintBuilder::new(ARCHIVE_CACHE_KEY_DOMAIN);
@@ -836,7 +836,7 @@ impl ArchiveOptions {
         &self,
         target: TargetConfig,
         expected: ArchiveFingerprintComponents,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<bool, LinkerConfigError> {
         let current = self.environment_fingerprint(target, toolchain_identity)?;
         Ok(current.toolchain == expected.toolchain
@@ -1043,7 +1043,7 @@ impl LinkOptions {
         &self,
         target: TargetConfig,
         inputs: &IncrementalLinkInputs<T>,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<Option<LinkResultFingerprintSet>, LinkerConfigError> {
         let Some(environment) = self.result_environment_fingerprint(target, toolchain_identity)?
         else {
@@ -1104,7 +1104,7 @@ impl LinkOptions {
         &self,
         target: TargetConfig,
         expected: LinkResultFingerprintComponents,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<bool, LinkerConfigError> {
         let Some(current) = self.result_environment_fingerprint(target, toolchain_identity)? else {
             return Ok(false);
@@ -1122,7 +1122,7 @@ impl LinkOptions {
     pub fn result_environment_fingerprint(
         &self,
         target: TargetConfig,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
+        toolchain_identity: nia_toolchain::ToolchainCacheFingerprint,
     ) -> Result<Option<LinkResultEnvironmentFingerprint>, LinkerConfigError> {
         if self.sysroot.is_some() || !self.libraries.is_empty() || !self.raw_args.is_empty() {
             return Ok(None);
@@ -1570,7 +1570,7 @@ fn resolved_linker_path(program: &str) -> Option<PathBuf> {
 // Bind both restore paths to the same object layout as fresh emission.
 fn native_toolchain(
     domain: FingerprintDomain,
-    identity: nia_toolchain::ToolchainIdentityFingerprint,
+    identity: nia_toolchain::ToolchainCacheFingerprint,
 ) -> QueryFingerprintBuilder {
     let mut builder = QueryFingerprintBuilder::new(domain);
     for part in identity.parts() {

@@ -377,6 +377,17 @@ Before publication or reuse, every namespace directory is validated component
 by component beneath the invocation cache root, and records and mutation locks
 are opened without following symbolic links or reparse points. A cache miss or
 invalid record falls back to the in-memory query graph.
+
+`ToolchainIdentity` describes resource compatibility (version and protocol
+epoch). Development builds can have identical manifests and different
+compiler behavior. `ToolchainCacheFingerprint` therefore combines that
+contract with the BLAKE3 digest of the running executable. The process
+reads the image once. If reading fails, a process-local random identity
+isolates its cache entries. No installation path enters this fingerprint.
+The loader, compiler, code generator, linker and build actions use it.
+Source manifests, target settings and external tool inputs remain separate
+dependencies. The image digest cannot detect changes to those files.
+
 Loader, signature and diagnostic decoders share `nia_compat::decode`.
 Byte lengths and sequence counts must fit both the format limit and
 the remaining input. Counts of external source bytes are independent.
@@ -822,7 +833,7 @@ crate-level rustdoc is the detailed reference.
 | `nia-opt` | Declarative optimization policy matrix. |
 | `nia-package-metadata` | Relocation-independent package, module, and definition identities; stable type graphs. |
 | `nia-git` | Nia-owned Git transports (local, `git://`, HTTP(S), SSH), verified checkout of package dependencies, and the HTTPS fetch used by the registry client. |
-| `nia-toolchain` | Toolchain resource layout discovery and compatibility identity. |
+| `nia-toolchain` | Toolchain resource discovery, compatibility and compiler cache identity. |
 | `nia-alloc` | Process allocator (mimalloc) installed by every binary that compiles Nia; optional counting wrapper. |
 | **Test infrastructure and repository tooling** | |
 | `nia-test-support` | Resource-accounted child-process helpers for workspace tests. |

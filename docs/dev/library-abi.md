@@ -242,6 +242,17 @@ the standalone `--`.
 cargo test -p nia-cli --test cli -- --ignored --exact native_library::history::same_schema_compilers_exchange_historical_requirements
 ```
 
+Run the independent cache test with the same two compilers and flags.
+
+```sh
+cargo test -p nia-cli --test cli -- --ignored --exact native_library::history::distinct_compilers_do_not_share_semantic_or_native_products
+```
+
+It checks same-image warm hits and different-image misses in a shared
+directory. It changes output paths to exercise the object and link caches
+below the standalone action. It also compares a rejected method bound
+with a clean check, even if the older compiler accepted the call.
+
 Both directions still reject a foreign native index. This checks re-linking
 against persisted requirements within one development schema. It does not
 authorize loading a replacement built by another compiler into a running
@@ -674,6 +685,14 @@ entry compatibility. Generated bindings enter the same executable fact
 cache as ordinary source modules.
 
 ### Persistent function facts
+
+The frontend namespace includes the running compiler image and resource
+compatibility fields. Rebuilding the compiler with different bytes makes
+old certificates, facts, objects and link results ineligible for reuse,
+even within one protocol epoch. Moving an identical image preserves this
+part of the key. If the image cannot be read, the compiler limits reuse to
+the current process. Historical client requirements have a separate
+compatibility check and can outlive the producing compiler.
 
 The reachability pass can restore a function's complete semantic facts
 before checking the remaining functions. The key combines the owning

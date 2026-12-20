@@ -387,9 +387,15 @@ impl DriverActionExecutor {
             let contents = read_external_identity_input(action, &resolved, "read test input")?;
             contents.append_to(&mut encoded);
         }
-        let toolchain = self.invocation.toolchain.identity();
-        append_test_suite_bytes(&mut encoded, toolchain.compiler_version().as_bytes());
-        encoded.extend_from_slice(&toolchain.protocol_epoch().to_le_bytes());
+        for part in self
+            .invocation
+            .toolchain
+            .identity()
+            .cache_fingerprint()
+            .parts()
+        {
+            encoded.extend_from_slice(&part.to_le_bytes());
+        }
         tool.append_to(&mut encoded);
         append_test_suite_bytes(&mut encoded, &(environment.len() as u64).to_le_bytes());
         for (name, value) in environment {

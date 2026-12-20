@@ -46,7 +46,7 @@ impl Driver {
             let options = codegen_options(
                 preparation.optimization,
                 timings,
-                self.config.toolchain.identity().fingerprint(),
+                self.config.toolchain.identity().cache_fingerprint(),
                 self.config.artifact_target,
                 self.config.cpu,
             );
@@ -195,7 +195,7 @@ impl Driver {
                 codegen_options(
                     program.optimization,
                     timings,
-                    self.config.toolchain.identity().fingerprint(),
+                    self.config.toolchain.identity().cache_fingerprint(),
                     self.config.artifact_target,
                     self.config.cpu,
                 ),
@@ -358,7 +358,7 @@ impl Driver {
         let options = codegen_options(
             optimization,
             timings,
-            self.config.toolchain.identity().fingerprint(),
+            self.config.toolchain.identity().cache_fingerprint(),
             self.config.artifact_target,
             self.config.cpu,
         );
@@ -534,7 +534,7 @@ impl Driver {
                 codegen_options(
                     program.optimization,
                     timings,
-                    self.config.toolchain.identity().fingerprint(),
+                    self.config.toolchain.identity().cache_fingerprint(),
                     self.config.artifact_target,
                     self.config.cpu,
                 ),

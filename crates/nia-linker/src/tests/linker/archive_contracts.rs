@@ -32,7 +32,7 @@ fn archive_environment_fingerprint_tracks_tool_target_and_toolchain() {
     let tool = fingerprint_linker(&root, b"archive-tool-v1");
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
-    let toolchain = nia_toolchain::ToolchainIdentityFingerprint::from_parts([1, 2]);
+    let toolchain = nia_toolchain::ToolchainCacheFingerprint::from_parts([1, 2]);
     let baseline = options
         .environment_fingerprint(linux(), toolchain)
         .expect("baseline archive fingerprint");
@@ -52,7 +52,7 @@ fn archive_environment_fingerprint_tracks_tool_target_and_toolchain() {
     let toolchain_changed = options
         .environment_fingerprint(
             linux(),
-            nia_toolchain::ToolchainIdentityFingerprint::from_parts([3, 4]),
+            nia_toolchain::ToolchainCacheFingerprint::from_parts([3, 4]),
         )
         .expect("changed toolchain fingerprint");
     fs::write(&tool, b"archive-tool-v2").expect("change archive tool");
@@ -75,7 +75,7 @@ fn archive_result_fingerprint_tracks_typed_inputs_and_environment() {
     let inputs = link_inputs("first.o");
     let options =
         ArchiveOptions::default().with_tool(ArchiveTool::with_program(tool.to_string_lossy()));
-    let toolchain = nia_toolchain::ToolchainIdentityFingerprint::from_parts([1, 2]);
+    let toolchain = nia_toolchain::ToolchainCacheFingerprint::from_parts([1, 2]);
     let baseline = options
         .result_fingerprint(linux(), &inputs, toolchain)
         .expect("baseline archive result fingerprint");
@@ -140,7 +140,7 @@ fn archive_result_fingerprint_tracks_typed_inputs_and_environment() {
             .matches_result_environment(
                 linux(),
                 target_changed.components,
-                nia_toolchain::ToolchainIdentityFingerprint::from_parts([3, 4]),
+                nia_toolchain::ToolchainCacheFingerprint::from_parts([3, 4]),
             )
             .expect("mismatched archive result environment")
     );

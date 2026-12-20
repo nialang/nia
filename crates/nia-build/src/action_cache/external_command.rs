@@ -23,10 +23,10 @@ use nia_query::{
 use nia_toolchain::ToolchainIdentity;
 
 use super::{
-    ActionCacheInvalidation, ActionCacheMissReason, encoded_field_fits, ensure_cache_directory,
-    fingerprint_text, integer_component, logical_path_identity, open_cache_entry,
-    package_roots_identity, read_exact_or_corrupt, read_stream_fingerprint, read_stream_u64,
-    stream_has_trailing_byte, text_component, validate_cache_namespace, write_bytes,
+    ActionCacheInvalidation, ActionCacheMissReason, compiler_component, encoded_field_fits,
+    ensure_cache_directory, fingerprint_text, integer_component, logical_path_identity,
+    open_cache_entry, package_roots_identity, read_exact_or_corrupt, read_stream_fingerprint,
+    read_stream_u64, stream_has_trailing_byte, validate_cache_namespace, write_bytes,
     write_fingerprint,
 };
 #[cfg(test)]
@@ -292,10 +292,7 @@ impl ExternalCommandCacheIdentity {
             ),
             package_roots: component(EXTERNAL_COMMAND_PACKAGE_ROOTS_DOMAIN, &package_roots),
             outputs: component(EXTERNAL_COMMAND_OUTPUTS_DOMAIN, &outputs_identity),
-            compiler: text_component(
-                EXTERNAL_COMMAND_COMPILER_DOMAIN,
-                toolchain.compiler_version(),
-            ),
+            compiler: compiler_component(EXTERNAL_COMMAND_COMPILER_DOMAIN, toolchain),
             resource_layout: integer_component(
                 EXTERNAL_COMMAND_RESOURCE_LAYOUT_DOMAIN,
                 toolchain.protocol_epoch(),

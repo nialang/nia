@@ -340,7 +340,7 @@ pub(super) fn cache_key(
         invocation.toolchain.resource_root().join("std"),
         runner,
     )?;
-    for part in invocation.toolchain.identity().fingerprint().parts() {
+    for part in invocation.toolchain.identity().cache_fingerprint().parts() {
         hasher.update(&part.to_le_bytes());
     }
     let invocation_identity = BuildInvocationIdentity::from_invocation(invocation);

@@ -299,7 +299,7 @@ struct GeneratedFileToolchainComponents {
 impl GeneratedFileToolchainComponents {
     fn new(identity: &ToolchainIdentity) -> Self {
         Self {
-            compiler: text_component(GENERATED_FILE_COMPILER_DOMAIN, identity.compiler_version()),
+            compiler: compiler_component(GENERATED_FILE_COMPILER_DOMAIN, identity),
             resource_layout: integer_component(
                 GENERATED_FILE_RESOURCE_LAYOUT_DOMAIN,
                 identity.protocol_epoch(),
@@ -1190,9 +1190,11 @@ fn output_fingerprint(identity: &[u8]) -> QueryFingerprint {
     builder.finish()
 }
 
-fn text_component(domain: FingerprintDomain, value: &str) -> QueryFingerprint {
+fn compiler_component(domain: FingerprintDomain, identity: &ToolchainIdentity) -> QueryFingerprint {
     let mut builder = QueryFingerprintBuilder::new(domain);
-    builder.write_str(value);
+    for part in identity.cache_fingerprint().parts() {
+        builder.write_u64(part);
+    }
     builder.finish()
 }
 

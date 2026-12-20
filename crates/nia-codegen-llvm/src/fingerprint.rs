@@ -282,10 +282,7 @@ impl<'a> Encoder<'a> {
         CodegenUnitFingerprint::from_parts(self.builder.finish().parts())
     }
 
-    fn compiler_contract(
-        &mut self,
-        toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint,
-    ) {
+    fn compiler_contract(&mut self, toolchain_identity: nia_toolchain::ToolchainCacheFingerprint) {
         write_toolchain_identity(&mut self.builder, toolchain_identity);
         self.builder.write_u64(llvm_sys_version());
         self.builder.write_u64(nia_compat::abi::MANGLE);
@@ -2249,7 +2246,7 @@ impl<'a> Encoder<'a> {
 
 pub(super) fn write_toolchain_identity(
     builder: &mut QueryFingerprintBuilder,
-    identity: nia_toolchain::ToolchainIdentityFingerprint,
+    identity: nia_toolchain::ToolchainCacheFingerprint,
 ) {
     for part in identity.parts() {
         builder.write_u64(part);
@@ -3493,9 +3490,7 @@ mod tests {
             &declarations,
             &fixture.index,
             LlvmCodegenOptions {
-                toolchain_identity: nia_toolchain::ToolchainIdentityFingerprint::from_parts([
-                    9, 11,
-                ]),
+                toolchain_identity: nia_toolchain::ToolchainCacheFingerprint::from_parts([9, 11]),
                 ..LlvmCodegenOptions::default()
             },
             ArtifactTarget::NativeObject(&target),

@@ -19,8 +19,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const COMPATIBILITY_IDENTITY_DOMAIN: FingerprintDomain =
-    FingerprintDomain::new(nia_compat::identities::TOOLCHAIN_COMPATIBILITY.name);
+const CACHE_IDENTITY_DOMAIN: FingerprintDomain =
+    FingerprintDomain::new(nia_compat::identities::TOOLCHAIN_CACHE.name);
 const MAX_RESOURCE_MANIFEST_BYTES: usize = 64 * 1024;
 
 /// File name of the versioned compatibility manifest under a resource root.
@@ -33,18 +33,19 @@ pub struct ToolchainIdentity {
     protocol_epoch: u32,
 }
 
-/// Stable fingerprint of all fields in [`ToolchainIdentity`].
+/// Path-independent cache namespace for a resource contract and a running compiler.
+/// Compatible compilers can disagree about results within one development epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ToolchainIdentityFingerprint(nia_query::QueryFingerprint);
+pub struct ToolchainCacheFingerprint(nia_query::QueryFingerprint);
 
-impl ToolchainIdentityFingerprint {
-    /// Returns the identity fingerprint expected by this compiler build.
+impl ToolchainCacheFingerprint {
+    /// Returns the cache fingerprint for this build and its expected resources.
     pub fn current() -> Self {
         ToolchainIdentity {
             compiler_version: COMPILER_VERSION.to_string(),
             protocol_epoch: PROTOCOL_EPOCH,
         }
-        .fingerprint()
+        .cache_fingerprint()
     }
 
     /// Reconstructs a persisted fingerprint from its two 64-bit lanes.
@@ -70,12 +71,54 @@ impl ToolchainIdentity {
         self.protocol_epoch
     }
 
-    /// Computes a deterministic fingerprint over every compatibility field.
-    pub fn fingerprint(&self) -> ToolchainIdentityFingerprint {
-        let mut builder = QueryFingerprintBuilder::new(COMPATIBILITY_IDENTITY_DOMAIN);
+    /// Keys compiler results by exact producer image. A read failure must not
+    /// merge unrelated builds into a shared "unknown compiler" namespace.
+    pub fn cache_fingerprint(&self) -> ToolchainCacheFingerprint {
+        static IMAGE: std::sync::LazyLock<CompilerImage> = std::sync::LazyLock::new(|| {
+            CompilerImage::for_digest(
+                nia_package_metadata::compiler_image_digest()
+                    .ok()
+                    .map(|digest| *digest.as_bytes()),
+            )
+        });
+        self.cache_fingerprint_for(&IMAGE)
+    }
+
+    fn cache_fingerprint_for(&self, image: &CompilerImage) -> ToolchainCacheFingerprint {
+        let mut builder = QueryFingerprintBuilder::new(CACHE_IDENTITY_DOMAIN);
         builder.write_str(&self.compiler_version);
         builder.write_u64(u64::from(self.protocol_epoch));
-        ToolchainIdentityFingerprint(builder.finish())
+        match image {
+            CompilerImage::Verified(digest) => {
+                builder.write_u8(0);
+                builder.write_bytes(digest);
+            }
+            CompilerImage::ProcessOnly(nonce) => {
+                builder.write_u8(1);
+                for part in nonce {
+                    builder.write_u64(*part);
+                }
+            }
+        }
+        ToolchainCacheFingerprint(builder.finish())
+    }
+}
+
+enum CompilerImage {
+    Verified([u8; 32]),
+    ProcessOnly([u64; 2]),
+}
+
+impl CompilerImage {
+    fn for_digest(digest: Option<[u8; 32]>) -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        match digest {
+            Some(digest) => Self::Verified(digest),
+            None => {
+                let seed = RandomState::new();
+                Self::ProcessOnly([seed.hash_one(0u8), seed.hash_one(1u8)])
+            }
+        }
     }
 }
 
@@ -1462,12 +1505,18 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_fingerprint_is_path_independent_and_tracks_every_identity_field() {
+    fn cache_fingerprint_tracks_resources_and_compiler_without_paths() {
         let baseline = ToolchainIdentity {
             compiler_version: "compiler".to_string(),
             protocol_epoch: 1,
         };
-        let baseline_fingerprint = baseline.fingerprint();
+        let baseline_fingerprint = baseline.cache_fingerprint();
+        let image = |digest| baseline.cache_fingerprint_for(&CompilerImage::for_digest(digest));
+        assert_eq!(image(Some([1; 32])), image(Some([1; 32])));
+        assert_ne!(image(Some([1; 32])), image(Some([2; 32])));
+        assert_ne!(image(None), image(None));
+        assert_ne!(image(None), image(Some([0; 32])));
+        assert_eq!(baseline_fingerprint, baseline.cache_fingerprint());
         for changed in [
             ToolchainIdentity {
                 compiler_version: "changed".to_string(),
@@ -1478,16 +1527,16 @@ mod tests {
                 ..baseline.clone()
             },
         ] {
-            assert_ne!(baseline_fingerprint, changed.fingerprint());
+            assert_ne!(baseline_fingerprint, changed.cache_fingerprint());
         }
 
         assert_eq!(
-            ToolchainIdentityFingerprint::current(),
+            ToolchainCacheFingerprint::current(),
             ToolchainIdentity {
                 compiler_version: COMPILER_VERSION.to_string(),
                 protocol_epoch: PROTOCOL_EPOCH,
             }
-            .fingerprint()
+            .cache_fingerprint()
         );
     }
 }
