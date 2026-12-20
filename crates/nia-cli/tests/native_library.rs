@@ -14,6 +14,8 @@ mod callbacks;
 mod dependencies;
 #[path = "native_library/enums.rs"]
 mod enums;
+#[path = "native_library/history.rs"]
+mod history;
 #[path = "native_library/lifecycle.rs"]
 mod lifecycle;
 #[path = "native_library/platform.rs"]
@@ -793,6 +795,21 @@ fn check_reuses_only_matching_interfaces_without_installed_images() {
     cached_check(&root, &index, false, false);
 }
 
+fn assert_executable_cache(output: std::process::Output, hit: bool) {
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let record = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["counters"].is_object())
+        .expect("structured timing record");
+    assert_eq!(
+        record["counters"]["build.standalone_emit_hits"],
+        u64::from(hit),
+        "{log}"
+    );
+}
+
 #[test]
 fn static_library_supports_interface_only_checks_and_source_free_relinking() {
     let _resources = nia_test_support::acquire_test_resources(TestWorkload::Build);
@@ -842,20 +859,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
             .args(["--timings=detail", "--timings-format=json"])
             .output_timeout_in_session("link source-free static library")
     };
-    let assert_link = |output: std::process::Output, hit| {
-        let log = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{log}");
-        let record = log
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find(|record| record["counters"].is_object())
-            .expect("structured timing record");
-        assert_eq!(
-            record["counters"]["build.standalone_emit_hits"],
-            u64::from(hit),
-            "{log}"
-        );
-    };
     let run =
         || Command::new(&executable).output_timeout_for_runtime("run statically linked client");
     let missing = link();
@@ -866,9 +869,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
     assert!(!corrupt.status.success());
     assert!(String::from_utf8_lossy(&corrupt.stderr).contains("content mismatch"));
     fs::write(&archive, contents).unwrap();
-    assert_link(link(), false);
+    assert_executable_cache(link(), false);
     fs::remove_file(&executable).unwrap();
-    assert_link(link(), true);
+    assert_executable_cache(link(), true);
 
     fs::remove_file(&archive).unwrap();
     assert_eq!(run().status.code(), Some(42));
@@ -878,7 +881,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     }
     cached_check(&root, &index, true, true);
     assert_eq!(run().status.code(), Some(42));
-    assert_link(link(), false);
+    assert_executable_cache(link(), false);
     assert_eq!(run().status.code(), Some(43));
 }
 

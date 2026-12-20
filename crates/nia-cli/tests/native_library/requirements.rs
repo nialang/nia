@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{copy_image_to_client, support};
 use nia_test_support::{CommandExt, TestWorkload};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(super) fn publish(root: &Path, directory: &str, answer_type: &str, unused_type: &str) {
     publish_release(root, directory, answer_type, unused_type, "39", false);
@@ -131,6 +135,24 @@ fn publish_pointer_integer_effect(root: &Path, directory: &str, body: &str) {
     fs::remove_file(selection).unwrap();
 }
 
+/// Single-library clients must publish exactly the record for their alias.
+pub(super) fn only_sidecar(executable: &Path) -> PathBuf {
+    let mut directory = executable.as_os_str().to_owned();
+    directory.push(".requirements");
+    let directory = PathBuf::from(directory);
+    let expected = directory.join(format!("{}.nialibrq", blake3::hash(b"frames").to_hex()));
+    let paths = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "nialibrq")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(paths, std::slice::from_ref(&expected));
+    expected
+}
+
 fn build_client(source: &Path, index: &Path, executable: &Path) -> std::process::Output {
     support::nia_command()
         .args(["emit", "--exe"])
@@ -175,10 +197,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let build = |dir: &Path| build_client(&source, &dir.join("interface.nialib"), &executable);
     let original = build(&archive);
     assert!(original.status.success(), "{original:?}");
-    let mut directory = executable.as_os_str().to_owned();
-    directory.push(".requirements");
-    let sidecar = std::path::PathBuf::from(directory)
-        .join(format!("{}.nialibrq", blake3::hash(b"frames").to_hex()));
+    let sidecar = only_sidecar(&executable);
     let saved = fs::read(&sidecar).unwrap();
     let before = fs::read(&executable).unwrap();
     let changed = build(&shared);
@@ -327,16 +346,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let mut sidecar_directory = executable.as_os_str().to_owned();
-    sidecar_directory.push(".requirements");
-    let sidecar = fs::read_dir(std::path::PathBuf::from(sidecar_directory))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "nialibrq")
-        })
-        .expect("client requirements sidecar");
+    let sidecar = only_sidecar(&executable);
     let requirements = nia_package_metadata::library::ClientRequirements::read(
         &sidecar,
         nia_target::TargetConfig::host().unwrap(),
@@ -532,19 +542,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         "{}",
         String::from_utf8_lossy(&old_client.stderr)
     );
-    let sidecar_directory = client_project.join(format!(
-        "{}{}",
-        executable.file_name().unwrap().to_string_lossy(),
-        ".requirements"
-    ));
-    let sidecar = fs::read_dir(&sidecar_directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "nialibrq")
-        })
-        .expect("old client requirements sidecar");
+    let sidecar = only_sidecar(&executable);
     let old_requirements = nia_package_metadata::library::ClientRequirements::read(
         &sidecar,
         nia_target::TargetConfig::host().unwrap(),
@@ -681,19 +679,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&imported.stderr)
     );
 
-    let sidecar_directory = root.join(format!(
-        "{}{}",
-        executable.file_name().unwrap().to_string_lossy(),
-        ".requirements"
-    ));
-    let sidecar = fs::read_dir(sidecar_directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "nialibrq")
-        })
-        .expect("client callback requirements sidecar");
+    let sidecar = only_sidecar(&executable);
     let requirements = nia_package_metadata::library::ClientRequirements::read(
         &sidecar,
         nia_target::TargetConfig::host().unwrap(),
@@ -761,19 +747,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
         String::from_utf8_lossy(&imported.stderr)
     );
 
-    let sidecar_directory = root.join(format!(
-        "{}{}",
-        executable.file_name().unwrap().to_string_lossy(),
-        ".requirements"
-    ));
-    let sidecar = fs::read_dir(sidecar_directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "nialibrq")
-        })
-        .expect("client pointer requirements sidecar");
+    let sidecar = only_sidecar(&executable);
     let requirements = nia_package_metadata::library::ClientRequirements::read(
         &sidecar,
         nia_target::TargetConfig::host().unwrap(),

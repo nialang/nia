@@ -203,14 +203,49 @@ non-empty requirement beside the executable in a hashed, alias-specific
 native link inputs and updates or retires the sidecar only after executable
 emission succeeds, including a verified executable-cache hit. A failed
 replacement leaves the previous executable requirements intact.
-The Windows x64 CLI regression `independent_projects_exchange_persisted_requirements_across_library_releases`
+
+The CLI regression `independent_projects_exchange_persisted_requirements_across_library_releases`
 publishes v1 and v2 from separate provider directories, removes provider source
 files, and builds the client in a third directory. It verifies that the v2 image
 serves an unrecompiled v1 executable, that the saved v1 roots accept an added
 unrelated export, and that a v2 client's persisted roots reject a v1 provider
 even after the client source is edited to remove its calls. This is evidence for
-the same-build Windows x64 path only. It does not establish cross-compiler ABI
-compatibility or a stable Nia ABI.
+the same-build path on Windows x64 and Linux x86-64.
+
+### Comparing client requirements across compiler builds
+
+An index identifies its producing compiler image. An existing executable's
+requirements describe its consumed contracts independently of that image.
+The experimental [two-build test](../../crates/nia-cli/tests/native_library/history.rs)
+uses distinct compiler binaries with the same schema, protocol epoch, host
+target and toolchain resources. Each publishes its own static library and
+removes the provider source. A client can be rebuilt with the other
+compiler and that compiler's own index when the consumed callback contract
+narrows its retention effects. The other export can change in the opposite
+direction. Restoring a provider that retains more than the updated client
+allowed must fail and preserve both the executable and its requirements.
+
+The ordinary workspace regression runs the retention change with one
+compiler and a shared executable cache. It restores the first executable
+and its deleted sidecar, then checks that the replacement misses that
+cache entry. Restoring the replacement must reproduce its bytes and
+updated requirements. Repeating the first invocation must now fail
+before its previously verified warm entry can overwrite either file.
+The two-build test runs the same sequence in both directions.
+
+To run the test, set `NIA_TEST_PREVIOUS_COMPILER` to the absolute path of
+a trusted previous host compiler using this checkout's `lib`. Run the
+following command with the [usual host flags](testing.md#gates) before
+the standalone `--`.
+
+```sh
+cargo test -p nia-cli --test cli -- --ignored --exact native_library::history::same_schema_compilers_exchange_historical_requirements
+```
+
+Both directions still reject a foreign native index. This checks re-linking
+against persisted requirements within one development schema. It does not
+authorize loading a replacement built by another compiler into a running
+client, reading obsolete schemas or assuming ABI stability across releases.
 
 ## Units of publication
 
