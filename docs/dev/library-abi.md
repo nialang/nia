@@ -589,6 +589,18 @@ emitted symbols across different targets, establish an explicit witness
 component independent of the generic arguments, prove prebuilt generic object
 reuse, or provide process-unique instance ownership.
 
+The CLI test `provider_impl_edits_match_clean_specialization_and_diagnostics`
+keeps the client, template and import path fixed. It publishes the trait
+without an implementation, adds one, changes its associated result to an
+incompatible type, restores a compatible implementation with a different
+body, then removes it. Each release runs with a fresh cache and twice with
+one cache shared across releases. Successful edits must miss the previous
+executable entry. A repeat must restore the deleted executable and return
+the same value as a clean build. Rejections must leave no executable and
+reproduce the full diagnostic, including the call's byte range. This checks
+the visible result of changing the interface. It does not establish which
+individual semantic facts can be retained across that edit.
+
 The current library format does not carry prebuilt generic-instance objects.
 The optional native objects currently reused when source is available are
 compiler work products from the persistent codegen cache. Reuse requires the

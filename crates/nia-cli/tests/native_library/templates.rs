@@ -2,6 +2,9 @@
 use super::{Command, CommandExt, Path, TestWorkload, fs, support};
 use std::process::Output;
 
+#[path = "templates/candidates.rs"]
+mod candidates;
+
 fn publish(root: &Path, dir: &str, source: &str, selection: &str) -> Output {
     publish_for_target(root, dir, source, selection, None)
 }
