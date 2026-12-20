@@ -643,6 +643,11 @@ inferred constants. A default instance combines the trait arguments with
 the method arguments, keeping a separate ordered list for each kind.
 Receiver methods and associated functions use the same completion step.
 
+Before body checking, explicit type roots resolve both evaluated array lengths
+and symbolic const expressions. Reachability can then match an implementation
+parameter that occurs in both a receiver array length and a trait argument,
+even when the length was written as a computation such as `1 + 1`.
+
 Types synthesized during body checking use the same recursive alias normalizer
 as explicit types, including aliases nested in callable signatures and trait
 arguments. A body-local cache retains these additional normalized identities;

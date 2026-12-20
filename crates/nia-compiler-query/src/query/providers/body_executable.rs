@@ -39,16 +39,19 @@ fn checked_type_normalization(
     module_id: ModuleId,
     lowered: &nia_type_lower::TypeLowering,
     normalization: &Arc<TypeNormalization>,
+    array_lengths: &HashMap<nia_ids::GlobalConstExprId, u64>,
     symbolic_const_exprs: &HashMap<nia_ids::GlobalConstExprId, nia_ty::ConstGenericArg>,
 ) -> QueryResult<Arc<TypeNormalization>> {
-    if symbolic_const_exprs.is_empty() {
+    if array_lengths.is_empty() && symbolic_const_exprs.is_empty() {
         return Ok(Arc::clone(normalization));
     }
     let resolved = normalization.resolve_array_lengths(
         module_id,
         &db.context().type_store,
         &lowered.explicit_type_roots(),
-        &|id| symbolic_const_exprs.get(id).map(|arg| arg.value.clone()),
+        // Reachability can match the same const parameter through an array
+        // in the receiver and a trait argument. Both must see its value.
+        &|id| nia_const_check::resolve_type_const_expr(array_lengths, symbolic_const_exprs, id),
     )?;
     Ok(Arc::new(resolved))
 }
@@ -1862,6 +1865,7 @@ fn body_check_with_inputs(
         module_id,
         &lowered,
         &normalization.semantic,
+        body_const.array_lengths,
         body_const.symbolic_const_exprs,
     )?;
     let run_body_check =
@@ -2451,6 +2455,7 @@ fn checked_module_with_body_and_flow_check(
         module_id,
         &type_lowering.semantic,
         &type_normalization.semantic,
+        &const_eval.semantic.array_lengths,
         &const_eval.semantic.symbolic_const_exprs,
     )?;
     let static_check = db.get(StaticCheckQuery(module_id))?;
@@ -2599,6 +2604,7 @@ pub(super) fn executable_checked_module_with_body_and_flow_check(
         module_id,
         &type_lowering.semantic,
         &type_normalization.semantic,
+        &const_eval.array_lengths,
         &const_eval.symbolic_const_exprs,
     )?;
     Ok(CheckedModule {

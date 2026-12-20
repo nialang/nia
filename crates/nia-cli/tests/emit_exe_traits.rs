@@ -281,3 +281,45 @@ pub fun main(init: process::Init) process::ExitCode!() {
     let run = Command::new(&exe).status_timeout("run emitted executable");
     assert_eq!(run.code(), Some(0));
 }
+
+#[test]
+fn trait_reachability_matches_evaluated_receiver_lengths_to_const_arguments() {
+    let root = temp_dir("trait-reachability-lengths");
+    let main = root.join("main.nia");
+    let exe = root.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &main,
+        r#"
+using std::process;
+trait Width[N:usize] { fun width(self) usize; }
+extend[K:usize] (u8,[u8;K]) : Width[K] {
+    fun width(self) usize { K }
+}
+fun measure[R,N:usize](r:R) usize where R:Width[N] { r.width() }
+pub fun main(init: process::Init) process::ExitCode!() {
+    _ = init;
+    let a = measure[(u8,[u8;1+1]),2]((0,[0,1]));
+    let b = measure[(u8,[u8;4]),4]((0,[0,1,2,3]));
+    process::ExitCode((a*10+b) as i32)!
+}
+"#,
+    )
+    .unwrap();
+    let output = support::nia_command()
+        .args(["emit", "--exe"])
+        .arg(main)
+        .arg("-o")
+        .arg(&exe)
+        .output_timeout_for_build("emit trait impl with computed receiver lengths");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Command::new(exe)
+            .status_timeout("run trait impl with computed receiver lengths")
+            .code(),
+        Some(24)
+    );
+}
