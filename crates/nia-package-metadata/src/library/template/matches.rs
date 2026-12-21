@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One isolated operand stack per arm. Bindings extend the enclosing
-//! argument prefix only while that arm is active.
-use super::{Argument, Constraints, Pattern, Scope, Shape, Substitution, Term, Variant, pop};
+//! Match-specific coverage, pattern rendering and branch result checks.
+use super::{Argument, Constraints, Pattern, Scope, Shape, Substitution, Term, Variant};
 use std::collections::BTreeSet;
 
-type Stack = Vec<(Term, usize)>;
-
-pub(super) struct Frame<'a> {
-    outer: Stack,
-    depth: usize,
-    base: usize,
+pub(super) struct Arms<'a> {
     target: String,
     arguments: Vec<Argument>,
     variants: &'a [Variant],
@@ -20,21 +14,15 @@ pub(super) struct Frame<'a> {
     arms: Vec<String>,
 }
 
-impl<'a> Frame<'a> {
+impl<'a> Arms<'a> {
     pub(super) fn new(
         scope: &Scope<'a>,
         slot: u32,
         (ty, target): (Shape, String),
-        depth: usize,
-        base: usize,
-        outer: Stack,
     ) -> Result<Self, String> {
         let variants = scope.context.declaration(slot)?.variants()?;
         let arguments = ty.nominal_arguments(slot)?.to_vec();
         Ok(Self {
-            outer,
-            depth,
-            base,
             target,
             arguments,
             variants,
@@ -46,34 +34,31 @@ impl<'a> Frame<'a> {
         })
     }
 
-    fn close_arm(&mut self, stack: &mut Stack, locals: &mut Vec<Shape>) -> Result<(), String> {
-        if let Some(pattern) = self.pattern.take() {
-            let (ty, body) = pop(stack, &mut self.depth)?.into_value()?;
-            if let Some(previous) = &self.result
-                && *previous != ty
-            {
-                return Err("template match arm result mismatch".into());
+    pub(super) fn close_arm(&mut self, value: Option<(Shape, String)>) -> Result<(), String> {
+        match (self.pattern.take(), value) {
+            (Some(pattern), Some((ty, body))) => {
+                if let Some(previous) = &self.result
+                    && *previous != ty
+                {
+                    return Err("template match arm result mismatch".into());
+                }
+                self.result = Some(ty);
+                self.arms.push(format!("{pattern} => {body},"));
+                Ok(())
             }
-            self.result = Some(ty);
-            self.arms.push(format!("{pattern} => {body},"));
+            (None, None) => Ok(()),
+            _ => Err("expected one value per template match arm".into()),
         }
-        if !stack.is_empty() {
-            return Err("unexpected template match operands".into());
-        }
-        locals.truncate(self.base);
-        Ok(())
     }
 
     pub(super) fn arm(
         &mut self,
-        stack: &mut Stack,
         locals: &mut Vec<Shape>,
         params: usize,
         pattern: &Pattern,
         scope: &Scope<'_>,
         constraints: &Constraints<'_>,
     ) -> Result<(), String> {
-        self.close_arm(stack, locals)?;
         if self.fallback || self.covered.len() == self.variants.len() {
             return Err("unreachable template match arm".into());
         }
@@ -106,19 +91,13 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    pub(super) fn finish(
-        mut self,
-        stack: &mut Stack,
-        locals: &mut Vec<Shape>,
-    ) -> Result<(Term, usize), String> {
-        self.close_arm(stack, locals)?;
+    pub(super) fn finish(self) -> Result<Term, String> {
         if !self.fallback && self.covered.len() != self.variants.len() {
             return Err("non-exhaustive template match".into());
         }
-        *stack = self.outer;
         let ty = self.result.ok_or("empty template match")?;
         let text = format!("(match ({}) {{ {} }})", self.target, self.arms.join(" "));
-        Ok((Term::Value(ty, text), self.depth))
+        Ok(Term::Value(ty, text))
     }
 }
 

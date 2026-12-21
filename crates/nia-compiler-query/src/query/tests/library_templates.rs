@@ -1136,3 +1136,57 @@ pub fun read[T](x:Pick[T],y:T) T { match x { .Use { value:v, key:_ } => v, _ => 
         ]
     );
 }
+
+#[test]
+fn block_bindings_extend_only_their_lexical_prefix() {
+    use nia_package_metadata::library::{Linkage, Selection, template::Op};
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun choose[T](flag:bool,x:T,y:T) T {
+    let first = x;
+    if flag { let result = first; result } else { let result = y; result }
+}
+"#,
+    );
+    let selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["choose".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .unwrap()
+        .unwrap();
+    let ty = Op::Param { index: 0 };
+    let arg = |index| Op::Argument { index };
+    assert_eq!(
+        interface.templates[0].body,
+        [
+            Op::Block,
+            ty.clone(),
+            arg(1),
+            Op::Let,
+            arg(0),
+            Op::Block,
+            ty.clone(),
+            arg(3),
+            Op::Let,
+            arg(4),
+            Op::EndBlock,
+            Op::Block,
+            ty,
+            arg(2),
+            Op::Let,
+            arg(4),
+            Op::EndBlock,
+            Op::IfElse,
+            Op::EndBlock
+        ]
+    );
+}

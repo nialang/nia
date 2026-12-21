@@ -382,7 +382,10 @@ closed enums. Array lengths can combine
 For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
 for `T` when instantiated.
 
-The body must be a single tail expression or return. It can use the same
+A function body can start with initialized immutable `let` bindings and
+must end with a tail expression or a final `return` with a value. Nested
+blocks must produce a tail value. Early returns, loops, mutable bindings
+and assignments are unsupported. A template can use the same
 layout queries and `usize` arithmetic, read arguments and const parameters,
 construct and project tuples and named structs, and index arrays with an integer. Generic
 arithmetic requires an explicit matching operator bound with an `Output`
@@ -395,6 +398,9 @@ private or absent from the selection. Helpers may be generic or closed
 and must obey the same type and expression restrictions. Only selected
 functions become public. The index contains the implementation of each helper.
 Recursive calls are unsupported.
+
+An `if` expression needs a boolean condition, an `else` and matching
+branch types. Its branches can contain nested conditions and matches.
 
 A template can expose a public named struct through its signature, body
 or dependencies. For example, select `first` to publish this interface.
@@ -427,7 +433,8 @@ pub fun read[T](x: Pick[T], fallback: T) T {
 A client can call `data::read[i32](.Use(42), 0)` without the provider
 source. Unit, positional and named variants retain their discriminants.
 Each arm takes one variant pattern or a final wildcard and returns an
-expression. Payload fields can bind a local or use `_`. Nested match
+expression or a block with a tail value. Payload fields can bind a local
+or use `_`. Nested match
 expressions are supported. Open enums, nested payload patterns and
 multiple alternatives in an arm are rejected. Regenerate development
 indexes that used the previous struct table.

@@ -269,9 +269,11 @@ enum Input<'a> {
     Type(InternedTyId),
     Const(ConstGenericValue),
     Expr(&'a TypedExpr),
-    MatchStart(u32),
-    EnterArm(Vec<nia_ids::LocalId>),
-    Arm { pattern: Pattern, base: usize },
+    Function(&'a TypedBody),
+    Block(&'a TypedBody),
+    Emit(Op),
+    Enter(Vec<nia_ids::LocalId>),
+    Prefix { op: Op, base: usize },
     ConstExpr(&'a nia_const_ir::ResolvedConstExpr),
 }
 
@@ -410,21 +412,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
         if self.params.len() != sig.params.len() {
             return Err("missing parameter binding".into());
         }
-        let expr = match (body.stmts.as_slice(), body.tail.as_deref()) {
-            ([], Some(expr))
-            | (
-                [
-                    nia_body_ir::TypedStmt {
-                        kind: TypedStmtKind::Return(Some(expr)),
-                        ..
-                    },
-                ],
-                None,
-            ) => expr,
-            _ => return Err("expected a single result expression".into()),
-        };
-
-        self.encode(Input::Expr(expr))
+        self.encode(Input::Function(body))
     }
 
     fn predicates(
@@ -543,14 +531,25 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             }
 
             ops.push(match node {
-                Input::MatchStart(slot) => Op::Match { slot },
-                Input::EnterArm(locals) => {
+                Input::Function(body) | Input::Block(body) => {
+                    self.block(body, matches!(node, Input::Function(_)), &mut stack)?;
+                    continue;
+                }
+                Input::Expr(TypedExpr {
+                    kind: TypedExprKind::Block(body),
+                    ..
+                }) => {
+                    self.block(body, false, &mut stack)?;
+                    continue;
+                }
+                Input::Emit(op) => op,
+                Input::Enter(locals) => {
                     self.params.extend(locals);
                     continue;
                 }
-                Input::Arm { pattern, base } => {
+                Input::Prefix { op, base } => {
                     self.params.truncate(base);
-                    Op::Arm { pattern }
+                    op
                 }
                 Input::Type(ty) => self.ty(ty, &mut stack)?,
                 Input::Const(value) => self.constant(value, &mut stack)?,
@@ -835,12 +834,82 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
         })
     }
 
+    // Schedule in source order. Reverse traversal starts with all locals
+    // visible to the tail, then retracts each binding before its initializer.
+    fn block<'a>(
+        &self,
+        body: &'a TypedBody,
+        function: bool,
+        stack: &mut Vec<Input<'a>>,
+    ) -> Result<(), EncodeError> {
+        let (statements, tail) = match (body.stmts.as_slice(), body.tail.as_deref()) {
+            (stmts, Some(tail)) => (stmts, tail),
+            (
+                [
+                    stmts @ ..,
+                    nia_body_ir::TypedStmt {
+                        kind: TypedStmtKind::Return(Some(value)),
+                        ..
+                    },
+                ],
+                None,
+            ) if function => (stmts, value),
+            _ => return Err("expected a block result or final function return".into()),
+        };
+        if statements.is_empty() {
+            stack.push(Input::Expr(tail));
+            return Ok(());
+        }
+        if statements.len() > MAX_VALUE_PARTS / 3 {
+            return Err("too many template bindings".into());
+        }
+        let mut locals = Vec::with_capacity(statements.len());
+        stack.push(Input::Emit(Op::Block));
+        for stmt in statements {
+            let TypedStmtKind::Binding(binding) = &stmt.kind else {
+                return Err("expected an immutable template binding before the result".into());
+            };
+            if binding.is_mutable {
+                return Err("mutable template bindings are unsupported".into());
+            }
+            let value = binding
+                .value
+                .as_ref()
+                .ok_or("expected a template initializer")?;
+            stack.push(Input::Type(binding.ty));
+            stack.push(Input::Expr(value));
+            stack.push(Input::Prefix {
+                op: Op::Let,
+                base: self.params.len() + locals.len(),
+            });
+            locals.push(binding.local_id);
+        }
+        stack.push(Input::Expr(tail));
+        stack.push(Input::Enter(locals));
+        stack.push(Input::Emit(Op::EndBlock));
+        Ok(())
+    }
+
     fn expression<'a>(
         &mut self,
         expr: &'a TypedExpr,
         stack: &mut Vec<Input<'a>>,
     ) -> Result<Op, EncodeError> {
         Ok(match &expr.kind {
+            TypedExprKind::Bool(value) => Op::Bool { value: *value },
+            TypedExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let other = else_branch
+                    .as_deref()
+                    .ok_or("expected else in template if expression")?;
+                stack.push(Input::Expr(cond));
+                stack.push(Input::Block(then_branch));
+                stack.push(Input::Expr(other));
+                Op::IfElse
+            }
             TypedExprKind::Local(id) => Op::Argument {
                 index: self
                     .params

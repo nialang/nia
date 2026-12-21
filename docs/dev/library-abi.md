@@ -634,14 +634,31 @@ and substituted field types. An `enum_cast` checks the enum slot and
 integer destination. Conversion reads the discriminant using the
 backing integer's width and signedness.
 
-A `match` consumes an enum value once and saves the enclosing operand
-stack. Each `arm` has an explicit variant pattern with a binding mask in
-payload order, or a final wildcard. Bound fields extend the argument
-indices after the enclosing parameters and bindings for that arm only.
-Each arm starts with an empty operand stack and must leave one value.
-The reader rejects duplicate, unreachable or missing cases and unequal
-result types. `end_match` restores the enclosing stack and pushes the
-result. The generated expression evaluates only the selected arm.
+A `block` or `match` saves the enclosing operand stack and the length
+of the current argument list. Both kinds of scope count towards the same
+depth limit. The arguments begin with the function parameters, including
+the receiver if present. Local indices extend this prefix in declaration
+order. Each scope restores its own prefix and stack when it ends. The
+reader rejects crossed or missing terminators and extra operands.
+
+Each `let` in a block consumes exactly a type and a matching initializer
+value. Its immutable binding becomes visible after the initializer.
+`end_block` consumes one tail value and pushes the block expression.
+The generated code evaluates each initializer once, in order, even when
+the tail uses a binding multiple times. A final function return with
+a value supplies the function result. Returns inside nested blocks
+cannot be treated as block results and are rejected.
+
+A `match` consumes an enum value once. Each `arm` has an explicit variant
+pattern with a binding mask in payload order, or a final wildcard. Bound
+fields occupy local indices for that arm only. Each arm starts with an
+empty operand stack and must leave one value. The reader rejects duplicate,
+unreachable or missing cases and unequal result types. `end_match` pushes
+the result of the selected arm.
+
+The postfix `if_else` operation takes a boolean condition and two
+same-typed results. The decoder builds expressions for both branches.
+Only the selected branch executes, including its local initializers.
 
 Reachability starts at public functions. Follow signatures, type programs,
 bounds and checked bodies through nominal types, traits, implementations
@@ -658,10 +675,10 @@ primitives, type parameters, tuples, arrays, named structs, closed enums
 and associated type projections. The encoder handles scalar literals,
 parameter reads, direct calls, trait dispatch, tuple and named struct
 construction and projection, enum operations above, indexing and supported
-arithmetic. Match arms require one pattern and an expression body.
-Nested payload patterns, general control flow, closures and writable
-places remain outside this subset. The closed native export classifier
-has a separate value-type contract.
+arithmetic. Match arms require one pattern and a value expression or
+a block with a tail. Nested payload patterns, early returns, loops,
+closures, mutable bindings and writable places remain outside this
+subset. The closed native export classifier has a separate value-type contract.
 
 Each sequence allows up to 256 operations and depth 32, including after
 substitution. Tuples, binders and parameters each allow up to 64 entries.

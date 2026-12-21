@@ -211,7 +211,7 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
             return Err("too many template match arms".into());
         }
         stack.push(Input::Expr(&value.target));
-        stack.push(Input::MatchStart(slot));
+        stack.push(Input::Emit(Op::Match { slot }));
         for arm in &value.arms {
             let [pattern] = arm.patterns.as_slice() else {
                 return Err("expected one pattern per template match arm".into());
@@ -240,8 +240,12 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
                     }
                 }
             }
-            let TypedMatchArmBody::Expr(body) = &arm.body else {
-                return Err("expected expression arms in template match".into());
+            let body = match &arm.body {
+                TypedMatchArmBody::Expr(expr) => Input::Expr(expr),
+                TypedMatchArmBody::Block(block) => Input::Block(block),
+                TypedMatchArmBody::Stmt(_) => {
+                    return Err("expected a value in template match arm".into());
+                }
             };
             // The encoder visits right to left. Install bindings before the
             // arm body and pop them when its prefix is emitted.
@@ -249,12 +253,12 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
                 Some(index) => Pattern::Variant { index, bindings },
                 None => Pattern::Wildcard {},
             };
-            stack.push(Input::Arm {
-                pattern,
+            stack.push(Input::Prefix {
+                op: Op::Arm { pattern },
                 base: self.params.len(),
             });
-            stack.push(Input::Expr(body));
-            stack.push(Input::EnterArm(locals));
+            stack.push(body);
+            stack.push(Input::Enter(locals));
         }
         Ok(Op::EndMatch)
     }

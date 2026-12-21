@@ -3,6 +3,7 @@
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
 mod bounds;
 mod calls;
+mod flow;
 mod graph;
 mod matches;
 mod nominals;
@@ -120,6 +121,10 @@ pub enum Op {
     NominalType {
         slot: u32,
     },
+    IfElse,
+    Block,
+    Let,
+    EndBlock,
     Match {
         slot: u32,
     },
@@ -491,7 +496,7 @@ impl<'a> Scope<'a> {
             return Err("template expression too large".into());
         }
         let mut stack = Vec::new();
-        let mut frames: Vec<matches::Frame> = Vec::new();
+        let mut frames = Vec::new();
         let mut locals = Vec::new();
         for op in ops.iter().cloned() {
             let mut depth = 1;
@@ -646,19 +651,23 @@ impl<'a> Scope<'a> {
                         .into_type()?;
                     Term::Value(result, format!("{alias}::{name}({})", arguments.join(", ")))
                 }
-                Op::Match { slot } => {
-                    let target = pop(&mut stack, &mut depth)?.into_value()?;
-                    frames.push(matches::Frame::new(
-                        self,
-                        slot,
-                        target,
-                        depth,
-                        locals.len(),
-                        std::mem::take(&mut stack),
-                    )?);
-                    if frames.len() > 32 {
+                Op::IfElse => flow::conditional(&mut stack, &mut depth)?,
+                Op::Match { .. } | Op::Block => {
+                    if frames.len() >= 32 {
                         return Err("template expression too deep".into());
                     }
+                    let region = if let Op::Match { slot } = op {
+                        let target = pop(&mut stack, &mut depth)?.into_value()?;
+                        flow::Region::Match(Box::new(matches::Arms::new(self, slot, target)?))
+                    } else {
+                        flow::Region::Block(String::new())
+                    };
+                    frames.push(flow::Frame::open(region, depth, locals.len(), &mut stack));
+                    continue;
+                }
+                Op::Let => {
+                    let frame = frames.last_mut().ok_or("binding outside template block")?;
+                    frame.bind(&mut stack, &mut locals, params.len())?;
                     continue;
                 }
                 Op::Arm { pattern } => {
@@ -673,10 +682,10 @@ impl<'a> Scope<'a> {
                     )?;
                     continue;
                 }
-                Op::EndMatch => {
-                    let frame = frames.pop().ok_or("unexpected end of template match")?;
-                    let (term, match_depth) = frame.finish(&mut stack, &mut locals)?;
-                    depth = match_depth;
+                Op::EndMatch | Op::EndBlock => {
+                    let frame = frames.pop().ok_or("unexpected end of template scope")?;
+                    let (term, scope_depth) = frame.finish(&mut stack, &mut locals, op)?;
+                    depth = scope_depth;
                     term
                 }
                 Op::Argument { index } => Term::Value(
