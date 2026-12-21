@@ -83,6 +83,22 @@ pub(super) fn conditional(stack: &mut Stack, depth: &mut usize) -> Result<Term, 
     ))
 }
 
+pub(super) struct Local {
+    pub(super) ty: Shape,
+    pub(super) mutable: bool,
+}
+
+impl Local {
+    pub(super) fn read(&self, index: usize) -> Term {
+        let name = super::local_name(index);
+        if self.mutable {
+            Term::Writable(self.ty.clone(), name)
+        } else {
+            Term::Value(self.ty.clone(), name)
+        }
+    }
+}
+
 pub(super) enum Region<'a> {
     Block(String),
     Match(Box<Arms<'a>>),
@@ -108,8 +124,9 @@ impl<'a> Frame<'a> {
     pub(super) fn bind(
         &mut self,
         stack: &mut Stack,
-        locals: &mut Vec<Shape>,
+        locals: &mut Vec<Local>,
         params: usize,
+        mutable: bool,
     ) -> Result<(), String> {
         let Region::Block(code) = &mut self.region else {
             return Err("binding outside template block".into());
@@ -120,15 +137,51 @@ impl<'a> Frame<'a> {
             return Err("invalid template binding initializer".into());
         }
         let name = super::local_name(params + locals.len());
-        write!(code, "let {name}: {} = {value}; ", ty.spelling()).unwrap();
-        locals.push(ty);
+        let modifier = if mutable { "mut " } else { "" };
+        write!(code, "let {modifier}{name}: {} = {value}; ", ty.spelling()).unwrap();
+        locals.push(Local { ty, mutable });
+        Ok(())
+    }
+
+    pub(super) fn statement(
+        &mut self,
+        op: Op,
+        stack: &mut Stack,
+        constraints: &Constraints<'_>,
+    ) -> Result<(), String> {
+        let Region::Block(code) = &mut self.region else {
+            return Err("statement outside template block".into());
+        };
+        let (rhs, value) = pop(stack, &mut self.depth)?.into_value()?;
+        match op {
+            Op::Assign | Op::CompoundAssign { .. } => {
+                let (lhs, place) = pop(stack, &mut self.depth)?.into_writable()?;
+                let (output, symbol) = if let Op::CompoundAssign { op } = op {
+                    (constraints.arithmetic(op, &lhs, &rhs)?, op.symbol())
+                } else {
+                    (rhs, "")
+                };
+                if lhs != output {
+                    return Err("template assignment type mismatch".into());
+                }
+                write!(code, "{place} {symbol}= {value}; ").unwrap();
+            }
+            Op::Discard => write!(code, "_ = {value}; ").unwrap(),
+            Op::Statement if matches!(rhs, Shape::Tuple(fields) if fields.is_empty()) => {
+                write!(code, "{value}; ").unwrap()
+            }
+            _ => return Err("expected a unit template statement".into()),
+        }
+        if !stack.is_empty() {
+            return Err("unexpected template statement operands".into());
+        }
         Ok(())
     }
 
     fn close_branch(
         &mut self,
         stack: &mut Stack,
-        locals: &mut Vec<Shape>,
+        locals: &mut Vec<Local>,
     ) -> Result<Option<(Shape, String)>, String> {
         locals.truncate(self.base);
         match stack.len() {
@@ -141,7 +194,7 @@ impl<'a> Frame<'a> {
     pub(super) fn arm(
         &mut self,
         stack: &mut Stack,
-        locals: &mut Vec<Shape>,
+        locals: &mut Vec<Local>,
         params: usize,
         pattern: &Pattern,
         scope: &Scope<'_>,
@@ -158,7 +211,7 @@ impl<'a> Frame<'a> {
     pub(super) fn finish(
         mut self,
         stack: &mut Stack,
-        locals: &mut Vec<Shape>,
+        locals: &mut Vec<Local>,
         end: Op,
     ) -> Result<(Term, usize), String> {
         let value = self.close_branch(stack, locals)?;

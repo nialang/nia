@@ -130,7 +130,15 @@ pub enum Op {
     Not,
     IfElse,
     Block,
-    Let,
+    Let {
+        mutable: bool,
+    },
+    Assign,
+    CompoundAssign {
+        op: Arithmetic,
+    },
+    Statement,
+    Discard,
     EndBlock,
     Match {
         slot: u32,
@@ -355,6 +363,10 @@ enum Term {
     Type(Shape),
     Const(Length),
     Value(Shape, String),
+    Writable(Shape, String),
+    // A borrowed receiver denotes a pointer. It may be reborrowed or
+    // projected through, but is neither a Self value nor a writable slot.
+    BorrowedSelf { ty: Shape, mutable: bool },
 }
 
 impl Term {
@@ -368,9 +380,41 @@ impl Term {
     fn into_value(self) -> Result<(Shape, String), String> {
         match self {
             Self::Const(n) => Ok((Shape::USIZE, n.spelling())),
-            Self::Value(ty, text) => Ok((ty, text)),
-            Self::Type(_) => Err("expected template value".into()),
+            Self::Value(ty, text) | Self::Writable(ty, text) => Ok((ty, text)),
+            Self::Type(_) | Self::BorrowedSelf { .. } => Err("expected template value".into()),
         }
+    }
+
+    fn into_writable(self) -> Result<(Shape, String), String> {
+        match self {
+            Self::Writable(ty, name) => Ok((ty, name)),
+            _ => Err("expected a writable template place".into()),
+        }
+    }
+
+    // Nia implicitly dereferences a receiver for field access. Indexing
+    // a pointer instead addresses its pointee, even for &mut [T; N].
+    fn field_base(self) -> Self {
+        match self {
+            Self::BorrowedSelf { ty, mutable: true } => Self::Writable(ty, "self".into()),
+            Self::BorrowedSelf { ty, mutable: false } => Self::Value(ty, "self".into()),
+            other => other,
+        }
+    }
+
+    // Only storage projections preserve the base's write permission.
+    fn project(
+        self,
+        projection: impl FnOnce(Shape, String) -> Result<(Shape, String), String>,
+    ) -> Result<Self, String> {
+        let writable = matches!(self, Self::Writable(..));
+        let (ty, base) = self.into_value()?;
+        let (ty, text) = projection(ty, base)?;
+        Ok(if writable {
+            Self::Writable(ty, text)
+        } else {
+            Self::Value(ty, text)
+        })
     }
 
     fn index_value(self) -> Result<String, String> {
@@ -394,11 +438,7 @@ impl Term {
             (l, r) => {
                 let (lhs, left) = l.into_value()?;
                 let (rhs, right) = r.into_value()?;
-                let result = if lhs == Shape::USIZE && rhs == Shape::USIZE {
-                    Shape::USIZE
-                } else {
-                    constraints.arithmetic(op, &lhs, &rhs)?
-                };
+                let result = constraints.arithmetic(op, &lhs, &rhs)?;
                 Ok(Self::Value(
                     result,
                     format!("({left} {} {right})", op.symbol()),
@@ -452,7 +492,7 @@ struct Scope<'a> {
     context: Context<'a>,
     binders: &'a [Binder],
     self_ty: Option<Shape>,
-    receiver: bool,
+    receiver: Receiver,
 }
 impl<'a> Scope<'a> {
     fn new(binders: &'a [Binder], context: Context<'a>) -> Self {
@@ -460,7 +500,7 @@ impl<'a> Scope<'a> {
             context,
             binders,
             self_ty: None,
-            receiver: false,
+            receiver: Receiver::None,
         }
     }
     fn generics(&self) -> String {
@@ -693,9 +733,16 @@ impl<'a> Scope<'a> {
                     frames.push(flow::Frame::open(region, depth, locals.len(), &mut stack));
                     continue;
                 }
-                Op::Let => {
+                Op::Assign | Op::CompoundAssign { .. } | Op::Discard | Op::Statement => {
+                    let frame = frames
+                        .last_mut()
+                        .ok_or("statement outside template block")?;
+                    frame.statement(op, &mut stack, constraints)?;
+                    continue;
+                }
+                Op::Let { mutable } => {
                     let frame = frames.last_mut().ok_or("binding outside template block")?;
-                    frame.bind(&mut stack, &mut locals, params.len())?;
+                    frame.bind(&mut stack, &mut locals, params.len(), mutable)?;
                     continue;
                 }
                 Op::Arm { pattern } => {
@@ -716,19 +763,22 @@ impl<'a> Scope<'a> {
                     depth = scope_depth;
                     term
                 }
-                Op::Argument { index } => Term::Value(
-                    params
-                        .iter()
-                        .chain(&locals)
-                        .nth(index as usize)
-                        .ok_or("missing argument")?
-                        .clone(),
-                    if index == 0 && self.receiver {
-                        "self".into()
+                Op::Argument { index } => {
+                    let index = index as usize;
+                    if let Some(ty) = params.get(index) {
+                        match (index, self.receiver) {
+                            (0, Receiver::Value) => Term::Value(ty.clone(), "self".into()),
+                            (0, Receiver::Mutable | Receiver::ReadOnly) => Term::BorrowedSelf {
+                                ty: ty.clone(),
+                                mutable: self.receiver == Receiver::Mutable,
+                            },
+                            _ => Term::Value(ty.clone(), local_name(index)),
+                        }
                     } else {
-                        local_name(index as usize)
-                    },
-                ),
+                        let local = locals.get(index - params.len()).ok_or("missing argument")?;
+                        local.read(index)
+                    }
+                }
                 Op::TupleType { fields } | Op::Tuple { fields } => {
                     if fields == 1 || fields > 64 || fields as usize > stack.len() {
                         return Err("invalid tuple arity".into());
@@ -777,23 +827,27 @@ impl<'a> Scope<'a> {
                     self.struct_field(slot, index, constraints, pop(&mut stack, &mut depth)?)?
                 }
                 Op::TupleField { index } => {
-                    let (Shape::Tuple(fields), lhs) = pop(&mut stack, &mut depth)?.into_value()?
-                    else {
-                        return Err("expected tuple".into());
-                    };
-                    let ty = fields
-                        .into_iter()
-                        .nth(index as usize)
-                        .ok_or("invalid tuple field")?;
-                    Term::Value(ty, format!("({lhs}).{index}"))
+                    pop(&mut stack, &mut depth)?
+                        .field_base()
+                        .project(|ty, lhs| {
+                            let Shape::Tuple(fields) = ty else {
+                                return Err("expected tuple".into());
+                            };
+                            let ty = fields
+                                .into_iter()
+                                .nth(index as usize)
+                                .ok_or("invalid tuple field")?;
+                            Ok((ty, format!("({lhs}).{index}")))
+                        })?
                 }
                 Op::Index => {
                     let index = pop(&mut stack, &mut depth)?.index_value()?;
-                    let (Shape::Array(elem, _), lhs) = pop(&mut stack, &mut depth)?.into_value()?
-                    else {
-                        return Err("expected array".into());
-                    };
-                    Term::Value(*elem, format!("({lhs})[{index}]"))
+                    pop(&mut stack, &mut depth)?.project(|ty, lhs| {
+                        let Shape::Array(elem, _) = ty else {
+                            return Err("expected array".into());
+                        };
+                        Ok((*elem, format!("({lhs})[{index}]")))
+                    })?
                 }
             };
             if depth > 32 {

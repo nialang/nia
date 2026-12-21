@@ -74,6 +74,7 @@ pub struct Method {
 pub enum Receiver {
     Value,
     ReadOnly,
+    Mutable,
     None,
 }
 
@@ -116,7 +117,7 @@ pub(super) fn declarations(
             context,
             binders,
             self_ty: Some(Shape::SelfType),
-            receiver: false,
+            receiver: Receiver::None,
         };
         let path = format!("{}{}", decl.name, scope.generics());
         let super_predicate = Predicate {
@@ -322,7 +323,15 @@ impl Constraints<'_> {
         let receiver = if method.receiver == Receiver::None {
             None
         } else {
-            Some(pop(stack, depth)?.into_value()?)
+            let actual = pop(stack, depth)?;
+            Some(match (method.receiver, actual) {
+                (Receiver::ReadOnly, Term::BorrowedSelf { ty, .. })
+                | (Receiver::Mutable, Term::BorrowedSelf { ty, mutable: true }) => {
+                    (ty, "self".into())
+                }
+                (Receiver::Mutable, place) => place.into_writable()?,
+                (_, term) => term.into_value()?,
+            })
         };
         let (arguments, generics) =
             super::calls::generic_arguments(&method.binders, types, constants, stack, depth)?;
@@ -419,14 +428,15 @@ impl Methods<'_> {
                 context: self.context,
                 binders: &binders,
                 self_ty: Some(self.own_bound.subject.clone()),
-                receiver: method.receiver != Receiver::None,
+                receiver: method.receiver,
             };
-            if scope.receiver {
-                params.push(if method.receiver == Receiver::Value {
-                    "self".to_owned()
-                } else {
-                    "&self".to_owned()
-                });
+            if let Some(receiver) = match method.receiver {
+                Receiver::None => None,
+                Receiver::Value => Some("self"),
+                Receiver::ReadOnly => Some("&self"),
+                Receiver::Mutable => Some("&mut self"),
+            } {
+                params.push(receiver.to_owned());
                 types.push(self.own_bound.subject.clone());
             }
             if let Some(body) = body

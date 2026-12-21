@@ -576,8 +576,13 @@ the method's own parameters. The combined limit is 64. The reader maps
 the declaration's method slots into the body scope even when the trait and
 implementation have different arities. The method binder list and dispatch
 counts are mandatory. Regenerate older development indexes containing
-trait declarations. Mutable receivers and runtime-shared generic bodies
-remain unsupported.
+trait declarations or local bindings. The method receiver mode distinguishes
+no receiver, a value, a read-only borrow and a mutable borrow. Dispatch to
+`&mut self` requires a writable place or a reborrow of the enclosing mutable
+receiver. A borrowed receiver can supply a field access or a compatible
+receiver. It cannot be consumed as a `Self` value or reassigned. A mutable
+borrow can call a read-only method. Runtime-shared generic bodies remain
+unsupported.
 
 Trait methods may declare `where` predicates. The index stores
 them relative to the trait declaration and carries the same contract for
@@ -642,12 +647,24 @@ order. Each scope restores its own prefix and stack when it ends. The
 reader rejects crossed or missing terminators and extra operands.
 
 Each `let` in a block consumes exactly a type and a matching initializer
-value. Its immutable binding becomes visible after the initializer.
-`end_block` consumes one tail value and pushes the block expression.
-The generated code evaluates each initializer once, in order, even when
-the tail uses a binding multiple times. A final function return with
-a value supplies the function result. Returns inside nested blocks
-cannot be treated as block results and are rejected.
+value. The mandatory `mutable` flag declares the local's write permission.
+The binding becomes visible after its initializer. `end_block` consumes one
+tail value and pushes the block result. Unit blocks without a tail supply
+the empty tuple. A final function return supplies the function result.
+The reader rejects returns inside nested blocks.
+
+The reader derives write permission from the live local or receiver.
+Field, tuple and array projections preserve it. Ordinary parameters,
+pattern bindings, calls, constructed values and block, conditional and
+match results cannot serve as writable storage. An `assign` consumes the
+destination followed by a value of the same type. A `compound_assign`
+retains its arithmetic operator and requires its output to match the
+destination. Equal numeric scalars use the intrinsic result type. Other
+operands require an explicit bound and matching `Output`. The generated
+code retains one assignment, so each index is evaluated once before
+the right operand. A `statement` consumes a unit value and a `discard`
+explicitly ignores a value. Each statement starts and ends with an empty
+operand stack and executes in source order.
 
 A `match` consumes an enum value once. Each `arm` has an explicit variant
 pattern with a binding mask in payload order, or a final wildcard. Bound
@@ -657,7 +674,8 @@ unreachable or missing cases and unequal result types. `end_match` pushes
 the result of the selected arm.
 
 The postfix `if_else` operation takes a boolean condition and two
-same-typed results. The decoder builds expressions for both branches.
+same-typed results. An omitted `else` contributes the empty tuple. The
+decoder builds expressions for both branches.
 Only the selected branch executes, including its local initializers.
 The `and` and `or` operations require two booleans and preserve Nia's
 short-circuit evaluation. `not` requires a boolean or a `Not` bound.
@@ -683,9 +701,9 @@ and associated type projections. The encoder handles scalar literals,
 parameter reads, direct calls, trait dispatch, tuple and named struct
 construction and projection, enum operations above, indexing and supported
 arithmetic. Match arms require one pattern and a value expression or
-a block with a tail. Nested payload patterns, early returns, loops,
-closures, mutable bindings and writable places remain outside this
-subset. The closed native export classifier has a separate value-type contract.
+a block. Nested payload patterns, early returns, loops, closures, pointer
+indexing and writes through explicit pointer dereferences or globals, bitwise assignments and
+shift assignments remain outside this subset. The closed native export classifier has a separate value-type contract.
 
 Each sequence allows up to 256 operations and depth 32, including after
 substitution. Tuples, binders and parameters each allow up to 64 entries.

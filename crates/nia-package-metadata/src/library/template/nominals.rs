@@ -261,19 +261,20 @@ impl Scope<'_> {
         constraints: &Constraints<'_>,
         operand: Term,
     ) -> Result<Term, String> {
-        let (ty, lhs) = operand.into_value()?;
-        let field = self
-            .context
-            .declaration(slot)?
-            .fields()?
-            .get(index as usize)
-            .ok_or("unknown template struct field")?;
-        let substitution = Substitution {
-            owner: None,
-            arguments: ty.nominal_arguments(slot)?,
-        };
-        let result = substitution.instantiate_type(self, &field.ty, constraints)?;
-        Ok(Term::Value(result, format!("({lhs}).{}", field.name)))
+        operand.field_base().project(|ty, lhs| {
+            let field = self
+                .context
+                .declaration(slot)?
+                .fields()?
+                .get(index as usize)
+                .ok_or("unknown template struct field")?;
+            let substitution = Substitution {
+                owner: None,
+                arguments: ty.nominal_arguments(slot)?,
+            };
+            let result = substitution.instantiate_type(self, &field.ty, constraints)?;
+            Ok((result, format!("({lhs}).{}", field.name)))
+        })
     }
 
     pub(super) fn struct_literal(

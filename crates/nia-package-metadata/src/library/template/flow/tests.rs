@@ -47,7 +47,14 @@ fn conditional_requires_a_boolean_and_two_equal_value_types() {
 #[test]
 fn bindings_require_a_typed_initializer_and_cannot_escape() {
     let ty = Op::Param { index: 0 };
-    let block = vec![Op::Block, ty.clone(), arg(1), Op::Let, arg(3), Op::EndBlock];
+    let block = vec![
+        Op::Block,
+        ty.clone(),
+        arg(1),
+        Op::Let { mutable: false },
+        arg(3),
+        Op::EndBlock,
+    ];
     let text = render(block.clone()).unwrap();
     assert!(
         text.contains("let nia_query_arg3: nia_query_g0 = nia_query_arg1; nia_query_arg3"),
@@ -66,8 +73,14 @@ fn bindings_require_a_typed_initializer_and_cannot_escape() {
         assert!(render(bad).is_err());
     }
     for bad in [
-        vec![ty.clone(), arg(1), Op::Let, arg(3)],
-        vec![Op::Block, ty.clone(), arg(1), Op::Let, Op::EndBlock],
+        vec![ty.clone(), arg(1), Op::Let { mutable: false }, arg(3)],
+        vec![
+            Op::Block,
+            ty.clone(),
+            arg(1),
+            Op::Let { mutable: false },
+            Op::EndBlock,
+        ],
         vec![Op::Block, arg(1), arg(2), Op::EndBlock],
         vec![arg(1), Op::Block, Op::EndBlock],
         vec![Op::Block, arg(1)],
@@ -155,4 +168,62 @@ fn comparison_needs_the_exact_ordered_witness() {
     def.body.swap(0, 1);
     def.body[2] = Op::Compare { op: Comparison::Eq };
     assert!(def.validate().is_err());
+}
+
+#[test]
+fn stores_require_a_live_mutable_place_and_a_matching_value() {
+    let ty = Op::Param { index: 0 };
+    let prefix = vec![Op::Block, ty.clone(), arg(1), Op::Let { mutable: true }];
+    let block = |ops: Vec<Op>| [prefix.clone(), ops, vec![arg(3), Op::EndBlock]].concat();
+    let text = render(block(vec![arg(3), arg(2), Op::Assign])).unwrap();
+    let expected =
+        "let mut nia_query_arg3: nia_query_g0 = nia_query_arg1; nia_query_arg3 = nia_query_arg2;";
+    assert!(text.contains(expected), "{text}");
+    for ops in [
+        vec![arg(1), arg(2), Op::Assign],
+        vec![arg(3), arg(0), Op::Assign],
+        vec![
+            arg(3),
+            arg(2),
+            Op::CompoundAssign {
+                op: super::super::Arithmetic::Add,
+            },
+        ],
+        vec![arg(3), arg(3), arg(2), Op::Assign],
+        vec![arg(3), Op::Assign],
+        vec![arg(3), Op::Statement],
+        vec![Op::Block, arg(3), Op::EndBlock, arg(1), Op::Assign],
+        vec![arg(0), arg(3), arg(3), Op::IfElse, arg(1), Op::Assign],
+        vec![
+            arg(3),
+            arg(3),
+            Op::Tuple { fields: 2 },
+            Op::TupleField { index: 0 },
+            arg(1),
+            Op::Assign,
+        ],
+        vec![
+            ty.clone(),
+            arg(3),
+            Op::Let { mutable: false },
+            arg(4),
+            arg(2),
+            Op::Assign,
+        ],
+        vec![
+            Op::Block,
+            ty,
+            arg(2),
+            Op::Let { mutable: true },
+            arg(4),
+            Op::EndBlock,
+            Op::Discard,
+            arg(4),
+            arg(1),
+            Op::Assign,
+        ],
+    ] {
+        assert!(render(block(ops.clone())).is_err(), "{ops:?}");
+    }
+    assert!(render(vec![arg(1), arg(2), Op::Assign, arg(2)]).is_err());
 }

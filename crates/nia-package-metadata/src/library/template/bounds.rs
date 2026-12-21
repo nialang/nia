@@ -204,6 +204,11 @@ impl<'a> Constraints<'a> {
         lhs: &Shape,
         rhs: &Shape,
     ) -> Result<Shape, String> {
+        if lhs == rhs
+            && matches!(lhs, Shape::Primitive(ty) if !matches!(ty, super::Scalar::Bool | super::Scalar::Char))
+        {
+            return Ok(lhs.clone());
+        }
         let trait_id = match op {
             Arithmetic::Add => BuiltinTrait::Add,
             Arithmetic::Sub => BuiltinTrait::Sub,

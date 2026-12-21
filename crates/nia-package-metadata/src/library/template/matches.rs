@@ -53,7 +53,7 @@ impl<'a> Arms<'a> {
 
     pub(super) fn arm(
         &mut self,
-        locals: &mut Vec<Shape>,
+        locals: &mut Vec<super::flow::Local>,
         params: usize,
         pattern: &Pattern,
         scope: &Scope<'_>,
@@ -82,7 +82,10 @@ impl<'a> Arms<'a> {
         for (&bind, ty) in bindings.iter().zip(&variant.types) {
             if bind {
                 fields.push(super::local_name(params + locals.len()));
-                locals.push(substitution.instantiate_type(scope, ty, constraints)?);
+                locals.push(super::flow::Local {
+                    ty: substitution.instantiate_type(scope, ty, constraints)?,
+                    mutable: false,
+                });
             } else {
                 fields.push("_".into());
             }

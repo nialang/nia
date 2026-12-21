@@ -880,7 +880,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             stack.push(Input::Type(binding.ty));
             stack.push(Input::Expr(value));
             stack.push(Input::Prefix {
-                op: Op::Let,
+                op: Op::Let { mutable: false },
                 base: self.params.len() + locals.len(),
             });
             locals.push(binding.local_id);

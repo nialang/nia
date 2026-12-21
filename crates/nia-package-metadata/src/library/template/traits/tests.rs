@@ -1044,3 +1044,88 @@ fn mixed_trait_binders_validate_witness_kinds_and_values() {
     assert_eq!(toml::from_str::<Trait>(&serialized).unwrap(), decl);
     assert!(toml::from_str::<Trait>(&serialized.replacen("binders =", "arity =", 1)).is_err());
 }
+
+#[test]
+fn mutable_dispatch_requires_a_writable_receiver() {
+    let (mut root, mut decl) = fixture();
+    decl.methods[0].receiver = Receiver::Mutable;
+    let check = |t: &Template| bindings(std::slice::from_ref(t), std::slice::from_ref(&decl));
+    assert!(check(&root).unwrap_err().contains("writable"));
+    let dispatch = root.body.pop().unwrap();
+    let ty = Op::Param { index: 0 };
+    root.body = vec![
+        Op::Block,
+        ty.clone(),
+        Op::Argument { index: 0 },
+        Op::Let { mutable: true },
+        ty,
+        Op::Argument { index: 1 },
+        dispatch,
+        Op::EndBlock,
+    ];
+    assert!(check(&root).unwrap().contains("get(&mut self)"));
+    root.body[3] = Op::Let { mutable: false };
+    assert!(check(&root).unwrap_err().contains("writable"));
+}
+
+#[test]
+fn borrowed_self_is_not_a_value_or_reassignable_local() {
+    let (mut root, mut decl) = fixture();
+    let arg = Op::Argument { index: 0 };
+    let ty = Op::Param { index: 0 };
+    root.result = vec![ty.clone()];
+    decl.methods[0].result = vec![Op::SelfType];
+    let dispatch = root.body.pop().unwrap();
+    root.body = vec![
+        Op::Block,
+        ty.clone(),
+        arg.clone(),
+        Op::Let { mutable: true },
+        ty,
+        Op::Argument { index: 1 },
+        dispatch,
+        Op::EndBlock,
+    ];
+    for receiver in [Receiver::ReadOnly, Receiver::Mutable] {
+        decl.methods[0].receiver = receiver;
+        for body in [
+            vec![arg.clone()],
+            vec![
+                Op::Block,
+                arg.clone(),
+                arg.clone(),
+                Op::Assign,
+                arg.clone(),
+                Op::EndBlock,
+            ],
+        ] {
+            decl.defaults = vec![MethodBody {
+                method: 0,
+                predicates: vec![],
+                body,
+            }];
+            assert!(bindings(std::slice::from_ref(&root), std::slice::from_ref(&decl)).is_err());
+        }
+    }
+}
+
+#[test]
+fn array_receiver_pointer_does_not_index_the_borrowed_array() {
+    let array = Shape::Array(Box::new(Shape::USIZE), super::super::Length::Literal(2));
+    let mut scope = Scope::new(&[], Context::host());
+    scope.self_ty = Some(array.clone());
+    for receiver in [Receiver::ReadOnly, Receiver::Mutable] {
+        scope.receiver = receiver;
+        let result = scope.decode(
+            &[
+                Op::Argument { index: 0 },
+                Op::Literal { value: 0 },
+                Op::Index,
+            ],
+            std::slice::from_ref(&array),
+            &Constraints::default(),
+            &[],
+        );
+        assert!(result.is_err());
+    }
+}
