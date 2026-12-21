@@ -3,7 +3,11 @@
 //! Postfix records keep decoding flat even for invalid or deeply nested input.
 mod bounds;
 mod calls;
+mod graph;
+mod structs;
 mod substitution;
+use structs::Context;
+pub use structs::{Struct, StructField};
 mod traits;
 pub use calls::{bindings, native_library_calls};
 use substitution::Substitution;
@@ -14,6 +18,7 @@ pub const MAX_DEFINITIONS: usize = 256;
 use super::{MAX_VALUE_PARTS, Scalar, identifier, reserved_binding_name};
 use bounds::Constraints;
 pub use bounds::{Binding, Bound, Predicate};
+#[cfg(test)]
 use nia_target::TargetConfig;
 use serde::{Deserialize, Serialize};
 
@@ -104,7 +109,18 @@ pub enum Op {
     Tuple {
         fields: u32,
     },
-    Field {
+    StructType {
+        slot: u32,
+    },
+    StructLiteral {
+        slot: u32,
+        fields: Vec<u32>,
+    },
+    StructField {
+        slot: u32,
+        index: u32,
+    },
+    TupleField {
         index: u32,
     },
     Index,
@@ -150,6 +166,11 @@ enum Shape {
         trait_name: String,
         arguments: Vec<Argument>,
         associated: String,
+    },
+    Struct {
+        slot: u32,
+        name: String,
+        arguments: Vec<Argument>,
     },
     Param(u32),
     Primitive(Scalar),
@@ -208,6 +229,9 @@ impl Shape {
         match self {
             Self::Param(i) => format!("G{i}"),
             Self::SelfType => "Self".into(),
+            Self::Struct {
+                name, arguments, ..
+            } => format!("{name}{}", generic_suffix(arguments)),
             Self::Projection {
                 slot: _,
                 associated_index: _,
@@ -380,15 +404,15 @@ fn pop(stack: &mut Vec<(Term, usize)>, depth: &mut usize) -> Result<Term, String
 }
 
 struct Scope<'a> {
-    target: TargetConfig,
+    context: Context<'a>,
     binders: &'a [Binder],
     self_ty: Option<Shape>,
     receiver: bool,
 }
 impl<'a> Scope<'a> {
-    fn new(binders: &'a [Binder], target: TargetConfig) -> Self {
+    fn new(binders: &'a [Binder], context: Context<'a>) -> Self {
         Self {
-            target,
+            context,
             binders,
             self_ty: None,
             receiver: false,
@@ -444,7 +468,7 @@ impl<'a> Scope<'a> {
                     low,
                 } => {
                     let value = (u128::from(high) << 64) | u128::from(low);
-                    validate_integer(ty, negative, value, self.target.pointer_width())?;
+                    validate_integer(ty, negative, value, self.context.target.pointer_width())?;
                     Term::Value(
                         Shape::Primitive(ty),
                         format!(
@@ -499,7 +523,7 @@ impl<'a> Scope<'a> {
                     Term::Const(Length::Param(self.binder(index, Binder::Usize)?))
                 }
                 Op::Literal { value } => {
-                    if value > u64::MAX >> (64 - self.target.pointer_width()) {
+                    if value > u64::MAX >> (64 - self.context.target.pointer_width()) {
                         return Err("template integer is out of range for usize".into());
                     }
                     Term::Const(Length::Literal(value))
@@ -621,7 +645,16 @@ impl<'a> Scope<'a> {
                         Term::Value(ty, format!("({})", values.join(", ")))
                     }
                 }
-                Op::Field { index } => {
+                Op::StructType { slot } => {
+                    self.context.struct_type(slot, &mut stack, &mut depth)?
+                }
+                Op::StructLiteral { slot, fields } => {
+                    self.struct_literal(slot, &fields, constraints, &mut stack, &mut depth)?
+                }
+                Op::StructField { slot, index } => {
+                    self.struct_field(slot, index, constraints, pop(&mut stack, &mut depth)?)?
+                }
+                Op::TupleField { index } => {
                     let (Shape::Tuple(fields), lhs) = pop(&mut stack, &mut depth)?.into_value()?
                     else {
                         return Err("expected tuple".into());
@@ -661,7 +694,7 @@ impl<'a> Scope<'a> {
 impl Template {
     #[cfg(test)]
     fn shape(&self, ops: &[Op]) -> Result<Shape, String> {
-        Scope::new(&self.binders, TargetConfig::host().unwrap()).shape(ops)
+        Scope::new(&self.binders, Context::host()).shape(ops)
     }
 
     #[cfg(test)]
@@ -674,7 +707,7 @@ impl Template {
         index: u32,
         definitions: &[Template],
         traits: &[Trait],
-        target: TargetConfig,
+        context: Context<'_>,
     ) -> Result<String, String> {
         if self.name.as_ref().is_some_and(|name| {
             !identifier(name) || reserved_binding_name(name) || self.binders.is_empty()
@@ -684,7 +717,7 @@ impl Template {
         {
             return Err("invalid template name, arity or body size".into());
         }
-        let scope = Scope::new(&self.binders, target);
+        let scope = Scope::new(&self.binders, context);
         let generics = scope.generics();
         let constraints = Constraints::decode(&scope, &self.predicates, traits)?;
         let params = self
@@ -722,7 +755,7 @@ mod tests {
     use super::*;
 
     pub(super) fn bindings(definitions: &[Template], traits: &[Trait]) -> Result<String, String> {
-        super::bindings(definitions, traits, TargetConfig::host().unwrap())
+        super::bindings(definitions, traits, &[], TargetConfig::host().unwrap())
     }
 
     fn identity() -> Template {
@@ -1038,7 +1071,7 @@ mod tests {
             vec![arg.clone(), arg.clone()],
             vec![Op::Argument { index: 1 }],
             vec![Op::Constant { index: 0 }],
-            vec![arg.clone(), Op::Field { index: 0 }],
+            vec![arg.clone(), Op::TupleField { index: 0 }],
             vec![arg.clone(), arg.clone(), Op::Index],
             vec![arg.clone(), Op::Tuple { fields: 2 }],
             vec![arg; MAX_VALUE_PARTS + 1],

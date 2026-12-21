@@ -88,6 +88,8 @@ pub struct Interface {
     pub templates: Vec<Template>,
     #[serde(default)]
     pub traits: Vec<template::Trait>,
+    #[serde(default)]
+    pub structs: Vec<template::Struct>,
 }
 
 /// The part of a library contract that an already-built client actually
@@ -260,6 +262,7 @@ impl ClientRequirements {
             exports: self.exports.clone(),
             templates: vec![],
             traits: vec![],
+            structs: vec![],
         }
         .validate(target)
     }
@@ -2122,7 +2125,12 @@ impl Interface {
                 return Err(format!("conflicting template trait {}", declaration.name));
             }
         }
-        template::bindings(&self.templates, &self.traits, target)?;
+        for declaration in &self.structs {
+            if records.contains_key(declaration.name.as_str()) || !seen.insert(&declaration.name) {
+                return Err(format!("conflicting template struct {}", declaration.name));
+            }
+        }
+        template::bindings(&self.templates, &self.traits, &self.structs, target)?;
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -2477,6 +2485,7 @@ mod tests {
                 ],
             }],
             traits: vec![],
+            structs: vec![],
         };
         assert!(validate_template_dependency_calls(&interface, &[]).is_err());
 
@@ -2667,6 +2676,7 @@ mod tests {
                     series: "stable".into(),
                     templates: vec![],
                     traits: vec![],
+                    structs: vec![],
                     exports: vec![
                         Export {
                             name: "make".into(),
@@ -2718,6 +2728,7 @@ mod tests {
             series: "stable".into(),
             templates: vec![],
             traits: vec![],
+            structs: vec![],
             exports: vec![
                 Export {
                     name: "make".into(),
@@ -2774,6 +2785,7 @@ mod tests {
                         body: vec![literal],
                     }],
                     traits: vec![],
+                    structs: vec![],
                 },
                 target,
                 Linkage::Interface,
@@ -2859,6 +2871,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                 ],
                 templates: vec![],
                 traits: vec![],
+                structs: vec![],
             },
             target: TargetConfig::host().unwrap(),
             linkage: Linkage::Shared,
@@ -3530,6 +3543,7 @@ result = { parts = [{kind="scalar", ty="i32"}], layout = [{size=4, align=4}] }"#
             }],
             templates: Vec::new(),
             traits: Vec::new(),
+            structs: Vec::new(),
         };
         let error = interface
             .validate(TargetConfig::host().unwrap())

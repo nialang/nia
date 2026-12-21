@@ -1,25 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct calls retain the callee's own binders and evaluation boundary.
 use super::super::library_binding_module_name;
-use super::{Argument, Binder, MAX_DEFINITIONS, Op, Shape, Substitution, Template, Term, pop};
+use super::{Argument, Binder, Op, Shape, Substitution, Template, Term, pop};
 use std::fmt::Write;
 
 pub fn bindings(
     definitions: &[Template],
     traits: &[super::Trait],
+    structs: &[super::Struct],
     target: nia_target::TargetConfig,
 ) -> Result<String, String> {
-    if definitions.len() > MAX_DEFINITIONS {
-        return Err("too many template definitions".into());
-    }
-    if traits.len() > MAX_DEFINITIONS {
-        return Err("too many trait declarations".into());
-    }
-    let mut pending = Vec::new();
-    let mut seen = vec![false; traits.len()];
-    let mut work = Vec::new();
-    let mut visited = vec![false; definitions.len()];
-    let mut incoming = vec![0usize; definitions.len()];
+    super::graph::validate(definitions, traits, structs)?;
     let mut external_libraries = std::collections::BTreeSet::new();
     for op in definitions
         .iter()
@@ -39,71 +30,13 @@ pub fn bindings(
     for identity in external_libraries {
         writeln!(code, "using {};", library_binding_module_name(identity)).unwrap();
     }
-    for (i, d) in definitions.iter().enumerate() {
-        if d.name.is_some() {
-            work.push(i);
-        }
-    }
-    // Follow both kinds of edges from the public roots. A trait can
-    // introduce further bounds and calls from defaults and overrides.
-    loop {
-        while let Some(i) = work.pop() {
-            if std::mem::replace(visited.get_mut(i).ok_or("unknown template helper")?, true) {
-                continue;
-            }
-            pending.extend(references(&definitions[i].predicates));
-            for target in targets(&definitions[i].body) {
-                *incoming
-                    .get_mut(target)
-                    .ok_or("unknown template call target")? += 1;
-                work.push(target);
-            }
-        }
-        let Some(slot) = pending.pop() else { break };
-        let mark = seen.get_mut(slot).ok_or("unknown template trait")?;
-        if std::mem::replace(mark, true) {
-            continue;
-        }
-        let decl = &traits[slot];
-        pending.extend(references(&decl.predicates));
-        for method in &decl.methods {
-            pending.extend(references(&method.predicates));
-        }
-        pending.extend(
-            decl.supertraits
-                .iter()
-                .filter_map(|bound| match bound.target {
-                    super::TraitRef::Declared { slot } => Some(slot as usize),
-                    super::TraitRef::Builtin { .. } => None,
-                }),
-        );
-        for implementation in &decl.implementations {
-            pending.extend(references(&implementation.predicates));
-        }
-        for body in decl.bodies() {
-            work.extend(targets(body))
-        }
-    }
-    if visited.contains(&false) || seen.contains(&false) {
-        return Err("unreachable template dependency".into());
-    }
-    work.extend((0..definitions.len()).filter(|&i| incoming[i] == 0));
-    while let Some(i) = work.pop() {
-        for target in targets(&definitions[i].body) {
-            incoming[target] -= 1;
-            if incoming[target] == 0 {
-                work.push(target);
-            }
-        }
-    }
-    if incoming.iter().any(|&n| n != 0) {
-        return Err("recursive template dependency".into());
-    }
-    code.push_str(&super::traits::declarations(traits, definitions, target)?);
+    let context = super::Context { target, structs };
+    code.push_str(&context.declarations(traits)?);
+    code.push_str(&super::traits::declarations(traits, definitions, context)?);
     for (index, definition) in definitions.iter().enumerate() {
         code.push_str(
             &definition
-                .binding(index as u32, definitions, traits, target)
+                .binding(index as u32, definitions, traits, context)
                 .map_err(|reason| {
                     format!(
                         "invalid template `{}`: {reason}",
@@ -113,23 +46,6 @@ pub fn bindings(
         );
     }
     Ok(code)
-}
-
-fn references(predicates: &[super::Predicate]) -> impl Iterator<Item = usize> + '_ {
-    predicates
-        .iter()
-        .flat_map(|p| &p.bounds)
-        .filter_map(|bound| match bound.target {
-            super::TraitRef::Declared { slot } => Some(slot as usize),
-            super::TraitRef::Builtin { .. } => None,
-        })
-}
-
-fn targets(body: &[Op]) -> impl Iterator<Item = usize> + '_ {
-    body.iter().filter_map(|op| match op {
-        Op::Call { target, .. } => Some(*target as usize),
-        _ => None,
-    })
 }
 
 pub fn native_library_calls(
@@ -178,7 +94,7 @@ impl Template {
         args.reverse();
         let (substitutions, generics) =
             generic_arguments(&self.binders, types, constants, stack, depth)?;
-        let callee = super::Scope::new(&self.binders, caller.target);
+        let callee = super::Scope::new(&self.binders, caller.context);
         let callee_constraints =
             super::Constraints::decode(&callee, &self.predicates, caller_constraints.traits)?;
         // Splice each binder once. Re-decoding bounds the expanded type and

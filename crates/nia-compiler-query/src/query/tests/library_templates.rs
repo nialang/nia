@@ -609,6 +609,7 @@ where T: Child + Source[Item = usize]
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
+        &interface.structs,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render source-free template");
@@ -696,6 +697,7 @@ pub fun fallback[T](value: T) i32 where T: Source + Extra {
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
+        &interface.structs,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate method-where template");
@@ -800,6 +802,7 @@ where T: Measure
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
+        &interface.structs,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render associated const template");
@@ -885,6 +888,7 @@ where T: Measure
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
+        &interface.structs,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render type-level associated const template");
@@ -960,5 +964,76 @@ where T: Measure
             && error.contains("Value")
             && error.contains("unsupported generic associated constant operator"),
         "unexpected publication error: {error}"
+    );
+}
+
+#[test]
+fn template_struct_slots_follow_declarations_and_canonicalize_aliases() {
+    use nia_package_metadata::library::{
+        Linkage, Selection,
+        template::{Binder, Op},
+    };
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub struct Pair[N:usize,T] { items:[T;N], tag:i32 }
+type Alias[T] = Pair[2,T];
+pub struct Unused { a:bool }
+pub fun make[T](values:[T;2], key:i32) Alias[T] { Pair[2,T] { tag:key, items:values } }
+pub fun read[T](value:Pair[2,T]) i32 { value.tag }
+"#,
+    );
+    let mut selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["read".into(), "make".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let db = provider.database();
+    let interface = db.library_interface(&selection).unwrap().unwrap();
+    selection.templates.reverse();
+    let reversed = db.library_interface(&selection).unwrap().unwrap();
+    assert_eq!(interface, reversed);
+    assert_eq!(interface.structs.len(), 1);
+    let decl = &interface.structs[0];
+    assert_eq!(decl.name, "Pair");
+    assert_eq!(decl.binders, [Binder::Usize, Binder::Type]);
+    assert_eq!(decl.fields[0].name, "items");
+    assert_eq!(
+        decl.fields[0].ty,
+        [Op::Param { index: 1 }, Op::Constant { index: 0 }, Op::Array]
+    );
+    let make = &interface.templates[0];
+    let read = &interface.templates[1];
+    assert_eq!(
+        make.result,
+        [
+            Op::Literal { value: 2 },
+            Op::Param { index: 0 },
+            Op::StructType { slot: 0 }
+        ]
+    );
+    assert_eq!(read.parameters[0], make.result);
+    assert_eq!(&make.body[..3], make.result);
+    assert_eq!(
+        &make.body[3..],
+        [
+            Op::Argument { index: 1 },
+            Op::Argument { index: 0 },
+            Op::StructLiteral {
+                slot: 0,
+                fields: vec![1, 0]
+            }
+        ]
+    );
+    assert_eq!(
+        read.body,
+        [
+            Op::Argument { index: 0 },
+            Op::StructField { slot: 0, index: 1 }
+        ]
     );
 }

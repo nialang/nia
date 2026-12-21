@@ -11,7 +11,7 @@ pub(super) struct Substitution<'a> {
 }
 
 impl Substitution<'_> {
-    pub(super) fn method_type(
+    pub(super) fn instantiate_type(
         &self,
         scope: &super::Scope<'_>,
         ops: &[Op],
@@ -19,24 +19,7 @@ impl Substitution<'_> {
     ) -> Result<Shape, String> {
         // Never dispatch from a signature. An untrusted record could otherwise
         // recursively instantiate the very method currently being validated.
-        if ops.iter().any(|op| {
-            !matches!(
-                op,
-                Op::Param { .. }
-                    | Op::SelfType
-                    | Op::Constant { .. }
-                    | Op::Literal { .. }
-                    | Op::Primitive { .. }
-                    | Op::Array
-                    | Op::TupleType { .. }
-                    | Op::Layout { .. }
-                    | Op::Binary { .. }
-                    | Op::Projection { .. }
-                    | Op::ConstProjection { .. }
-            )
-        }) {
-            return Err("invalid trait method type operation".into());
-        }
+        validate_type_ops(ops)?;
         scope
             .decode(&self.expand(ops)?, &[], constraints, &[])?
             .into_type()
@@ -74,6 +57,33 @@ impl Substitution<'_> {
         }
         Ok(result)
     }
+}
+
+impl Op {
+    pub(super) fn is_type_operand(&self) -> bool {
+        matches!(
+            self,
+            Op::Param { .. }
+                | Op::SelfType
+                | Op::Constant { .. }
+                | Op::Literal { .. }
+                | Op::Primitive { .. }
+                | Op::Array
+                | Op::StructType { .. }
+                | Op::TupleType { .. }
+                | Op::Layout { .. }
+                | Op::Binary { .. }
+                | Op::Projection { .. }
+                | Op::ConstProjection { .. }
+        )
+    }
+}
+
+pub(super) fn validate_type_ops(ops: &[Op]) -> Result<(), String> {
+    if ops.len() > MAX_VALUE_PARTS || !ops.iter().all(Op::is_type_operand) {
+        return Err("invalid template type operation".into());
+    }
+    Ok(())
 }
 
 fn push(ops: &mut Vec<Op>, op: Op) -> Result<(), String> {
@@ -119,6 +129,14 @@ impl Shape {
                 return Ok(());
             }
             Self::Param(index) => Op::Param { index: *index },
+            Self::Struct {
+                slot, arguments, ..
+            } => {
+                for argument in arguments {
+                    argument.append(ops)?;
+                }
+                Op::StructType { slot: *slot }
+            }
             Self::Primitive(ty) => Op::Primitive { ty: *ty },
             Self::Tuple(fields) => {
                 for field in fields {

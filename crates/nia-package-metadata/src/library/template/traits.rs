@@ -2,11 +2,11 @@
 //! Interface-local trait slots. Dispatch stays open until client specialization.
 #[cfg(test)]
 mod tests;
+use super::Context;
 use super::{
     Argument, Binder, Bound, Constraints, MAX_DEFINITIONS, Op, Predicate, Scalar, Scope, Shape,
     Template, Term, identifier, pop, reserved_binding_name,
 };
-use nia_target::TargetConfig;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -89,7 +89,7 @@ pub enum MemberType {
 pub(super) fn declarations(
     traits: &[Trait],
     definitions: &[Template],
-    target: TargetConfig,
+    context: Context<'_>,
 ) -> Result<String, String> {
     if traits.len() > MAX_DEFINITIONS {
         return Err("too many trait declarations".into());
@@ -113,7 +113,7 @@ pub(super) fn declarations(
         }
         let binders = &decl.binders;
         let scope = Scope {
-            target,
+            context,
             binders,
             self_ty: Some(Shape::SelfType),
             receiver: false,
@@ -207,7 +207,7 @@ pub(super) fn declarations(
             writeln!(code, "const {}: {};", value.name, ty.spelling()).unwrap();
         }
         Methods {
-            target,
+            context,
             decl,
             definitions,
             binders,
@@ -223,7 +223,7 @@ pub(super) fn declarations(
                 decl,
                 traits,
                 definitions,
-                target,
+                context,
                 &mut code,
             )?;
             if !headers.insert(header) {
@@ -332,7 +332,7 @@ impl Constraints<'_> {
             owner: Some(bound),
             arguments: &arguments,
         };
-        let resolve = |ty: &[Op]| substitution.method_type(scope, ty, self);
+        let resolve = |ty: &[Op]| substitution.instantiate_type(scope, ty, self);
         let mut values = Vec::new();
         for ((actual, text), formal) in args.into_iter().rev().zip(&method.parameters) {
             if actual != resolve(formal)? {
@@ -362,7 +362,7 @@ impl Trait {
 }
 
 struct Methods<'a> {
-    target: TargetConfig,
+    context: Context<'a>,
     decl: &'a Trait,
     definitions: &'a [Template],
     binders: &'a [Binder],
@@ -416,7 +416,7 @@ impl Methods<'_> {
                 arguments: &arguments,
             };
             let scope = Scope {
-                target: self.target,
+                context: self.context,
                 binders: &binders,
                 self_ty: Some(self.own_bound.subject.clone()),
                 receiver: method.receiver != Receiver::None,
@@ -452,11 +452,12 @@ impl Methods<'_> {
                 .entries
                 .extend(method_constraints.entries.iter().cloned());
             for ops in &method.parameters {
-                let ty = substitution.method_type(&scope, ops, &body_constraints)?;
+                let ty = substitution.instantiate_type(&scope, ops, &body_constraints)?;
                 params.push(format!("arg{}: {}", types.len(), ty.spelling()));
                 types.push(ty);
             }
-            let result = substitution.method_type(&scope, &method.result, &body_constraints)?;
+            let result =
+                substitution.instantiate_type(&scope, &method.result, &body_constraints)?;
             write!(
                 code,
                 "fun {}{}({}) {}{}",
@@ -552,7 +553,7 @@ impl Implementation {
         decl: &Trait,
         traits: &[Trait],
         definitions: &[Template],
-        target: TargetConfig,
+        context: Context<'_>,
         code: &mut String,
     ) -> Result<String, String> {
         if self.binders.len() > 64
@@ -562,7 +563,7 @@ impl Implementation {
         {
             return Err("trait implementation arity mismatch".into());
         }
-        let scope = Scope::new(&self.binders, target);
+        let scope = Scope::new(&self.binders, context);
         let subject = scope.shape(&self.subject)?;
         let arguments = scope.trait_arguments(&decl.binders, &self.arguments, None)?;
         let associated = self
@@ -627,7 +628,7 @@ impl Implementation {
             constraints.entries.push(own_bound.clone());
         }
         Methods {
-            target,
+            context,
             decl,
             definitions,
             binders: &self.binders,
@@ -652,22 +653,7 @@ impl Scope<'_> {
         ) {
             return self.decode(body, &[], constraints, &[])?.into_value();
         }
-        if body.iter().any(|op| {
-            !matches!(
-                op,
-                Op::Param { .. }
-                    | Op::Primitive { .. }
-                    | Op::SelfType
-                    | Op::Projection { .. }
-                    | Op::Array
-                    | Op::TupleType { .. }
-                    | Op::Constant { .. }
-                    | Op::Literal { .. }
-                    | Op::Layout { .. }
-                    | Op::ConstProjection { .. }
-                    | Op::Binary { .. }
-            )
-        }) {
+        if !body.iter().all(Op::is_type_operand) {
             return Err("runtime operation in associated constant".into());
         }
         let Term::Const(value) = self.decode(body, &[], constraints, &[])? else {

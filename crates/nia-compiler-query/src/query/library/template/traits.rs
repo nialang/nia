@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Resolve trait declarations in their owning modules before encoding calls.
 use super::{
-    CompilerDatabase, GenericParamSignatureKind, GlobalDefId, InternedTyId, ItemSignaturesQuery,
-    QueryResult, SymbolId, TyKind, TypeNormalizationQuery,
+    CompilerDatabase, EncodeError, GenericParamSignatureKind, GlobalDefId, InternedTyId,
+    ItemSignaturesQuery, SymbolId, TyKind, TypeNormalizationQuery,
 };
 use nia_ids::{ReceiverKind, TraitId, Visibility};
 use nia_item_signatures::TraitSignature;
@@ -15,25 +15,9 @@ pub(super) struct Traits {
     ids: Vec<GlobalDefId>,
     methods: Vec<Vec<GlobalDefId>>,
     pub(super) declarations: Vec<Trait>,
-    native_functions: std::collections::HashMap<GlobalDefId, super::NativeFunctionCall>,
 }
 
 impl Traits {
-    pub(super) fn native_functions(
-        &self,
-    ) -> &std::collections::HashMap<GlobalDefId, super::NativeFunctionCall> {
-        &self.native_functions
-    }
-
-    pub(super) fn with_native_functions(
-        native_functions: std::collections::HashMap<GlobalDefId, super::NativeFunctionCall>,
-    ) -> Self {
-        Self {
-            native_functions,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn slot(&self, id: GlobalDefId) -> Result<u32, &'static str> {
         self.ids
             .iter()
@@ -69,17 +53,31 @@ impl Traits {
             .ok_or("unknown trait associated value")?;
         Ok((slot, index as u32))
     }
-    pub(super) fn register(
+    pub(super) fn register_bounds<'a>(
         &mut self,
-        functions: &mut super::Functions,
-        db: &CompilerDatabase,
+        dependencies: &mut super::Dependencies<'_>,
+        kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
+        predicates: &[nia_item_signatures::WherePredicateSignature],
+    ) -> Result<(), EncodeError> {
+        for bound in predicates.iter().flat_map(|p| &p.bounds) {
+            if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty) {
+                self.register(dependencies, *def_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn register(
+        &mut self,
+        dependencies: &mut super::Dependencies<'_>,
         id: GlobalDefId,
-    ) -> QueryResult<Result<(), String>> {
+    ) -> Result<(), EncodeError> {
+        let db = dependencies.db;
         if self.ids.contains(&id) {
-            return Ok(Ok(()));
+            return Ok(());
         }
         if self.ids.len() >= MAX_DEFINITIONS {
-            return Ok(Err("too many template traits".into()));
+            return Err("too many template traits".into());
         }
         let owner = id.module_id;
         let defs = db.source_definitions(owner)?;
@@ -88,27 +86,19 @@ impl Traits {
             defs.defs.get(id.def_id),
             signatures.semantic.traits.get(&id.def_id),
         ) else {
-            return Ok(Err("missing template trait definition".into()));
+            return Err("missing template trait definition".into());
         };
         if def.visibility != Visibility::Public || def.parent.is_some() {
-            return Ok(Err(
-                "template traits must be public top-level declarations".into()
-            ));
+            return Err("template traits must be public top-level declarations".into());
         }
         let Some(name) = db.source_symbol_text(def.name) else {
-            return Ok(Err("missing trait name".into()));
+            return Err("missing trait name".into());
         };
         let store = db.type_store();
         let normalized = db.db.get(TypeNormalizationQuery(owner))?;
         let kind = |ty| store.get(normalized.semantic.normalize(ty));
-        let mut declaration = match declaration(db, id, name.to_string(), sig, kind) {
-            Ok(value) => value,
-            Err(reason) => {
-                return Ok(Err(format!(
-                    "unsupported template trait `{name}`: {reason}"
-                )));
-            }
-        };
+        let mut declaration = declaration(db, id, name.to_string(), sig, kind)
+            .map_err(|reason| format!("unsupported template trait `{name}`: {reason}"))?;
         // Register identity before visiting bodies and implementation bounds.
         let slot = self.ids.len();
         self.ids.push(id);
@@ -122,107 +112,74 @@ impl Traits {
                 .collect(),
         );
         self.declarations.push(declaration.clone());
-        let native_functions = self.native_functions.clone();
         for supertrait in &sig.supertraits {
             let Some(TyKind::Nominal { def_id, .. }) = kind(supertrait.ty) else {
-                return Ok(Err(format!("unsupported supertrait of {name}")));
+                return Err(format!("unsupported supertrait of {name}").into());
             };
-            if let Err(reason) = self.register(functions, db, *def_id)? {
-                return Ok(Err(reason));
-            }
+            self.register(dependencies, *def_id)?;
         }
-        for bound in sig.where_predicates.iter().flat_map(|p| &p.bounds) {
-            if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
-                && let Err(reason) = self.register(functions, db, *def_id)?
-            {
-                return Ok(Err(reason));
-            }
-        }
+        self.register_bounds(dependencies, kind, &sig.where_predicates)?;
         for method in &sig.methods {
-            for bound in method
-                .signature
-                .where_predicates
-                .iter()
-                .flat_map(|p| &p.bounds)
-            {
-                if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
-                    && let Err(reason) = self.register(functions, db, *def_id)?
-                {
-                    return Ok(Err(reason));
-                }
-            }
+            self.register_bounds(dependencies, kind, &method.signature.where_predicates)?;
         }
         let lengths = db.db.get(super::ConstArrayLengthsQuery(owner))?;
-        let encoded_supertraits =
-            (|| -> Result<Vec<nia_package_metadata::library::template::Bound>, String> {
-                let mut encoded = Vec::new();
-                let mut encoder = super::Encoder {
-                    definitions: functions,
-                    traits: self,
-                    generics: &sig.generic_params,
-                    params: Vec::new(),
-                    lengths: &lengths,
-                    kind,
-                    native_functions: &native_functions,
-                };
-                for supertrait in &sig.supertraits {
-                    let Some(TyKind::Nominal {
-                        def_id,
-                        args,
-                        const_args,
-                    }) = kind(supertrait.ty)
-                    else {
-                        return Err(format!("unsupported supertrait of {name}"));
-                    };
-                    let target = self.slot(*def_id)?;
-                    let associated_names = self.declarations[target as usize].associated.clone();
-                    let mut bindings = Vec::new();
-                    for binding in &supertrait.associated_type_bindings {
-                        let Some(member) = associated_names.iter().find(|member| {
-                            SymbolId::from_stable_hash(nia_symbol::stable_hash(member))
-                                == binding.name
-                        }) else {
-                            return Err("unknown supertrait associated type".into());
-                        };
-                        bindings.push(nia_package_metadata::library::template::Binding {
-                            name: member.clone(),
-                            ty: encoder
-                                .encode(super::Input::Type(binding.ty))
-                                .map_err(str::to_owned)?,
-                        });
-                    }
-                    encoded.push(nia_package_metadata::library::template::Bound {
-                        target: nia_package_metadata::library::template::TraitRef::Declared {
-                            slot: target,
-                        },
-                        arguments: encoder.trait_arguments(
-                            &self.declarations[target as usize].binders,
-                            args,
-                            const_args,
-                        )?,
-                        bindings,
-                    });
-                }
-                Ok(encoded)
-            })();
-        declaration.supertraits = match encoded_supertraits {
-            Ok(value) => value,
-            Err(reason) => return Ok(Err(reason)),
-        };
-        let predicates = {
+        declaration.supertraits = {
+            let mut encoded = Vec::new();
             let mut encoder = super::Encoder {
-                definitions: functions,
+                definitions: dependencies,
                 traits: self,
                 generics: &sig.generic_params,
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
-                native_functions: &native_functions,
             };
-            match encoder.predicates(&sig.where_predicates) {
-                Ok(value) => value,
-                Err(reason) => return Ok(Err(reason.into())),
+            for supertrait in &sig.supertraits {
+                let Some(TyKind::Nominal {
+                    def_id,
+                    args,
+                    const_args,
+                }) = kind(supertrait.ty)
+                else {
+                    return Err(format!("unsupported supertrait of {name}").into());
+                };
+                let target = self.slot(*def_id)?;
+                let associated_names = self.declarations[target as usize].associated.clone();
+                let mut bindings = Vec::new();
+                for binding in &supertrait.associated_type_bindings {
+                    let Some(member) = associated_names.iter().find(|member| {
+                        SymbolId::from_stable_hash(nia_symbol::stable_hash(member)) == binding.name
+                    }) else {
+                        return Err("unknown supertrait associated type".into());
+                    };
+                    bindings.push(nia_package_metadata::library::template::Binding {
+                        name: member.clone(),
+                        ty: encoder.encode(super::Input::Type(binding.ty))?,
+                    });
+                }
+                encoded.push(nia_package_metadata::library::template::Bound {
+                    target: nia_package_metadata::library::template::TraitRef::Declared {
+                        slot: target,
+                    },
+                    arguments: encoder.trait_arguments(
+                        &self.declarations[target as usize].binders,
+                        args,
+                        const_args,
+                    )?,
+                    bindings,
+                });
             }
+            encoded
+        };
+        let predicates = {
+            let mut encoder = super::Encoder {
+                definitions: dependencies,
+                traits: self,
+                generics: &sig.generic_params,
+                params: Vec::new(),
+                lengths: &lengths,
+                kind,
+            };
+            encoder.predicates(&sig.where_predicates)?
         };
         declaration.predicates = predicates;
         let checked = if sig.methods.iter().any(|m| m.has_default) {
@@ -232,23 +189,20 @@ impl Traits {
         };
         for (index, method) in sig.methods.iter().enumerate() {
             let Some(method_name) = db.source_symbol_text(method.name) else {
-                return Ok(Err("missing method name".into()));
+                return Err("missing method name".into());
             };
             let f = &method.signature;
             let generics = [sig.generic_params.as_slice(), f.generic_params.as_slice()].concat();
             let mut encoder = super::Encoder {
-                definitions: functions,
+                definitions: dependencies,
                 traits: self,
                 generics: &generics,
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
-                native_functions: &native_functions,
             };
-            let signature = match encode_method(&mut encoder, f, method_name.to_string()) {
-                Ok(value) => value,
-                Err(reason) => return Ok(Err(format!("unsupported method of `{name}`: {reason}"))),
-            };
+            let signature = encode_method(&mut encoder, f, method_name.to_string())
+                .map_err(|e| e.context(format!("unsupported method of `{name}`")))?;
             if method.has_default {
                 let key = GlobalDefId {
                     module_id: owner,
@@ -258,20 +212,16 @@ impl Traits {
                     .as_ref()
                     .and_then(|checked| checked.semantic.ir.function_bodies.get(&key))
                 else {
-                    return Ok(Err(format!("missing checked default method for `{name}`")));
+                    return Err(format!("missing checked default method for `{name}`").into());
                 };
-                match encoder.body(f, body) {
-                    Ok(body) => declaration.defaults.push(MethodBody {
-                        method: index as u32,
-                        predicates: signature.predicates.clone(),
-                        body,
-                    }),
-                    Err(reason) => {
-                        return Ok(Err(format!(
-                            "unsupported default method of `{name}`: {reason}"
-                        )));
-                    }
-                }
+                let body = encoder
+                    .body(f, body)
+                    .map_err(|e| e.context(format!("unsupported default method of `{name}`")))?;
+                declaration.defaults.push(MethodBody {
+                    method: index as u32,
+                    predicates: signature.predicates.clone(),
+                    body,
+                });
             }
             declaration.methods.push(signature);
         }
@@ -290,31 +240,24 @@ impl Traits {
                 .iter()
                 .find(|i| i.impl_id == candidate.impl_id)
             else {
-                return Ok(Err(format!("missing implementation of `{name}`")));
+                return Err(format!("missing implementation of `{name}`").into());
             };
             let normalized = db.db.get(TypeNormalizationQuery(module))?;
             let kind = |ty| store.get(normalized.semantic.normalize(ty));
-            for bound in candidate.where_predicates.iter().flat_map(|p| &p.bounds) {
-                if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
-                    && let Err(reason) = self.register(functions, db, *def_id)?
-                {
-                    return Ok(Err(reason));
-                }
-            }
+            self.register_bounds(dependencies, kind, &candidate.where_predicates)?;
             let checked = db.db.get(super::BodyCheckQuery(module))?;
             let const_module = db.db.get(super::ConstModuleQuery(module))?;
             let const_values = db.db.get(super::ConstValuesQuery(module))?;
             let lengths = db.db.get(super::ConstArrayLengthsQuery(module))?;
             let mut encoder = super::Encoder {
-                definitions: functions,
+                definitions: dependencies,
                 traits: self,
                 generics: &candidate.generic_params,
                 params: Vec::new(),
                 lengths: &lengths,
                 kind,
-                native_functions: &native_functions,
             };
-            match encode_impl(
+            let record = encode_impl(
                 &mut encoder,
                 sig,
                 candidate,
@@ -326,17 +269,12 @@ impl Traits {
                     const_values: &const_values,
                     const_module: &const_module,
                 },
-            ) {
-                Ok(record) => self.declarations[slot].implementations.push(record),
-                Err(reason) => {
-                    return Ok(Err(format!(
-                        "unsupported implementation of `{name}`: {reason}"
-                    )));
-                }
-            }
+            )
+            .map_err(|e| e.context(format!("unsupported implementation of `{name}`")))?;
+            self.declarations[slot].implementations.push(record);
         }
 
-        Ok(Ok(()))
+        Ok(())
     }
 }
 
@@ -385,7 +323,8 @@ fn declaration<'a>(
             }) if *trait_id == TraitId::Source(id)
                 && matches!(kind(*self_ty), Some(TyKind::SelfParam)) =>
             {
-                let arguments = super::trait_inputs(&kind, &binders, trait_args, trait_const_args)?;
+                let arguments =
+                    super::declaration_inputs(&kind, &binders, trait_args, trait_const_args)?;
                 for (input, param) in arguments.iter().zip(&sig.generic_params) {
                     let name = match input {
                         super::Input::Type(ty) => match kind(*ty) {
@@ -433,17 +372,19 @@ fn declaration<'a>(
 }
 
 fn encode_method<'a>(
-    encoder: &mut super::Encoder<'_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
+    encoder: &mut super::Encoder<'_, '_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
     f: &super::FunctionSignature,
     name: String,
-) -> Result<Method, &'static str> {
+) -> Result<Method, EncodeError> {
     if f.is_const || f.is_extern || f.is_variadic || !f.attributes.is_empty() {
-        return Err("expected runtime methods without attributes");
+        return Err("expected runtime methods without attributes".into());
     }
     let receiver = match f.params.first().and_then(|p| p.receiver) {
         Some(ReceiverKind::Value) => Receiver::Value,
         Some(ReceiverKind::RefReadOnly) => Receiver::ReadOnly,
-        Some(ReceiverKind::Ref) => return Err("mutable trait receivers require writable places"),
+        Some(ReceiverKind::Ref) => {
+            return Err("mutable trait receivers require writable places".into());
+        }
         None => Receiver::None,
     };
     Ok(Method {
@@ -469,13 +410,13 @@ struct ImplementationFacts<'a> {
 }
 
 fn encode_impl<'a>(
-    encoder: &mut super::Encoder<'_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
+    encoder: &mut super::Encoder<'_, '_, impl Fn(InternedTyId) -> Option<&'a TyKind>>,
     sig: &TraitSignature,
     candidate: &nia_item_signatures::ProgramTraitImplSignature,
     implementation: &nia_item_signatures::TraitImplSignature,
     declaration: &Trait,
     facts: ImplementationFacts<'_>,
-) -> Result<Implementation, String> {
+) -> Result<Implementation, EncodeError> {
     let ImplementationFacts {
         items,
         bodies,
@@ -540,7 +481,7 @@ fn encode_impl<'a>(
         associated_values.push(
             encoder
                 .associated_const_initializer(initializer, expected_ty)
-                .map_err(context)?,
+                .map_err(|e| e.context(format!("associated constant `{}`", member.name)))?,
         );
     }
     let predicates = encoder.predicates(&candidate.where_predicates)?;
@@ -589,7 +530,6 @@ fn encode_impl<'a>(
             params: Vec::new(),
             lengths: encoder.lengths,
             kind: &encoder.kind,
-            native_functions: encoder.native_functions,
         };
         methods.push(MethodBody {
             method: index as u32,

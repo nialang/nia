@@ -686,6 +686,7 @@ impl CompilerDatabase {
             exports,
             templates: supply.templates,
             traits: supply.traits,
+            structs: supply.structs,
         }))
     }
 }

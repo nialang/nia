@@ -701,7 +701,7 @@ fn associated_value_initializers_reject_runtime_operations_and_cycles() {
             Op::Literal { value: 1 },
             Op::Literal { value: 2 },
             Op::Tuple { fields: 2 },
-            Op::Field { index: 0 },
+            Op::TupleField { index: 0 },
         ],
         vec![Op::Constant { index: 0 }],
         vec![Op::Argument { index: 0 }],
@@ -719,7 +719,7 @@ fn scalar_template_literals_round_trip_every_bit_and_validate_the_declared_range
         high: (magnitude >> 64) as u64,
         low: magnitude as u64,
     };
-    let scope = Scope::new(&[], nia_target::TargetConfig::host().unwrap());
+    let scope = Scope::new(&[], Context::host());
     let decode = |op| scope.decode(&[op], &[], &Constraints::default(), &[]);
     for op in [
         int(Scalar::I128, true, 1u128 << 127),
@@ -793,13 +793,7 @@ fn override_predicates_use_trait_arguments_once_in_every_position() {
             body: vec![Op::Literal { value: 13 }],
         }],
     });
-    let render = |decl: &Trait| {
-        declarations(
-            std::slice::from_ref(decl),
-            &[],
-            TargetConfig::host().unwrap(),
-        )
-    };
+    let render = |decl: &Trait| declarations(std::slice::from_ref(decl), &[], Context::host());
     let code = render(&decl).unwrap();
     assert!(code.contains("where G1: Add[G0, Output = G1]"), "{code}");
     let implementation = &mut decl.implementations[0];
@@ -834,7 +828,7 @@ fn inherited_bounds_instantiate_layout_operands_and_limit_expansion() {
         bindings: vec![],
     });
     let traits = [parent, child];
-    let target = TargetConfig::host().unwrap();
+    let target = Context::host();
     let instantiate = |arg| {
         Constraints::decode(
             &Scope::new(&[], target),
@@ -894,7 +888,7 @@ fn supertrait_expansion_shares_the_direct_bound_budget() {
     traits.extend((1..=64).map(|_| fixture().1));
     let check = |traits: &[Trait]| {
         Constraints::decode(
-            &Scope::new(&[], TargetConfig::host().unwrap()),
+            &Scope::new(&[], Context::host()),
             &[Predicate {
                 subject: vec![Op::Primitive { ty: Scalar::I32 }],
                 bounds: vec![bound(0)],

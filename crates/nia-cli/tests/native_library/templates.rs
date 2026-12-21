@@ -4,6 +4,8 @@ use std::process::Output;
 
 #[path = "templates/candidates.rs"]
 mod candidates;
+#[path = "templates/structs.rs"]
+mod structs;
 
 fn publish(root: &Path, dir: &str, source: &str, selection: &str) -> Output {
     publish_for_target(root, dir, source, selection, None)
@@ -48,6 +50,44 @@ fn success(output: Output) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn emit(
+    root: &Path,
+    index: &Path,
+    cache: &Path,
+    expected: Option<i32>,
+    hit: bool,
+) -> Option<serde_json::Value> {
+    let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let output = support::nia_command()
+        .args(["--diagnostics-format=json", "emit", "--exe"])
+        .arg(root.join("app.nia"))
+        .arg("-M")
+        .arg(format!("data={}", index.display()))
+        .arg("--cache-dir")
+        .arg(cache)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--timings=detail", "--timings-format=json"])
+        .output_timeout_in_session("specialize template client");
+    if let Some(code) = expected {
+        super::assert_executable_cache(output, hit);
+        let run = Command::new(&exe).output_timeout_for_runtime("run specialized client");
+        assert_eq!(run.status.code(), Some(code), "{run:?}");
+        fs::remove_file(exe).unwrap();
+        return None;
+    }
+    assert!(!output.status.success() && !exe.exists(), "{output:?}");
+    let log = String::from_utf8(output.stderr).unwrap();
+    let report = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["diagnostics"].is_array())
+        .unwrap_or_else(|| panic!("{log}"));
+    let error = &report["diagnostics"][0];
+    assert_eq!(error["code"], "E0301", "{report}");
+    Some(report)
 }
 
 fn run(root: &Path, expected: i32) {
@@ -1044,7 +1084,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
 #[test]
 fn generic_methods_preserve_mixed_binders_in_defaults_and_overrides() {
-    compare_generic_methods(
+    compare_source_and_interface(
         "['read']",
         r#"
 pub trait Mark[A] {}
@@ -1074,7 +1114,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
 #[test]
 fn generic_methods_dispatch_from_a_default_to_a_client_override() {
-    compare_generic_methods(
+    compare_source_and_interface(
         "['via','first']",
         r#"
 pub trait Lookup[A] {
@@ -1105,9 +1145,9 @@ pub fun main(init: process::Init) process::ExitCode!() {
     );
 }
 
-fn compare_generic_methods(exports: &str, provider: &str, client: &str) {
+fn compare_source_and_interface(exports: &str, provider: &str, client: &str) {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
-    let root = nia_test_support::test_dir("template-generic-methods");
+    let root = nia_test_support::test_dir("template-source-comparison");
     fs::write(root.join("app.nia"), client).unwrap();
     let source = root.join("data.nia");
     fs::write(&source, provider).unwrap();
@@ -1120,9 +1160,9 @@ fn compare_generic_methods(exports: &str, provider: &str, client: &str) {
             .arg(format!("data={}", source.display()))
             .arg("-o")
             .arg(&exe)
-            .output_timeout_in_session("compile generic methods from source"),
+            .output_timeout_in_session("compile templates from source"),
     );
-    let run_source = Command::new(exe).output_timeout_for_runtime("run source generic methods");
+    let run_source = Command::new(exe).output_timeout_for_runtime("run source templates");
     assert_eq!(run_source.status.code(), Some(42), "{run_source:?}");
     fs::remove_file(source).unwrap();
     success(publish(
@@ -1136,7 +1176,7 @@ fn compare_generic_methods(exports: &str, provider: &str, client: &str) {
 
 #[test]
 fn mixed_trait_binders_specialize_defaults_and_reordered_overrides() {
-    compare_generic_methods(
+    compare_source_and_interface(
         "['read']",
         r#"
 pub trait Pick[N:usize,A] {
@@ -1164,7 +1204,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
 #[test]
 fn mixed_trait_binders_preserve_inherited_projections_and_client_constants() {
-    compare_generic_methods(
+    compare_source_and_interface(
         "['read','offset']",
         r#"
 pub trait Base[N:usize,A] {
@@ -1200,7 +1240,7 @@ pub fun main(init: process::Init) process::ExitCode!() {
 
 #[test]
 fn mixed_trait_binders_substitute_in_method_predicates() {
-    compare_generic_methods(
+    compare_source_and_interface(
         "['select','sizeOf']",
         r#"
 pub trait Mark[N:usize,A] {}

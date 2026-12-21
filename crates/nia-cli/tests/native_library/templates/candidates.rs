@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compare edited and clean trait selection across a source-free boundary.
-use super::{Command, CommandExt, Path, TestWorkload, fs, publish, success, support};
+use super::{TestWorkload, emit, fs, publish, success};
 
 const CLIENT: &str = r#"using data;
 using std::process;
@@ -9,44 +9,6 @@ pub fun main(init: process::Init) process::ExitCode!() {
     process::ExitCode(data::read[usize,usize](37) as i32)!
 }
 "#;
-
-fn emit(
-    root: &Path,
-    index: &Path,
-    cache: &Path,
-    expected: Option<i32>,
-    hit: bool,
-) -> Option<serde_json::Value> {
-    let exe = root.join(format!("app{}", std::env::consts::EXE_SUFFIX));
-    let output = support::nia_command()
-        .args(["--diagnostics-format=json", "emit", "--exe"])
-        .arg(root.join("app.nia"))
-        .arg("-M")
-        .arg(format!("data={}", index.display()))
-        .arg("--cache-dir")
-        .arg(cache)
-        .arg("-o")
-        .arg(&exe)
-        .args(["--timings=detail", "--timings-format=json"])
-        .output_timeout_in_session("resolve provider implementation");
-    if let Some(code) = expected {
-        super::super::assert_executable_cache(output, hit);
-        let run = Command::new(&exe).output_timeout_for_runtime("run specialized client");
-        assert_eq!(run.status.code(), Some(code), "{run:?}");
-        fs::remove_file(exe).unwrap();
-        return None;
-    }
-    assert!(!output.status.success() && !exe.exists(), "{output:?}");
-    let log = String::from_utf8(output.stderr).unwrap();
-    let report = log
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|record| record["diagnostics"].is_array())
-        .unwrap_or_else(|| panic!("{log}"));
-    let error = &report["diagnostics"][0];
-    assert_eq!(error["code"], "E0301", "{report}");
-    Some(report)
-}
 
 fn check_error(report: &serde_json::Value, source: &str, call: &str, required: &str) {
     let error = &report["diagnostics"][0];

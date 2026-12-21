@@ -468,7 +468,7 @@ pub enum TypedExprKind {
     StructLiteral {
         /// Struct definition identity.
         def_id: GlobalDefId,
-        /// Field initializers in declaration order.
+        /// Field initializers in evaluation order. Resolve storage positions by field identity.
         fields: Vec<TypedFieldInit>,
     },
     /// Constructs a nominal union value with one active field.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod structs;
 mod traits;
 use super::super::BodyCheckQuery;
 use super::super::ModuleGraphQuery;
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 pub(super) struct Supply {
     pub(super) templates: Vec<Template>,
     pub(super) traits: Vec<Trait>,
+    pub(super) structs: Vec<nia_package_metadata::library::template::Struct>,
 }
 
 #[derive(Clone)]
@@ -42,9 +44,51 @@ pub(super) fn collect(
     module: nia_ids::ModuleId,
     roots: &[String],
 ) -> QueryResult<Result<Supply, String>> {
+    match encode_supply(db, module, roots) {
+        Ok(supply) => Ok(Ok(supply)),
+        Err(EncodeError::Query(error)) => Err(error),
+        Err(EncodeError::Unsupported(reason)) => Ok(Err(reason)),
+    }
+}
+
+// Lookup failures, including cancellation, must escape the query. Only valid
+// compiler results outside the wire language become publication diagnostics.
+enum EncodeError {
+    Query(nia_query::QueryError),
+    Unsupported(String),
+}
+impl From<nia_query::QueryError> for EncodeError {
+    fn from(error: nia_query::QueryError) -> Self {
+        Self::Query(error)
+    }
+}
+impl From<String> for EncodeError {
+    fn from(reason: String) -> Self {
+        Self::Unsupported(reason)
+    }
+}
+impl From<&str> for EncodeError {
+    fn from(reason: &str) -> Self {
+        Self::Unsupported(reason.into())
+    }
+}
+impl EncodeError {
+    fn context(self, label: impl std::fmt::Display) -> Self {
+        match self {
+            Self::Unsupported(reason) => Self::Unsupported(format!("{label}: {reason}")),
+            Self::Query(_) => self,
+        }
+    }
+}
+
+fn encode_supply(
+    db: &CompilerDatabase,
+    module: nia_ids::ModuleId,
+    roots: &[String],
+) -> Result<Supply, EncodeError> {
     let mut templates = Vec::new();
     if roots.is_empty() {
-        return Ok(Ok(Supply::default()));
+        return Ok(Supply::default());
     }
     let defs = db.source_definitions(module)?;
     let store = db.type_store();
@@ -89,58 +133,65 @@ pub(super) fn collect(
     }
     let mut roots = roots.iter().collect::<Vec<_>>();
     roots.sort_unstable();
-    let mut queue = Functions::default();
-    let mut traits = traits::Traits::with_native_functions(native_functions.clone());
+    let mut queue = Dependencies {
+        db,
+        native_functions,
+        functions: Functions::default(),
+        structs: structs::Structs::default(),
+    };
+    let mut traits = traits::Traits::default();
     for name in roots {
         let symbol = SymbolId::from_stable_hash(stable_hash(name));
         let Some(id) = defs.module_scope.values.get(&symbol) else {
-            return Ok(Err(format!("missing template `{name}`")));
+            return Err(format!("missing template `{name}`").into());
         };
         if !defs
             .defs
             .get(id)
             .is_some_and(|def| def.visibility == nia_ids::Visibility::Public)
         {
-            return Ok(Err(format!("template `{name}` must be public")));
+            return Err(format!("template `{name}` must be public").into());
         }
-        if let Err(reason) = queue.export(
+        queue.functions.export(
             nia_ids::GlobalDefId {
                 module_id: module,
                 def_id: id,
             },
             name,
-        ) {
-            return Ok(Err(reason));
-        }
+        )?;
     }
-    while let Some((key, name)) = queue.next(templates.len()) {
+    // Struct bounds may discover new trait implementations and helpers.
+    // Process both worklists to a fixed point, preserving first-use slots.
+    let mut structs = Vec::new();
+    loop {
+        let Some((key, name)) = queue.functions.next(templates.len()) else {
+            let Some(decl) = queue.next_struct(&mut traits, structs.len())? else {
+                break;
+            };
+            structs.push(decl);
+            continue;
+        };
         // Resolve all semantic products in the defining module.
         let owner = key.module_id;
         let owner_defs = db.source_definitions(owner)?;
         let Some(definition) = owner_defs.defs.get(key.def_id) else {
-            return Ok(Err("missing template function definition".into()));
+            return Err("missing template function definition".into());
         };
         if definition.kind != nia_defs::DefKind::Function || definition.parent.is_some() {
-            return Ok(Err("template calls require a top-level function".into()));
+            return Err("template calls require a top-level function".into());
         }
         let owner_signatures = db.db.get(ItemSignaturesQuery(owner))?;
         let Some(sig) = owner_signatures.semantic.functions.get(&key.def_id) else {
-            return Ok(Err("missing template function signature".into()));
+            return Err("missing template function signature".into());
         };
         let checked = db.db.get(BodyCheckQuery(owner))?;
         let Some(body) = checked.semantic.ir.function_bodies.get(&key) else {
-            return Ok(Err("missing checked template function body".into()));
+            return Err("missing checked template function body".into());
         };
         let normalized = db.db.get(TypeNormalizationQuery(owner))?;
         let kind = |ty| store.get(normalized.semantic.normalize(ty));
         let lengths = db.db.get(ConstArrayLengthsQuery(owner))?;
-        for bound in sig.where_predicates.iter().flat_map(|p| &p.bounds) {
-            if let Some(TyKind::Nominal { def_id, .. }) = kind(bound.trait_ty)
-                && let Err(reason) = traits.register(&mut queue, db, *def_id)?
-            {
-                return Ok(Err(reason));
-            }
-        }
+        traits.register_bounds(&mut queue, kind, &sig.where_predicates)?;
         match extract(
             name.as_deref(),
             sig,
@@ -157,15 +208,23 @@ pub(super) fn collect(
                     .as_deref()
                     .or(source_name.as_deref())
                     .unwrap_or("private helper");
-                return Ok(Err(format!("unsupported template `{label}`: {reason}")));
+                return Err(reason.context(format!("unsupported template `{label}`")));
             }
         }
     }
 
-    Ok(Ok(Supply {
+    Ok(Supply {
         templates,
         traits: traits.declarations,
-    }))
+        structs,
+    })
+}
+
+struct Dependencies<'db> {
+    db: &'db CompilerDatabase,
+    native_functions: HashMap<GlobalDefId, NativeFunctionCall>,
+    functions: Functions,
+    structs: structs::Structs,
 }
 
 // The sorted entry prefix fixes public indices. First use in checked IR
@@ -217,9 +276,9 @@ fn extract<'a>(
     body: &TypedBody,
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
     lengths: &nia_const_check::ConstArrayLengths,
-    definitions: &mut Functions,
+    definitions: &mut Dependencies<'_>,
     traits: &traits::Traits,
-) -> Result<Template, &'static str> {
+) -> Result<Template, EncodeError> {
     if (name.is_some() && sig.generic_params.is_empty())
         || !sig.has_body
         || sig.is_const
@@ -227,7 +286,7 @@ fn extract<'a>(
         || sig.is_variadic
         || !sig.attributes.is_empty()
     {
-        return Err("expected a generic runtime definition");
+        return Err("expected a generic runtime definition".into());
     }
     let mut encoder = Encoder {
         definitions,
@@ -236,7 +295,6 @@ fn extract<'a>(
         params: Vec::new(),
         lengths,
         kind,
-        native_functions: traits.native_functions(),
     };
     Ok(Template {
         name: name.map(str::to_owned),
@@ -270,9 +328,9 @@ fn binder_kinds<'a>(
         .collect::<Result<Vec<_>, _>>()
 }
 
-// The semantic IR groups types and constants separately. Every trait
-// witness in the index uses the declaration order, including projections.
-fn trait_inputs<'a, 'b>(
+// The semantic IR groups types and constants separately. Each nominal or trait
+// reference in the index uses the declaration order, including projections.
+fn declaration_inputs<'a, 'b>(
     kind: impl Fn(InternedTyId) -> Option<&'a TyKind>,
     binders: &[Binder],
     types: &[InternedTyId],
@@ -283,41 +341,40 @@ fn trait_inputs<'a, 'b>(
     let mut inputs = Vec::with_capacity(binders.len());
     for binder in binders {
         inputs.push(match binder {
-            Binder::Type => Input::Type(*types.next().ok_or("missing trait type argument")?),
+            Binder::Type => Input::Type(*types.next().ok_or("missing type argument")?),
             Binder::Usize => {
-                let arg = constants.next().ok_or("missing trait constant argument")?;
+                let arg = constants.next().ok_or("missing constant argument")?;
                 if !matches!(kind(arg.ty), Some(TyKind::Primitive(PrimitiveTy::Usize))) {
-                    return Err("expected usize trait argument");
+                    return Err("expected usize argument");
                 }
                 Input::Const(arg.value.clone())
             }
         });
     }
     if types.next().is_some() || constants.next().is_some() {
-        return Err("excess trait arguments");
+        return Err("excess generic arguments");
     }
     Ok(inputs)
 }
 
-struct Encoder<'a, F> {
-    definitions: &'a mut Functions,
+struct Encoder<'a, 'db, F> {
+    definitions: &'a mut Dependencies<'db>,
     traits: &'a traits::Traits,
     generics: &'a [nia_item_signatures::GenericParamSignature],
     params: Vec<nia_ids::LocalId>,
     lengths: &'a nia_const_check::ConstArrayLengths,
     kind: F,
-    native_functions: &'a HashMap<GlobalDefId, NativeFunctionCall>,
 }
 
-impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
+impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
     fn external_call<'args>(
         &mut self,
         function: &NativeFunctionCall,
         args: &'args [TypedExpr],
         stack: &mut Vec<Input<'args>>,
-    ) -> Result<Op, &'static str> {
+    ) -> Result<Op, EncodeError> {
         if args.len() != function.parameters.len() {
-            return Err("external library call arity mismatch");
+            return Err("external library call arity mismatch".into());
         }
         stack.extend(args.iter().map(Input::Expr));
         let parameters = function
@@ -338,7 +395,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         binder_kinds(&self.kind, self.generics)
     }
 
-    fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, &'static str> {
+    fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, EncodeError> {
         self.params = body
             .locals
             .iter()
@@ -346,7 +403,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             .map(|local| local.id)
             .collect();
         if self.params.len() != sig.params.len() {
-            return Err("missing parameter binding");
+            return Err("missing parameter binding".into());
         }
         let expr = match (body.stmts.as_slice(), body.tail.as_deref()) {
             ([], Some(expr))
@@ -359,7 +416,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 ],
                 None,
             ) => expr,
-            _ => return Err("expected a single result expression"),
+            _ => return Err("expected a single result expression".into()),
         };
 
         self.encode(Input::Expr(expr))
@@ -368,7 +425,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
     fn predicates(
         &mut self,
         clauses: &[nia_item_signatures::WherePredicateSignature],
-    ) -> Result<Vec<Predicate>, &'static str> {
+    ) -> Result<Vec<Predicate>, EncodeError> {
         let mut predicates = Vec::new();
         for predicate in clauses {
             let mut bounds = Vec::new();
@@ -403,7 +460,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                             self.traits.declarations[slot as usize].associated.clone(),
                         )
                     }
-                    _ => return Err("unsupported trait bound"),
+                    _ => return Err("unsupported trait bound".into()),
                 };
                 let mut bindings = Vec::new();
                 for binding in &bound.associated_type_bindings {
@@ -444,8 +501,8 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         binders: &[Binder],
         types: &[InternedTyId],
         constants: &[nia_ty::ConstGenericArg],
-    ) -> Result<Vec<Vec<Op>>, &'static str> {
-        trait_inputs(&self.kind, binders, types, constants)?
+    ) -> Result<Vec<Vec<Op>>, EncodeError> {
+        declaration_inputs(&self.kind, binders, types, constants)?
             .into_iter()
             .map(|input| self.encode(input))
             .collect()
@@ -471,13 +528,13 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         matches!((self.kind)(ty), Some(TyKind::Primitive(PrimitiveTy::Usize)))
     }
 
-    fn encode(&mut self, root: Input<'_>) -> Result<Vec<Op>, &'static str> {
+    fn encode(&mut self, root: Input<'_>) -> Result<Vec<Op>, EncodeError> {
         let mut stack = vec![root];
         let mut ops = Vec::new();
         // Traverse right-to-left and reverse once to preserve operand order.
         while let Some(node) = stack.pop() {
             if ops.len() >= MAX_VALUE_PARTS {
-                return Err("template expression too large");
+                return Err("template expression too large".into());
             }
 
             ops.push(match node {
@@ -491,8 +548,25 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         Ok(ops)
     }
 
-    fn ty(&self, ty: InternedTyId, stack: &mut Vec<Input<'_>>) -> Result<Op, &'static str> {
+    fn ty(&mut self, ty: InternedTyId, stack: &mut Vec<Input<'_>>) -> Result<Op, EncodeError> {
         Ok(match (self.kind)(ty) {
+            Some(TyKind::Nominal {
+                def_id,
+                args,
+                const_args,
+            }) => {
+                let (slot, header) = self
+                    .definitions
+                    .structs
+                    .reference(self.definitions.db, *def_id)?;
+                stack.extend(declaration_inputs(
+                    &self.kind,
+                    &header.binders,
+                    args,
+                    const_args,
+                )?);
+                Op::StructType { slot }
+            }
             Some(TyKind::SelfParam) => Op::SelfType,
             Some(TyKind::GenericParam(name)) => Op::Param {
                 index: self.binder(*name)?,
@@ -512,7 +586,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .position(|member| SymbolId::from_stable_hash(stable_hash(member)) == *name)
                     .ok_or("unknown projected associated type")?;
                 stack.push(Input::Type(*self_ty));
-                stack.extend(trait_inputs(
+                stack.extend(declaration_inputs(
                     &self.kind,
                     &self.traits.declarations[slot as usize].binders,
                     trait_args,
@@ -535,14 +609,12 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             }
             Some(TyKind::Array { elem, len }) => {
                 stack.push(Input::Type(*elem));
-                let length = match len {
-                    nia_ty::ArrayLenTy::ConstExpr(id) => self.lengths.resolve(id),
-                    _ => const_generic_value_from_array_len(len),
-                };
-                stack.push(Input::Const(length.ok_or("unresolved array length")?));
+                stack.push(Input::Const(
+                    const_generic_value_from_array_len(len).ok_or("unresolved array length")?,
+                ));
                 Op::Array
             }
-            _ => return Err("unsupported template type"),
+            _ => return Err("unsupported template type".into()),
         })
     }
 
@@ -551,6 +623,15 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         value: ConstGenericValue,
         stack: &mut Vec<Input<'_>>,
     ) -> Result<Op, &'static str> {
+        // Array lengths and nominal/trait arguments can all retain a
+        // source site. Only its checked value or symbolic term is portable.
+        let value = match value {
+            ConstGenericValue::ConstExpr(id) => self
+                .lengths
+                .resolve(&id)
+                .ok_or("unresolved template constant")?,
+            value => value,
+        };
         Ok(match value {
             ConstGenericValue::GenericParam(name) => Op::Constant {
                 index: self.binder(name)?,
@@ -602,7 +683,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         let (slot, associated) = self.traits.associated_value(trait_id, projection.name)?;
         let declaration = &self.traits.declarations[slot as usize];
         stack.push(Input::Type(projection.self_ty));
-        stack.extend(trait_inputs(
+        stack.extend(declaration_inputs(
             &self.kind,
             &declaration.binders,
             &projection.trait_args,
@@ -684,9 +765,11 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         &mut self,
         expression: &nia_const_ir::ResolvedConstExpr,
         ty: InternedTyId,
-    ) -> Result<Vec<Op>, &'static str> {
+    ) -> Result<Vec<Op>, EncodeError> {
         if !self.is_usize(ty) {
-            return Err("generic associated constant templates currently require usize values");
+            return Err(
+                "generic associated constant templates currently require usize values".into(),
+            );
         }
         self.encode(Input::ConstExpr(expression))
     }
@@ -742,7 +825,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
         &mut self,
         expr: &'a TypedExpr,
         stack: &mut Vec<Input<'a>>,
-    ) -> Result<Op, &'static str> {
+    ) -> Result<Op, EncodeError> {
         Ok(match &expr.kind {
             TypedExprKind::Local(id) => Op::Argument {
                 index: self
@@ -752,10 +835,12 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     .ok_or("missing argument")? as u32,
             },
             TypedExprKind::ConstGeneric(arg) if self.is_usize(arg.ty) => {
-                return self.constant(arg.value.clone(), stack);
+                return self.constant(arg.value.clone(), stack).map_err(Into::into);
             }
             TypedExprKind::AssociatedConstProjection(projection) => {
-                return self.associated_const_projection(projection, stack);
+                return self
+                    .associated_const_projection(projection, stack)
+                    .map_err(Into::into);
             }
             TypedExprKind::BuiltinValue(value) if self.is_usize(expr.ty) => {
                 let value = match value {
@@ -767,9 +852,9 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                         ConstGenericValue::Int(nia_ty::IntConst::unsigned((*n).into()))
                     }
                     BuiltinConst::Int(n) => ConstGenericValue::Int(*n),
-                    _ => return Err("unsupported builtin"),
+                    _ => return Err("unsupported builtin".into()),
                 };
-                return self.constant(value, stack);
+                return self.constant(value, stack).map_err(Into::into);
             }
             TypedExprKind::Integer(text) if self.is_usize(expr.ty) => Op::Literal {
                 value: nia_literals::eval_int_literal(text)
@@ -779,10 +864,10 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             },
             TypedExprKind::Integer(text) => {
                 let Some(TyKind::Primitive(p)) = (self.kind)(expr.ty) else {
-                    return Err("expected a typed integer literal");
+                    return Err("expected a typed integer literal".into());
                 };
                 if !p.is_integer() {
-                    return Err("unsupported literal type");
+                    return Err("unsupported literal type".into());
                 }
                 let value = nia_literals::eval_int_literal(text)
                     .ok()
@@ -820,7 +905,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
             } => {
                 let (slot, method) = self.traits.method(*trait_id, *method_id)?;
                 stack.push(Input::Type(*self_ty));
-                stack.extend(trait_inputs(
+                stack.extend(declaration_inputs(
                     &self.kind,
                     &self.traits.declarations[slot as usize].binders,
                     trait_args,
@@ -843,12 +928,12 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 callee: TypedCallee::Function(id),
                 args,
             } => {
-                if let Some(function) = self.native_functions.get(id).cloned() {
+                if let Some(function) = self.definitions.native_functions.get(id).cloned() {
                     return self.external_call(&function, args, stack);
                 }
                 stack.extend(args.iter().map(Input::Expr));
                 Op::Call {
-                    target: self.definitions.reference(*id)?,
+                    target: self.definitions.functions.reference(*id)?,
                     types: 0,
                     constants: 0,
                     values: args.len() as u32,
@@ -864,16 +949,16 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     },
                 args,
             } => {
-                if let Some(function) = self.native_functions.get(def_id).cloned() {
+                if let Some(function) = self.definitions.native_functions.get(def_id).cloned() {
                     if !types.is_empty() || !const_args.is_empty() {
-                        return Err("external native exports must be closed functions");
+                        return Err("external native exports must be closed functions".into());
                     }
                     return self.external_call(&function, args, stack);
                 }
                 self.call_arguments(types, const_args, stack)?;
                 stack.extend(args.iter().map(Input::Expr));
                 Op::Call {
-                    target: self.definitions.reference(*def_id)?,
+                    target: self.definitions.functions.reference(*def_id)?,
                     types: types.len() as u32,
                     constants: const_args.len() as u32,
                     values: args.len() as u32,
@@ -884,7 +969,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 args,
             } => {
                 let [lhs, rhs] = args.as_slice() else {
-                    return Err("expected binary operator");
+                    return Err("expected binary operator".into());
                 };
                 stack.push(Input::Expr(lhs));
                 stack.push(Input::Expr(rhs));
@@ -895,7 +980,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                         Some(BuiltinTraitMethod::Mul) => Arithmetic::Mul,
                         Some(BuiltinTraitMethod::Div) => Arithmetic::Div,
                         Some(BuiltinTraitMethod::Rem) => Arithmetic::Rem,
-                        _ => return Err("unsupported template operator"),
+                        _ => return Err("unsupported template operator".into()),
                     },
                 }
             }
@@ -905,9 +990,52 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                     fields: fields.len() as u32,
                 }
             }
+            TypedExprKind::Field { lhs, field } => {
+                let Some(TyKind::Nominal { def_id, .. }) = (self.kind)(lhs.ty) else {
+                    return Err("expected struct receiver".into());
+                };
+                let (slot, header) = self
+                    .definitions
+                    .structs
+                    .reference(self.definitions.db, *def_id)?;
+                let index = header
+                    .fields
+                    .iter()
+                    .position(|id| id == field)
+                    .ok_or("unknown struct field")?;
+                stack.push(Input::Expr(lhs));
+                Op::StructField {
+                    slot,
+                    index: index as u32,
+                }
+            }
+            TypedExprKind::StructLiteral { def_id, fields } => {
+                let (slot, header) = self
+                    .definitions
+                    .structs
+                    .reference(self.definitions.db, *def_id)?;
+                let order = fields
+                    .iter()
+                    .map(|field| {
+                        let id = field.field.ok_or("missing struct initializer identity")?;
+                        header
+                            .fields
+                            .iter()
+                            .position(|&key| key == id)
+                            .map(|i| i as u32)
+                            .ok_or("unknown struct initializer")
+                    })
+                    .collect::<Result<_, _>>()?;
+                stack.push(Input::Type(expr.ty));
+                stack.extend(fields.iter().map(|f| Input::Expr(&f.value)));
+                Op::StructLiteral {
+                    slot,
+                    fields: order,
+                }
+            }
             TypedExprKind::TupleField { lhs, index } => {
                 stack.push(Input::Expr(lhs));
-                Op::Field {
+                Op::TupleField {
                     index: *index as u32,
                 }
             }
@@ -916,7 +1044,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, F> {
                 stack.push(Input::Expr(index));
                 Op::Index
             }
-            _ => return Err("unsupported expression or external dependency"),
+            _ => return Err("unsupported expression or external dependency".into()),
         })
     }
 }

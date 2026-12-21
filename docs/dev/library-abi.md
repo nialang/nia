@@ -600,19 +600,42 @@ inferred arguments, including the array length of a default associated
 function. A default receiver method dispatches back to the client's
 implementation. Both paths use ordinary static trait selection.
 
-Generic function bodies use a deliberately bounded expression set. Their
-types are primitives, type parameters, tuples, arrays and associated type
-projections. The current body encoder handles scalar literals, parameter
-reads, direct calls, trait dispatch, tuple operations, indexing and the
-supported arithmetic operations. Named nominal type arguments, control flow,
-closures, and general aggregate construction are not yet part of this
-template language. These restrictions concern source-free generic templates.
-The closed native export classifier has a separate value-type contract.
+Public named structs use their own interface-local table. Publication
+interns each declaration by its defining module and definition ID after
+alias normalization. It emits a name, interleaved type and `usize` binders,
+predicates and an ordered list of named field type programs. The declaring
+module supplies normalization and array-length facts for these programs.
+The generated module has one namespace. Distinct declarations with the
+same public name conflict even if their fields match. Private, tuple
+and `extern` structs cannot enter this table. Ordinary Nia structs here
+carry no stable native layout or calling convention guarantee.
 
-Reachability starts at public functions. Bounds pull in trait declarations
-and their implementations. Implementation predicates can introduce further
-traits. Calls from defaults and overrides pull in private helpers. The reader
-rejects unreachable entries, including detached groups of dependencies.
+A `struct_type` consumes arguments in declaration order. The resulting
+type retains its slot and those arguments. A `struct_field` checks the
+receiver slot and field index, then substitutes the receiver arguments
+once into the field type. A `struct_literal` consumes the instantiated
+type and all initializers. Its field indices must be a permutation of
+the declaration indices. They preserve evaluation order even when an
+initializer names the last field first. The reader checks each substituted
+type against its value. Tuple access uses a distinct `tuple_field` operation.
+Regenerate earlier development indexes that used the old tuple operation.
+The native ABI epoch is unchanged.
+
+Reachability starts at public functions. Follow signatures, type programs,
+bounds and checked bodies through structs, traits, implementations and
+private helpers. A struct predicate can bring in a trait implementation
+that calls a helper returning another struct. The reader rejects detached
+groups, direct call cycles and recursive field dependencies. A type
+program cannot execute runtime operations. Each declaration table holds
+up to 256 entries and each struct up to 64 fields.
+
+Generic function bodies use a bounded expression set. Their types include
+primitives, type parameters, tuples, arrays, named structs and associated
+type projections. The encoder handles scalar literals, parameter reads,
+direct calls, trait dispatch, tuple and named struct construction and
+projection, indexing and supported arithmetic. Control flow, enum
+construction, closures and writable places remain outside this subset.
+The closed native export classifier has a separate value-type contract.
 
 Each sequence allows up to 256 operations and depth 32, including after
 substitution. Tuples, binders and parameters each allow up to 64 entries.

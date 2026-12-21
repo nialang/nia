@@ -375,7 +375,7 @@ Templates currently accept public generic runtime functions without
 attributes. Binders can be types or `usize` constants. Each `where`
 predicate can combine builtin traits and associated type equalities, as
 in `where T: Sized + Add[T, Output = T]`. Parameter and result types can use supported
-scalars, type parameters, tuples and arrays. Array lengths can combine
+scalars, type parameters, tuples, arrays and public named structs. Array lengths can combine
 `usize` literals and const parameters with `std::builtin::size`,
 `std::builtin::align` and the arithmetic operators `+`, `-`, `*`, `/` and `%`.
 For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
@@ -383,7 +383,7 @@ for `T` when instantiated.
 
 The body must be a single tail expression or return. It can use the same
 layout queries and `usize` arithmetic, read arguments and const parameters,
-construct and project tuples, and index arrays with an integer. Generic
+construct and project tuples and named structs, and index arrays with an integer. Generic
 arithmetic requires an explicit matching operator bound with an `Output`
 binding, as in `pub fun sum[T](x:T, y:T) T where T: Add[T, Output = T] { x + y }`.
 The client checks the bounds even if the body never uses the operation.
@@ -392,8 +392,25 @@ in other modules resolved when the library is published.
 Publishing includes their dependencies transitively, even when they are
 private or absent from the selection. Helpers may be generic or closed
 and must obey the same type and expression restrictions. Only selected
-names become public. The index contains the implementation of each helper.
+functions become public. The index contains the implementation of each helper.
 Recursive calls are unsupported.
+
+A template can expose a public named struct through its signature, body
+or dependencies. For example, select `first` to publish this interface.
+
+```nia ignore
+pub struct Pair[T, N: usize] { values: [T; N] }
+pub fun first[T, N: usize](p: Pair[T, N]) T where T: Sized { p.values[0] }
+```
+
+A client importing the index as `data` can construct
+`data::Pair[i32, 2] { values: [42, 7] }` and pass it to
+`data::first[i32, 2]`. The index includes referenced structs and their
+bounds, expands type aliases, and preserves named initializer order.
+Use unique public names across modules. Private structs, tuple structs,
+`extern` structs and recursive field dependencies are rejected. Client
+specialization uses ordinary Nia layout for the selected target. This
+does not establish a stable native ABI for these types.
 
 Bounds can refer to public source traits from resolved modules. The library
 exposes each referenced trait under its declared name. Names must be unique.
