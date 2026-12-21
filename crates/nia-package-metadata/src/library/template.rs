@@ -4,10 +4,11 @@
 mod bounds;
 mod calls;
 mod graph;
-mod structs;
+mod matches;
+mod nominals;
 mod substitution;
-use structs::Context;
-pub use structs::{Struct, StructField};
+use nominals::Context;
+pub use nominals::{Nominal, NominalKind, StructField, Variant};
 mod traits;
 pub use calls::{bindings, native_library_calls};
 use substitution::Substitution;
@@ -49,6 +50,13 @@ impl Arithmetic {
             Self::Rem => "%",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Pattern {
+    Wildcard {},
+    Variant { index: u32, bindings: Vec<bool> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +117,23 @@ pub enum Op {
     Tuple {
         fields: u32,
     },
-    StructType {
+    NominalType {
         slot: u32,
+    },
+    Match {
+        slot: u32,
+    },
+    Arm {
+        pattern: Pattern,
+    },
+    EndMatch,
+    EnumCast {
+        slot: u32,
+        ty: Scalar,
+    },
+    EnumVariant {
+        slot: u32,
+        variant: u32,
     },
     StructLiteral {
         slot: u32,
@@ -167,7 +190,7 @@ enum Shape {
         arguments: Vec<Argument>,
         associated: String,
     },
-    Struct {
+    Nominal {
         slot: u32,
         name: String,
         arguments: Vec<Argument>,
@@ -229,7 +252,7 @@ impl Shape {
         match self {
             Self::Param(i) => format!("G{i}"),
             Self::SelfType => "Self".into(),
-            Self::Struct {
+            Self::Nominal {
                 name, arguments, ..
             } => format!("{name}{}", generic_suffix(arguments)),
             Self::Projection {
@@ -458,6 +481,8 @@ impl<'a> Scope<'a> {
             return Err("template expression too large".into());
         }
         let mut stack = Vec::new();
+        let mut frames: Vec<matches::Frame> = Vec::new();
+        let mut locals = Vec::new();
         for op in ops.iter().cloned() {
             let mut depth = 1;
             let term = match op {
@@ -611,9 +636,44 @@ impl<'a> Scope<'a> {
                         .into_type()?;
                     Term::Value(result, format!("{alias}::{name}({})", arguments.join(", ")))
                 }
+                Op::Match { slot } => {
+                    let target = pop(&mut stack, &mut depth)?.into_value()?;
+                    frames.push(matches::Frame::new(
+                        self,
+                        slot,
+                        target,
+                        depth,
+                        locals.len(),
+                        std::mem::take(&mut stack),
+                    )?);
+                    if frames.len() > 32 {
+                        return Err("template expression too deep".into());
+                    }
+                    continue;
+                }
+                Op::Arm { pattern } => {
+                    let frame = frames.last_mut().ok_or("arm outside template match")?;
+                    frame.arm(
+                        &mut stack,
+                        &mut locals,
+                        params.len(),
+                        &pattern,
+                        self,
+                        constraints,
+                    )?;
+                    continue;
+                }
+                Op::EndMatch => {
+                    let frame = frames.pop().ok_or("unexpected end of template match")?;
+                    let (term, match_depth) = frame.finish(&mut stack, &mut locals)?;
+                    depth = match_depth;
+                    term
+                }
                 Op::Argument { index } => Term::Value(
                     params
-                        .get(index as usize)
+                        .iter()
+                        .chain(&locals)
+                        .nth(index as usize)
                         .ok_or("missing argument")?
                         .clone(),
                     if index == 0 && self.receiver {
@@ -645,8 +705,23 @@ impl<'a> Scope<'a> {
                         Term::Value(ty, format!("({})", values.join(", ")))
                     }
                 }
-                Op::StructType { slot } => {
-                    self.context.struct_type(slot, &mut stack, &mut depth)?
+                Op::NominalType { slot } => {
+                    self.context.nominal_type(slot, &mut stack, &mut depth)?
+                }
+                Op::EnumCast { slot, ty } => {
+                    let (source, text) = pop(&mut stack, &mut depth)?.into_value()?;
+                    self.context.declaration(slot)?.variants()?;
+                    source.nominal_arguments(slot)?;
+                    if !integer(ty) {
+                        return Err("expected integer enum cast target".into());
+                    }
+                    Term::Value(
+                        Shape::Primitive(ty),
+                        format!("(({text}) as {})", ty.spelling()),
+                    )
+                }
+                Op::EnumVariant { slot, variant } => {
+                    self.enum_variant(slot, variant, constraints, &mut stack, &mut depth)?
                 }
                 Op::StructLiteral { slot, fields } => {
                     self.struct_literal(slot, &fields, constraints, &mut stack, &mut depth)?
@@ -679,7 +754,7 @@ impl<'a> Scope<'a> {
             }
             stack.push((term, depth));
         }
-        if stack.len() != 1 {
+        if !frames.is_empty() || stack.len() != 1 {
             return Err("invalid template expression".into());
         }
         Ok(stack.pop().unwrap().0)

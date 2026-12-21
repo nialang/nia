@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-mod structs;
+mod nominals;
 mod traits;
 use super::super::BodyCheckQuery;
 use super::super::ModuleGraphQuery;
@@ -14,7 +14,9 @@ use nia_ids::{BuiltinTraitMethod, GlobalDefId, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
-    template::{Arithmetic, Binder, Binding, Bound, Op, Predicate, Template, Trait, TraitRef},
+    template::{
+        Arithmetic, Binder, Binding, Bound, Op, Pattern, Predicate, Template, Trait, TraitRef,
+    },
 };
 use nia_query::QueryResult;
 use nia_symbol::{SymbolId, stable_hash};
@@ -28,7 +30,7 @@ use std::collections::HashMap;
 pub(super) struct Supply {
     pub(super) templates: Vec<Template>,
     pub(super) traits: Vec<Trait>,
-    pub(super) structs: Vec<nia_package_metadata::library::template::Struct>,
+    pub(super) nominals: Vec<nia_package_metadata::library::template::Nominal>,
 }
 
 #[derive(Clone)]
@@ -137,7 +139,7 @@ fn encode_supply(
         db,
         native_functions,
         functions: Functions::default(),
-        structs: structs::Structs::default(),
+        nominals: nominals::Nominals::default(),
     };
     let mut traits = traits::Traits::default();
     for name in roots {
@@ -160,15 +162,15 @@ fn encode_supply(
             name,
         )?;
     }
-    // Struct bounds may discover new trait implementations and helpers.
+    // Nominal bounds may discover new trait implementations and helpers.
     // Process both worklists to a fixed point, preserving first-use slots.
-    let mut structs = Vec::new();
+    let mut nominals = Vec::new();
     loop {
         let Some((key, name)) = queue.functions.next(templates.len()) else {
-            let Some(decl) = queue.next_struct(&mut traits, structs.len())? else {
+            let Some(decl) = queue.next_nominal(&mut traits, nominals.len())? else {
                 break;
             };
-            structs.push(decl);
+            nominals.push(decl);
             continue;
         };
         // Resolve all semantic products in the defining module.
@@ -216,7 +218,7 @@ fn encode_supply(
     Ok(Supply {
         templates,
         traits: traits.declarations,
-        structs,
+        nominals,
     })
 }
 
@@ -224,7 +226,7 @@ struct Dependencies<'db> {
     db: &'db CompilerDatabase,
     native_functions: HashMap<GlobalDefId, NativeFunctionCall>,
     functions: Functions,
-    structs: structs::Structs,
+    nominals: nominals::Nominals,
 }
 
 // The sorted entry prefix fixes public indices. First use in checked IR
@@ -267,6 +269,9 @@ enum Input<'a> {
     Type(InternedTyId),
     Const(ConstGenericValue),
     Expr(&'a TypedExpr),
+    MatchStart(u32),
+    EnterArm(Vec<nia_ids::LocalId>),
+    Arm { pattern: Pattern, base: usize },
     ConstExpr(&'a nia_const_ir::ResolvedConstExpr),
 }
 
@@ -538,6 +543,15 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             }
 
             ops.push(match node {
+                Input::MatchStart(slot) => Op::Match { slot },
+                Input::EnterArm(locals) => {
+                    self.params.extend(locals);
+                    continue;
+                }
+                Input::Arm { pattern, base } => {
+                    self.params.truncate(base);
+                    Op::Arm { pattern }
+                }
                 Input::Type(ty) => self.ty(ty, &mut stack)?,
                 Input::Const(value) => self.constant(value, &mut stack)?,
                 Input::Expr(expr) => self.expression(expr, &mut stack)?,
@@ -557,7 +571,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             }) => {
                 let (slot, header) = self
                     .definitions
-                    .structs
+                    .nominals
                     .reference(self.definitions.db, *def_id)?;
                 stack.extend(declaration_inputs(
                     &self.kind,
@@ -565,7 +579,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     args,
                     const_args,
                 )?);
-                Op::StructType { slot }
+                Op::NominalType { slot }
             }
             Some(TyKind::SelfParam) => Op::SelfType,
             Some(TyKind::GenericParam(name)) => Op::Param {
@@ -996,34 +1010,55 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 };
                 let (slot, header) = self
                     .definitions
-                    .structs
+                    .nominals
                     .reference(self.definitions.db, *def_id)?;
-                let index = header
-                    .fields
-                    .iter()
-                    .position(|id| id == field)
-                    .ok_or("unknown struct field")?;
+                let index = header.member(*field)?;
                 stack.push(Input::Expr(lhs));
-                Op::StructField {
-                    slot,
-                    index: index as u32,
+                Op::StructField { slot, index }
+            }
+            TypedExprKind::Cast { expr: source, ty } => {
+                let (Some(TyKind::Nominal { def_id, .. }), Some(TyKind::Primitive(p))) =
+                    ((self.kind)(source.ty), (self.kind)(*ty))
+                else {
+                    return Err("expected an enum to integer cast".into());
+                };
+                if !p.is_integer() {
+                    return Err("expected an integer cast target".into());
                 }
+                let (slot, _) = self
+                    .definitions
+                    .nominals
+                    .reference(self.definitions.db, *def_id)?;
+                stack.push(Input::Expr(source));
+                Op::EnumCast {
+                    slot,
+                    ty: super::scalar(*p).ok_or("unsupported integer type")?,
+                }
+            }
+            TypedExprKind::Match(value) => self.enum_match(value, stack)?,
+            TypedExprKind::EnumVariant { variant, fields } => {
+                let Some(TyKind::Nominal { def_id, .. }) = (self.kind)(expr.ty) else {
+                    return Err("expected template enum".into());
+                };
+                let (slot, header) = self
+                    .definitions
+                    .nominals
+                    .reference(self.definitions.db, *def_id)?;
+                let variant = header.member(*variant)?;
+                stack.push(Input::Type(expr.ty));
+                stack.extend(fields.iter().map(Input::Expr));
+                Op::EnumVariant { slot, variant }
             }
             TypedExprKind::StructLiteral { def_id, fields } => {
                 let (slot, header) = self
                     .definitions
-                    .structs
+                    .nominals
                     .reference(self.definitions.db, *def_id)?;
                 let order = fields
                     .iter()
                     .map(|field| {
                         let id = field.field.ok_or("missing struct initializer identity")?;
-                        header
-                            .fields
-                            .iter()
-                            .position(|&key| key == id)
-                            .map(|i| i as u32)
-                            .ok_or("unknown struct initializer")
+                        header.member(id)
                     })
                     .collect::<Result<_, _>>()?;
                 stack.push(Input::Type(expr.ty));

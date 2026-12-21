@@ -332,7 +332,7 @@ pub(super) fn bindings(
     code.push_str(&nia_package_metadata::library::template::bindings(
         &library.interface.templates,
         &library.interface.traits,
-        &library.interface.structs,
+        &library.interface.nominals,
         library.target,
     )?);
     if library.interface.exports.is_empty() {

@@ -236,6 +236,42 @@ fn scalar(primitive: PrimitiveTy) -> Option<Scalar> {
     })
 }
 
+// Both native records and template declarations use the same checked
+// discriminant and declaration-order payload descriptor.
+fn enum_variant(
+    db: &CompilerDatabase,
+    variant: &nia_item_signatures::EnumVariantSignature,
+    values: &HashMap<nia_ids::DefId, nia_const_check::ConstValue>,
+) -> Option<(EnumVariant, Vec<nia_ids::InternedTyId>)> {
+    use nia_item_signatures::EnumVariantPayloadSignature as Payload;
+    let nia_const_check::ConstValue::Int(value) = values.get(&variant.def_id)? else {
+        return None;
+    };
+    let tag = enum_tag(*value)?;
+    let name = db.source_symbol_text(variant.name)?.to_string();
+    let (payload, types) = match &variant.payload {
+        Payload::Unit => (EnumPayload::Unit, vec![]),
+        Payload::Tuple(fields) if (1..=64).contains(&fields.len()) => (
+            EnumPayload::Tuple {
+                fields: fields.len() as u32,
+            },
+            fields.clone(),
+        ),
+        Payload::Named(fields) if (1..=64).contains(&fields.len()) => {
+            let names = fields
+                .iter()
+                .map(|f| db.source_symbol_text(f.name).map(|s| s.to_string()))
+                .collect::<Option<Vec<_>>>()?;
+            (
+                EnumPayload::Named { fields: names },
+                fields.iter().map(|f| f.ty).collect(),
+            )
+        }
+        _ => return None,
+    };
+    Some((EnumVariant { name, tag, payload }, types))
+}
+
 fn enum_tag(value: nia_ty::IntConst) -> Option<EnumTag> {
     let (negative, magnitude) = if value.is_signed() {
         let value = value.as_i128()?;
@@ -384,53 +420,13 @@ impl CompilerDatabase {
                             let mut variants = Vec::with_capacity(enum_signature.variants.len());
                             let mut payload_types = Vec::new();
                             for variant in &enum_signature.variants {
-                                let Some(nia_const_check::ConstValue::Int(value)) =
-                                    enum_values.values.get(&variant.def_id)
+                                let Some((declaration, types)) =
+                                    enum_variant(self, variant, &enum_values.values)
                                 else {
                                     return Ok(None);
                                 };
-                                let Some(tag) = enum_tag(*value) else {
-                                    return Ok(None);
-                                };
-                                let payload = match &variant.payload {
-                                    nia_item_signatures::EnumVariantPayloadSignature::Unit => {
-                                        EnumPayload::Unit
-                                    }
-                                    nia_item_signatures::EnumVariantPayloadSignature::Tuple(
-                                        fields,
-                                    ) if (1..=64).contains(&fields.len()) => {
-                                        payload_types.extend(fields.iter().copied());
-                                        EnumPayload::Tuple {
-                                            fields: fields.len() as u32,
-                                        }
-                                    }
-                                    nia_item_signatures::EnumVariantPayloadSignature::Named(
-                                        fields,
-                                    ) if (1..=64).contains(&fields.len()) => {
-                                        let Some(names) = fields
-                                            .iter()
-                                            .map(|field| {
-                                                self.source_symbol_text(field.name)
-                                                    .map(|name| name.to_string())
-                                            })
-                                            .collect::<Option<Vec<_>>>()
-                                        else {
-                                            return Ok(None);
-                                        };
-                                        payload_types.extend(fields.iter().map(|field| field.ty));
-                                        EnumPayload::Named { fields: names }
-                                    }
-                                    _ => return Ok(None),
-                                };
-                                let Some(variant_name) = self.source_symbol_text(variant.name)
-                                else {
-                                    return Ok(None);
-                                };
-                                variants.push(EnumVariant {
-                                    name: variant_name.to_string(),
-                                    tag,
-                                    payload,
-                                });
+                                variants.push(declaration);
+                                payload_types.extend(types);
                             }
                             pending.extend(payload_types.into_iter().rev());
                             ValuePart::Enum {
@@ -686,7 +682,7 @@ impl CompilerDatabase {
             exports,
             templates: supply.templates,
             traits: supply.traits,
-            structs: supply.structs,
+            nominals: supply.nominals,
         }))
     }
 }

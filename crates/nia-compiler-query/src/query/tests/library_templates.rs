@@ -609,7 +609,7 @@ where T: Child + Source[Item = usize]
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
-        &interface.structs,
+        &interface.nominals,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render source-free template");
@@ -697,7 +697,7 @@ pub fun fallback[T](value: T) i32 where T: Source + Extra {
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
-        &interface.structs,
+        &interface.nominals,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate method-where template");
@@ -802,7 +802,7 @@ where T: Measure
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
-        &interface.structs,
+        &interface.nominals,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render associated const template");
@@ -888,7 +888,7 @@ where T: Measure
     let generated = nia_package_metadata::library::template::bindings(
         &interface.templates,
         &interface.traits,
-        &interface.structs,
+        &interface.nominals,
         nia_target::TargetConfig::host().unwrap(),
     )
     .expect("validate and render type-level associated const template");
@@ -968,7 +968,7 @@ where T: Measure
 }
 
 #[test]
-fn template_struct_slots_follow_declarations_and_canonicalize_aliases() {
+fn template_nominal_slots_follow_declarations_and_canonicalize_aliases() {
     use nia_package_metadata::library::{
         Linkage, Selection,
         template::{Binder, Op},
@@ -997,13 +997,16 @@ pub fun read[T](value:Pair[2,T]) i32 { value.tag }
     selection.templates.reverse();
     let reversed = db.library_interface(&selection).unwrap().unwrap();
     assert_eq!(interface, reversed);
-    assert_eq!(interface.structs.len(), 1);
-    let decl = &interface.structs[0];
+    assert_eq!(interface.nominals.len(), 1);
+    let decl = &interface.nominals[0];
     assert_eq!(decl.name, "Pair");
     assert_eq!(decl.binders, [Binder::Usize, Binder::Type]);
-    assert_eq!(decl.fields[0].name, "items");
+    let nia_package_metadata::library::template::NominalKind::Struct { fields } = &decl.kind else {
+        panic!()
+    };
+    assert_eq!(fields[0].name, "items");
     assert_eq!(
-        decl.fields[0].ty,
+        fields[0].ty,
         [Op::Param { index: 1 }, Op::Constant { index: 0 }, Op::Array]
     );
     let make = &interface.templates[0];
@@ -1013,7 +1016,7 @@ pub fun read[T](value:Pair[2,T]) i32 { value.tag }
         [
             Op::Literal { value: 2 },
             Op::Param { index: 0 },
-            Op::StructType { slot: 0 }
+            Op::NominalType { slot: 0 }
         ]
     );
     assert_eq!(read.parameters[0], make.result);
@@ -1034,6 +1037,102 @@ pub fun read[T](value:Pair[2,T]) i32 { value.tag }
         [
             Op::Argument { index: 0 },
             Op::StructField { slot: 0, index: 1 }
+        ]
+    );
+}
+
+#[test]
+fn enum_template_records_preserve_variant_and_binding_identity() {
+    use nia_package_metadata::library::{
+        EnumPayload, EnumTag, Linkage, Scalar, Selection,
+        template::{NominalKind, Op, Pattern},
+    };
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub enum Pick[T]:i16 { Skip = -7, Use { key:i32, value:T } = 300 }
+pub fun make[T](x:T,k:i32) Pick[T] { .Use { value:x, key:k } }
+pub fun read[T](x:Pick[T],y:T) T { match x { .Use { value:v, key:_ } => v, _ => y, } }
+"#,
+    );
+    let selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["make".into(), "read".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .unwrap()
+        .unwrap();
+    assert_eq!(interface.nominals.len(), 1);
+    let NominalKind::Enum { backing, variants } = &interface.nominals[0].kind else {
+        panic!()
+    };
+    assert_eq!(*backing, Scalar::I16);
+    assert_eq!(
+        variants[0].declaration.tag,
+        EnumTag {
+            negative: true,
+            high: 0,
+            low: 7
+        }
+    );
+    assert_eq!(
+        variants[1].declaration.tag,
+        EnumTag {
+            negative: false,
+            high: 0,
+            low: 300
+        }
+    );
+    assert_eq!(
+        variants[1].declaration.payload,
+        EnumPayload::Named {
+            fields: vec!["key".into(), "value".into()]
+        }
+    );
+    assert_eq!(
+        variants[1].types,
+        [
+            vec![Op::Primitive { ty: Scalar::I32 }],
+            vec![Op::Param { index: 0 }]
+        ]
+    );
+    assert_eq!(
+        interface.templates[0].body,
+        [
+            Op::Param { index: 0 },
+            Op::NominalType { slot: 0 },
+            Op::Argument { index: 1 },
+            Op::Argument { index: 0 },
+            Op::EnumVariant {
+                slot: 0,
+                variant: 1
+            }
+        ]
+    );
+    assert_eq!(
+        interface.templates[1].body,
+        [
+            Op::Argument { index: 0 },
+            Op::Match { slot: 0 },
+            Op::Arm {
+                pattern: Pattern::Variant {
+                    index: 1,
+                    bindings: vec![false, true]
+                }
+            },
+            Op::Argument { index: 2 },
+            Op::Arm {
+                pattern: Pattern::Wildcard {}
+            },
+            Op::Argument { index: 1 },
+            Op::EndMatch
         ]
     );
 }

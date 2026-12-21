@@ -600,42 +600,66 @@ inferred arguments, including the array length of a default associated
 function. A default receiver method dispatches back to the client's
 implementation. Both paths use ordinary static trait selection.
 
-Public named structs use their own interface-local table. Publication
-interns each declaration by its defining module and definition ID after
-alias normalization. It emits a name, interleaved type and `usize` binders,
-predicates and an ordered list of named field type programs. The declaring
-module supplies normalization and array-length facts for these programs.
-The generated module has one namespace. Distinct declarations with the
-same public name conflict even if their fields match. Private, tuple
-and `extern` structs cannot enter this table. Ordinary Nia structs here
-carry no stable native layout or calling convention guarantee.
+Public named structs and closed enums share the interface-local `nominals`
+table. Publication interns each declaration by its defining module and
+definition ID after alias normalization. A declaration carries its name,
+interleaved type and `usize` binders, predicates and kind. The declaring
+module supplies normalization, array lengths and discriminants. All
+declarations share one generated namespace. Distinct types with the same
+public name conflict even when their fields match. Private types, tuple
+and `extern` structs and open enums cannot enter this table. Client-side
+specialization gives these types no stable native layout or calling
+convention guarantee.
 
-A `struct_type` consumes arguments in declaration order. The resulting
-type retains its slot and those arguments. A `struct_field` checks the
+A `nominal_type` consumes arguments in declaration order. The resulting
+type retains its slot and those arguments. A struct contains an ordered
+list of named field type programs. A `struct_field` checks the
 receiver slot and field index, then substitutes the receiver arguments
 once into the field type. A `struct_literal` consumes the instantiated
 type and all initializers. Its field indices must be a permutation of
 the declaration indices. They preserve evaluation order even when an
 initializer names the last field first. The reader checks each substituted
 type against its value. Tuple access uses a distinct `tuple_field` operation.
-Regenerate earlier development indexes that used the old tuple operation.
-The native ABI epoch is unchanged.
+An enum records the integer backing and up to 256 variants. Each
+variant has a unique name and evaluated tag, a unit, positional or
+named payload descriptor, and one type program per payload field
+(up to 64). Native and template declarations use the same sign-magnitude
+tag and payload descriptors. The reader checks representability for the
+index target, unique field names and exact arity. An `enum_variant`
+consumes the instantiated type followed by its payload in checked IR
+order (declaration order). The reader verifies the slot, variant index
+and substituted field types. An `enum_cast` checks the enum slot and
+integer destination. Conversion reads the discriminant using the
+backing integer's width and signedness.
+
+A `match` consumes an enum value once and saves the enclosing operand
+stack. Each `arm` has an explicit variant pattern with a binding mask in
+payload order, or a final wildcard. Bound fields extend the argument
+indices after the enclosing parameters and bindings for that arm only.
+Each arm starts with an empty operand stack and must leave one value.
+The reader rejects duplicate, unreachable or missing cases and unequal
+result types. `end_match` restores the enclosing stack and pushes the
+result. The generated expression evaluates only the selected arm.
 
 Reachability starts at public functions. Follow signatures, type programs,
-bounds and checked bodies through structs, traits, implementations and
-private helpers. A struct predicate can bring in a trait implementation
-that calls a helper returning another struct. The reader rejects detached
-groups, direct call cycles and recursive field dependencies. A type
-program cannot execute runtime operations. Each declaration table holds
-up to 256 entries and each struct up to 64 fields.
+bounds and checked bodies through nominal types, traits, implementations
+and private helpers. A nominal predicate can bring in an implementation
+that calls a helper returning another type. The reader rejects detached
+groups, direct call cycles and recursive field dependencies, including
+cycles through variant payloads. A type program cannot execute runtime
+operations. Each declaration table holds up to 256 entries and each
+struct up to 64 fields. Regenerate development indexes that used the
+old struct table. The native ABI epoch is unchanged.
 
 Generic function bodies use a bounded expression set. Their types include
-primitives, type parameters, tuples, arrays, named structs and associated
-type projections. The encoder handles scalar literals, parameter reads,
-direct calls, trait dispatch, tuple and named struct construction and
-projection, indexing and supported arithmetic. Control flow, enum
-construction, closures and writable places remain outside this subset.
-The closed native export classifier has a separate value-type contract.
+primitives, type parameters, tuples, arrays, named structs, closed enums
+and associated type projections. The encoder handles scalar literals,
+parameter reads, direct calls, trait dispatch, tuple and named struct
+construction and projection, enum operations above, indexing and supported
+arithmetic. Match arms require one pattern and an expression body.
+Nested payload patterns, general control flow, closures and writable
+places remain outside this subset. The closed native export classifier
+has a separate value-type contract.
 
 Each sequence allows up to 256 operations and depth 32, including after
 substitution. Tuples, binders and parameters each allow up to 64 entries.

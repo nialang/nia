@@ -4,6 +4,8 @@ use std::process::Output;
 
 #[path = "templates/candidates.rs"]
 mod candidates;
+#[path = "templates/enums.rs"]
+mod enums;
 #[path = "templates/structs.rs"]
 mod structs;
 

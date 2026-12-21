@@ -89,7 +89,7 @@ pub struct Interface {
     #[serde(default)]
     pub traits: Vec<template::Trait>,
     #[serde(default)]
-    pub structs: Vec<template::Struct>,
+    pub nominals: Vec<template::Nominal>,
 }
 
 /// The part of a library contract that an already-built client actually
@@ -262,7 +262,7 @@ impl ClientRequirements {
             exports: self.exports.clone(),
             templates: vec![],
             traits: vec![],
-            structs: vec![],
+            nominals: vec![],
         }
         .validate(target)
     }
@@ -423,6 +423,28 @@ pub enum EnumPayload {
     Tuple { fields: u32 },
     /// The variant has named fields in declaration order.
     Named { fields: Vec<String> },
+}
+
+impl EnumPayload {
+    fn field_names(&self) -> Result<Vec<String>, String> {
+        Ok(match self {
+            EnumPayload::Unit => Vec::new(),
+            EnumPayload::Tuple { fields } if (1..=64).contains(fields) => {
+                (0..*fields).map(|index| index.to_string()).collect()
+            }
+            EnumPayload::Named { fields } if (1..=64).contains(&fields.len()) => {
+                let mut seen = BTreeSet::new();
+                if fields
+                    .iter()
+                    .any(|field| !identifier(field) || !seen.insert(field))
+                {
+                    return Err("invalid or duplicate enum payload field".into());
+                }
+                fields.clone()
+            }
+            _ => return Err("invalid enum payload shape".into()),
+        })
+    }
 }
 
 /// A target-specific physical representation contract for one value.
@@ -740,23 +762,7 @@ impl ValueType {
                     {
                         return Err("invalid or duplicate enum variant".into());
                     }
-                    let field_names = match &variant.payload {
-                        EnumPayload::Unit => Vec::new(),
-                        EnumPayload::Tuple { fields } if (1..=64).contains(fields) => {
-                            (0..*fields).map(|index| index.to_string()).collect()
-                        }
-                        EnumPayload::Named { fields } if (1..=64).contains(&fields.len()) => {
-                            let mut seen = BTreeSet::new();
-                            if fields
-                                .iter()
-                                .any(|field| !identifier(field) || !seen.insert(field))
-                            {
-                                return Err("invalid or duplicate enum payload field".into());
-                            }
-                            fields.clone()
-                        }
-                        _ => return Err("invalid enum payload shape".into()),
-                    };
+                    let field_names = variant.payload.field_names()?;
                     let fields = field_names
                         .into_iter()
                         .map(|field| Ok((field, child(next)?)))
@@ -2125,12 +2131,12 @@ impl Interface {
                 return Err(format!("conflicting template trait {}", declaration.name));
             }
         }
-        for declaration in &self.structs {
+        for declaration in &self.nominals {
             if records.contains_key(declaration.name.as_str()) || !seen.insert(&declaration.name) {
-                return Err(format!("conflicting template struct {}", declaration.name));
+                return Err(format!("conflicting template type {}", declaration.name));
             }
         }
-        template::bindings(&self.templates, &self.traits, &self.structs, target)?;
+        template::bindings(&self.templates, &self.traits, &self.nominals, target)?;
         for export in &self.exports {
             if !identifier(&export.name)
                 || reserved_binding_name(&export.name)
@@ -2485,7 +2491,7 @@ mod tests {
                 ],
             }],
             traits: vec![],
-            structs: vec![],
+            nominals: vec![],
         };
         assert!(validate_template_dependency_calls(&interface, &[]).is_err());
 
@@ -2676,7 +2682,7 @@ mod tests {
                     series: "stable".into(),
                     templates: vec![],
                     traits: vec![],
-                    structs: vec![],
+                    nominals: vec![],
                     exports: vec![
                         Export {
                             name: "make".into(),
@@ -2728,7 +2734,7 @@ mod tests {
             series: "stable".into(),
             templates: vec![],
             traits: vec![],
-            structs: vec![],
+            nominals: vec![],
             exports: vec![
                 Export {
                     name: "make".into(),
@@ -2785,7 +2791,7 @@ mod tests {
                         body: vec![literal],
                     }],
                     traits: vec![],
-                    structs: vec![],
+                    nominals: vec![],
                 },
                 target,
                 Linkage::Interface,
@@ -2871,7 +2877,7 @@ effects={returned_value_parameters=[], returned_error_parameters=[], retained_pa
                 ],
                 templates: vec![],
                 traits: vec![],
-                structs: vec![],
+                nominals: vec![],
             },
             target: TargetConfig::host().unwrap(),
             linkage: Linkage::Shared,
@@ -3543,7 +3549,7 @@ result = { parts = [{kind="scalar", ty="i32"}], layout = [{size=4, align=4}] }"#
             }],
             templates: Vec::new(),
             traits: Vec::new(),
-            structs: Vec::new(),
+            nominals: Vec::new(),
         };
         let error = interface
             .validate(TargetConfig::host().unwrap())

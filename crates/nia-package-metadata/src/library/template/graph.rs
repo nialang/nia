@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Close all declaration tables from the same exported roots. A struct
+//! Close all declaration tables from the same exported roots. A nominal
 //! predicate can add a trait whose implementations introduce more helpers.
 use super::{
-    Bound, MAX_DEFINITIONS, MethodBody, Op, Predicate, Struct, Template, Trait, TraitRef,
+    Bound, MAX_DEFINITIONS, MethodBody, Nominal, Op, Predicate, Template, Trait, TraitRef,
     substitution::validate_type_ops,
 };
 
 enum Node {
     Function(usize),
     Trait(usize),
-    Struct(usize),
+    Nominal(usize),
 }
 
 #[derive(Default)]
@@ -18,7 +18,7 @@ struct Work(Vec<Node>);
 impl Work {
     fn ty(&mut self, ops: &[Op]) -> Result<(), String> {
         validate_type_ops(ops)?;
-        self.0.extend(struct_slots(ops).map(Node::Struct));
+        self.0.extend(nominal_slots(ops).map(Node::Nominal));
         Ok(())
     }
 
@@ -62,7 +62,7 @@ impl Work {
         for op in body {
             match op {
                 Op::Call { target, .. } => self.0.push(Node::Function(*target as usize)),
-                Op::StructType { slot } => self.0.push(Node::Struct(*slot as usize)),
+                Op::NominalType { slot } => self.0.push(Node::Nominal(*slot as usize)),
                 Op::LibraryCall {
                     parameters, result, ..
                 } => self.signature(&[], parameters, result)?,
@@ -98,7 +98,7 @@ impl Work {
                 self.ty(ty)?;
             }
             for value in &implementation.associated_values {
-                self.0.extend(struct_slots(value).map(Node::Struct));
+                self.0.extend(nominal_slots(value).map(Node::Nominal));
             }
             self.methods(&implementation.bodies)?;
         }
@@ -106,9 +106,9 @@ impl Work {
     }
 }
 
-fn struct_slots(ops: &[Op]) -> impl Iterator<Item = usize> + '_ {
+fn nominal_slots(ops: &[Op]) -> impl Iterator<Item = usize> + '_ {
     ops.iter().filter_map(|op| match op {
-        Op::StructType { slot } => Some(*slot as usize),
+        Op::NominalType { slot } => Some(*slot as usize),
         _ => None,
     })
 }
@@ -116,9 +116,9 @@ fn struct_slots(ops: &[Op]) -> impl Iterator<Item = usize> + '_ {
 pub(super) fn validate(
     functions: &[Template],
     traits: &[Trait],
-    structs: &[Struct],
+    nominals: &[Nominal],
 ) -> Result<(), String> {
-    if [functions.len(), traits.len(), structs.len()]
+    if [functions.len(), traits.len(), nominals.len()]
         .into_iter()
         .any(|n| n > MAX_DEFINITIONS)
     {
@@ -132,12 +132,12 @@ pub(super) fn validate(
     }
     let mut visited = vec![false; functions.len()];
     let mut seen_traits = vec![false; traits.len()];
-    let mut seen_structs = vec![false; structs.len()];
+    let mut seen_nominals = vec![false; nominals.len()];
     while let Some(node) = work.0.pop() {
         let mark = match node {
             Node::Function(i) => visited.get_mut(i).ok_or("unknown template helper")?,
             Node::Trait(i) => seen_traits.get_mut(i).ok_or("unknown template trait")?,
-            Node::Struct(i) => seen_structs.get_mut(i).ok_or("unknown template struct")?,
+            Node::Nominal(i) => seen_nominals.get_mut(i).ok_or("unknown template type")?,
         };
         if std::mem::replace(mark, true) {
             continue;
@@ -149,15 +149,15 @@ pub(super) fn validate(
                 work.body(&f.body)?;
             }
             Node::Trait(i) => work.declaration(&traits[i])?,
-            Node::Struct(i) => {
-                work.predicates(&structs[i].predicates)?;
-                for field in &structs[i].fields {
-                    work.ty(&field.ty)?;
+            Node::Nominal(i) => {
+                work.predicates(&nominals[i].predicates)?;
+                for ty in nominals[i].types() {
+                    work.ty(ty)?;
                 }
             }
         }
     }
-    if visited.contains(&false) || seen_traits.contains(&false) || seen_structs.contains(&false) {
+    if visited.contains(&false) || seen_traits.contains(&false) || seen_nominals.contains(&false) {
         return Err("unreachable template dependency".into());
     }
     // Trait witnesses may refer back to their owners. Only direct calls and
@@ -173,9 +173,9 @@ pub(super) fn validate(
         "recursive template dependency",
     )?;
     acyclic(
-        structs,
-        |s| s.fields.iter().flat_map(|f| struct_slots(&f.ty)),
-        "recursive template struct",
+        nominals,
+        |s| s.types().flat_map(nominal_slots),
+        "recursive template type",
     )
 }
 

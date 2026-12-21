@@ -375,7 +375,8 @@ Templates currently accept public generic runtime functions without
 attributes. Binders can be types or `usize` constants. Each `where`
 predicate can combine builtin traits and associated type equalities, as
 in `where T: Sized + Add[T, Output = T]`. Parameter and result types can use supported
-scalars, type parameters, tuples, arrays and public named structs. Array lengths can combine
+scalars, type parameters, tuples, arrays, public named structs and public
+closed enums. Array lengths can combine
 `usize` literals and const parameters with `std::builtin::size`,
 `std::builtin::align` and the arithmetic operators `+`, `-`, `*`, `/` and `%`.
 For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
@@ -411,6 +412,25 @@ Use unique public names across modules. Private structs, tuple structs,
 `extern` structs and recursive field dependencies are rejected. Client
 specialization uses ordinary Nia layout for the selected target. This
 does not establish a stable native ABI for these types.
+
+Templates can also construct closed enums, cast them to integers and
+match on their variants. For example, select `read` to expose `Pick`
+and specialize the function in the client.
+
+```nia ignore
+pub enum Pick[T]: i16 { Skip = -7, Use(T) = 300 }
+pub fun read[T](x: Pick[T], fallback: T) T {
+    match x { .Use(value) => value, _ => fallback, }
+}
+```
+
+A client can call `data::read[i32](.Use(42), 0)` without the provider
+source. Unit, positional and named variants retain their discriminants.
+Each arm takes one variant pattern or a final wildcard and returns an
+expression. Payload fields can bind a local or use `_`. Nested match
+expressions are supported. Open enums, nested payload patterns and
+multiple alternatives in an arm are rejected. Regenerate development
+indexes that used the previous struct table.
 
 Bounds can refer to public source traits from resolved modules. The library
 exposes each referenced trait under its declared name. Names must be unique.

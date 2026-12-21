@@ -61,7 +61,7 @@ fn nominal_dependencies_reject_private_and_conflicting_declarations() {
         ),
         (
             "module left; module right; pub fun read[T](x:left::Pair[T],y:right::Pair[T]) (T,T) { (x.value,y.value) }",
-            "conflicting template struct Pair",
+            "conflicting template type Pair",
         ),
     ] {
         let out = publish(

@@ -7,10 +7,10 @@ use std::fmt::Write;
 pub fn bindings(
     definitions: &[Template],
     traits: &[super::Trait],
-    structs: &[super::Struct],
+    nominals: &[super::Nominal],
     target: nia_target::TargetConfig,
 ) -> Result<String, String> {
-    super::graph::validate(definitions, traits, structs)?;
+    super::graph::validate(definitions, traits, nominals)?;
     let mut external_libraries = std::collections::BTreeSet::new();
     for op in definitions
         .iter()
@@ -30,7 +30,7 @@ pub fn bindings(
     for identity in external_libraries {
         writeln!(code, "using {};", library_binding_module_name(identity)).unwrap();
     }
-    let context = super::Context { target, structs };
+    let context = super::Context { target, nominals };
     code.push_str(&context.declarations(traits)?);
     code.push_str(&super::traits::declarations(traits, definitions, context)?);
     for (index, definition) in definitions.iter().enumerate() {

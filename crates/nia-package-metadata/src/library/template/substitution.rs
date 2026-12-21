@@ -69,7 +69,7 @@ impl Op {
                 | Op::Literal { .. }
                 | Op::Primitive { .. }
                 | Op::Array
-                | Op::StructType { .. }
+                | Op::NominalType { .. }
                 | Op::TupleType { .. }
                 | Op::Layout { .. }
                 | Op::Binary { .. }
@@ -129,13 +129,13 @@ impl Shape {
                 return Ok(());
             }
             Self::Param(index) => Op::Param { index: *index },
-            Self::Struct {
+            Self::Nominal {
                 slot, arguments, ..
             } => {
                 for argument in arguments {
                     argument.append(ops)?;
                 }
-                Op::StructType { slot: *slot }
+                Op::NominalType { slot: *slot }
             }
             Self::Primitive(ty) => Op::Primitive { ty: *ty },
             Self::Tuple(fields) => {

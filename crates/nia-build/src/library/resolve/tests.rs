@@ -30,7 +30,7 @@ fn package(root: &Path, name: &str, children: &[(&str, &str)]) -> PathBuf {
                 }],
                 templates: vec![],
                 traits: vec![],
-                structs: vec![],
+                nominals: vec![],
             })
         },
     )
