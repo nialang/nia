@@ -754,3 +754,29 @@ pub fun make_box() Box {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn enum_casts_read_the_backing_integer_before_converting() {
+    let root = temp_dir("enum-cast-tags");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+enum Event[T]:i16 { None = -7, Some(T) = 300 }
+enum Small:i8 { A = -2, B }
+pub fun widen(p:Event[i32]) i32 { p as i32 }
+pub fun narrow(p:Event[i32]) u8 { p as u8 }
+pub fun signed(p:Small) i32 { p as i32 }
+pub fun main() i32 { widen(.None) + signed(.A) + (narrow(.Some(1)) as i32) }
+"#,
+    )
+    .unwrap();
+    let program = codegen_program(main.to_string_lossy().into_owned());
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let output = emit_llvm_ir(&program.backend_lowering, &program.type_store);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let ir = &output.modules[0].ir;
+    for op in ["load i16", "sext i16", "trunc i16", "sext i8"] {
+        assert!(ir.contains(op), "missing {op} in {ir}");
+    }
+}

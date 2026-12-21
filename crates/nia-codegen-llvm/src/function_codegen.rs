@@ -633,7 +633,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             )),
             FunctionExprKind::EnumVariant { variant, .. } => self.emit_enum_variant(expr, *variant),
             FunctionExprKind::EnumVariantTag(variant) => self.emit_enum_variant_tag(expr, *variant),
-            FunctionExprKind::EnumTag { value } => self.emit_enum_tag(expr, value),
+            FunctionExprKind::EnumTag { value } => self.emit_enum_tag(value, expr.ty, expr.span),
             FunctionExprKind::EnumPayloadField {
                 value,
                 variant,
@@ -657,8 +657,15 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             }
             FunctionExprKind::AddrOf(place) => Ok(self.emit_typed_place_addr(place)?.into()),
             FunctionExprKind::Cast { expr: inner, ty } => {
-                let value = self.emit_expr(inner)?;
-                self.emit_cast(expr.span, inner.ty, *ty, value)
+                // Cast the discriminant for both immediate and payload enums.
+                // The backing integer determines extension and truncation.
+                if let Some(backing) = self.enum_backing(inner.ty) {
+                    let tag = self.emit_enum_tag(inner, backing, expr.span)?;
+                    self.emit_cast(expr.span, backing, *ty, tag)
+                } else {
+                    let value = self.emit_expr(inner)?;
+                    self.emit_cast(expr.span, inner.ty, *ty, value)
+                }
             }
             FunctionExprKind::TraitObjectUpcast {
                 expr: inner,
@@ -1674,7 +1681,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
     }
 
     fn is_integer_like(&self, ty: InternedTyId) -> bool {
-        self.is_integer(ty) || self.is_enum(ty)
+        self.is_integer(ty) || self.enum_backing(ty).is_some()
     }
 
     fn is_integer(&self, ty: InternedTyId) -> bool {
@@ -1743,19 +1750,15 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         )
     }
 
-    fn is_enum(&self, ty: InternedTyId) -> bool {
-        matches!(
-            self.module.ty_kind(ty),
-            Some(TyKind::Nominal { def_id, .. }) if self.module.program.has_enum(*def_id)
-        )
+    fn enum_backing(&self, ty: InternedTyId) -> Option<InternedTyId> {
+        let TyKind::Nominal { def_id, .. } = self.module.ty_kind(ty)? else {
+            return None;
+        };
+        Some(self.module.program.enum_item(*def_id)?.backing_type)
     }
 
     fn integer_bits(&self, ty: InternedTyId, span: Span) -> Result<u32, Diagnostic> {
-        if let Some(TyKind::Nominal { def_id, .. }) = self.module.ty_kind(ty)
-            && let Some(item) = self.module.program.enum_item(*def_id)
-        {
-            return self.integer_bits(item.backing_type, span);
-        }
+        let ty = self.enum_backing(ty).unwrap_or(ty);
         let Some(TyKind::Primitive(primitive)) = self.module.ty_kind(ty) else {
             return Err(self.error(span, "expected integer type"));
         };

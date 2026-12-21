@@ -851,8 +851,9 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
 
     pub(super) fn emit_enum_tag(
         &mut self,
-        expr: &FunctionExpr,
         value: &FunctionExpr,
+        backing: InternedTyId,
+        span: Span,
     ) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
         if !self.is_memory_value(value.ty) {
             return self.emit_expr(value);
@@ -863,11 +864,11 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             self.builder
                 .build_struct_gep(enum_ty, enum_ptr, 0, "enum.tag.ptr")
         }
-        .map_err(|_| self.error(expr.span, "failed to address enum tag"))?;
-        let tag_ty = self.module.llvm_basic_type(expr.ty, expr.span)?;
+        .map_err(|_| self.error(span, "failed to address enum tag"))?;
+        let tag_ty = self.module.llvm_basic_type(backing, span)?;
         self.builder
             .build_load(tag_ty, tag_ptr, "enum.tag")
-            .map_err(|_| self.error(expr.span, "failed to load enum tag"))
+            .map_err(|_| self.error(span, "failed to load enum tag"))
     }
 
     /// The address of one payload field of `value`, an enum with payloads.
