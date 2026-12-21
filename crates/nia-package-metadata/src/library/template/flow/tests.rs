@@ -102,3 +102,57 @@ fn nested_scopes_and_branches_share_the_expression_depth_limit() {
     assert!(render(body.clone()).is_ok());
     assert!(render([vec![Op::Block], body, vec![Op::EndBlock]].concat()).is_err());
 }
+
+#[test]
+fn boolean_operators_check_every_operand() {
+    use super::super::Comparison;
+    let choose = |mut condition: Vec<Op>| {
+        condition.extend([arg(1), arg(2), Op::IfElse]);
+        render(condition)
+    };
+    for op in [Op::And, Op::Or] {
+        assert!(choose(vec![arg(0), Op::Bool { value: false }, op.clone()]).is_ok());
+        assert!(choose(vec![arg(0), arg(1), op.clone()]).is_err());
+        assert!(choose(vec![arg(1), arg(0), op]).is_err());
+    }
+    assert!(choose(vec![arg(0), Op::Not]).is_ok());
+    assert!(choose(vec![arg(1), Op::Not]).is_err());
+    let eq = Op::Compare { op: Comparison::Eq };
+    let lt = Op::Compare { op: Comparison::Lt };
+    assert!(choose(vec![arg(0), arg(0), eq.clone()]).is_ok());
+    assert!(choose(vec![arg(1), arg(1), eq.clone()]).is_err());
+    assert!(choose(vec![arg(0), arg(0), lt.clone()]).is_err());
+    assert!(choose(vec![Op::Literal { value: 3 }, Op::Literal { value: 7 }, lt]).is_ok());
+    assert!(choose(vec![Op::Literal { value: 3 }, arg(0), eq]).is_err());
+}
+
+#[test]
+fn comparison_needs_the_exact_ordered_witness() {
+    use super::super::{Bound, Comparison, Predicate, TraitRef};
+    use nia_ids::BuiltinTrait;
+    let param = |index| vec![Op::Param { index }];
+    let bound = Bound {
+        target: TraitRef::Builtin {
+            tag: BuiltinTrait::Ord.stable_tag(),
+        },
+        arguments: vec![param(1)],
+        bindings: vec![],
+    };
+    let mut def = Template {
+        name: Some("test".into()),
+        binders: vec![Binder::Type; 2],
+        predicates: vec![Predicate {
+            subject: param(0),
+            bounds: vec![bound],
+        }],
+        parameters: vec![param(0), param(1)],
+        result: vec![Op::Primitive { ty: Scalar::Bool }],
+        body: vec![arg(0), arg(1), Op::Compare { op: Comparison::Ge }],
+    };
+    assert!(def.validate().is_ok());
+    def.body.swap(0, 1);
+    assert!(def.validate().is_err());
+    def.body.swap(0, 1);
+    def.body[2] = Op::Compare { op: Comparison::Eq };
+    assert!(def.validate().is_err());
+}

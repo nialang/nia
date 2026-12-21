@@ -15,7 +15,8 @@ use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
     MAX_VALUE_PARTS,
     template::{
-        Arithmetic, Binder, Binding, Bound, Op, Pattern, Predicate, Template, Trait, TraitRef,
+        Arithmetic, Binder, Binding, Bound, Comparison, Op, Pattern, Predicate, Template, Trait,
+        TraitRef,
     },
 };
 use nia_query::QueryResult;
@@ -1047,24 +1048,33 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     values: args.len() as u32,
                 }
             }
+            TypedExprKind::Binary { lhs, op, rhs } => {
+                stack.push(Input::Expr(lhs));
+                stack.push(Input::Expr(rhs));
+                match op {
+                    nia_ast::BinaryOp::And => Op::And,
+                    nia_ast::BinaryOp::Or => Op::Or,
+                    _ => return Err("unsupported template binary expression".into()),
+                }
+            }
             TypedExprKind::Call {
                 callee: TypedCallee::BuiltinOperator(operator),
                 args,
             } => {
-                let [lhs, rhs] = args.as_slice() else {
-                    return Err("expected binary operator".into());
-                };
-                stack.push(Input::Expr(lhs));
-                stack.push(Input::Expr(rhs));
-                Op::Binary {
-                    op: match operator.method() {
-                        Some(BuiltinTraitMethod::Add) => Arithmetic::Add,
-                        Some(BuiltinTraitMethod::Sub) => Arithmetic::Sub,
-                        Some(BuiltinTraitMethod::Mul) => Arithmetic::Mul,
-                        Some(BuiltinTraitMethod::Div) => Arithmetic::Div,
-                        Some(BuiltinTraitMethod::Rem) => Arithmetic::Rem,
-                        _ => return Err("unsupported template operator".into()),
-                    },
+                let method = operator.method().ok_or("invalid template operator")?;
+                if method == BuiltinTraitMethod::Not {
+                    let [value] = args.as_slice() else {
+                        return Err("expected unary operator".into());
+                    };
+                    stack.push(Input::Expr(value));
+                    Op::Not
+                } else {
+                    let [lhs, rhs] = args.as_slice() else {
+                        return Err("expected binary operator".into());
+                    };
+                    stack.push(Input::Expr(lhs));
+                    stack.push(Input::Expr(rhs));
+                    binary_operator(method)?
                 }
             }
             TypedExprKind::Tuple(fields) if fields.len() <= 64 => {
@@ -1151,4 +1161,24 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             _ => return Err("unsupported expression or external dependency".into()),
         })
     }
+}
+
+fn binary_operator(method: BuiltinTraitMethod) -> Result<Op, EncodeError> {
+    use BuiltinTraitMethod as Method;
+    let comparison = |op| Op::Compare { op };
+    let arithmetic = |op| Op::Binary { op };
+    Ok(match method {
+        Method::Eq => comparison(Comparison::Eq),
+        Method::Ne => comparison(Comparison::Ne),
+        Method::Lt => comparison(Comparison::Lt),
+        Method::Le => comparison(Comparison::Le),
+        Method::Gt => comparison(Comparison::Gt),
+        Method::Ge => comparison(Comparison::Ge),
+        Method::Add => arithmetic(Arithmetic::Add),
+        Method::Sub => arithmetic(Arithmetic::Sub),
+        Method::Mul => arithmetic(Arithmetic::Mul),
+        Method::Div => arithmetic(Arithmetic::Div),
+        Method::Rem => arithmetic(Arithmetic::Rem),
+        _ => return Err("unsupported template operator".into()),
+    })
 }

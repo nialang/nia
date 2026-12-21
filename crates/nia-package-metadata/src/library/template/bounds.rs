@@ -211,22 +211,35 @@ impl<'a> Constraints<'a> {
             Arithmetic::Div => BuiltinTrait::Div,
             Arithmetic::Rem => BuiltinTrait::Rem,
         };
-        let mut matches = self.entries.iter().filter(|c| {
-            c.target
-                == (TraitRef::Builtin {
-                    tag: trait_id.stable_tag(),
-                })
-                && &c.subject == lhs
-                && matches!(c.arguments.as_slice(),[Argument::Type(ty)] if ty==rhs)
+        self.operator(trait_id, lhs, Some(rhs))?
+            .associated(BuiltinTrait::OUTPUT_ASSOC_TYPE)
+            .cloned()
+            .ok_or_else(|| "missing template operator Output".into())
+    }
+
+    pub(super) fn operator(
+        &self,
+        trait_id: BuiltinTrait,
+        lhs: &Shape,
+        rhs: Option<&Shape>,
+    ) -> Result<&Constraint, String> {
+        let target = TraitRef::Builtin {
+            tag: trait_id.stable_tag(),
+        };
+        let mut matches = self.entries.iter().filter(|entry| {
+            entry.target == target
+                && &entry.subject == lhs
+                && match entry.arguments.as_slice() {
+                    [] => rhs.is_none(),
+                    [Argument::Type(ty)] => Some(ty) == rhs,
+                    _ => false,
+                }
         });
-        let result = matches
-            .next()
-            .and_then(|c| c.associated(BuiltinTrait::OUTPUT_ASSOC_TYPE))
-            .ok_or("missing template operator bound or Output")?;
+        let result = matches.next().ok_or("missing template operator bound")?;
         if matches.next().is_some() {
             return Err("ambiguous template operator bound".into());
         }
-        Ok(result.clone())
+        Ok(result)
     }
 
     /// All projected members use the same validated declaring witness.

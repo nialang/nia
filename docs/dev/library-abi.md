@@ -659,6 +659,13 @@ the result of the selected arm.
 The postfix `if_else` operation takes a boolean condition and two
 same-typed results. The decoder builds expressions for both branches.
 Only the selected branch executes, including its local initializers.
+The `and` and `or` operations require two booleans and preserve Nia's
+short-circuit evaluation. `not` requires a boolean or a `Not` bound.
+The `compare` operation records one of `eq`, `ne`, `lt`, `le`, `gt` and
+`ge`. Equality accepts matching scalars and fieldless enums. Ordering
+accepts matching numeric types and characters. Other operands require a
+unique `Eq[Rhs]` or `Ord[Rhs]` bound on the left operand. The client
+selects its implementation at specialization.
 
 Reachability starts at public functions. Follow signatures, type programs,
 bounds and checked bodies through nominal types, traits, implementations

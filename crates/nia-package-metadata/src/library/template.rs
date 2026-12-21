@@ -4,6 +4,7 @@
 mod bounds;
 mod calls;
 mod flow;
+pub use flow::Comparison;
 mod graph;
 mod matches;
 mod nominals;
@@ -121,6 +122,12 @@ pub enum Op {
     NominalType {
         slot: u32,
     },
+    Compare {
+        op: Comparison,
+    },
+    And,
+    Or,
+    Not,
     IfElse,
     Block,
     Let,
@@ -650,6 +657,27 @@ impl<'a> Scope<'a> {
                         .decode(&result, &[], constraints, definitions)?
                         .into_type()?;
                     Term::Value(result, format!("{alias}::{name}({})", arguments.join(", ")))
+                }
+                Op::Compare { op } => {
+                    let rhs = pop(&mut stack, &mut depth)?.into_value()?;
+                    let lhs = pop(&mut stack, &mut depth)?.into_value()?;
+                    op.compare(lhs, rhs, self.context, constraints)?
+                }
+                Op::And | Op::Or => {
+                    let right = flow::condition(pop(&mut stack, &mut depth)?)?;
+                    let left = flow::condition(pop(&mut stack, &mut depth)?)?;
+                    let symbol = if matches!(op, Op::And) { "and" } else { "or" };
+                    Term::Value(
+                        Shape::Primitive(Scalar::Bool),
+                        format!("({left} {symbol} {right})"),
+                    )
+                }
+                Op::Not => {
+                    let (ty, value) = pop(&mut stack, &mut depth)?.into_value()?;
+                    if ty != Shape::Primitive(Scalar::Bool) {
+                        constraints.operator(nia_ids::BuiltinTrait::Not, &ty, None)?;
+                    }
+                    Term::Value(Shape::Primitive(Scalar::Bool), format!("(not ({value}))"))
                 }
                 Op::IfElse => flow::conditional(&mut stack, &mut depth)?,
                 Op::Match { .. } | Op::Block => {

@@ -400,7 +400,18 @@ functions become public. The index contains the implementation of each helper.
 Recursive calls are unsupported.
 
 An `if` expression needs a boolean condition, an `else` and matching
-branch types. Its branches can contain nested conditions and matches.
+branch types. It can use `else if`, `match`, comparisons, `not`, `and`
+and `or`. A generic comparison needs the corresponding `Eq[Rhs]` or
+`Ord[Rhs]` bound. For example, this function reads the array only
+when the index is in range.
+
+```nia ignore
+pub fun guard[N:usize,T](xs:[T;N], i:usize, fallback:T, enabled:bool) T
+where T:Sized + Eq[T] {
+    let valid = i < N and xs[i] != fallback;
+    if not enabled or not valid { fallback } else { xs[i] }
+}
+```
 
 A template can expose a public named struct through its signature, body
 or dependencies. For example, select `first` to publish this interface.

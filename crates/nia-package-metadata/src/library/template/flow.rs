@@ -2,12 +2,65 @@
 //! Lexical scopes share one operand boundary and a locally extended
 //! argument prefix. The reader builds expressions without evaluating them.
 use super::{Constraints, Op, Pattern, Scalar, Scope, Shape, Term, matches::Arms, pop};
+use nia_ids::BuiltinTrait;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 #[cfg(test)]
 mod tests;
 
 type Stack = Vec<(Term, usize)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Comparison {
+    pub(super) fn compare(
+        self,
+        (lhs, left): (Shape, String),
+        (rhs, right): (Shape, String),
+        context: super::Context<'_>,
+        constraints: &Constraints<'_>,
+    ) -> Result<Term, String> {
+        let (symbol, required) = match self {
+            Self::Eq => ("==", BuiltinTrait::Eq),
+            Self::Ne => ("!=", BuiltinTrait::Eq),
+            Self::Lt => ("<", BuiltinTrait::Ord),
+            Self::Le => ("<=", BuiltinTrait::Ord),
+            Self::Gt => (">", BuiltinTrait::Ord),
+            Self::Ge => (">=", BuiltinTrait::Ord),
+        };
+        // Match the intrinsic scalar and fieldless enum cases in nia-trait-solve.
+        let intrinsic = lhs == rhs
+            && match &lhs {
+                Shape::Primitive(Scalar::Bool) => required == BuiltinTrait::Eq,
+                Shape::Primitive(_) => true,
+                Shape::Nominal { slot, .. } if required == BuiltinTrait::Eq => {
+                    matches!(
+                        &context.declaration(*slot)?.kind,
+                        super::NominalKind::Enum { variants, .. }
+                            if variants.iter().all(|v| v.types.is_empty())
+                    )
+                }
+                _ => false,
+            };
+        if !intrinsic {
+            constraints.operator(required, &lhs, Some(&rhs))?;
+        }
+        Ok(Term::Value(
+            Shape::Primitive(Scalar::Bool),
+            format!("({left} {symbol} {right})"),
+        ))
+    }
+}
 
 pub(super) fn condition(term: Term) -> Result<String, String> {
     let (ty, text) = term.into_value()?;
