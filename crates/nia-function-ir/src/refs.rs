@@ -132,6 +132,9 @@ pub struct FunctionBodyRefs {
     pub invalid_ir: bool,
     /// Modules whose definitions or type stores are needed.
     pub modules: BTreeSet<ModuleId>,
+    /// Variant references whose result type need not mention the enum
+    /// (in particular an integer discriminant in a lowered match).
+    pub enum_variants: BTreeSet<GlobalDefId>,
     /// Monomorphic functions referenced by value or call.
     pub functions: BTreeSet<GlobalDefId>,
     /// Monomorphic globals referenced by value or place.
@@ -160,6 +163,7 @@ impl FunctionBodyRefs {
     pub fn extend(&mut self, other: Self) {
         self.invalid_ir |= other.invalid_ir;
         self.modules.extend(other.modules);
+        self.enum_variants.extend(other.enum_variants);
         self.functions.extend(other.functions);
         self.globals.extend(other.globals);
         self.function_instances.extend(other.function_instances);
@@ -314,8 +318,9 @@ fn collect_function_refs_from_expr(
         refs.closure_ids.insert(*closure_id);
     }
     match &expr.kind {
-        FunctionExprKind::EnumConstructor(variant) => {
+        FunctionExprKind::EnumConstructor(variant) | FunctionExprKind::EnumVariantTag(variant) => {
             refs.modules.insert(variant.module_id);
+            refs.enum_variants.insert(*variant);
         }
         FunctionExprKind::Function(def_id) => {
             refs.functions.insert(*def_id);
@@ -481,7 +486,6 @@ fn collect_function_refs_from_expr(
         | FunctionExprKind::ConstGeneric(_)
         | FunctionExprKind::AssociatedConstProjection(_)
         | FunctionExprKind::Local(_)
-        | FunctionExprKind::EnumVariantTag(_)
         | FunctionExprKind::BuiltinValue(
             FunctionBuiltinValue::Usize(_) | FunctionBuiltinValue::Int(_),
         )

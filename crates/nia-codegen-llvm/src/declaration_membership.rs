@@ -25,6 +25,8 @@ pub(super) struct CodegenDeclarationMembership {
     pub(super) dependencies: CodegenUnitDependencies,
     pub(super) structs: Vec<GlobalDefId>,
     pub(super) struct_instances: Vec<BackendStructInstanceKey>,
+    pub(super) enums: Vec<GlobalDefId>,
+    pub(super) enum_instances: Vec<(GlobalDefId, InternedTyId)>,
     pub(super) unions: Vec<GlobalDefId>,
     pub(super) union_instances: Vec<BackendStructInstanceKey>,
     pub(super) functions: Vec<GlobalDefId>,
@@ -96,6 +98,8 @@ struct MembershipBuilder<'a> {
     owners: &'a BackendModuleOwnerDirectory,
     structs: BTreeSet<GlobalDefId>,
     struct_instances: HashSet<BackendStructInstanceKey>,
+    enums: BTreeSet<GlobalDefId>,
+    enum_instances: Vec<(GlobalDefId, InternedTyId)>,
     unions: BTreeSet<GlobalDefId>,
     union_instances: HashSet<BackendStructInstanceKey>,
     functions: BTreeSet<GlobalDefId>,
@@ -122,6 +126,8 @@ impl<'a> MembershipBuilder<'a> {
             owners,
             structs: BTreeSet::new(),
             struct_instances: HashSet::new(),
+            enums: BTreeSet::new(),
+            enum_instances: Vec::new(),
             unions: BTreeSet::new(),
             union_instances: HashSet::new(),
             functions: BTreeSet::new(),
@@ -344,6 +350,15 @@ impl<'a> MembershipBuilder<'a> {
         }
         for module_id in refs.modules {
             self.add_context_dependency(module_id);
+        }
+        for variant in refs.enum_variants {
+            if let Some(info) = self.index.enum_variant_info(variant) {
+                self.add_enum(info.owner);
+            } else {
+                self.wait_for_owner(Some(variant.module_id), || {
+                    format!("enum variant {variant:?}")
+                });
+            }
         }
         for def_id in refs.functions {
             if let Some(item) = self.index.function(def_id) {
@@ -657,6 +672,41 @@ impl<'a> MembershipBuilder<'a> {
         self.add_types(types);
     }
 
+    fn add_enum(&mut self, item: &nia_backend_ir::BackendEnum) {
+        use nia_backend_ir::BackendEnumVariantPayload;
+        if !self.enums.insert(item.def_id) {
+            return;
+        }
+        self.add_dependency(self.owners.item_owner(item.def_id), "enum");
+        self.add_type(item.backing_type);
+
+        // The declaration fingerprint encodes payload type identities even
+        // for unused variants. Wait for every owner before encoding paths.
+        // A generic payload can still contain binders here, so traversing
+        // these types must not request concrete runtime instances.
+        let mut pending = Vec::new();
+        for variant in &item.variants {
+            match &variant.payload {
+                BackendEnumVariantPayload::Unit => {}
+                BackendEnumVariantPayload::Tuple(types) => pending.extend_from_slice(types),
+                BackendEnumVariantPayload::Named(fields) => {
+                    pending.extend(fields.iter().map(|field| field.ty));
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if seen.insert(ty) {
+                let Some(kind) = self.index.ty_kind(ty) else {
+                    self.invalid(format!("enum payload references missing type {ty:?}"));
+                    continue;
+                };
+                self.add_type_owner_dependencies(kind);
+                kind.visit_referenced_types(|ty| pending.push(ty));
+            }
+        }
+    }
+
     fn close_types(&mut self) {
         while let Some(ty) = self.pending_types.pop_front() {
             let Some(kind) = self.index.ty_kind(ty) else {
@@ -718,15 +768,18 @@ impl<'a> MembershipBuilder<'a> {
                         format!("union instance {key:?}")
                     });
                 }
-            } else if self.index.enum_item(*def_id).is_none() {
+            } else if let Some(item) = self.index.enum_item(*def_id) {
+                self.add_enum(item);
+                if !args.is_empty() || !const_args.is_empty() {
+                    self.enum_instances.push((*def_id, ty));
+                }
+            } else {
                 let owner = self
                     .owners
                     .struct_instance_owner(&key)
                     .or_else(|| self.owners.union_instance_owner(&key))
                     .or_else(|| self.owners.item_owner(*def_id));
                 self.wait_for_owner(owner, || format!("nominal type {key:?}"));
-            } else {
-                self.add_dependency(self.owners.item_owner(*def_id), "enum");
             }
         }
     }
@@ -751,6 +804,10 @@ impl<'a> MembershipBuilder<'a> {
                 CodegenUnitPendingModules::new(unit, self.pending_modules)?,
             ));
         }
+        let mut enums = self.enums.into_iter().collect::<Vec<_>>();
+        enums.sort_by_cached_key(|id| stable_def_key(self.index, *id));
+        self.enum_instances
+            .sort_by_cached_key(|(_, ty)| stable_type_key(self.index, *ty));
         let mut structs = self.structs.into_iter().collect::<Vec<_>>();
         structs.sort_unstable_by(|left, right| {
             stable_def_key(self.index, *left).cmp(&stable_def_key(self.index, *right))
@@ -826,6 +883,8 @@ impl<'a> MembershipBuilder<'a> {
         Ok(CodegenDeclarationMembershipBuild::Ready(Box::new(
             CodegenDeclarationMembership {
                 dependencies: CodegenUnitDependencies::new(unit, self.dependency_modules)?,
+                enums,
+                enum_instances: self.enum_instances,
                 structs,
                 struct_instances,
                 unions,
@@ -1336,6 +1395,81 @@ mod tests {
             }
         };
         assert_eq!(pending.modules(), &[const_owner]);
+    }
+
+    #[test]
+    fn enum_payload_identity_waits_for_foreign_module_before_fingerprinting() {
+        use nia_backend_ir::{BackendEnum, BackendEnumVariant, BackendEnumVariantPayload};
+        let ids = ModuleIdAllocator::new().unwrap();
+        let caller = ids.allocate().unwrap();
+        let foreign = ids.allocate().unwrap();
+        let types = TypeStore::new().unwrap();
+        let append = types.append_for_module(caller);
+        let backing_type = append.test_primitive(PrimitiveTy::I32);
+        let def_id = GlobalDefId {
+            module_id: caller,
+            def_id: DefId(9),
+        };
+        let nominal = |id| {
+            append.test_intern(TyKind::Nominal {
+                def_id: id,
+                args: vec![],
+                const_args: vec![],
+            })
+        };
+        let ty = nominal(def_id);
+        let field = nominal(GlobalDefId {
+            module_id: foreign,
+            def_id: DefId(1),
+        });
+        let pointer = append.test_intern(TyKind::Pointer {
+            is_readonly: true,
+            elem: field,
+        });
+        let mut module = empty_module(caller, "caller.nia");
+        module.enums.push(BackendEnum {
+            def_id,
+            backing_type,
+            name: SymbolId::EMPTY,
+            generics: vec![],
+            const_generics: vec![],
+            span: Span::default(),
+            variants: vec![BackendEnumVariant {
+                def_id: GlobalDefId {
+                    module_id: caller,
+                    def_id: DefId(10),
+                },
+                name: SymbolId::EMPTY,
+                value: Some(0),
+                span: Span::default(),
+                payload: BackendEnumVariantPayload::Tuple(vec![pointer]),
+            }],
+        });
+        let modules = vec![module, empty_module(foreign, "foreign.nia")];
+        let owners = BackendModuleOwnerDirectory::from_modules(&modules).unwrap();
+        let program = BackendProgram::new(modules).unwrap();
+        let (index, mut publisher) = ProgramIndex::new(program.module_store(), Arc::new(types));
+        publisher.publish(caller).unwrap();
+        let build = || {
+            let mut builder = MembershipBuilder::new(&index, &owners);
+            builder.add_type(ty);
+            builder.close_types();
+            builder
+                .finish(CodegenUnitId::SourceModule {
+                    module_id: caller,
+                    ordinal: 0,
+                })
+                .unwrap()
+        };
+        let CodegenDeclarationMembershipBuild::Pending(pending) = build() else {
+            panic!("fingerprinting must wait for the payload type owner");
+        };
+        assert_eq!(pending.modules(), &[foreign]);
+        publisher.publish(foreign).unwrap();
+        let CodegenDeclarationMembershipBuild::Ready(membership) = build() else {
+            panic!("payload owner has been published");
+        };
+        assert_eq!(membership.enums, [def_id]);
     }
 
     #[test]

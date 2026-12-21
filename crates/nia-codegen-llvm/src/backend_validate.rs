@@ -872,6 +872,15 @@ pub(super) fn validate_backend_partition_declarations(
         };
         validator.validate_struct_instance(instance);
     }
+    for &def_id in &declarations.enums {
+        let Some(item) = index.enum_item(def_id) else {
+            validator
+                .diagnostics
+                .push(missing_declaration_diagnostic("enum", def_id));
+            continue;
+        };
+        validator.validate_enum_discriminants(item);
+    }
     for &def_id in &declarations.unions {
         let Some(item) = index.union_item(def_id) else {
             validator
@@ -2828,6 +2837,8 @@ mod owner_tests {
             struct_instances: Vec::new(),
             unions: Vec::new(),
             union_instances: Vec::new(),
+            enums: Vec::new(),
+            enum_instances: Vec::new(),
             functions: Vec::new(),
             function_instances: vec![missing],
             globals: Vec::new(),

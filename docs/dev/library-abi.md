@@ -683,6 +683,19 @@ compiler work products from the persistent codegen cache. Reuse requires the
 expected fingerprint set and a valid payload checksum. A corrupt entry is
 retired. An invalidated entry is treated as a miss. In either case, code
 generation rebuilds the object from the checked program.
+
+The declaration fingerprint of a codegen unit includes referenced enum
+definitions and the layouts of their concrete instances. It covers the
+backing type, variant identities and discriminants, payload types, tag
+layout and field placements. Fingerprinting waits for the owners of
+nested payload types so module identities are stable across different
+publication orders and toolchain relocation. Symbolic payload types
+need no concrete instance at this step. Lowered integer comparisons retain their
+variant dependency even when the result type no longer names the enum.
+Changing only a discriminant must invalidate an object that embeds it,
+including when a client specializes an imported template. Changing an
+unreferenced enum's tag leaves this fingerprint unchanged.
+
 Each native object, including compiler builtins, gets its own LLVM target
 machine. This keeps section retention local to the module that declares
 `llvm.used`. A worker can reuse its target machine for pre-link bitcode.

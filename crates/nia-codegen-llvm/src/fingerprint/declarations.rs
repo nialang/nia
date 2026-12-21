@@ -42,6 +42,21 @@ impl Encoder<'_> {
                 &item.const_args,
             ));
         }
+        self.len(declarations.enums.len());
+        for &id in &declarations.enums {
+            let Some(item) = self.index.enum_item(id) else {
+                return Err(missing_declaration(format!(
+                    "declaration membership references missing enum {id:?}"
+                )));
+            };
+            self.enum_declaration(item);
+            self.enum_layout(self.index.enum_layout(id));
+        }
+        self.len(declarations.enum_instances.len());
+        for &(id, ty) in &declarations.enum_instances {
+            self.ty(ty);
+            self.enum_layout(self.index.enum_layout_for_type(id, ty));
+        }
         self.len(declarations.unions.len());
         for &def_id in &declarations.unions {
             let Some(item) = self.index.union_item(def_id) else {
@@ -126,6 +141,62 @@ impl Encoder<'_> {
             self.trait_object_vtable_declaration(item);
         }
         Ok(())
+    }
+
+    // Variant identity alone cannot describe the constant embedded in a
+    // constructor or comparison. A same-size edit can also change the type
+    // of a payload load or the signedness of a cast.
+    fn enum_declaration(&mut self, item: &BackendEnum) {
+        self.global_def(item.def_id);
+        self.symbol(item.name);
+        self.symbols(&item.generics);
+        self.symbols(&item.const_generics);
+        self.ty(item.backing_type);
+        self.len(item.variants.len());
+        for variant in &item.variants {
+            self.global_def(variant.def_id);
+            self.symbol(variant.name);
+            self.bool(variant.value.is_some());
+            if let Some(value) = variant.value {
+                self.u128(value as u128);
+            }
+            match &variant.payload {
+                BackendEnumVariantPayload::Unit => self.tag(0),
+                BackendEnumVariantPayload::Tuple(types) => {
+                    self.tag(1);
+                    self.types(types);
+                }
+                BackendEnumVariantPayload::Named(fields) => {
+                    self.tag(2);
+                    self.fields(fields);
+                }
+            }
+        }
+    }
+
+    fn enum_layout(&mut self, layout: Option<&nia_layout::EnumLayout>) {
+        self.bool(layout.is_some());
+        let Some(layout) = layout else { return };
+        self.type_layout(&layout.layout);
+        self.type_layout(&layout.tag);
+        self.bool(layout.payload_offset.is_some());
+        if let Some(offset) = layout.payload_offset {
+            self.builder.write_u64(offset);
+        }
+        self.len(layout.variants.len());
+        for variant in &layout.variants {
+            self.builder.write_u64(variant.def_id.0);
+            self.type_layout(&variant.payload);
+            self.len(variant.fields.len());
+            for field in &variant.fields {
+                self.bool(field.def_id.is_some());
+                if let Some(id) = field.def_id {
+                    self.builder.write_u64(id.0);
+                }
+                self.builder.write_u64(field.offset);
+                self.type_layout(&field.layout);
+            }
+        }
     }
 
     fn global_declaration(&mut self, item: &BackendGlobal) {

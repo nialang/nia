@@ -466,3 +466,38 @@ pub fun main() i32 {
         );
     }
 }
+
+#[test]
+fn enum_fingerprints_track_only_referenced_declarations() {
+    let root = temp_dir("enum-declaration-fingerprints");
+    let main = root.join("main.nia");
+    let compile = |used, unused, backing, payload| {
+        std::fs::write(
+            &main,
+            format!(
+                r#"
+enum Unused:i16 {{ Ignore = {unused} }}
+enum Packet[T]:{backing} {{ Empty, Some(T) = {used}, Extra({payload}) }}
+pub fun make(x:i32) Packet[i32] {{ .Some(x) }}
+pub fun main() i32 {{ make(5) as i32 }}
+"#
+            ),
+        )
+        .unwrap();
+        let program = codegen_program(main.to_string_lossy().into_owned());
+        assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+        let output = emit_llvm_ir(&program.backend_lowering, &program.type_store);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        output
+            .modules
+            .iter()
+            .map(|m| m.fingerprint)
+            .collect::<Vec<_>>()
+    };
+    let base = compile(42, 7, "i16", "i32");
+    assert!(!base.is_empty());
+    assert_eq!(base, compile(42, 8, "i16", "i32"));
+    assert_ne!(base, compile(37, 7, "i16", "i32"), "discriminant");
+    assert_ne!(base, compile(42, 7, "u16", "i32"), "backing signedness");
+    assert_ne!(base, compile(42, 7, "i16", "u32"), "same-size payload");
+}
