@@ -605,7 +605,9 @@ table. Publication interns each declaration by its defining module and
 definition ID after alias normalization. A declaration carries its name,
 interleaved type and `usize` binders, predicates and kind. The declaring
 module supplies normalization, array lengths and discriminants. All
-declarations share one generated namespace. Distinct types with the same
+declarations share one generated namespace. Synthesized generics, function
+parameters, pattern bindings and block locals use the reserved `nia_query_`
+prefix so names such as `G0` and `arg0` remain available. Distinct types with the same
 public name conflict even when their fields match. Private types, tuple
 and `extern` structs and open enums cannot enter this table. Client-side
 specialization gives these types no stable native layout or calling

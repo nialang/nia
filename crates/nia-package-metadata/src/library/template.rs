@@ -217,10 +217,20 @@ enum Length {
     Binary(Arithmetic, Box<Length>, Box<Length>),
 }
 
+// Generated bindings share a module with public declarations. Keep
+// synthetic locals and generics in the reserved compiler namespace.
+fn binder_name(index: usize) -> String {
+    format!("nia_query_g{index}")
+}
+
+fn local_name(index: usize) -> String {
+    format!("nia_query_arg{index}")
+}
+
 impl Length {
     fn spelling(&self) -> String {
         match self {
-            Self::Param(i) => format!("G{i}"),
+            Self::Param(i) => binder_name(*i as usize),
             Self::Literal(n) => format!("{n}usize"),
             Self::Layout(query, ty) => {
                 format!("std::builtin::{}[{}]()", query.name(), ty.spelling())
@@ -250,7 +260,7 @@ impl Shape {
 
     fn spelling(&self) -> String {
         match self {
-            Self::Param(i) => format!("G{i}"),
+            Self::Param(i) => binder_name(*i as usize),
             Self::SelfType => "Self".into(),
             Self::Nominal {
                 name, arguments, ..
@@ -452,8 +462,8 @@ impl<'a> Scope<'a> {
             .enumerate()
             .skip(start)
             .map(|(i, b)| match b {
-                Binder::Type => format!("G{i}"),
-                Binder::Usize => format!("G{i}: usize"),
+                Binder::Type => binder_name(i),
+                Binder::Usize => format!("{}: usize", binder_name(i)),
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -679,7 +689,7 @@ impl<'a> Scope<'a> {
                     if index == 0 && self.receiver {
                         "self".into()
                     } else {
-                        format!("arg{index}")
+                        local_name(index as usize)
                     },
                 ),
                 Op::TupleType { fields } | Op::Tuple { fields } => {
@@ -803,7 +813,7 @@ impl Template {
         let arguments = params
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("arg{i}: {}", s.spelling()))
+            .map(|(i, s)| format!("{}: {}", local_name(i), s.spelling()))
             .collect::<Vec<_>>()
             .join(", ");
         let result = scope
@@ -1207,7 +1217,7 @@ mod tests {
         decoded.validate().unwrap();
         let generated = bindings(std::slice::from_ref(&decoded), &[]).unwrap();
         assert!(generated.contains("using nia_library_"));
-        assert!(generated.contains("::increment(arg0)"));
+        assert!(generated.contains("::increment(nia_query_arg0)"));
 
         let mut malformed = decoded.clone();
         malformed.body[1] = match call.clone() {

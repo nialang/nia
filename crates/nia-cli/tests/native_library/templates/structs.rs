@@ -188,3 +188,21 @@ pub fun main(init:process::Init) process::ExitCode!() {
 "#,
     );
 }
+
+#[test]
+fn generated_binders_do_not_reserve_public_type_names() {
+    compare_source_and_interface(
+        "['read']",
+        r#"
+pub struct G0[T] { value:T }
+pub fun read[T](p:G0[T]) T { p.value }
+"#,
+        r#"using data;
+using std::process;
+pub fun main(init:process::Init) process::ExitCode!() {
+    _ = init;
+    process::ExitCode(data::read[i32](data::G0[i32] { value:42 }))!
+}
+"#,
+    );
+}

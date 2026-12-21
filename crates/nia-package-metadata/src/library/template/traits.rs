@@ -453,7 +453,11 @@ impl Methods<'_> {
                 .extend(method_constraints.entries.iter().cloned());
             for ops in &method.parameters {
                 let ty = substitution.instantiate_type(&scope, ops, &body_constraints)?;
-                params.push(format!("arg{}: {}", types.len(), ty.spelling()));
+                params.push(format!(
+                    "{}: {}",
+                    super::local_name(types.len()),
+                    ty.spelling()
+                ));
                 types.push(ty);
             }
             let result =

@@ -310,8 +310,8 @@ fn associated_const_projection_round_trips_types_and_requires_a_bound() {
     let decoded: Trait = toml::from_str(&serialized).unwrap();
     assert_eq!(decoded, decl);
     let generated = bindings(std::slice::from_ref(&root), &[decoded]).unwrap();
-    assert!(generated.contains("pub trait Measure[G0] {\nconst Value: G0;"));
-    assert!(generated.contains("[G0 as Measure[G1]]::Value"));
+    assert!(generated.contains("pub trait Measure[nia_query_g0] {\nconst Value: nia_query_g0;"));
+    assert!(generated.contains("[nia_query_g0 as Measure[nia_query_g1]]::Value"));
     assert!(generated.contains("const Value: usize = 7usize;"));
 
     for (predicate, projection) in [
@@ -407,7 +407,7 @@ fn associated_const_array_lengths_require_a_usize_projection_and_bound() {
     };
     let generated = bindings(std::slice::from_ref(&template), std::slice::from_ref(&decl))
         .expect("type-position projection is a symbolic array length");
-    assert!(generated.contains("[u8; [G0 as Measure]::Value]"));
+    assert!(generated.contains("[u8; [nia_query_g0 as Measure]::Value]"));
 
     let invalid_projection = |projection| {
         let array = vec![
@@ -795,7 +795,10 @@ fn override_predicates_use_trait_arguments_once_in_every_position() {
     });
     let render = |decl: &Trait| declarations(std::slice::from_ref(decl), &[], Context::host());
     let code = render(&decl).unwrap();
-    assert!(code.contains("where G1: Add[G0, Output = G1]"), "{code}");
+    assert!(
+        code.contains("where nia_query_g1: Add[nia_query_g0, Output = nia_query_g1]"),
+        "{code}"
+    );
     let implementation = &mut decl.implementations[0];
     implementation.binders.clear();
     implementation.subject = vec![Op::Primitive { ty: Scalar::Usize }];
@@ -940,7 +943,10 @@ fn dispatch_checks_method_binders_before_decoding_arguments() {
     let check =
         |r: &Template, d: &Trait| bindings(std::slice::from_ref(r), std::slice::from_ref(d));
     let code = check(&root, &decl).unwrap();
-    assert!(code.contains("get[u8, 2usize, usize](arg1)"), "{code}");
+    assert!(
+        code.contains("get[u8, 2usize, usize](nia_query_arg1)"),
+        "{code}"
+    );
     for (index, bad) in [
         (6, dispatch(1, 2)),
         (6, dispatch(u32::MAX, 1)),
@@ -1005,8 +1011,14 @@ fn mixed_trait_binders_validate_witness_kinds_and_values() {
     let check =
         |t: &Template, d: &Trait| bindings(std::slice::from_ref(t), std::slice::from_ref(d));
     let text = check(&root, &decl).unwrap();
-    assert!(text.contains("trait Read[G0: usize, G1]"), "{text}");
-    assert!(text.contains("[Self as Read[G0, G1]]::Item"), "{text}");
+    assert!(
+        text.contains("trait Read[nia_query_g0: usize, nia_query_g1]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[Self as Read[nia_query_g0, nia_query_g1]]::Item"),
+        "{text}"
+    );
     assert!(text.contains("Read[2usize, usize, Item = usize]"), "{text}");
     let mut wrong = root.clone();
     wrong.body[1] = Op::Literal { value: 3 };

@@ -138,10 +138,6 @@ impl<'a> Context<'a> {
         for decl in self.nominals {
             if !identifier(&decl.name)
                 || reserved_binding_name(&decl.name)
-                || decl
-                    .name
-                    .strip_prefix('G')
-                    .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
                 || !names.insert(&decl.name)
                 || decl.binders.len() > 64
                 || decl.predicates.len() > 64
@@ -380,11 +376,11 @@ mod tests {
         let table = std::slice::from_ref(&decl);
         let code = render(&root, table).unwrap();
         assert!(
-            code.contains("pub struct Packet[G0: usize, G1] { values: [G1; G0] }"),
+            code.contains("pub struct Packet[nia_query_g0: usize, nia_query_g1] { values: [nia_query_g1; nia_query_g0] }"),
             "{code}"
         );
         assert!(
-            code.contains("Packet[G1, G0]) [G0; G1] { (arg0).values }"),
+            code.contains("Packet[nia_query_g1, nia_query_g0]) [nia_query_g0; nia_query_g1] { (nia_query_arg0).values }"),
             "{code}"
         );
         assert!(render(&root, &[]).is_err());
@@ -463,7 +459,7 @@ mod tests {
         assert!(
             render(&root, table)
                 .unwrap()
-                .contains("Packet[G1, G0] { values: arg0 }")
+                .contains("Packet[nia_query_g1, nia_query_g0] { values: nia_query_arg0 }")
         );
         for fields in [vec![], vec![u32::MAX], vec![0, 0]] {
             let mut invalid = root.clone();
@@ -542,7 +538,7 @@ mod tests {
             )
         };
         let code = check(&root).unwrap();
-        assert!(code.contains("where G1: Marker"), "{code}");
+        assert!(code.contains("where nia_query_g1: Marker"), "{code}");
         root.parameters[0] = root.result.clone();
         root.body.truncate(1);
         assert!(check(&root).unwrap_err().contains("unreachable"));

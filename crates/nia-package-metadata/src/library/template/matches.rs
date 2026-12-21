@@ -96,7 +96,7 @@ impl<'a> Frame<'a> {
         let mut fields = Vec::new();
         for (&bind, ty) in bindings.iter().zip(&variant.types) {
             if bind {
-                fields.push(format!("arg{}", params + locals.len()));
+                fields.push(super::local_name(params + locals.len()));
                 locals.push(substitution.instantiate_type(scope, ty, constraints)?);
             } else {
                 fields.push("_".into());
@@ -214,7 +214,10 @@ mod tests {
     fn match_frames_enforce_scope_stack_and_coverage() {
         let (decl, root) = fixture();
         let text = render(&decl, &root).unwrap();
-        assert!(text.contains(".Use(arg2) => arg2"), "{text}");
+        assert!(
+            text.contains(".Use(nia_query_arg2) => nia_query_arg2"),
+            "{text}"
+        );
         for (i, op) in [
             (1, Op::Match { slot: 1 }),
             (
@@ -304,7 +307,10 @@ mod tests {
             },
         ]);
         let text = render(&decl, &root).unwrap();
-        assert!(text.contains("Pick[G0]::Use(arg1)"), "{text}");
+        assert!(
+            text.contains("Pick[nia_query_g0]::Use(nia_query_arg1)"),
+            "{text}"
+        );
         for (i, op) in [
             (2, Op::Bool { value: false }),
             (
