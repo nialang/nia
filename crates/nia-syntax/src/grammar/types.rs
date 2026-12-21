@@ -639,9 +639,11 @@ fn type_args_after_open(p: &mut Parser<'_>) -> usize {
         match (ty, expr) {
             (Some(ty), Some(expr))
                 if ty.span == expr.span
-                    && ty.class == SyntaxKind::PathType
-                    && ty.shape.contains(Shape::PATH_WITHOUT_ARGS)
-                    && expr.shape.contains(Shape::VALUE_PATH) =>
+                    && ((ty.class == SyntaxKind::PathType
+                        && ty.shape.contains(Shape::PATH_WITHOUT_ARGS)
+                        && expr.shape.contains(Shape::VALUE_PATH))
+                        || (ty.class == SyntaxKind::ProjectionType
+                            && expr.class == SyntaxKind::QualifiedExpr)) =>
             {
                 // Both readings are valid: keep the type in the tree and the
                 // const expression as an alternate for semantic resolution.

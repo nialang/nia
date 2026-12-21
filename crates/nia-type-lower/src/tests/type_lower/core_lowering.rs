@@ -411,3 +411,91 @@ fn rejects_bare_callable_interfaces_in_value_positions() {
             .any(|ty| matches!(type_store.get(*ty), Some(TyKind::CallablePointee { .. })))
     );
 }
+
+#[test]
+fn projection_arguments_follow_the_owning_parameter_kind() {
+    let ids = ModuleIdAllocator::new().unwrap();
+    let id = ids.allocate().unwrap();
+    let (module, errors) = parse_module(
+        r#"
+trait Source { type Item; const Count:usize; }
+struct Packet[N:usize,T] { items:[T;N] }
+fun read[X](x:Packet[[X as Source]::Count,[X as Source]::Item]) () where X:Source {}
+"#,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let defs = collect_module_defs(id, &module).unwrap();
+    let resolved = resolve_module_types(&module, &defs);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let (store, lowered) = lower_test_module(&module, &defs, &resolved);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+    let ItemKind::Function(f) = &module.items[2].kind else {
+        panic!()
+    };
+    let ty = lowered
+        .ty_for_key(&f.params[0].ty.as_ref().unwrap().node_key)
+        .unwrap();
+    let Some(TyKind::Nominal {
+        args, const_args, ..
+    }) = store.get(ty)
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(args.as_slice(),[ty] if matches!(store.get(*ty),Some(TyKind::Projection{..})))
+    );
+    let [
+        ConstGenericArg {
+            value: ConstGenericValue::ConstExpr(expr),
+            ..
+        },
+    ] = const_args.as_slice()
+    else {
+        panic!()
+    };
+    let ExprKind::Qualified { lhs, .. } = &lowered.const_exprs[expr].kind else {
+        panic!()
+    };
+    let ExprKind::TraitTarget { ty, trait_ref } = &lhs.kind else {
+        panic!()
+    };
+    let subject = lowered.ty_for_key(&ty.node_key).unwrap();
+    assert!(
+        matches!(store.get(subject), Some(TyKind::GenericParam(_))),
+        "{:?}",
+        store.get(subject)
+    );
+    let owner = lowered.ty_for_key(&trait_ref.node_key).unwrap();
+    assert!(
+        matches!(store.get(owner), Some(TyKind::Nominal { .. })),
+        "{:?}",
+        store.get(owner)
+    );
+}
+
+#[test]
+fn malformed_nominal_arguments_do_not_leave_partial_layout_roots() {
+    let ids = ModuleIdAllocator::new().unwrap();
+    let id = ids.allocate().unwrap();
+    let (module, errors) = parse_module(
+        "struct Packet[N:usize,T] { items:[T;N] } fun bad(x:Packet[&i32,i32],y:Packet[2,3]) () {}",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let defs = collect_module_defs(id, &module).unwrap();
+    let resolved = resolve_module_types(&module, &defs);
+    let (store, lowered) = lower_test_module(&module, &defs, &resolved);
+    assert!(!lowered.diagnostics.is_empty());
+    let ItemKind::Function(f) = &module.items[1].kind else {
+        panic!()
+    };
+    for param in &f.params {
+        let ty = lowered
+            .ty_for_key(&param.ty.as_ref().unwrap().node_key)
+            .unwrap();
+        assert_eq!(store.get(ty), Some(&TyKind::Error));
+    }
+}

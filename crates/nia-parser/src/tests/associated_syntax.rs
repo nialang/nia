@@ -600,3 +600,34 @@ fun main() box[i32] {
     };
     assert!(matches!(lhs.kind, ExprKind::BracketSuffix { .. }));
 }
+
+#[test]
+fn projection_arguments_retain_type_and_associated_value_readings() {
+    let (module, errors) =
+        parse_module("type Result[X] = Pair[[X as Source]::Item, [X as Source]::Count];");
+    assert!(errors.is_empty(), "{errors:?}");
+    let ItemKind::TypeAlias(alias) = &module.items[0].kind else {
+        panic!()
+    };
+    let TypeKind::Path { segments } = &alias.ty.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(segments[0].args.len(), 2);
+    for arg in &segments[0].args {
+        let TypeArg::TypeOrConst { ty, expr } = arg else {
+            panic!("missing projection reading")
+        };
+        let TypeKind::Projection { name, .. } = ty.kind else {
+            panic!()
+        };
+        let ExprKind::Qualified {
+            lhs, name: member, ..
+        } = &expr.kind
+        else {
+            panic!()
+        };
+        assert_eq!(name, *member);
+        assert!(matches!(lhs.kind, ExprKind::TraitTarget { .. }));
+        assert_eq!(ty.span, expr.span);
+    }
+}

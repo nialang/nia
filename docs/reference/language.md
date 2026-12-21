@@ -2462,6 +2462,12 @@ associated constants. They are read as `Type::name`; in generic code, where
 the implementing type is a parameter, use the projection form
 `[T as Lanes]::count`.
 
+In a generic type argument list the declared parameter determines how
+to read a projection. For example, in `Buffer[[T as Lanes]::count]` the
+parameter of `Buffer` is a `usize` constant, so the projection selects an
+associated constant. In a type parameter position the same syntax selects
+an associated type.
+
 ```nia continued
 trait Lanes {
     const count: usize;

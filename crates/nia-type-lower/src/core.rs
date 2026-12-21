@@ -512,7 +512,11 @@ impl TypeLowerer<'_, '_> {
                 }
             }
         }
-        if !self.check_type_arg_count(span, def_id, positional_index) {
+        // A rejected argument still occupies a syntactic position. Never
+        // intern a partial nominal that layout cannot bind to its declaration.
+        if !self.check_type_arg_count(span, def_id, positional_index)
+            || args.len() + const_args.len() != positional_index
+        {
             return self.intern(TyKind::Error);
         }
         if context == TypeContext::ExtendTarget && self.is_trait_def(def_id) {
