@@ -8,6 +8,8 @@ mod candidates;
 mod enums;
 #[path = "templates/flow.rs"]
 mod flow;
+#[path = "templates/places.rs"]
+mod places;
 #[path = "templates/structs.rs"]
 mod structs;
 
@@ -657,7 +659,7 @@ fn invalid_transitive_dependency_does_not_publish_an_index() {
     fs::write(
         root.join("dep.nia"),
         r#"
-fun hidden[T](x:T) T { let mut y = x; y }
+fun hidden[T](x:T) T { if true { return x; } else { x } }
 pub fun relay[T](x:T) T { hidden[T](x) }
 "#,
     )
@@ -670,9 +672,7 @@ pub fun relay[T](x:T) T { hidden[T](x) }
     );
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success()
-            && log.contains("hidden")
-            && log.contains("mutable template bindings"),
+        !output.status.success() && log.contains("hidden") && log.contains("block result"),
         "{log}"
     );
     assert!(!root.join("dist").exists());
@@ -693,16 +693,24 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "public top-level",
         ),
         (
-            "pub trait Mark { fun pass(self) Self { let mut result = self; result } } pub fun read[T](x:T) T where T: Mark { x }",
-            "mutable template bindings",
+            "pub trait Mark { fun pass(self) Self { if true { return self; } else { self } } } pub fun read[T](x:T) T where T: Mark { x }",
+            "block result",
+        ),
+        (
+            "pub fun read[T](x:T) T { let mut value:T; value=x; value }",
+            "expected a template initializer",
+        ),
+        (
+            "pub fun read[T](x:T) T { let mut n:i32=0; n |= 1; x }",
+            "unsupported template assignment operator",
         ),
         (
             "pub fun read(x:i32) i32 { x }",
             "generic runtime definition",
         ),
         (
-            "fun helper[T](x:T) T { let mut y = x; y } pub fun read[T](x:T) T { helper[T](x) }",
-            "mutable template bindings",
+            "fun helper[T](x:T) T { if true { return x; } else { x } } pub fun read[T](x:T) T { helper[T](x) }",
+            "block result",
         ),
     ] {
         let out = publish(

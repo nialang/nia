@@ -129,7 +129,7 @@ impl Traits {
                 definitions: dependencies,
                 traits: self,
                 generics: &sig.generic_params,
-                params: Vec::new(),
+                locals: Default::default(),
                 lengths: &lengths,
                 kind,
             };
@@ -175,7 +175,7 @@ impl Traits {
                 definitions: dependencies,
                 traits: self,
                 generics: &sig.generic_params,
-                params: Vec::new(),
+                locals: Default::default(),
                 lengths: &lengths,
                 kind,
             };
@@ -197,7 +197,7 @@ impl Traits {
                 definitions: dependencies,
                 traits: self,
                 generics: &generics,
-                params: Vec::new(),
+                locals: Default::default(),
                 lengths: &lengths,
                 kind,
             };
@@ -253,7 +253,7 @@ impl Traits {
                 definitions: dependencies,
                 traits: self,
                 generics: &candidate.generic_params,
-                params: Vec::new(),
+                locals: Default::default(),
                 lengths: &lengths,
                 kind,
             };
@@ -382,9 +382,7 @@ fn encode_method<'a>(
     let receiver = match f.params.first().and_then(|p| p.receiver) {
         Some(ReceiverKind::Value) => Receiver::Value,
         Some(ReceiverKind::RefReadOnly) => Receiver::ReadOnly,
-        Some(ReceiverKind::Ref) => {
-            return Err("mutable trait receivers require writable places".into());
-        }
+        Some(ReceiverKind::Ref) => Receiver::Mutable,
         None => Receiver::None,
     };
     Ok(Method {
@@ -527,7 +525,7 @@ fn encode_impl<'a>(
             definitions: encoder.definitions,
             traits: encoder.traits,
             generics: &generics,
-            params: Vec::new(),
+            locals: Default::default(),
             lengths: encoder.lengths,
             kind: &encoder.kind,
         };

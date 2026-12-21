@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod flow;
 mod nominals;
 mod traits;
 use super::super::BodyCheckQuery;
@@ -7,9 +8,7 @@ use super::{
     CompilerDatabase, ConstArrayLengthsQuery, ConstModuleQuery, ConstValuesQuery,
     ItemSignaturesQuery, TypeNormalizationQuery,
 };
-use nia_body_ir::{
-    BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedLocalKind, TypedStmtKind,
-};
+use nia_body_ir::{BuiltinConst, TypedBody, TypedCallee, TypedExpr, TypedExprKind, TypedPlace};
 use nia_ids::{BuiltinTraitMethod, GlobalDefId, InternedTyId};
 use nia_item_signatures::{FunctionSignature, GenericParamSignatureKind};
 use nia_package_metadata::library::{
@@ -270,6 +269,7 @@ enum Input<'a> {
     Type(InternedTyId),
     Const(ConstGenericValue),
     Expr(&'a TypedExpr),
+    Place(&'a TypedPlace),
     Function(&'a TypedBody),
     Block(&'a TypedBody),
     Emit(Op),
@@ -300,7 +300,7 @@ fn extract<'a>(
         definitions,
         traits,
         generics: &sig.generic_params,
-        params: Vec::new(),
+        locals: Default::default(),
         lengths,
         kind,
     };
@@ -369,7 +369,7 @@ struct Encoder<'a, 'db, F> {
     definitions: &'a mut Dependencies<'db>,
     traits: &'a traits::Traits,
     generics: &'a [nia_item_signatures::GenericParamSignature],
-    params: Vec<nia_ids::LocalId>,
+    locals: flow::Locals,
     lengths: &'a nia_const_check::ConstArrayLengths,
     kind: F,
 }
@@ -404,15 +404,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
     }
 
     fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, EncodeError> {
-        self.params = body
-            .locals
-            .iter()
-            .filter(|l| l.kind == TypedLocalKind::Param)
-            .map(|local| local.id)
-            .collect();
-        if self.params.len() != sig.params.len() {
-            return Err("missing parameter binding".into());
-        }
+        self.locals = flow::Locals::for_body(sig, body)?;
         self.encode(Input::Function(body))
     }
 
@@ -543,13 +535,17 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     self.block(body, false, &mut stack)?;
                     continue;
                 }
+                Input::Place(place) => {
+                    self.place(place, &mut stack)?;
+                    continue;
+                }
                 Input::Emit(op) => op,
                 Input::Enter(locals) => {
-                    self.params.extend(locals);
+                    self.locals.ids.extend(locals);
                     continue;
                 }
                 Input::Prefix { op, base } => {
-                    self.params.truncate(base);
+                    self.locals.ids.truncate(base);
                     op
                 }
                 Input::Type(ty) => self.ty(ty, &mut stack)?,
@@ -835,62 +831,6 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
         })
     }
 
-    // Schedule in source order. Reverse traversal starts with all locals
-    // visible to the tail, then retracts each binding before its initializer.
-    fn block<'a>(
-        &self,
-        body: &'a TypedBody,
-        function: bool,
-        stack: &mut Vec<Input<'a>>,
-    ) -> Result<(), EncodeError> {
-        let (statements, tail) = match (body.stmts.as_slice(), body.tail.as_deref()) {
-            (stmts, Some(tail)) => (stmts, tail),
-            (
-                [
-                    stmts @ ..,
-                    nia_body_ir::TypedStmt {
-                        kind: TypedStmtKind::Return(Some(value)),
-                        ..
-                    },
-                ],
-                None,
-            ) if function => (stmts, value),
-            _ => return Err("expected a block result or final function return".into()),
-        };
-        if statements.is_empty() {
-            stack.push(Input::Expr(tail));
-            return Ok(());
-        }
-        if statements.len() > MAX_VALUE_PARTS / 3 {
-            return Err("too many template bindings".into());
-        }
-        let mut locals = Vec::with_capacity(statements.len());
-        stack.push(Input::Emit(Op::Block));
-        for stmt in statements {
-            let TypedStmtKind::Binding(binding) = &stmt.kind else {
-                return Err("expected an immutable template binding before the result".into());
-            };
-            if binding.is_mutable {
-                return Err("mutable template bindings are unsupported".into());
-            }
-            let value = binding
-                .value
-                .as_ref()
-                .ok_or("expected a template initializer")?;
-            stack.push(Input::Type(binding.ty));
-            stack.push(Input::Expr(value));
-            stack.push(Input::Prefix {
-                op: Op::Let { mutable: false },
-                base: self.params.len() + locals.len(),
-            });
-            locals.push(binding.local_id);
-        }
-        stack.push(Input::Expr(tail));
-        stack.push(Input::Enter(locals));
-        stack.push(Input::Emit(Op::EndBlock));
-        Ok(())
-    }
-
     fn expression<'a>(
         &mut self,
         expr: &'a TypedExpr,
@@ -903,21 +843,16 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 then_branch,
                 else_branch,
             } => {
-                let other = else_branch
-                    .as_deref()
-                    .ok_or("expected else in template if expression")?;
                 stack.push(Input::Expr(cond));
                 stack.push(Input::Block(then_branch));
-                stack.push(Input::Expr(other));
+                // An omitted branch contributes unit. IfElse still checks both types.
+                stack.push(match else_branch.as_deref() {
+                    Some(other) => Input::Expr(other),
+                    None => Input::Emit(Op::Tuple { fields: 0 }),
+                });
                 Op::IfElse
             }
-            TypedExprKind::Local(id) => Op::Argument {
-                index: self
-                    .params
-                    .iter()
-                    .position(|p| p == id)
-                    .ok_or("missing argument")? as u32,
-            },
+            TypedExprKind::Local(id) => self.local(*id)?,
             TypedExprKind::ConstGeneric(arg) if self.is_usize(arg.ty) => {
                 return self.constant(arg.value.clone(), stack).map_err(Into::into);
             }
@@ -996,8 +931,13 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     trait_const_args,
                 )?);
                 self.call_arguments(types, const_args, stack)?;
-                if let TypedCallee::TraitMethod { receiver, .. } = callee {
-                    stack.push(Input::Expr(receiver));
+                if let TypedCallee::TraitMethod {
+                    receiver,
+                    receiver_kind,
+                    ..
+                } = callee
+                {
+                    stack.push(Input::Expr(self.receiver(receiver, *receiver_kind)));
                 }
                 stack.extend(args.iter().map(Input::Expr));
                 Op::Dispatch {
@@ -1084,16 +1024,8 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 }
             }
             TypedExprKind::Field { lhs, field } => {
-                let Some(TyKind::Nominal { def_id, .. }) = (self.kind)(lhs.ty) else {
-                    return Err("expected struct receiver".into());
-                };
-                let (slot, header) = self
-                    .definitions
-                    .nominals
-                    .reference(self.definitions.db, *def_id)?;
-                let index = header.member(*field)?;
-                stack.push(Input::Expr(lhs));
-                Op::StructField { slot, index }
+                stack.push(Input::Expr(self.locals.field_base(lhs)));
+                self.field(*field)?
             }
             TypedExprKind::Cast { expr: source, ty } => {
                 let (Some(TyKind::Nominal { def_id, .. }), Some(TyKind::Primitive(p))) =

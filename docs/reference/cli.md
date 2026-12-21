@@ -382,10 +382,16 @@ closed enums. Array lengths can combine
 For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
 for `T` when instantiated.
 
-A function body can start with initialized immutable `let` bindings and
-must end with a tail expression or a final `return` with a value. Nested
-blocks must produce a tail value. Early returns, loops, mutable bindings
-and assignments are unsupported. A template can use the same
+Function bodies and nested blocks can use initialized `let` and `let mut`
+bindings, unit statements and explicit discards (`_ = expr;`). A value
+comes from a tail expression or a final function `return`. Unit blocks
+can omit the tail. Early returns and loops are unsupported.
+You can assign to a mutable local or its fields, tuple elements and
+array elements with `=`, `+=`, `-=`, `*=`, `/=` and `%=`. For example,
+`pub fun replace[T](x:T,y:T) T { let mut value=x; value=y; value }`
+returns the new value. Ordinary parameters and pattern bindings are
+read-only in templates. Global stores and explicit pointer dereferences
+are unsupported. A template can use the same
 layout queries and `usize` arithmetic, read arguments and const parameters,
 construct and project tuples and named structs, and index arrays with an integer. Generic
 arithmetic requires an explicit matching operator bound with an `Output`
@@ -399,8 +405,8 @@ and must obey the same type and expression restrictions. Only selected
 functions become public. The index contains the implementation of each helper.
 Recursive calls are unsupported.
 
-An `if` expression needs a boolean condition, an `else` and matching
-branch types. It can use `else if`, `match`, comparisons, `not`, `and`
+An `if` expression needs a boolean condition and matching branch types.
+Only a unit expression may omit `else`. It can use `else if`, `match`, comparisons, `not`, `and`
 and `or`. A generic comparison needs the corresponding `Eq[Rhs]` or
 `Ord[Rhs]` bound. For example, this function reads the array only
 when the index is in range.
@@ -461,7 +467,7 @@ pub fun read[T](x:T) i32 where T: Read { x.get() }
 
 A client importing this library as `data` can implement `data::Read` for
 its own type and call `data::read`. Traits can have type and `usize`
-parameters in any order, along with associated types. Methods can use `self`, `&self` or no receiver.
+parameters in any order, along with associated types. Methods can use `self`, `&self`, `&mut self` or no receiver.
 Their arguments and results can use scalars, `Self`, trait parameters and
 associated types fixed by the calling bound. Supertraits and their associated
 type bindings are preserved, including projection keys that bind a supertrait
@@ -496,8 +502,9 @@ them in signatures, `where` bounds, defaults and overrides. Source-free
 indexes preserve the method contract and the client specializes the call.
 For example, `Pick[N: usize, A]` can declare a method `pick[T, M: usize]`
 taking arrays of lengths `N` and `M`. The client supplies the trait arguments
-in declaration order, as in `where R: Pick[2, i32]`. Mutable receivers are
-currently rejected. Republish development indexes containing traits with
+in declaration order, as in `where R: Pick[2, i32]`. Call a mutable method on a
+`let mut` local, a writable projection or an enclosing `&mut self`.
+Republish development indexes containing traits or local bindings with
 the current compiler before importing them.
 
 #### Library contract and reuse

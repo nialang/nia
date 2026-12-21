@@ -1190,3 +1190,54 @@ pub fun choose[T](flag:bool,x:T,y:T) T {
         ]
     );
 }
+
+#[test]
+fn assignment_preserves_the_order_of_place_indices_and_rhs() {
+    use nia_package_metadata::library::{Linkage, Selection, template::Op};
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun choose[T](xs:[T;2],i:usize,y:T) T where T:Sized {
+    let mut copy=xs;
+    copy[i]=y;
+    copy[i]
+}
+"#,
+    );
+    let selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["choose".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .unwrap()
+        .unwrap();
+    let ty = Op::Param { index: 0 };
+    let arg = |index| Op::Argument { index };
+    assert_eq!(
+        interface.templates[0].body,
+        [
+            Op::Block,
+            ty,
+            Op::Literal { value: 2 },
+            Op::Array,
+            arg(0),
+            Op::Let { mutable: true },
+            arg(3),
+            arg(1),
+            Op::Index,
+            arg(2),
+            Op::Assign,
+            arg(3),
+            arg(1),
+            Op::Index,
+            Op::EndBlock
+        ]
+    );
+}

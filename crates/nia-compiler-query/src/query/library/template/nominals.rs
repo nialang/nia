@@ -141,7 +141,7 @@ impl Dependencies<'_> {
             definitions: self,
             traits,
             generics: decl.generics(),
-            params: Vec::new(),
+            locals: Default::default(),
             lengths: &lengths,
             kind,
         };
@@ -255,7 +255,7 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
             };
             stack.push(Input::Prefix {
                 op: Op::Arm { pattern },
-                base: self.params.len(),
+                base: self.locals.ids.len(),
             });
             stack.push(body);
             stack.push(Input::Enter(locals));
