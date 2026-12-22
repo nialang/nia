@@ -131,9 +131,56 @@ impl Local {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeKind {
+    Exclusive,
+    Inclusive,
+    From,
+}
+
+impl RangeKind {
+    // Bounds belong to the surrounding scope. Only the body sees the item.
+    fn header(
+        self,
+        bind: bool,
+        params: usize,
+        locals: &mut Vec<Local>,
+        stack: &mut Stack,
+        depth: &mut usize,
+    ) -> Result<String, String> {
+        let end = if self == Self::From {
+            None
+        } else {
+            Some(pop(stack, depth)?.into_value()?)
+        };
+        let (ty, start) = pop(stack, depth)?.into_value()?;
+        if !matches!(ty, Shape::Primitive(s) if super::integer(s))
+            || end.as_ref().is_some_and(|(other, _)| other != &ty)
+        {
+            return Err("expected matching integer template range bounds".into());
+        }
+        let name = if bind {
+            let name = super::local_name(params + locals.len());
+            locals.push(Local { ty, mutable: false });
+            name
+        } else {
+            "_".into()
+        };
+        let mut text = format!("for {name} in ({start})..");
+        if let Some((_, end)) = end {
+            if self == Self::Inclusive {
+                text.push('=');
+            }
+            write!(text, "({end})").unwrap();
+        }
+        Ok(text)
+    }
+}
+
 enum BlockKind {
     Plain,
-    While(String),
+    GuardedLoop(String),
     Loop { has_break: bool },
 }
 
@@ -184,9 +231,11 @@ impl<'a> Frame<'a> {
         frames: &mut Vec<Self>,
         op: Op,
         scope: &Scope<'a>,
-        base: usize,
+        params: usize,
+        locals: &mut Vec<Local>,
         stack: &mut Stack,
     ) -> Result<(), String> {
+        let base = locals.len();
         if frames.len() >= 32 {
             return Err("template expression too deep".into());
         }
@@ -197,7 +246,13 @@ impl<'a> Frame<'a> {
         } else {
             let kind = match op {
                 Op::Block => BlockKind::Plain,
-                Op::While => BlockKind::While(condition(pop(stack, &mut depth)?)?),
+                Op::While => BlockKind::GuardedLoop(format!(
+                    "while ({})",
+                    condition(pop(stack, &mut depth)?)?
+                )),
+                Op::ForRange { range, bind } => {
+                    BlockKind::GuardedLoop(range.header(bind, params, locals, stack, &mut depth)?)
+                }
                 Op::Loop => BlockKind::Loop { has_break: false },
                 _ => return Err("invalid template scope".into()),
             };
@@ -408,7 +463,9 @@ impl<'a> Frame<'a> {
             return Err("expected template loop in a block".into());
         };
         match kind {
-            BlockKind::While(cond) => write!(block.code, "while ({cond}) {} ", body.text).unwrap(),
+            BlockKind::GuardedLoop(header) => {
+                write!(block.code, "{header} {} ", body.text).unwrap()
+            }
             BlockKind::Loop { has_break } => {
                 write!(block.code, "loop {} ", body.text).unwrap();
                 block.terminated = !has_break;

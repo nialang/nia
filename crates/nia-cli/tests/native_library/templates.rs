@@ -14,6 +14,8 @@ mod flow;
 mod loops;
 #[path = "templates/places.rs"]
 mod places;
+#[path = "templates/ranges.rs"]
+mod ranges;
 #[path = "templates/structs.rs"]
 mod structs;
 
@@ -663,7 +665,7 @@ fn invalid_transitive_dependency_does_not_publish_an_index() {
     fs::write(
         root.join("dep.nia"),
         r#"
-fun hidden[T](x:T) T { for i in 0..1 { _ = i; } x }
+fun hidden[T](x:T) T { for i in { 0..1 } { _ = i; } x }
 pub fun relay[T](x:T) T { hidden[T](x) }
 "#,
     )
@@ -699,7 +701,7 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "public top-level",
         ),
         (
-            "pub trait Mark { fun pass(self) Self { for i in 0..1 { _ = i; } self } } pub fun read[T](x:T) T where T: Mark { x }",
+            "pub trait Mark { fun pass(self) Self { for i in { 0..1 } { _ = i; } self } } pub fun read[T](x:T) T where T: Mark { x }",
             "iterator loop in templates",
         ),
         (
@@ -711,7 +713,7 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "unsupported template assignment operator",
         ),
         (
-            "pub fun read[T](x:T) T { for i in 0..3 { _ = i; } x }",
+            "pub fun read[T](x:T) T { for i in { 0..3 } { _ = i; } x }",
             "iterator loop in templates",
         ),
         (
@@ -719,7 +721,7 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "generic runtime definition",
         ),
         (
-            "fun helper[T](x:T) T { for i in 0..1 { _ = i; } x } pub fun read[T](x:T) T { helper[T](x) }",
+            "fun helper[T](x:T) T { for i in { 0..1 } { _ = i; } x } pub fun read[T](x:T) T { helper[T](x) }",
             "iterator loop in templates",
         ),
     ] {

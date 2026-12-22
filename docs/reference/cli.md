@@ -408,7 +408,13 @@ Recursive calls are unsupported.
 Templates can use `while` and `loop` with a unit body or a body that
 transfers control. A `break` or `continue` targets the innermost loop.
 The guard is evaluated before every iteration. A `return` exits the
-current function or method. Iterator loops (`for`) remain unsupported.
+current function or method.
+
+A `for` loop can iterate directly over a standard integer range such as
+`0..n`, `1..=n` or `start..`. The bounds are evaluated once before the
+loop. Use one read-only item name or `_` to ignore the item. The inclusive
+and open-ended forms stop at the integer maximum without wrapping.
+Stored ranges and other iterables remain unsupported in templates.
 
 A template can use `defer` with an expression that produces unit or
 transfers control. Names refer to the bindings visible at registration.

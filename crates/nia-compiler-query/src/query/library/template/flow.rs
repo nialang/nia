@@ -4,15 +4,20 @@ use super::{
     Arithmetic, EncodeError, Encoder, GlobalDefId, Input, InternedTyId, MAX_VALUE_PARTS, Op, TyKind,
 };
 use nia_body_ir::{
-    PlaceBase, PlaceElem, TypedBody, TypedExpr, TypedExprKind, TypedLocalKind, TypedPlace,
-    TypedStmtKind,
+    PlaceBase, PlaceElem, TypedBody, TypedExpr, TypedExprKind, TypedForIn, TypedLocalKind,
+    TypedPatternKind, TypedPlace, TypedStmtKind,
 };
+use nia_package_metadata::library::template::RangeKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BodyKind {
     Function,
     Block,
     While,
+    ForRange {
+        kind: RangeKind,
+        item: Option<nia_ids::LocalId>,
+    },
     Loop,
 }
 
@@ -80,6 +85,86 @@ impl Locals {
 }
 
 impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
+    // Range syntax replays the toolchain's Iterable/Iterator pair. An
+    // arbitrary provider iterator must not silently become a std range.
+    fn for_range<'a>(
+        &self,
+        node: &'a TypedForIn,
+        stack: &mut Vec<Input<'a>>,
+    ) -> Result<(), EncodeError> {
+        const UNSUPPORTED: &str =
+            "unsupported iterator loop in templates: expected a direct standard integer range";
+        let TypedExprKind::Range(range) = &node.iter.kind else {
+            return Err(UNSUPPORTED.into());
+        };
+        let Some(start) = range.start.as_deref() else {
+            return Err(UNSUPPORTED.into());
+        };
+        let (kind, name) = match (range.inclusive, range.end.is_some()) {
+            (true, true) => (RangeKind::Inclusive, "RangeInclusive"),
+            (false, true) => (RangeKind::Exclusive, "Range"),
+            (false, false) => (RangeKind::From, "RangeFrom"),
+            _ => return Err(UNSUPPORTED.into()),
+        };
+        if node.iter.ty != node.iterable_self_ty
+            || !matches!((self.kind)(node.item_ty), Some(TyKind::Primitive(p)) if p.is_integer())
+            || start.ty != node.item_ty
+            || range
+                .end
+                .as_deref()
+                .is_some_and(|end| end.ty != node.item_ty)
+        {
+            return Err(UNSUPPORTED.into());
+        }
+        self.check_range_iterator(node, name)?;
+        let item = match &node.pattern.kind {
+            TypedPatternKind::Bind { local_id, .. } => Some(*local_id),
+            TypedPatternKind::Wildcard => None,
+            _ => return Err("unsupported template range pattern".into()),
+        };
+        stack.push(Input::Expr(start));
+        if let Some(end) = range.end.as_deref() {
+            stack.push(Input::Expr(end));
+        }
+        stack.push(Input::Body(&node.body, BodyKind::ForRange { kind, item }));
+        Ok(())
+    }
+
+    fn check_range_iterator(&self, node: &TypedForIn, name: &str) -> Result<(), EncodeError> {
+        const ITERATOR: &str = "expected the standard integer range iterator in templates";
+        let Some(TyKind::Nominal {
+            def_id,
+            args,
+            const_args,
+        }) = (self.kind)(node.iterator_ty)
+        else {
+            return Err(ITERATOR.into());
+        };
+        let db = self.definitions.db;
+        let graph = db.db.get(super::ModuleGraphQuery)?;
+        let module = graph.get(def_id.module_id).ok_or(ITERATOR)?;
+        let [iter, range] = module.module_path.segments.as_slice() else {
+            return Err(ITERATOR.into());
+        };
+        let root = graph.std_package_root().ok_or(ITERATOR)?;
+        if args.as_slice() != [node.item_ty]
+            || !const_args.is_empty()
+            || graph.current_package_root(def_id.module_id) != Some(root)
+            || db.source_symbol_text(*iter).as_deref() != Some("iter")
+            || db.source_symbol_text(*range).as_deref() != Some("range")
+            || db
+                .source_definitions(def_id.module_id)?
+                .defs
+                .get(def_id.def_id)
+                .and_then(|def| db.source_symbol_text(def.name))
+                .as_deref()
+                != Some(name)
+        {
+            return Err(ITERATOR.into());
+        }
+        Ok(())
+    }
+
     // Schedule in source order. Reverse traversal starts with all locals
     // visible to the tail, then retracts each binding before its initializer.
     pub(super) fn block<'a>(
@@ -114,9 +199,24 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             BodyKind::Block | BodyKind::Function => (Op::Block, Op::EndBlock),
             BodyKind::While => (Op::While, Op::EndLoop),
             BodyKind::Loop => (Op::Loop, Op::EndLoop),
+            BodyKind::ForRange { kind, item } => (
+                Op::ForRange {
+                    range: kind,
+                    bind: item.is_some(),
+                },
+                Op::EndLoop,
+            ),
         };
         let mut locals = Vec::new();
-        stack.push(Input::Emit(start));
+        if let BodyKind::ForRange { item: Some(id), .. } = kind {
+            locals.push(id);
+            stack.push(Input::Prefix {
+                op: start,
+                base: self.locals.ids.len(),
+            });
+        } else {
+            stack.push(Input::Emit(start));
+        }
         for (index, stmt) in statements.iter().enumerate() {
             // A final diverging expression is the result, even when written
             // with a semicolon. Never append a fabricated unit after an exit.
@@ -157,9 +257,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 TypedStmtKind::Break | TypedStmtKind::Continue | TypedStmtKind::Return(_) => {
                     exit(&stmt.kind, stack)?
                 }
-                TypedStmtKind::ForIn(_) => {
-                    return Err("unsupported iterator loop in templates".into());
-                }
+                TypedStmtKind::ForIn(node) => self.for_range(node, stack)?,
                 TypedStmtKind::PatternBinding(_) => {
                     return Err("unsupported template binding pattern".into());
                 }

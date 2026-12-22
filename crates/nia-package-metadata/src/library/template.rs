@@ -4,7 +4,7 @@
 mod bounds;
 mod calls;
 mod flow;
-pub use flow::Comparison;
+pub use flow::{Comparison, RangeKind};
 mod graph;
 mod matches;
 mod nominals;
@@ -142,6 +142,10 @@ pub enum Op {
     Defer,
     EndBlock,
     While,
+    ForRange {
+        range: RangeKind,
+        bind: bool,
+    },
     Loop,
     EndLoop,
     Break,
@@ -763,8 +767,15 @@ impl<'a> Scope<'a> {
                     Term::Value(Shape::Primitive(Scalar::Bool), format!("(not ({value}))"))
                 }
                 Op::IfElse => flow::conditional(&mut stack, &mut depth)?,
-                Op::Match { .. } | Op::Block | Op::Loop | Op::While => {
-                    flow::Frame::enter(&mut frames, op, self, locals.len(), &mut stack)?;
+                Op::Match { .. } | Op::Block | Op::Loop | Op::While | Op::ForRange { .. } => {
+                    flow::Frame::enter(
+                        &mut frames,
+                        op,
+                        self,
+                        params.len(),
+                        &mut locals,
+                        &mut stack,
+                    )?;
                     continue;
                 }
                 Op::Break | Op::Continue | Op::Return => {

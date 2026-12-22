@@ -252,7 +252,7 @@ fn unsupported_deferred_dependencies_never_publish_an_index() {
     let out = publish(
         &root,
         "dist",
-        "pub fun read[T](flag:bool,x:T,y:T) T { defer { if flag { for i in 0..1 { _ = i; } } }; y }",
+        "pub fun read[T](flag:bool,x:T,y:T) T { defer { if flag { for i in { 0..1 } { _ = i; } } }; y }",
         "linkage='interface'\ntemplates=['read']",
     );
     let log = String::from_utf8_lossy(&out.stderr);

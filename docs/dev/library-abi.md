@@ -639,7 +639,7 @@ and substituted field types. An `enum_cast` checks the enum slot and
 integer destination. Conversion reads the discriminant using the
 backing integer's width and signedness.
 
-Each `block`, `match`, `while` or `loop` saves the enclosing operand stack and
+Each `block`, `match`, `while`, `for_range` or `loop` saves the enclosing operand stack and
 the length of the current argument list. All scopes count towards the same
 depth limit. The arguments begin with the function parameters, including
 the receiver if present. Local indices extend this prefix in declaration
@@ -666,6 +666,21 @@ without executing its body. An unconditional loop can fall through only
 if a break targets it. Loops append a statement to the enclosing block
 and leave its operand stack empty. A diverging loop can end a function
 directly.
+
+A `for_range` opens a loop body and closes with `end_loop`. Its mandatory
+`range` field selects `exclusive`, `inclusive` or `from`. The first two
+consume a start and an end of the same integer type. The last consumes
+only a start. Bounds evaluate once, in order, in the enclosing scope.
+The mandatory `bind` flag adds one read-only item of that type to the
+body's local prefix when true. A wildcard adds no slot. The item remains
+visible to deferred actions in the body and disappears at `end_loop`.
+
+The publisher checks that the resolved iterator is the matching
+`std::iter::range` type with that integer argument. The client emits a
+range loop using its toolchain's iteration protocol. This preserves
+checked stepping at the integer maximum and the original jump targets.
+General iterator implementations and stored range values are outside
+this operation.
 
 A postfix `defer` consumes exactly one unit or diverging expression at a
 block statement boundary. It binds names using the current local prefix.
@@ -734,7 +749,8 @@ and associated type projections. The encoder handles scalar literals,
 parameter reads, direct calls, trait dispatch, tuple and named struct
 construction and projection, enum operations above, indexing and supported
 arithmetic. Match arms require one pattern and an expression, block or
-direct control transfer. Nested payload patterns, iterator loops, closures, pointer indexing, writes through explicit pointer
+direct control transfer. Nested payload patterns, general iterators,
+closures, pointer indexing, writes through explicit pointer
 dereferences or globals, bitwise assignments and shift assignments remain
 outside this subset. The closed native export classifier has a separate
 value-type contract.

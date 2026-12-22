@@ -453,3 +453,54 @@ fn first_registered_unconditional_exit_wins_but_cannot_hide_earlier_paths() {
     }
     assert!(render([vec![Op::Block], ret, vec![Op::EndBlock]].concat()).is_ok());
 }
+
+#[test]
+fn range_loops_bind_one_read_only_integer_in_the_body() {
+    use super::super::RangeKind;
+    let int = |ty| Op::Integer {
+        ty,
+        negative: false,
+        high: 0,
+        low: 1,
+    };
+    let start = int(Scalar::U8);
+    let scope = |range, bind| Op::ForRange { range, bind };
+    let range = scope(RangeKind::Exclusive, true);
+    let unit = Op::Tuple { fields: 0 };
+    let valid = vec![
+        Op::Block,
+        start.clone(),
+        start.clone(),
+        range.clone(),
+        arg(3),
+        Op::Discard,
+        unit.clone(),
+        Op::EndLoop,
+        arg(1),
+        Op::EndBlock,
+    ];
+    assert!(
+        render(valid.clone())
+            .unwrap()
+            .contains("for nia_query_arg3 in (1u8)..(1u8)")
+    );
+    for (i, op) in [
+        (2, int(Scalar::I8)),
+        (1, arg(0)),
+        (2, arg(3)),
+        (3, scope(RangeKind::From, true)),
+        (3, scope(RangeKind::Inclusive, false)),
+        (6, start.clone()),
+        (7, Op::EndBlock),
+    ] {
+        let mut bad = valid.clone();
+        bad[i] = op;
+        assert!(render(bad.clone()).is_err(), "{bad:?}");
+    }
+    let mut bad = valid.clone();
+    bad.splice(5..6, [start, Op::Assign]);
+    assert!(render(bad).is_err());
+    let mut escaped = valid;
+    escaped.splice(8..8, [arg(3), Op::Discard]);
+    assert!(render(escaped).is_err());
+}
