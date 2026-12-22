@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nia_diagnostic::Diagnostic;
 use nia_function_ir::{
-    FunctionBinding, FunctionBlockId, FunctionBody, FunctionDeferBody, FunctionErrorUnionTag,
+    FunctionBinding, FunctionBlock, FunctionBlockId, FunctionBody, FunctionErrorUnionTag,
     FunctionExpr, FunctionExprKind, FunctionForHeader, FunctionIrError, FunctionOp,
-    FunctionOptionalTag, FunctionScopeId, FunctionTerminator, FunctionTryKind,
-    validate_function_body,
+    FunctionOptionalTag, FunctionTerminator, FunctionTryKind, validate_function_body,
 };
 use nia_llvm::{
     IntPredicate,
@@ -13,18 +12,19 @@ use nia_llvm::{
 };
 use nia_span::Span;
 
-use super::FunctionCodegen;
+use super::{
+    FunctionCodegen,
+    defer::{Cleanups, Pending},
+};
 
-struct TryTerminatorInput<'b, 'ctx> {
-    body: &'b FunctionBody,
-    block: FunctionBlockId,
+struct TryTerminatorInput<'b> {
+    deferred: bool,
     span: Span,
     value: &'b FunctionExpr,
     kind: FunctionTryKind,
     error_conversion: Option<&'b FunctionExpr>,
     success_local: nia_ids::LocalId,
     success_target: FunctionBlockId,
-    llvm_blocks: &'b std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
 }
 
 /// The failed operand of a `.?` propagation and how its failure is returned.
@@ -37,26 +37,6 @@ struct TryFailure<'b, 'ctx> {
     error_conversion: Option<&'b FunctionExpr>,
 }
 
-struct TryFailureReturn<'b, 'ctx> {
-    body: &'b FunctionBody,
-    block: FunctionBlockId,
-    failure: TryFailure<'b, 'ctx>,
-    outer_blocks: &'b std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-}
-
-struct DeferTryTerminatorInput<'b, 'ctx> {
-    body: &'b FunctionDeferBody,
-    block: FunctionBlockId,
-    span: Span,
-    value: &'b FunctionExpr,
-    kind: FunctionTryKind,
-    error_conversion: Option<&'b FunctionExpr>,
-    success_local: nia_ids::LocalId,
-    success_target: FunctionBlockId,
-    llvm_blocks: &'b std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    outer_blocks: &'b std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-}
-
 impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
     pub(crate) fn emit_function_body(&mut self, body: &FunctionBody) -> Result<(), Diagnostic> {
         validate_function_body(body).map_err(function_ir_diagnostic)?;
@@ -64,61 +44,137 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             .module
             .context
             .append_basic_block(self.llvm_function, "entry")?;
-        let mut llvm_blocks = std::collections::HashMap::new();
-        for block in &body.blocks {
-            let name = if block.id == body.entry {
-                "fir.entry".to_string()
-            } else {
-                format!("fir.bb{}", block.id.0)
-            };
-            let llvm_block = self
-                .module
-                .context
-                .append_basic_block(self.llvm_function, &name)?;
-            llvm_blocks.insert(block.id, llvm_block);
-        }
-
-        let Some(entry) = llvm_blocks.get(&body.entry).copied() else {
-            return Err(self.error(body.span, "function body has no entry block"));
-        };
         self.builder.position_at_end(physical_entry);
         self.out_ptr = self.function_out_ptr()?;
         self.caller_location = self.function_caller_location()?;
         self.alloc_function_return_storage(body)?;
         self.alloc_function_locals(body)?;
         self.store_params()?;
-        for scope in &body.scopes {
-            if scope.parent.is_none() {
-                self.ensure_function_defer_scope(scope.id);
-            }
-        }
-        self.builder
-            .build_unconditional_branch(entry)
-            .map_err(|_| self.error(body.span, "failed to branch to function entry"))?;
 
-        for block in &body.blocks {
-            let Some(llvm_block) = llvm_blocks.get(&block.id).copied() else {
-                return Err(self.error(block.span, "missing function block"));
-            };
-            self.builder.position_at_end(llvm_block);
-            self.ensure_function_defer_scope(block.scope);
-            self.active_function_scope = Some(block.scope);
-            if self.current_block_has_terminator() {
-                continue;
+        let mut cleanups = Cleanups::default();
+        self.emit_graph(&mut cleanups, body, None)?;
+        // Entries are reserved while building suffixes. Lay out each body
+        // next to its entry in execution order. Only scan newly added blocks.
+        let mut last = physical_entry;
+        let mut place_entry = |entry: BasicBlock<'ctx>| -> Result<(), Diagnostic> {
+            while let Some(next) = last.get_next_basic_block() {
+                last = next;
             }
+            if entry != last {
+                entry
+                    .move_after(last)
+                    .map_err(super::ModuleCodegen::diagnostic_from_llvm_error)?;
+                last = entry;
+            }
+            Ok(())
+        };
+        while let Some(pending) = cleanups.pending.pop_front() {
+            place_entry(pending.entry)?;
+            self.emit_graph(&mut cleanups, body, Some(pending))?;
+        }
+        if let Some((entry, span)) = cleanups.return_block {
+            place_entry(entry)?;
+            self.builder.position_at_end(entry);
+            self.emit_stored_function_return(span)?;
+        }
+        Ok(())
+    }
+
+    fn emit_graph<'ir>(
+        &mut self,
+        cleanups: &mut Cleanups<'ir, 'ctx>,
+        body: &'ir FunctionBody,
+        mut pending: Option<Pending<'ctx>>,
+    ) -> Result<(), Diagnostic> {
+        let (entry, scopes, blocks) = if let Some(step) = &pending {
+            let deferred = cleanups.body(step.registration);
+            (deferred.entry, &deferred.scopes, &deferred.blocks)
+        } else {
+            (body.entry, &body.scopes, &body.blocks)
+        };
+        let mut targets = std::collections::HashMap::new();
+        for block in blocks {
+            let target = match &pending {
+                Some(step) if block.id == entry => step.entry,
+                _ => {
+                    let name = if pending.is_some() {
+                        format!("defer.bb{}", block.id.0)
+                    } else if block.id == entry {
+                        "fir.entry".to_owned()
+                    } else {
+                        format!("fir.bb{}", block.id.0)
+                    };
+                    self.module
+                        .context
+                        .append_basic_block(self.llvm_function, &name)?
+                }
+            };
+            targets.insert(block.id, (block.scope, target));
+        }
+        if let Some(step) = &mut pending {
+            if step.on_return
+                && blocks
+                    .iter()
+                    .flat_map(FunctionBlock::deferred_targets)
+                    .any(|id| targets.contains_key(&id))
+            {
+                self.preserve_pending_result(step, body.span)?;
+            }
+        } else {
+            self.builder
+                .build_unconditional_branch(targets[&entry].1)
+                .map_err(|_| self.error(body.span, "failed to branch to function entry"))?;
+        }
+        cleanups.enter_graph(
+            pending.as_ref().map(|step| step.registration),
+            scopes,
+            targets,
+        );
+        for block in blocks {
+            self.builder
+                .position_at_end(cleanups.enter_block(block.id, block.scope));
             for op in &block.ops {
-                self.emit_function_op(block.span, op)?;
+                self.emit_function_op(block, op, cleanups)?;
                 if self.current_block_has_terminator() {
                     break;
                 }
             }
             if !self.current_block_has_terminator() {
-                self.emit_function_terminator(body, block.id, &block.terminator, &llvm_blocks)?;
+                self.emit_function_terminator(&block.terminator, cleanups, pending.as_ref())?;
             }
         }
-        self.active_function_scope = None;
-        self.emit_pending_function_return_cleanups(&llvm_blocks)?;
+        Ok(())
+    }
 
+    // A nested cleanup can cancel a replacement return by jumping back
+    // into this graph. Only its normal continuation restores the original
+    // result. Transfers leaving this graph bypass the restore block.
+    fn preserve_pending_result(
+        &mut self,
+        step: &mut Pending<'ctx>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let ty = self.function.return_type;
+        let slot = if self.is_memory_value(ty) {
+            self.return_slot(span)?
+        } else if let Some(slot) = self.function_return_storage {
+            slot
+        } else {
+            return Ok(());
+        };
+        let saved = self.temporary(ty, "defer.saved", span)?;
+        self.builder.position_at_end(step.entry);
+        self.transfer_value(saved, slot, ty, span)?;
+        let restore = self
+            .module
+            .context
+            .append_basic_block(self.llvm_function, "defer.restore")?;
+        self.builder.position_at_end(restore);
+        self.transfer_value(slot, saved, ty, span)?;
+        self.builder
+            .build_unconditional_branch(step.next)
+            .map_err(|_| self.error(span, "failed to resume deferred return"))?;
+        step.next = restore;
         Ok(())
     }
 
@@ -146,89 +202,13 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         Ok(())
     }
 
-    pub(super) fn emit_defer_function_body(
+    fn emit_function_op<'ir>(
         &mut self,
-        body: &FunctionDeferBody,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
+        block: &FunctionBlock,
+        op: &'ir FunctionOp,
+        cleanups: &mut Cleanups<'ir, 'ctx>,
     ) -> Result<(), Diagnostic> {
-        let mut llvm_blocks = std::collections::HashMap::new();
-        for block in &body.blocks {
-            let name = if block.id == body.entry {
-                "defer.entry".to_string()
-            } else {
-                format!("defer.bb{}", block.id.0)
-            };
-            let llvm_block = self
-                .module
-                .context
-                .append_basic_block(self.llvm_function, &name)?;
-            llvm_blocks.insert(block.id, llvm_block);
-        }
-        let mut defer_outer_blocks = outer_blocks.clone();
-        defer_outer_blocks.extend(llvm_blocks.iter().map(|(id, block)| (*id, *block)));
-        let defer_end = self
-            .module
-            .context
-            .append_basic_block(self.llvm_function, "defer.end")?;
-        let Some(entry) = llvm_blocks.get(&body.entry).copied() else {
-            return Err(self.error(body.span, "defer function body has no entry block"));
-        };
-        let saved_defer_scope_len = self.defer_scopes.len();
-        let saved_function_defer_scopes = self.function_defer_scopes.clone();
-        self.function_defer_scopes = std::collections::HashMap::new();
-        self.builder
-            .build_unconditional_branch(entry)
-            .map_err(|_| self.error(body.span, "failed to branch to defer function entry"))?;
-        let saved_active_scope = self.active_function_scope;
-
-        for scope in &body.scopes {
-            if scope.parent.is_none() {
-                self.ensure_function_defer_scope(scope.id);
-            }
-        }
-
-        for block in &body.blocks {
-            let Some(llvm_block) = llvm_blocks.get(&block.id).copied() else {
-                return Err(self.error(block.span, "missing defer function block"));
-            };
-            self.builder.position_at_end(llvm_block);
-            self.ensure_function_defer_scope(block.scope);
-            self.active_function_scope = Some(block.scope);
-            if self.current_block_has_terminator() {
-                continue;
-            }
-            for op in &block.ops {
-                self.emit_function_op(block.span, op)?;
-                if self.current_block_has_terminator() {
-                    break;
-                }
-            }
-            if !self.current_block_has_terminator() {
-                self.emit_defer_function_terminator(
-                    body,
-                    block.id,
-                    &block.terminator,
-                    &llvm_blocks,
-                    &defer_outer_blocks,
-                    defer_end,
-                )?;
-            }
-        }
-        self.active_function_scope = saved_active_scope;
-        self.defer_scopes.truncate(saved_defer_scope_len);
-        self.function_defer_scopes = saved_function_defer_scopes;
-        self.builder.position_at_end(defer_end);
-        Ok(())
-    }
-
-    fn ensure_function_defer_scope(&mut self, scope: FunctionScopeId) {
-        if !self.function_defer_scopes.contains_key(&scope) {
-            let index = self.push_function_defer_scope(scope);
-            self.function_defer_scopes.insert(scope, index);
-        }
-    }
-
-    fn emit_function_op(&mut self, span: Span, op: &FunctionOp) -> Result<(), Diagnostic> {
+        let span = block.span;
         match op {
             FunctionOp::Binding(binding) => self.emit_binding(span, binding),
             FunctionOp::StoreLocal {
@@ -238,16 +218,18 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             } => self.emit_store_local(*span, *local_id, value),
             FunctionOp::MemoryIntrinsic(memory) => self.emit_memory_intrinsic(memory),
             FunctionOp::Expr(expr) => self.emit_effect_expr(expr),
-            FunctionOp::Defer(expr) => self.register_defer(span, expr),
+            FunctionOp::Defer(expr) => {
+                cleanups.register(block.scope, expr);
+                Ok(())
+            }
         }
     }
 
     fn emit_function_terminator(
         &mut self,
-        body: &FunctionBody,
-        block: FunctionBlockId,
         terminator: &FunctionTerminator,
-        llvm_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
+        cleanups: &mut Cleanups<'_, 'ctx>,
+        pending: Option<&Pending<'ctx>>,
     ) -> Result<(), Diagnostic> {
         match terminator {
             FunctionTerminator::Error { span } => {
@@ -257,20 +239,23 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             }
             FunctionTerminator::Next { target, span }
             | FunctionTerminator::Branch { target, span } => {
-                self.emit_function_edge_defers(body, block, *target, *span, llvm_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                let target = self.llvm_function_block(*span, *target, llvm_blocks)?;
+                let target = cleanups.edge(self, *span, *target)?;
                 self.builder
                     .build_unconditional_branch(target)
                     .map_err(|_| self.error(*span, "failed to build function branch"))?;
             }
-            FunctionTerminator::Return { value, span } => {
-                self.emit_function_return(body, block, *span, value.as_ref(), llvm_blocks)?;
-            }
             FunctionTerminator::Tail { value, span } => {
-                self.emit_function_tail(body, block, *span, value.as_ref(), llvm_blocks)?;
+                if let Some(step) = pending {
+                    let next = cleanups.resume(self, step.registration, step.next)?;
+                    self.builder
+                        .build_unconditional_branch(next)
+                        .map_err(|_| self.error(*span, "failed to leave deferred body"))?;
+                } else {
+                    self.emit_function_return(cleanups, *span, value.as_ref())?;
+                }
+            }
+            FunctionTerminator::Return { value, span } => {
+                self.emit_function_return(cleanups, *span, value.as_ref())?;
             }
             FunctionTerminator::If {
                 cond,
@@ -279,8 +264,8 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 span,
             } => {
                 let cond = self.emit_expr(cond)?.into_int_value()?;
-                let then_block = self.llvm_function_block(*span, *then_target, llvm_blocks)?;
-                let else_block = self.llvm_function_block(*span, *else_target, llvm_blocks)?;
+                let then_block = cleanups.edge(self, *span, *then_target)?;
+                let else_block = cleanups.edge(self, *span, *else_target)?;
                 self.builder
                     .build_conditional_branch(cond, then_block, else_block)
                     .map_err(|_| self.error(*span, "failed to build function if branch"))?;
@@ -294,11 +279,11 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             } => {
                 let target = self.emit_expr(target)?.into_int_value()?;
                 let default = default.unwrap_or(*fallback);
-                let default_block = self.llvm_function_block(*span, default, llvm_blocks)?;
+                let default_block = cleanups.edge(self, *span, default)?;
                 let mut cases = Vec::new();
                 for arm in arms {
                     let value = self.emit_switch_pattern_value(&arm.pattern)?;
-                    let block = self.llvm_function_block(*span, arm.target, llvm_blocks)?;
+                    let block = cleanups.edge(self, *span, arm.target)?;
                     cases.push((value, block));
                 }
                 self.builder
@@ -312,17 +297,18 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 success_local,
                 success_target,
                 span,
-            } => self.emit_try_terminator(TryTerminatorInput {
-                body,
-                block,
-                span: *span,
-                value,
-                kind: *kind,
-                error_conversion: error_conversion.as_deref(),
-                success_local: *success_local,
-                success_target: *success_target,
-                llvm_blocks,
-            })?,
+            } => self.emit_try_terminator(
+                cleanups,
+                TryTerminatorInput {
+                    deferred: pending.is_some(),
+                    span: *span,
+                    value,
+                    kind: *kind,
+                    error_conversion: error_conversion.as_deref(),
+                    success_local: *success_local,
+                    success_target: *success_target,
+                },
+            )?,
             FunctionTerminator::Loop {
                 header,
                 body: loop_body,
@@ -330,159 +316,35 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 span,
                 ..
             } => {
-                let body_block = self.llvm_function_block(*span, *loop_body, llvm_blocks)?;
-                let break_block = self.llvm_function_block(*span, *break_target, llvm_blocks)?;
+                let body_block = cleanups.edge(self, *span, *loop_body)?;
+                let break_block = cleanups.edge(self, *span, *break_target)?;
                 self.emit_function_loop_header(*span, header, body_block, break_block)?;
             }
         }
         Ok(())
     }
 
-    fn emit_defer_function_terminator(
+    fn emit_try_terminator(
         &mut self,
-        body: &FunctionDeferBody,
-        block: FunctionBlockId,
-        terminator: &FunctionTerminator,
-        llvm_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-        defer_end: BasicBlock<'ctx>,
+        cleanups: &mut Cleanups<'_, 'ctx>,
+        input: TryTerminatorInput<'_>,
     ) -> Result<(), Diagnostic> {
-        match terminator {
-            FunctionTerminator::Error { span } => {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|_| self.error(*span, "failed to build defer function unreachable"))?;
-            }
-            FunctionTerminator::Next { target, span }
-            | FunctionTerminator::Branch { target, span } => {
-                self.emit_defer_function_edge_defers(
-                    body,
-                    block,
-                    *target,
-                    *span,
-                    llvm_blocks,
-                    outer_blocks,
-                )?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                let target =
-                    self.llvm_defer_function_block(*span, *target, llvm_blocks, outer_blocks)?;
-                self.builder
-                    .build_unconditional_branch(target)
-                    .map_err(|_| self.error(*span, "failed to build defer function branch"))?;
-            }
-            FunctionTerminator::Return { value, span } => {
-                self.emit_defer_function_return(body, block, *span, value.as_ref(), outer_blocks)?;
-            }
-            FunctionTerminator::Tail { span, .. } => {
-                self.emit_defer_function_tail_defers(body, block, *span, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                self.builder
-                    .build_unconditional_branch(defer_end)
-                    .map_err(|_| self.error(*span, "failed to leave defer function body"))?;
-            }
-            FunctionTerminator::If {
-                cond,
-                then_target,
-                else_target,
-                span,
-            } => {
-                let cond = self.emit_expr(cond)?.into_int_value()?;
-                let then_block =
-                    self.llvm_defer_function_block(*span, *then_target, llvm_blocks, outer_blocks)?;
-                let else_block =
-                    self.llvm_defer_function_block(*span, *else_target, llvm_blocks, outer_blocks)?;
-                self.builder
-                    .build_conditional_branch(cond, then_block, else_block)
-                    .map_err(|_| self.error(*span, "failed to build defer function if branch"))?;
-            }
-            FunctionTerminator::Switch {
-                target,
-                arms,
-                default,
-                fallback,
-                span,
-            } => {
-                let target = self.emit_expr(target)?.into_int_value()?;
-                let default = default.unwrap_or(*fallback);
-                let default_block =
-                    self.llvm_defer_function_block(*span, default, llvm_blocks, outer_blocks)?;
-                let mut cases = Vec::new();
-                for arm in arms {
-                    let value = self.emit_switch_pattern_value(&arm.pattern)?;
-                    let block = self.llvm_defer_function_block(
-                        *span,
-                        arm.target,
-                        llvm_blocks,
-                        outer_blocks,
-                    )?;
-                    cases.push((value, block));
-                }
-                self.builder
-                    .build_switch(target, default_block, &cases)
-                    .map_err(|_| self.error(*span, "failed to build defer function switch"))?;
-            }
-            FunctionTerminator::Try {
-                value,
-                kind,
-                error_conversion,
-                success_local,
-                success_target,
-                span,
-            } => self.emit_defer_try_terminator(DeferTryTerminatorInput {
-                body,
-                block,
-                span: *span,
-                value,
-                kind: *kind,
-                error_conversion: error_conversion.as_deref(),
-                success_local: *success_local,
-                success_target: *success_target,
-                llvm_blocks,
-                outer_blocks,
-            })?,
-            FunctionTerminator::Loop {
-                header,
-                body: loop_body,
-                break_target,
-                span,
-                ..
-            } => {
-                let body_block =
-                    self.llvm_defer_function_block(*span, *loop_body, llvm_blocks, outer_blocks)?;
-                let break_block = self.llvm_defer_function_block(
-                    *span,
-                    *break_target,
-                    llvm_blocks,
-                    outer_blocks,
-                )?;
-                self.emit_function_loop_header(*span, header, body_block, break_block)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn emit_defer_try_terminator(
-        &mut self,
-        input: DeferTryTerminatorInput<'_, 'ctx>,
-    ) -> Result<(), Diagnostic> {
-        let DeferTryTerminatorInput {
-            body,
-            block,
+        let TryTerminatorInput {
+            deferred,
             span,
             value,
             kind,
             error_conversion,
             success_local,
             success_target,
-            llvm_blocks,
-            outer_blocks,
         } = input;
         let aggregate = self.emit_memory_operand(value)?;
-        let tag = self.load_tagged_union_tag(span, value.ty, aggregate, "defer.try.tag")?;
+        let tag = self.load_tagged_union_tag(
+            span,
+            value.ty,
+            aggregate,
+            if deferred { "defer.try.tag" } else { "try.tag" },
+        )?;
         let failure_tag = match kind {
             FunctionTryKind::Optional => FunctionOptionalTag::Null.discriminant(),
             FunctionTryKind::ErrorUnion => FunctionErrorUnionTag::Err.discriminant(),
@@ -494,18 +356,33 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             .const_int(failure_tag.into(), false)?;
         let is_failure = self
             .builder
-            .build_int_compare(IntPredicate::EQ, tag, failure_tag, "defer.try.failed")
-            .map_err(|_| self.error(span, "failed to compare deferred propagation tag"))?;
+            .build_int_compare(
+                IntPredicate::EQ,
+                tag,
+                failure_tag,
+                if deferred {
+                    "defer.try.failed"
+                } else {
+                    "try.failed"
+                },
+            )
+            .map_err(|_| self.error(span, "failed to compare propagation tag"))?;
         let failure_block = self
             .module
             .context
-            .append_basic_block(self.llvm_function, "defer.try.failure")
-            .map_err(|_| self.error(span, "failed to create deferred propagation failure block"))?;
-        let success_block =
-            self.llvm_defer_function_block(span, success_target, llvm_blocks, outer_blocks)?;
+            .append_basic_block(
+                self.llvm_function,
+                if deferred {
+                    "defer.try.failure"
+                } else {
+                    "try.failure"
+                },
+            )
+            .map_err(|_| self.error(span, "failed to create propagation failure block"))?;
+        let success_block = cleanups.edge(self, span, success_target)?;
         self.builder
             .build_conditional_branch(is_failure, failure_block, success_block)
-            .map_err(|_| self.error(span, "failed to build deferred propagation branch"))?;
+            .map_err(|_| self.error(span, "failed to build propagation branch"))?;
 
         self.builder.position_at_end(failure_block);
         let slot = self.return_slot(span)?;
@@ -519,68 +396,9 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             },
             slot,
         )?;
-        self.emit_defer_function_tail_defers(body, block, span, outer_blocks)?;
-        if !self.current_block_has_terminator() {
+        if !self.queue_return(cleanups, span, None)? {
             self.emit_memory_return(span)?;
         }
-
-        self.builder.position_at_end(success_block);
-        self.store_try_success(span, aggregate, value.ty, success_local)
-    }
-
-    fn emit_try_terminator(
-        &mut self,
-        input: TryTerminatorInput<'_, 'ctx>,
-    ) -> Result<(), Diagnostic> {
-        let TryTerminatorInput {
-            body,
-            block,
-            span,
-            value,
-            kind,
-            error_conversion,
-            success_local,
-            success_target,
-            llvm_blocks,
-        } = input;
-        let aggregate = self.emit_memory_operand(value)?;
-        let tag = self.load_tagged_union_tag(span, value.ty, aggregate, "try.tag")?;
-        let failure_tag = match kind {
-            FunctionTryKind::Optional => FunctionOptionalTag::Null.discriminant(),
-            FunctionTryKind::ErrorUnion => FunctionErrorUnionTag::Err.discriminant(),
-        };
-        let failure_tag = self
-            .module
-            .context
-            .i8_type()
-            .const_int(failure_tag.into(), false)?;
-        let is_failure = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, tag, failure_tag, "try.failed")
-            .map_err(|_| self.error(span, "failed to compare propagation tag"))?;
-        let failure_block = self
-            .module
-            .context
-            .append_basic_block(self.llvm_function, "try.failure")
-            .map_err(|_| self.error(span, "failed to create propagation failure block"))?;
-        let success_block = self.llvm_function_block(span, success_target, llvm_blocks)?;
-        self.builder
-            .build_conditional_branch(is_failure, failure_block, success_block)
-            .map_err(|_| self.error(span, "failed to build propagation branch"))?;
-
-        self.builder.position_at_end(failure_block);
-        self.emit_try_failure_return(TryFailureReturn {
-            body,
-            block,
-            failure: TryFailure {
-                span,
-                aggregate,
-                aggregate_ty: value.ty,
-                kind,
-                error_conversion,
-            },
-            outer_blocks: llvm_blocks,
-        })?;
 
         self.builder.position_at_end(success_block);
         self.store_try_success(span, aggregate, value.ty, success_local)
@@ -605,29 +423,6 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         };
         let payload = self.tagged_union_payload_addr(span, aggregate_ty, aggregate)?;
         self.transfer_value(ptr, payload, payload_ty, span)
-    }
-
-    fn emit_try_failure_return(
-        &mut self,
-        failure: TryFailureReturn<'_, 'ctx>,
-    ) -> Result<(), Diagnostic> {
-        let TryFailureReturn {
-            body,
-            block,
-            failure,
-            outer_blocks,
-        } = failure;
-        let span = failure.span;
-        let slot = self.return_slot(span)?;
-        self.emit_try_failure_into(failure, slot)?;
-        if self.queue_function_return_cleanup(body, block, span, None)? {
-            return Ok(());
-        }
-        self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-        if self.current_block_has_terminator() {
-            return Ok(());
-        }
-        self.emit_memory_return(span)
     }
 
     /// Writes the failure that a `.?` propagates into the result slot.
@@ -698,161 +493,55 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         Ok(())
     }
 
-    fn emit_function_edge_defers(
-        &mut self,
-        body: &FunctionBody,
-        from: FunctionBlockId,
-        to: FunctionBlockId,
-        span: Span,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let Some(scopes) = body.edge_exited_scopes(from, to) else {
-            return Err(self.error(span, "invalid function branch scopes"));
-        };
-        for scope in scopes {
-            self.emit_function_scope_defers(span, scope, outer_blocks)?;
-        }
-        Ok(())
-    }
-
     fn emit_function_return(
         &mut self,
-        body: &FunctionBody,
-        block: FunctionBlockId,
+        cleanups: &mut Cleanups<'_, 'ctx>,
         span: Span,
         value: Option<&FunctionExpr>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
     ) -> Result<(), Diagnostic> {
-        if let Some(value) = value {
-            if self.is_zero_sized(value.ty) {
-                self.emit_effect_expr(value)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                if self.queue_function_return_cleanup(body, block, span, None)? {
-                    return Ok(());
-                }
-                self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                if self.is_never(self.function.return_type) {
-                    self.builder
-                        .build_unreachable()
-                        .map_err(|_| self.error(span, "failed to build never return"))?;
-                } else {
-                    self.builder
-                        .build_return(None)
-                        .map_err(|_| self.error(span, "failed to build void return"))?;
-                }
-                return Ok(());
+        let immediate = match value {
+            Some(expr) if self.is_zero_sized(expr.ty) => {
+                self.emit_effect_expr(expr)?;
+                None
             }
-            let value = self.emit_returned_value(span, value)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            if self.queue_function_return_cleanup(body, block, span, value)? {
-                return Ok(());
-            }
-            self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            if self.is_never(self.function.return_type) {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|_| self.error(span, "failed to build never return"))?;
-            } else {
-                self.emit_returned(span, value)?;
-            }
-        } else {
-            if self.queue_function_return_cleanup(body, block, span, None)? {
-                return Ok(());
-            }
-            self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            if self.is_never(self.function.return_type) {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|_| self.error(span, "failed to build never return"))?;
-            } else {
-                self.builder
-                    .build_return(None)
-                    .map_err(|_| self.error(span, "failed to build void return"))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn emit_function_tail(
-        &mut self,
-        body: &FunctionBody,
-        block: FunctionBlockId,
-        span: Span,
-        value: Option<&FunctionExpr>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let Some(value) = value else {
-            if self.is_never(body.ty) {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|_| self.error(span, "failed to build diverging body unreachable"))?;
-            } else if self.is_unit(self.function.return_type) {
-                if self.queue_function_return_cleanup(body, block, span, None)? {
-                    return Ok(());
-                }
-                self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                self.builder
-                    .build_return(None)
-                    .map_err(|_| self.error(span, "failed to build void return"))?;
-            } else if self.is_never(self.function.return_type) {
-                if self.queue_function_return_cleanup(body, block, span, None)? {
-                    return Ok(());
-                }
-                self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                self.builder
-                    .build_unreachable()
-                    .map_err(|_| self.error(span, "failed to build never function unreachable"))?;
-            }
-            return Ok(());
+            Some(expr) => self.emit_returned_value(span, expr)?,
+            None => None,
         };
-        if self.is_zero_sized(value.ty) {
-            self.emit_effect_expr(value)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            if self.queue_function_return_cleanup(body, block, span, None)? {
-                return Ok(());
-            }
-            self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
+        if self.current_block_has_terminator() {
+            return Ok(());
+        }
+        if value.is_none() && !self.is_unit(self.function.return_type) {
+            // A tail with no value in a non-unit function can only be
+            // reached if a pending cleanup takes over the exit.
+            let unreachable = self
+                .module
+                .context
+                .append_basic_block(self.llvm_function, "tail.unreachable")?;
+            let next = cleanups.diverging(self, unreachable)?;
+            self.builder
+                .build_unconditional_branch(next)
+                .map_err(|_| self.error(span, "failed to branch to diverging tail"))?;
+            self.builder.position_at_end(unreachable);
+            self.builder
+                .build_unreachable()
+                .map_err(|_| self.error(span, "failed to build diverging tail"))?;
+            return Ok(());
+        }
+        if self.queue_return(cleanups, span, immediate)? {
+            return Ok(());
+        }
+        if self.is_never(self.function.return_type) {
+            self.builder
+                .build_unreachable()
+                .map_err(|_| self.error(span, "failed to build never return"))?;
+        } else if self.is_zero_sized(self.function.return_type) {
             self.builder
                 .build_return(None)
                 .map_err(|_| self.error(span, "failed to build void return"))?;
-            return Ok(());
+        } else {
+            self.emit_returned(span, immediate)?;
         }
-        let value = self.emit_returned_value(span, value)?;
-        if self.current_block_has_terminator() {
-            return Ok(());
-        }
-        if self.queue_function_return_cleanup(body, block, span, value)? {
-            return Ok(());
-        }
-        self.emit_function_tail_defers(body, block, span, outer_blocks)?;
-        if self.current_block_has_terminator() {
-            return Ok(());
-        }
-        self.emit_returned(span, value)
+        Ok(())
     }
 
     /// Evaluates a returned value: a memory value goes straight into the
@@ -882,32 +571,15 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
         }
     }
 
-    fn queue_function_return_cleanup(
+    fn queue_return(
         &mut self,
-        body: &FunctionBody,
-        block: FunctionBlockId,
+        cleanups: &mut Cleanups<'_, 'ctx>,
         span: Span,
         value: Option<BasicValueEnum<'ctx>>,
     ) -> Result<bool, Diagnostic> {
-        let Some(exited_scopes) = body.return_exited_scopes(block) else {
-            return Err(self.error(span, "invalid function return scopes"));
-        };
-        let mut cleanup_bodies = Vec::new();
-        for scope_id in exited_scopes {
-            let Some(index) = self.function_defer_scopes.get(&scope_id).copied() else {
-                return Err(self.error(span, "missing function defer scope"));
-            };
-            let Some(scope) = self.defer_scopes.get(index) else {
-                return Err(self.error(span, "missing function defer storage"));
-            };
-            for (body_index, defer_body) in scope.bodies.iter().enumerate().rev() {
-                cleanup_bodies.push(((scope_id, body_index), defer_body.clone()));
-            }
-        }
-        if cleanup_bodies.is_empty() {
+        if !cleanups.active() {
             return Ok(false);
         }
-
         if let Some(value) = value {
             let Some(storage) = self.function_return_storage else {
                 return Err(self.error(span, "missing cleanup return storage"));
@@ -917,82 +589,11 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
                 .map_err(|_| self.error(span, "failed to store cleanup return value"))?;
         }
 
-        let mut next = if let Some(entry) = self.function_return_cleanup_return {
-            entry
-        } else {
-            let entry = self
-                .module
-                .context
-                .append_basic_block(self.llvm_function, "return.cleanup")?;
-            self.function_return_cleanup_return = Some(entry);
-            self.pending_function_return_cleanups
-                .push(super::FunctionReturnCleanup {
-                    entry,
-                    body: None,
-                    next: None,
-                    span,
-                });
-            entry
-        };
-
-        for ((scope_id, body_index), defer_body) in cleanup_bodies.into_iter().rev() {
-            let key = (scope_id, body_index, next);
-            if let Some(entry) = self.function_return_cleanup_blocks.get(&key).copied() {
-                next = entry;
-                continue;
-            }
-            let entry = self
-                .module
-                .context
-                .append_basic_block(self.llvm_function, "return.cleanup")?;
-            self.function_return_cleanup_blocks.insert(key, entry);
-            self.pending_function_return_cleanups
-                .push(super::FunctionReturnCleanup {
-                    entry,
-                    body: Some(defer_body),
-                    next: Some(next),
-                    span,
-                });
-            next = entry;
-        }
+        let next = cleanups.returning(self, span)?;
         self.builder
             .build_unconditional_branch(next)
-            .map_err(|_| self.error(span, "failed to branch to function return cleanup"))?;
+            .map_err(|_| self.error(span, "failed to branch to return cleanup"))?;
         Ok(true)
-    }
-
-    fn emit_pending_function_return_cleanups(
-        &mut self,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let cleanups = std::mem::take(&mut self.pending_function_return_cleanups);
-        for cleanup in cleanups.into_iter().rev() {
-            self.builder.position_at_end(cleanup.entry);
-            if let Some(body) = cleanup.body {
-                self.emit_defer_function_body(&body, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    continue;
-                }
-                let Some(next) = cleanup.next else {
-                    return Err(self.error(cleanup.span, "missing cleanup successor"));
-                };
-                self.builder.build_unconditional_branch(next).map_err(|_| {
-                    self.error(cleanup.span, "failed to branch to next function cleanup")
-                })?;
-                continue;
-            }
-            let mut last_block = cleanup.entry;
-            while let Some(next) = last_block.get_next_basic_block() {
-                last_block = next;
-            }
-            cleanup
-                .entry
-                .move_after(last_block)
-                .map_err(super::ModuleCodegen::diagnostic_from_llvm_error)?;
-            self.builder.position_at_end(cleanup.entry);
-            self.emit_stored_function_return(cleanup.span)?;
-        }
-        Ok(())
     }
 
     fn emit_stored_function_return(&mut self, span: Span) -> Result<(), Diagnostic> {
@@ -1031,146 +632,6 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             }
         }
         Ok(())
-    }
-
-    fn emit_function_tail_defers(
-        &mut self,
-        body: &FunctionBody,
-        block: FunctionBlockId,
-        span: Span,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let Some(scopes) = body.return_exited_scopes(block) else {
-            return Err(self.error(span, "invalid function tail scopes"));
-        };
-        for scope in scopes {
-            self.emit_function_scope_defers(span, scope, outer_blocks)?;
-        }
-        Ok(())
-    }
-
-    fn emit_defer_function_edge_defers(
-        &mut self,
-        body: &FunctionDeferBody,
-        from: FunctionBlockId,
-        to: FunctionBlockId,
-        span: Span,
-        llvm_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let scopes = if llvm_blocks.contains_key(&to) {
-            body.edge_exited_scopes(from, to)
-        } else if outer_blocks.contains_key(&to) {
-            body.return_exited_scopes(from)
-        } else {
-            None
-        };
-        let Some(scopes) = scopes else {
-            return Err(self.error(span, "invalid defer function branch scopes"));
-        };
-        for scope in scopes {
-            self.emit_function_scope_defers(span, scope, outer_blocks)?;
-        }
-        Ok(())
-    }
-
-    fn emit_defer_function_tail_defers(
-        &mut self,
-        body: &FunctionDeferBody,
-        block: FunctionBlockId,
-        span: Span,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        let Some(scopes) = body.return_exited_scopes(block) else {
-            return Err(self.error(span, "invalid defer function tail scopes"));
-        };
-        for scope in scopes {
-            self.emit_function_scope_defers(span, scope, outer_blocks)?;
-        }
-        Ok(())
-    }
-
-    fn emit_defer_function_return(
-        &mut self,
-        body: &FunctionDeferBody,
-        block: FunctionBlockId,
-        span: Span,
-        value: Option<&FunctionExpr>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<(), Diagnostic> {
-        if let Some(value) = value {
-            if self.is_zero_sized(value.ty) {
-                self.emit_effect_expr(value)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                self.emit_defer_function_tail_defers(body, block, span, outer_blocks)?;
-                if self.current_block_has_terminator() {
-                    return Ok(());
-                }
-                return if self.is_never(self.function.return_type) {
-                    self.builder
-                        .build_unreachable()
-                        .map_err(|_| self.error(span, "failed to build deferred never return"))?;
-                    Ok(())
-                } else {
-                    self.builder
-                        .build_return(None)
-                        .map_err(|_| self.error(span, "failed to build deferred void return"))?;
-                    Ok(())
-                };
-            }
-            let value = self.emit_returned_value(span, value)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            self.emit_defer_function_tail_defers(body, block, span, outer_blocks)?;
-            if self.current_block_has_terminator() {
-                return Ok(());
-            }
-            return self.emit_returned(span, value);
-        }
-
-        self.emit_defer_function_tail_defers(body, block, span, outer_blocks)?;
-        if self.current_block_has_terminator() {
-            return Ok(());
-        }
-        if self.is_never(self.function.return_type) {
-            self.builder
-                .build_unreachable()
-                .map_err(|_| self.error(span, "failed to build deferred never return"))?;
-        } else {
-            self.builder
-                .build_return(None)
-                .map_err(|_| self.error(span, "failed to build deferred void return"))?;
-        }
-        Ok(())
-    }
-
-    fn llvm_function_block(
-        &self,
-        span: Span,
-        id: FunctionBlockId,
-        llvm_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<BasicBlock<'ctx>, Diagnostic> {
-        llvm_blocks
-            .get(&id)
-            .copied()
-            .ok_or_else(|| self.error(span, "missing function branch target"))
-    }
-
-    fn llvm_defer_function_block(
-        &self,
-        span: Span,
-        id: FunctionBlockId,
-        llvm_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-        outer_blocks: &std::collections::HashMap<FunctionBlockId, BasicBlock<'ctx>>,
-    ) -> Result<BasicBlock<'ctx>, Diagnostic> {
-        llvm_blocks
-            .get(&id)
-            .or_else(|| outer_blocks.get(&id))
-            .copied()
-            .ok_or_else(|| self.error(span, "missing defer function branch target"))
     }
 
     pub(super) fn emit_switch_pattern_value(

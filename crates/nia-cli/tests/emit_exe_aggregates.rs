@@ -475,3 +475,110 @@ pub fun main(init: process::Init) process::ExitCode!() {
 "#,
     );
 }
+
+#[test]
+fn cleanup_overrides_resume_the_remaining_lexical_chain() {
+    run_at_each_level(
+        "defer-exit-chain",
+        r#"
+using std::process;
+
+fun cancelledReturn() i32 {
+    defer {
+        loop {
+            defer { break; };
+            return 1;
+        }
+    };
+    42
+}
+
+fun cancelledAggregate() [i32;2] {
+    defer {
+        loop {
+            defer { break; };
+            return [1,2];
+        }
+    };
+    [40,2]
+}
+
+fun onlyReturn() i32 { defer { return 42; }; }
+
+fun overrideReturn() i32 {
+    defer { return 42; };
+    defer { return 1; };
+    return 2;
+}
+
+fun overrideBreak() i32 {
+    loop {
+        defer { break; };
+        defer { return 3; };
+        continue;
+    }
+    42
+}
+
+fun overrideContinue() i32 {
+    let mut i:i32=0;
+    while i<2 {
+        i+=1;
+        defer { if i==1 { continue; } };
+        return i;
+    }
+    0
+}
+
+fun nested(trace:&mut i32) i32 {
+    defer { trace.* = trace.* * 10 + 1; };
+    {
+        defer { trace.* = trace.* * 10 + 2; };
+        defer {
+            defer { trace.* = trace.* * 10 + 3; };
+            return 42;
+        };
+    }
+    0
+}
+
+fun keepOuter(trace:&mut i32) i32 {
+    defer { trace.* = trace.* * 10 + 1; };
+    loop {
+        defer { trace.* = trace.* * 10 + 2; };
+        defer { break; };
+        return 0;
+    }
+    trace.*
+}
+
+fun propagate(trace:&mut i32) ?i32 {
+    defer { trace.*+=1; };
+    let missing:?i32=null;
+    defer _ = missing.?;
+    ?42
+}
+
+pub fun main(init:process::Init) process::ExitCode!() {
+    _ = init;
+    if cancelledReturn()!=42 { return process::ExitCode(9)!; }
+    if cancelledAggregate()[0]!=40 { return process::ExitCode(10)!; }
+    if onlyReturn()!=42 { return process::ExitCode(8)!; }
+    if overrideReturn()!=42 { return process::ExitCode(1)!; }
+    if overrideBreak()!=42 { return process::ExitCode(2)!; }
+    if overrideContinue()!=2 { return process::ExitCode(3)!; }
+    let mut trace:i32=0;
+    if nested(&mut trace)!=42 or trace!=321 { return process::ExitCode(4)!; }
+    trace=0;
+    if keepOuter(&mut trace)!=2 or trace!=21 { return process::ExitCode(5)!; }
+    trace=0;
+    match propagate(&mut trace) {
+        null => {},
+        _ => return process::ExitCode(6)!,
+    }
+    if trace!=1 { return process::ExitCode(7)!; }
+    process::ExitCode(0)!
+}
+"#,
+    );
+}

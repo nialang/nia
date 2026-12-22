@@ -116,6 +116,28 @@ pub struct FunctionBlock {
     pub terminator: FunctionTerminator,
 }
 
+impl FunctionBlock {
+    /// Block references from deferred actions, including nested actions.
+    /// Filter by the enclosing CFG's block table to get edges back into it.
+    pub fn deferred_targets(&self) -> Vec<FunctionBlockId> {
+        let mut targets = Vec::new();
+        let mut pending: Vec<&FunctionBlock> = Vec::new();
+        let mut current = self;
+        loop {
+            for op in &current.ops {
+                if let FunctionOp::Defer(body) = op {
+                    pending.extend(&body.blocks);
+                }
+            }
+            let Some(block) = pending.pop() else {
+                return targets;
+            };
+            targets.extend(block.terminator.referenced_blocks());
+            current = block;
+        }
+    }
+}
+
 /// Operation executed within a basic block.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunctionOp {

@@ -26,7 +26,7 @@ impl FunctionCfg {
             // must participate in reachability or the target can be deleted
             // as apparently dead. Internal defer targets are filtered by the
             // enclosing block table and are handled by the defer CFG itself.
-            for target in defer_referenced_blocks(&block.ops) {
+            for target in block.deferred_targets() {
                 if blocks_by_id.contains_key(&target) {
                     predecessors.entry(target).or_default().push(block.id);
                 }
@@ -71,29 +71,12 @@ impl FunctionCfg {
             };
             stack.extend(self.referenced_blocks(&blocks[index].terminator));
             stack.extend(
-                defer_referenced_blocks(&blocks[index].ops)
+                blocks[index]
+                    .deferred_targets()
                     .into_iter()
                     .filter(|target| self.blocks_by_id.contains_key(target)),
             );
         }
         reachable
     }
-}
-
-fn defer_referenced_blocks(ops: &[FunctionOp]) -> Vec<FunctionBlockId> {
-    fn collect(ops: &[FunctionOp], targets: &mut Vec<FunctionBlockId>) {
-        for op in ops {
-            let FunctionOp::Defer(body) = op else {
-                continue;
-            };
-            for block in &body.blocks {
-                targets.extend(block.terminator.referenced_blocks());
-                collect(&block.ops, targets);
-            }
-        }
-    }
-
-    let mut targets = Vec::new();
-    collect(ops, &mut targets);
-    targets
 }

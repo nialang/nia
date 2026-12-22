@@ -18,19 +18,17 @@ use std::collections::{HashMap, HashSet};
 use crate::module_codegen::{
     AbiParam, AbiReturn, ModuleCodegen, checked_vtable_index, checked_vtable_slot_array_len,
 };
-use defer::DeferScope;
 use nia_ast::BinaryOp;
 use nia_backend_ir::{BackendClosureEntryOwner, BackendFunction, BackendParam};
 use nia_diagnostic::Diagnostic;
 use nia_function_ir::{
-    FunctionBody, FunctionBuiltinValue, FunctionCallee, FunctionDeferBody, FunctionExpr,
-    FunctionExprKind, FunctionLocal, FunctionLocalKind, FunctionOp, FunctionRange, FunctionScopeId,
-    FunctionTerminator, shuffle_lane_index,
+    FunctionBody, FunctionBuiltinValue, FunctionCallee, FunctionExpr, FunctionExprKind,
+    FunctionLocal, FunctionLocalKind, FunctionOp, FunctionRange, FunctionTerminator,
+    shuffle_lane_index,
 };
 use nia_ids::{GlobalDefId, InternedTyId, IntrinsicOp, LocalId};
 use nia_llvm::{
     IntPredicate,
-    basic_block::BasicBlock,
     builder::Builder,
     types::BasicTypeEnum,
     values::{BasicValueEnum, FunctionValue, IntValue, PointerValue},
@@ -51,22 +49,8 @@ pub(super) struct FunctionCodegen<'m, 'ctx, 'a> {
     /// Frame storage for a memory result that is not returned indirectly.
     return_slot: Option<PointerValue<'ctx>>,
     caller_location: Option<PointerValue<'ctx>>,
-    defer_scopes: Vec<DeferScope>,
-    function_defer_scopes: HashMap<FunctionScopeId, usize>,
-    active_function_scope: Option<FunctionScopeId>,
     function_return_storage: Option<PointerValue<'ctx>>,
-    function_return_cleanup_blocks:
-        HashMap<(FunctionScopeId, usize, BasicBlock<'ctx>), BasicBlock<'ctx>>,
-    function_return_cleanup_return: Option<BasicBlock<'ctx>>,
-    pending_function_return_cleanups: Vec<FunctionReturnCleanup<'ctx>>,
     c_definition: Option<std::rc::Rc<c_call::CDefinitionAbi>>,
-}
-
-struct FunctionReturnCleanup<'ctx> {
-    entry: BasicBlock<'ctx>,
-    body: Option<FunctionDeferBody>,
-    next: Option<BasicBlock<'ctx>>,
-    span: Span,
 }
 
 #[derive(Clone)]
@@ -119,13 +103,7 @@ impl<'m, 'ctx, 'a> FunctionCodegen<'m, 'ctx, 'a> {
             out_ptr: None,
             return_slot: None,
             caller_location: None,
-            defer_scopes: Vec::new(),
-            function_defer_scopes: HashMap::new(),
-            active_function_scope: None,
             function_return_storage: None,
-            function_return_cleanup_blocks: HashMap::new(),
-            function_return_cleanup_return: None,
-            pending_function_return_cleanups: Vec::new(),
             c_definition: None,
         };
         codegen.c_definition = codegen.c_definition_abi()?.map(std::rc::Rc::new);

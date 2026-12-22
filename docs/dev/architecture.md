@@ -592,6 +592,14 @@ source body. `BodyIr` retains checked source-shaped expressions and static
 initializers. `FunctionIr` is a separate runtime representation: control flow,
 `defer`, places, calls, and scopes are explicit in blocks and terminators.
 
+LLVM emits the function and its deferred control-flow graphs through the
+same block and terminator lowering. A registration captures the preceding
+actions in its lexical scope and enclosing scopes. An exit runs the actions
+for the scopes it leaves in reverse order. A deferred return, propagation
+failure or loop jump chooses a new destination using the captured prefix.
+Normal completion resumes the saved continuation. Two cleanup paths share
+code when both the registration and its successor block agree.
+
 A checked call is represented by its resolved callee identity rather than by
 the original path text:
 

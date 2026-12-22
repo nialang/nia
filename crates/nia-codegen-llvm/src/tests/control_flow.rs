@@ -1262,3 +1262,36 @@ fun main() i32 {
     assert!(!ir.contains("phi i32"));
     assert!(ir.contains("ret i32 1"));
 }
+
+#[test]
+fn a_return_from_cleanup_shares_the_original_return_suffix() {
+    let root = temp_dir("return_from_cleanup_shares_suffix");
+    let main = root.join("main.nia");
+    std::fs::write(
+        &main,
+        r#"
+extern fun log(x:i32);
+fun main() i32 {
+    defer log(1);
+    defer { return 42; };
+    return 0;
+}
+"#,
+    )
+    .expect("write test source");
+    let codegen = codegen_program(main.to_string_lossy().into_owned());
+    assert!(codegen.diagnostics.is_empty(), "{:?}", codegen.diagnostics);
+    let output = emit_llvm_ir(&codegen.backend_lowering, &codegen.type_store);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let ir = &output.modules[0].ir;
+    assert_eq!(ir.matches("call void @log(i32 1)").count(), 1, "{ir}");
+    assert_substrings_in_order(
+        ir,
+        &[
+            "store i32 0, ptr %return.cleanup",
+            "store i32 42, ptr %return.cleanup",
+            "call void @log(i32 1)",
+            "ret i32 %return.cleanup.value",
+        ],
+    );
+}
