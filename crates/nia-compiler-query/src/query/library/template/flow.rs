@@ -8,6 +8,34 @@ use nia_body_ir::{
     TypedStmtKind,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyKind {
+    Function,
+    Block,
+    While,
+    Loop,
+}
+
+pub(super) fn exit<'a>(
+    stmt: &'a TypedStmtKind,
+    stack: &mut Vec<Input<'a>>,
+) -> Result<(), EncodeError> {
+    let op = match stmt {
+        TypedStmtKind::Break => Op::Break,
+        TypedStmtKind::Continue => Op::Continue,
+        TypedStmtKind::Return(value) => {
+            stack.push(match value {
+                Some(value) => Input::Expr(value),
+                None => Input::Emit(Op::Tuple { fields: 0 }),
+            });
+            Op::Return
+        }
+        _ => return Err("expected a control transfer in template statement arm".into()),
+    };
+    stack.push(Input::Emit(op));
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Locals {
     pub(super) ids: Vec<nia_ids::LocalId>,
@@ -57,39 +85,42 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
     pub(super) fn block<'a>(
         &self,
         body: &'a TypedBody,
-        function: bool,
+        kind: BodyKind,
         stack: &mut Vec<Input<'a>>,
     ) -> Result<(), EncodeError> {
-        let (statements, tail) = match (body.stmts.as_slice(), body.tail.as_deref()) {
-            (
-                [
-                    stmts @ ..,
-                    nia_body_ir::TypedStmt {
-                        kind: TypedStmtKind::Return(value),
-                        ..
-                    },
-                ],
-                None,
-            ) if function => (stmts, value.as_ref()),
-            other => other,
-        };
-        let tail = match tail {
-            Some(expr) => Input::Expr(expr),
+        let statements = &body.stmts;
+        let tail = match body.tail.as_deref() {
+            Some(expr) => Some(Input::Expr(expr)),
             None if matches!((self.kind)(body.ty), Some(TyKind::Tuple(fields)) if fields.is_empty()) => {
-                Input::Emit(Op::Tuple { fields: 0 })
+                Some(Input::Emit(Op::Tuple { fields: 0 }))
             }
-            None => return Err("expected a block result or final function return".into()),
+            None if matches!(
+                (self.kind)(body.ty),
+                Some(TyKind::Primitive(super::PrimitiveTy::Never))
+            ) =>
+            {
+                None
+            }
+            None => return Err("expected a template block result".into()),
         };
-        if statements.is_empty() && function {
-            stack.push(tail);
+        if statements.is_empty() && kind == BodyKind::Function {
+            stack.push(tail.ok_or("missing template function result")?);
             return Ok(());
         }
         if statements.len() > MAX_VALUE_PARTS / 2 {
             return Err("too many template statements".into());
         }
+        let (start, end) = match kind {
+            BodyKind::Block | BodyKind::Function => (Op::Block, Op::EndBlock),
+            BodyKind::While => (Op::While, Op::EndLoop),
+            BodyKind::Loop => (Op::Loop, Op::EndLoop),
+        };
         let mut locals = Vec::new();
-        stack.push(Input::Emit(Op::Block));
-        for stmt in statements {
+        stack.push(Input::Emit(start));
+        for (index, stmt) in statements.iter().enumerate() {
+            // A final diverging expression is the result, even when written
+            // with a semicolon. Never append a fabricated unit after an exit.
+            let terminal = tail.is_none() && index + 1 == statements.len();
             match &stmt.kind {
                 TypedStmtKind::Binding(binding) => {
                     let value = binding
@@ -118,18 +149,33 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     }
                     _ => {
                         stack.push(Input::Expr(expr));
-                        stack.push(Input::Emit(Op::Statement));
+                        if !terminal {
+                            stack.push(Input::Emit(Op::Statement));
+                        }
                     }
                 },
-                TypedStmtKind::Return(_) => {
-                    return Err("expected a block result or final function return".into());
+                TypedStmtKind::While(node) => {
+                    stack.push(Input::Expr(&node.cond));
+                    stack.push(Input::Body(&node.body, BodyKind::While));
                 }
-                _ => return Err("unsupported template statement".into()),
+                TypedStmtKind::Loop(node) => {
+                    stack.push(Input::Body(&node.body, BodyKind::Loop));
+                }
+                TypedStmtKind::Break | TypedStmtKind::Continue | TypedStmtKind::Return(_) => {
+                    exit(&stmt.kind, stack)?
+                }
+                TypedStmtKind::Defer(_) => return Err("unsupported defer in templates".into()),
+                TypedStmtKind::ForIn(_) => {
+                    return Err("unsupported iterator loop in templates".into());
+                }
+                TypedStmtKind::PatternBinding(_) => {
+                    return Err("unsupported template binding pattern".into());
+                }
             }
         }
-        stack.push(tail);
+        stack.extend(tail);
         stack.push(Input::Enter(locals));
-        stack.push(Input::Emit(Op::EndBlock));
+        stack.push(Input::Emit(end));
         Ok(())
     }
 

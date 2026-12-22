@@ -270,8 +270,7 @@ enum Input<'a> {
     Const(ConstGenericValue),
     Expr(&'a TypedExpr),
     Place(&'a TypedPlace),
-    Function(&'a TypedBody),
-    Block(&'a TypedBody),
+    Body(&'a TypedBody, flow::BodyKind),
     Emit(Op),
     Enter(Vec<nia_ids::LocalId>),
     Prefix { op: Op, base: usize },
@@ -405,7 +404,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
 
     fn body(&mut self, sig: &FunctionSignature, body: &TypedBody) -> Result<Vec<Op>, EncodeError> {
         self.locals = flow::Locals::for_body(sig, body)?;
-        self.encode(Input::Function(body))
+        self.encode(Input::Body(body, flow::BodyKind::Function))
     }
 
     fn predicates(
@@ -524,15 +523,15 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
             }
 
             ops.push(match node {
-                Input::Function(body) | Input::Block(body) => {
-                    self.block(body, matches!(node, Input::Function(_)), &mut stack)?;
+                Input::Body(body, kind) => {
+                    self.block(body, kind, &mut stack)?;
                     continue;
                 }
                 Input::Expr(TypedExpr {
                     kind: TypedExprKind::Block(body),
                     ..
                 }) => {
-                    self.block(body, false, &mut stack)?;
+                    self.block(body, flow::BodyKind::Block, &mut stack)?;
                     continue;
                 }
                 Input::Place(place) => {
@@ -844,7 +843,7 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 else_branch,
             } => {
                 stack.push(Input::Expr(cond));
-                stack.push(Input::Block(then_branch));
+                stack.push(Input::Body(then_branch, flow::BodyKind::Block));
                 // An omitted branch contributes unit. IfElse still checks both types.
                 stack.push(match else_branch.as_deref() {
                     Some(other) => Input::Expr(other),

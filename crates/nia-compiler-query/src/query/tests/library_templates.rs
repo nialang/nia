@@ -1241,3 +1241,59 @@ pub fun choose[T](xs:[T;2],i:usize,y:T) T where T:Sized {
         ]
     );
 }
+
+#[test]
+fn loop_body_owns_its_lexical_prefix_and_exit() {
+    use nia_package_metadata::library::{Linkage, Selection, template::Op};
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun choose[T](flag:bool,x:T) T {
+    while flag {
+        let copy=x;
+        if flag { return copy; }
+        break;
+    }
+    x
+}
+"#,
+    );
+    let selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["choose".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .unwrap()
+        .unwrap();
+    let arg = |index| Op::Argument { index };
+    assert_eq!(
+        interface.templates[0].body,
+        [
+            Op::Block,
+            arg(0),
+            Op::While,
+            Op::Param { index: 0 },
+            arg(1),
+            Op::Let { mutable: false },
+            arg(0),
+            Op::Block,
+            arg(2),
+            Op::Return,
+            Op::EndBlock,
+            Op::Tuple { fields: 0 },
+            Op::IfElse,
+            Op::Statement,
+            Op::Break,
+            Op::EndLoop,
+            arg(1),
+            Op::EndBlock
+        ]
+    );
+}

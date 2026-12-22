@@ -8,6 +8,8 @@ mod candidates;
 mod enums;
 #[path = "templates/flow.rs"]
 mod flow;
+#[path = "templates/loops.rs"]
+mod loops;
 #[path = "templates/places.rs"]
 mod places;
 #[path = "templates/structs.rs"]
@@ -659,7 +661,7 @@ fn invalid_transitive_dependency_does_not_publish_an_index() {
     fs::write(
         root.join("dep.nia"),
         r#"
-fun hidden[T](x:T) T { if true { return x; } else { x } }
+fun hidden[T](x:T) T { defer {}; x }
 pub fun relay[T](x:T) T { hidden[T](x) }
 "#,
     )
@@ -672,7 +674,7 @@ pub fun relay[T](x:T) T { hidden[T](x) }
     );
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success() && log.contains("hidden") && log.contains("block result"),
+        !output.status.success() && log.contains("hidden") && log.contains("defer in templates"),
         "{log}"
     );
     assert!(!root.join("dist").exists());
@@ -693,8 +695,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "public top-level",
         ),
         (
-            "pub trait Mark { fun pass(self) Self { if true { return self; } else { self } } } pub fun read[T](x:T) T where T: Mark { x }",
-            "block result",
+            "pub trait Mark { fun pass(self) Self { defer {}; self } } pub fun read[T](x:T) T where T: Mark { x }",
+            "defer in templates",
         ),
         (
             "pub fun read[T](x:T) T { let mut value:T; value=x; value }",
@@ -705,12 +707,16 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "unsupported template assignment operator",
         ),
         (
+            "pub fun read[T](x:T) T { for i in 0..3 { _ = i; } x }",
+            "iterator loop in templates",
+        ),
+        (
             "pub fun read(x:i32) i32 { x }",
             "generic runtime definition",
         ),
         (
-            "fun helper[T](x:T) T { if true { return x; } else { x } } pub fun read[T](x:T) T { helper[T](x) }",
-            "block result",
+            "fun helper[T](x:T) T { defer {}; x } pub fun read[T](x:T) T { helper[T](x) }",
+            "defer in templates",
         ),
     ] {
         let out = publish(

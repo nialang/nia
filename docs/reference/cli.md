@@ -383,9 +383,9 @@ For example, `[u8; std::builtin::size[T]() + 1]` uses the client's layout
 for `T` when instantiated.
 
 Function bodies and nested blocks can use initialized `let` and `let mut`
-bindings, unit statements and explicit discards (`_ = expr;`). A value
-comes from a tail expression or a final function `return`. Unit blocks
-can omit the tail. Early returns and loops are unsupported.
+bindings, unit statements and explicit discards (`_ = expr;`). A function
+can use a tail expression or return early from a nested block. Unit
+blocks can omit the tail. A bare `return;` exits a unit function.
 You can assign to a mutable local or its fields, tuple elements and
 array elements with `=`, `+=`, `-=`, `*=`, `/=` and `%=`. For example,
 `pub fun replace[T](x:T,y:T) T { let mut value=x; value=y; value }`
@@ -405,9 +405,26 @@ and must obey the same type and expression restrictions. Only selected
 functions become public. The index contains the implementation of each helper.
 Recursive calls are unsupported.
 
-An `if` expression needs a boolean condition and matching branch types.
-Only a unit expression may omit `else`. It can use `else if`, `match`, comparisons, `not`, `and`
-and `or`. A generic comparison needs the corresponding `Eq[Rhs]` or
+Templates can use `while` and `loop` with a unit body or a body that
+transfers control. A `break` or `continue` targets the innermost loop.
+The guard is evaluated before every iteration. A `return` exits the
+current function or method. Iterator loops (`for`) and `defer` are
+unsupported.
+
+```nia ignore
+pub fun first[T,N:usize](xs:[T;N], skip:T, fallback:T) T where T:Sized + Eq[T] {
+    let mut i:usize = 0;
+    while i < N {
+        if xs[i] != skip { return xs[i]; }
+        i += 1;
+    }
+    fallback
+}
+```
+
+An `if` expression needs a boolean condition. All branches that produce
+a value must agree on its type. An omitted `else` supplies unit. Conditions
+can use comparisons, `not`, `and` and `or`. A generic comparison needs the corresponding `Eq[Rhs]` or
 `Ord[Rhs]` bound. For example, this function reads the array only
 when the index is in range.
 
@@ -449,8 +466,8 @@ pub fun read[T](x: Pick[T], fallback: T) T {
 
 A client can call `data::read[i32](.Use(42), 0)` without the provider
 source. Unit, positional and named variants retain their discriminants.
-Each arm takes one variant pattern or a final wildcard and returns an
-expression or a block with a tail value. Payload fields can bind a local
+Each arm takes one variant pattern or a final wildcard. Its body can be
+an expression, a block, or a direct `break`, `continue` or `return`. Payload fields can bind a local
 or use `_`. Nested match
 expressions are supported. Open enums, nested payload patterns and
 multiple alternatives in an arm are rejected. Regenerate development

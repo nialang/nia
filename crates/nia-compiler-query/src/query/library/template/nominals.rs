@@ -240,13 +240,6 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
                     }
                 }
             }
-            let body = match &arm.body {
-                TypedMatchArmBody::Expr(expr) => Input::Expr(expr),
-                TypedMatchArmBody::Block(block) => Input::Block(block),
-                TypedMatchArmBody::Stmt(_) => {
-                    return Err("expected a value in template match arm".into());
-                }
-            };
             // The encoder visits right to left. Install bindings before the
             // arm body and pop them when its prefix is emitted.
             let pattern = match variant {
@@ -257,7 +250,17 @@ impl<'ty, F: Fn(nia_ids::InternedTyId) -> Option<&'ty nia_ty::TyKind>> Encoder<'
                 op: Op::Arm { pattern },
                 base: self.locals.ids.len(),
             });
-            stack.push(body);
+            match &arm.body {
+                TypedMatchArmBody::Expr(expr) => stack.push(Input::Expr(expr)),
+                TypedMatchArmBody::Block(block) => {
+                    stack.push(Input::Body(block, super::flow::BodyKind::Block))
+                }
+                TypedMatchArmBody::Stmt(stmt) => {
+                    stack.push(Input::Emit(Op::Block));
+                    super::flow::exit(&stmt.kind, stack)?;
+                    stack.push(Input::Emit(Op::EndBlock));
+                }
+            }
             stack.push(Input::Enter(locals));
         }
         Ok(Op::EndMatch)
