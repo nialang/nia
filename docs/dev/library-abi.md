@@ -639,8 +639,8 @@ and substituted field types. An `enum_cast` checks the enum slot and
 integer destination. Conversion reads the discriminant using the
 backing integer's width and signedness.
 
-A `block` or `match` saves the enclosing operand stack and the length
-of the current argument list. Both kinds of scope count towards the same
+Each `block`, `match`, `while` or `loop` saves the enclosing operand stack and
+the length of the current argument list. All scopes count towards the same
 depth limit. The arguments begin with the function parameters, including
 the receiver if present. Local indices extend this prefix in declaration
 order. Each scope restores its own prefix and stack when it ends. The
@@ -648,10 +648,29 @@ reader rejects crossed or missing terminators and extra operands.
 
 Each `let` in a block consumes exactly a type and a matching initializer
 value. The mandatory `mutable` flag declares the local's write permission.
-The binding becomes visible after its initializer. `end_block` consumes one
-tail value and pushes the block result. Unit blocks without a tail supply
-the empty tuple. A final function return supplies the function result.
-The reader rejects returns inside nested blocks.
+The binding becomes visible after its initializer. A block that falls through
+supplies one tail value to `end_block`. Unit blocks without a tail supply
+the empty tuple. A direct `return`, `break` or `continue` closes the current
+path. Only the matching scope terminator can follow it. A `return` takes
+one operand of the enclosing function's result type. This includes an
+empty tuple for a bare return and uses the instantiated result type in
+an implementation method.
+
+A `while` consumes a boolean guard before opening its body. The generated
+loop evaluates that guard before each iteration. A `loop` has no guard.
+The reader requires a statement boundary at entry and a unit or diverging
+body at `end_loop`. The loop body has its own local prefix. A `break`
+exits the nearest enclosing loop body and a `continue` restarts it.
+Neither can target the loop from its own guard. A `while` can fall through
+without executing its body. An unconditional loop can fall through only
+if a break targets it. Loops append a statement to the enclosing block
+and leave its operand stack empty. A diverging loop can end a function
+directly.
+
+The reader tracks paths that transfer control separately from value
+operands. Branches that fall through must agree on one type. An `if`
+or exhaustive `match` with no such branch also transfers control.
+A transfer cannot become an assignment target, a type or a data operand.
 
 The reader derives write permission from the live local or receiver.
 Field, tuple and array projections preserve it. Ordinary parameters,
@@ -669,12 +688,12 @@ operand stack and executes in source order.
 A `match` consumes an enum value once. Each `arm` has an explicit variant
 pattern with a binding mask in payload order, or a final wildcard. Bound
 fields occupy local indices for that arm only. Each arm starts with an
-empty operand stack and must leave one value. The reader rejects duplicate,
-unreachable or missing cases and unequal result types. `end_match` pushes
+empty operand stack and must leave one branch result. The reader rejects
+duplicate, unreachable or missing cases and conflicting value types. `end_match` pushes
 the result of the selected arm.
 
 The postfix `if_else` operation takes a boolean condition and two
-same-typed results. An omitted `else` contributes the empty tuple. The
+branch results. An omitted `else` contributes the empty tuple. The
 decoder builds expressions for both branches.
 Only the selected branch executes, including its local initializers.
 The `and` and `or` operations require two booleans and preserve Nia's
@@ -700,10 +719,12 @@ primitives, type parameters, tuples, arrays, named structs, closed enums
 and associated type projections. The encoder handles scalar literals,
 parameter reads, direct calls, trait dispatch, tuple and named struct
 construction and projection, enum operations above, indexing and supported
-arithmetic. Match arms require one pattern and a value expression or
-a block. Nested payload patterns, early returns, loops, closures, pointer
-indexing and writes through explicit pointer dereferences or globals, bitwise assignments and
-shift assignments remain outside this subset. The closed native export classifier has a separate value-type contract.
+arithmetic. Match arms require one pattern and an expression, block or
+direct control transfer. Nested payload patterns, iterator loops, deferred
+execution, closures, pointer indexing, writes through explicit pointer
+dereferences or globals, bitwise assignments and shift assignments remain
+outside this subset. The closed native export classifier has a separate
+value-type contract.
 
 Each sequence allows up to 256 operations and depth 32, including after
 substitution. Tuples, binders and parameters each allow up to 64 entries.

@@ -140,6 +140,12 @@ pub enum Op {
     Statement,
     Discard,
     EndBlock,
+    While,
+    Loop,
+    EndLoop,
+    Break,
+    Continue,
+    Return,
     Match {
         slot: u32,
     },
@@ -364,6 +370,7 @@ enum Term {
     Const(Length),
     Value(Shape, String),
     Writable(Shape, String),
+    Diverging(String),
     // A borrowed receiver denotes a pointer. It may be reborrowed or
     // projected through, but is neither a Self value nor a writable slot.
     BorrowedSelf { ty: Shape, mutable: bool },
@@ -381,7 +388,9 @@ impl Term {
         match self {
             Self::Const(n) => Ok((Shape::USIZE, n.spelling())),
             Self::Value(ty, text) | Self::Writable(ty, text) => Ok((ty, text)),
-            Self::Type(_) | Self::BorrowedSelf { .. } => Err("expected template value".into()),
+            Self::Type(_) | Self::BorrowedSelf { .. } | Self::Diverging(_) => {
+                Err("expected template value".into())
+            }
         }
     }
 
@@ -539,6 +548,34 @@ impl<'a> Scope<'a> {
         constraints: &Constraints,
         definitions: &[Template],
     ) -> Result<Term, String> {
+        self.program(ops, params, constraints, definitions, None)
+    }
+
+    fn body(
+        &self,
+        ops: &[Op],
+        params: &[Shape],
+        constraints: &Constraints<'_>,
+        definitions: &[Template],
+        result: &Shape,
+    ) -> Result<String, String> {
+        let body = self
+            .program(ops, params, constraints, definitions, Some(result))?
+            .branch()?;
+        if body.ty.as_ref().is_some_and(|ty| ty != result) {
+            return Err("template result type mismatch".into());
+        }
+        Ok(body.text)
+    }
+
+    fn program(
+        &self,
+        ops: &[Op],
+        params: &[Shape],
+        constraints: &Constraints<'_>,
+        definitions: &[Template],
+        result: Option<&Shape>,
+    ) -> Result<Term, String> {
         if ops.len() > MAX_VALUE_PARTS {
             return Err("template expression too large".into());
         }
@@ -546,6 +583,11 @@ impl<'a> Scope<'a> {
         let mut frames = Vec::new();
         let mut locals = Vec::new();
         for op in ops.iter().cloned() {
+            if frames.last().is_some_and(flow::Frame::terminated)
+                && !matches!(op, Op::EndBlock | Op::EndLoop)
+            {
+                return Err("operation after template exit".into());
+            }
             let mut depth = 1;
             let term = match op {
                 Op::Integer {
@@ -720,17 +762,12 @@ impl<'a> Scope<'a> {
                     Term::Value(Shape::Primitive(Scalar::Bool), format!("(not ({value}))"))
                 }
                 Op::IfElse => flow::conditional(&mut stack, &mut depth)?,
-                Op::Match { .. } | Op::Block => {
-                    if frames.len() >= 32 {
-                        return Err("template expression too deep".into());
-                    }
-                    let region = if let Op::Match { slot } = op {
-                        let target = pop(&mut stack, &mut depth)?.into_value()?;
-                        flow::Region::Match(Box::new(matches::Arms::new(self, slot, target)?))
-                    } else {
-                        flow::Region::Block(String::new())
-                    };
-                    frames.push(flow::Frame::open(region, depth, locals.len(), &mut stack));
+                Op::Match { .. } | Op::Block | Op::Loop | Op::While => {
+                    flow::Frame::enter(&mut frames, op, self, locals.len(), &mut stack)?;
+                    continue;
+                }
+                Op::Break | Op::Continue | Op::Return => {
+                    flow::Frame::exit(&mut frames, op, result, &mut stack)?;
                     continue;
                 }
                 Op::Assign | Op::CompoundAssign { .. } | Op::Discard | Op::Statement => {
@@ -755,6 +792,10 @@ impl<'a> Scope<'a> {
                         self,
                         constraints,
                     )?;
+                    continue;
+                }
+                Op::EndLoop => {
+                    flow::Frame::end_loop(&mut frames, &mut stack, &mut locals)?;
                     continue;
                 }
                 Op::EndMatch | Op::EndBlock => {
@@ -911,12 +952,7 @@ impl Template {
             .decode(&self.result, &[], &constraints, definitions)?
             .into_type()?;
         let clause = constraints.clause();
-        let (ty, body) = scope
-            .decode(&self.body, &params, &constraints, definitions)?
-            .into_value()?;
-        if ty != result {
-            return Err("template result type mismatch".into());
-        }
+        let body = scope.body(&self.body, &params, &constraints, definitions, &result)?;
         let visibility = if self.name.is_some() { "pub " } else { "" };
         Ok(format!(
             "{visibility}fun {}{generics}({arguments}) {}{clause} {{ {body} }}\n",

@@ -1129,3 +1129,30 @@ fn array_receiver_pointer_does_not_index_the_borrowed_array() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn early_returns_use_the_substituted_override_result_type() {
+    let (root, mut decl) = fixture();
+    decl.implementations.push(Implementation {
+        binders: vec![],
+        predicates: vec![],
+        subject: vec![Op::Primitive { ty: Scalar::Bool }],
+        arguments: vec![],
+        associated: vec![root.result.clone()],
+        associated_values: vec![],
+        bodies: vec![MethodBody {
+            method: 0,
+            predicates: vec![],
+            body: vec![
+                Op::Block,
+                Op::Literal { value: 2 },
+                Op::Return,
+                Op::EndBlock,
+            ],
+        }],
+    });
+    let check = |decl: &Trait| bindings(std::slice::from_ref(&root), std::slice::from_ref(decl));
+    assert!(check(&decl).is_ok());
+    decl.implementations[0].bodies[0].body[1] = Op::Argument { index: 0 };
+    assert!(check(&decl).unwrap_err().contains("return type mismatch"));
+}

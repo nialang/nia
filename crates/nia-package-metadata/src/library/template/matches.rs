@@ -34,16 +34,11 @@ impl<'a> Arms<'a> {
         })
     }
 
-    pub(super) fn close_arm(&mut self, value: Option<(Shape, String)>) -> Result<(), String> {
+    pub(super) fn close_arm(&mut self, value: Option<super::flow::Branch>) -> Result<(), String> {
         match (self.pattern.take(), value) {
-            (Some(pattern), Some((ty, body))) => {
-                if let Some(previous) = &self.result
-                    && *previous != ty
-                {
-                    return Err("template match arm result mismatch".into());
-                }
-                self.result = Some(ty);
-                self.arms.push(format!("{pattern} => {body},"));
+            (Some(pattern), Some(body)) => {
+                self.result = super::flow::join(self.result.take(), body.ty)?;
+                self.arms.push(format!("{pattern} => {},", body.text));
                 Ok(())
             }
             (None, None) => Ok(()),
@@ -98,9 +93,11 @@ impl<'a> Arms<'a> {
         if !self.fallback && self.covered.len() != self.variants.len() {
             return Err("non-exhaustive template match".into());
         }
-        let ty = self.result.ok_or("empty template match")?;
+        if self.arms.is_empty() {
+            return Err("empty template match".into());
+        }
         let text = format!("(match ({}) {{ {} }})", self.target, self.arms.join(" "));
-        Ok(Term::Value(ty, text))
+        Ok(Term::joined(self.result, text))
     }
 }
 

@@ -483,12 +483,15 @@ impl Methods<'_> {
             )
             .unwrap();
             if let Some(body) = body {
-                let (actual, text) = scope
-                    .decode(&body.body, &types, &body_constraints, self.definitions)?
-                    .into_value()?;
-                if actual != result {
-                    return Err(format!("wrong result for trait method {}", method.name));
-                }
+                let text = scope
+                    .body(
+                        &body.body,
+                        &types,
+                        &body_constraints,
+                        self.definitions,
+                        &result,
+                    )
+                    .map_err(|reason| format!("trait method {}: {reason}", method.name))?;
                 writeln!(code, " {{ {text} }}").unwrap();
             } else {
                 code.push_str(";\n")

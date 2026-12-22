@@ -227,3 +227,157 @@ fn stores_require_a_live_mutable_place_and_a_matching_value() {
     }
     assert!(render(vec![arg(1), arg(2), Op::Assign, arg(2)]).is_err());
 }
+
+#[test]
+fn loops_require_boolean_guards_unit_bodies_and_lexical_jump_targets() {
+    let unit = Op::Tuple { fields: 0 };
+    let body = vec![
+        Op::Block,
+        arg(0),
+        Op::While,
+        Op::Block,
+        Op::Break,
+        Op::EndBlock,
+        Op::EndLoop,
+        arg(1),
+        Op::EndBlock,
+    ];
+    let text = render(body.clone()).unwrap();
+    assert!(
+        text.contains("while (nia_query_arg0)") && text.contains("break;"),
+        "{text}"
+    );
+    for (slot, op) in [
+        (1, arg(1)),
+        (4, arg(1)),
+        (5, Op::EndLoop),
+        (6, Op::EndBlock),
+        (7, Op::Continue),
+    ] {
+        let mut bad = body.clone();
+        bad[slot] = op;
+        assert!(render(bad).is_err());
+    }
+    for bad in [
+        vec![Op::Block, Op::Break, Op::EndBlock],
+        vec![Op::Block, Op::Continue, Op::EndBlock],
+        vec![
+            Op::Block,
+            Op::Break,
+            Op::EndBlock,
+            Op::While,
+            unit.clone(),
+            Op::EndLoop,
+        ],
+        vec![
+            Op::Block,
+            arg(0),
+            Op::While,
+            Op::EndLoop,
+            arg(1),
+            Op::EndBlock,
+        ],
+        vec![
+            Op::Block,
+            Op::Loop,
+            Op::Break,
+            unit.clone(),
+            Op::EndLoop,
+            arg(1),
+            Op::EndBlock,
+        ],
+        vec![
+            Op::Block,
+            arg(0),
+            Op::While,
+            Op::Param { index: 0 },
+            arg(1),
+            Op::Let { mutable: true },
+            unit,
+            Op::EndLoop,
+            arg(3),
+            Op::EndBlock,
+        ],
+    ] {
+        assert!(render(bad.clone()).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn return_checks_the_enclosing_result_without_fabricating_a_branch_value() {
+    let mut body = vec![
+        arg(0),
+        Op::Block,
+        arg(1),
+        Op::Return,
+        Op::EndBlock,
+        arg(2),
+        Op::IfElse,
+    ];
+    let text = render(body.clone()).unwrap();
+    assert!(text.contains("return nia_query_arg1;"), "{text}");
+    body[2] = arg(0);
+    assert!(render(body).is_err());
+    assert!(render(vec![Op::Block, arg(2), Op::Return, Op::EndBlock]).is_ok());
+    assert!(render(vec![Op::Block, arg(2), Op::Return, arg(1), Op::EndBlock]).is_err());
+    assert!(
+        render(vec![
+            Op::Block,
+            arg(1),
+            Op::Return,
+            Op::EndBlock,
+            arg(2),
+            Op::Tuple { fields: 2 }
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn nested_loop_break_does_not_make_the_outer_loop_fall_through() {
+    let mut body = vec![
+        Op::Block,
+        Op::Loop,
+        Op::Loop,
+        Op::Break,
+        Op::EndLoop,
+        Op::Continue,
+        Op::EndLoop,
+        Op::EndBlock,
+    ];
+    assert!(render(body.clone()).is_ok());
+    body[5] = Op::Break;
+    assert!(render(body).is_err());
+}
+
+#[test]
+fn loop_statements_are_not_values_even_when_they_fall_through() {
+    let body = vec![
+        Op::Block,
+        arg(0),
+        Op::While,
+        Op::Tuple { fields: 0 },
+        Op::EndLoop,
+        Op::Discard,
+        arg(1),
+        Op::EndBlock,
+    ];
+    assert!(render(body).is_err());
+}
+
+#[test]
+fn loop_bodies_share_the_depth_limit_with_their_parent() {
+    fn nested(count: usize) -> Vec<Op> {
+        let mut ops = vec![Op::Block];
+        for _ in 0..count {
+            ops.extend([arg(0), Op::While]);
+        }
+        for _ in 0..count {
+            ops.extend([Op::Tuple { fields: 0 }, Op::EndLoop]);
+        }
+        ops.extend([arg(1), Op::EndBlock]);
+        ops
+    }
+    assert!(render(nested(30)).is_ok());
+    assert!(render(nested(31)).unwrap_err().contains("too deep"));
+}
