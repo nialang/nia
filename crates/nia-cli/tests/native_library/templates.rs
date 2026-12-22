@@ -4,6 +4,8 @@ use std::process::Output;
 
 #[path = "templates/candidates.rs"]
 mod candidates;
+#[path = "templates/defer.rs"]
+mod defer;
 #[path = "templates/enums.rs"]
 mod enums;
 #[path = "templates/flow.rs"]
@@ -661,7 +663,7 @@ fn invalid_transitive_dependency_does_not_publish_an_index() {
     fs::write(
         root.join("dep.nia"),
         r#"
-fun hidden[T](x:T) T { defer {}; x }
+fun hidden[T](x:T) T { for i in 0..1 { _ = i; } x }
 pub fun relay[T](x:T) T { hidden[T](x) }
 "#,
     )
@@ -674,7 +676,9 @@ pub fun relay[T](x:T) T { hidden[T](x) }
     );
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success() && log.contains("hidden") && log.contains("defer in templates"),
+        !output.status.success()
+            && log.contains("hidden")
+            && log.contains("iterator loop in templates"),
         "{log}"
     );
     assert!(!root.join("dist").exists());
@@ -695,8 +699,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "public top-level",
         ),
         (
-            "pub trait Mark { fun pass(self) Self { defer {}; self } } pub fun read[T](x:T) T where T: Mark { x }",
-            "defer in templates",
+            "pub trait Mark { fun pass(self) Self { for i in 0..1 { _ = i; } self } } pub fun read[T](x:T) T where T: Mark { x }",
+            "iterator loop in templates",
         ),
         (
             "pub fun read[T](x:T) T { let mut value:T; value=x; value }",
@@ -715,8 +719,8 @@ fn unsupported_templates_do_not_publish_partial_indices() {
             "generic runtime definition",
         ),
         (
-            "fun helper[T](x:T) T { defer {}; x } pub fun read[T](x:T) T { helper[T](x) }",
-            "defer in templates",
+            "fun helper[T](x:T) T { for i in 0..1 { _ = i; } x } pub fun read[T](x:T) T { helper[T](x) }",
+            "iterator loop in templates",
         ),
     ] {
         let out = publish(

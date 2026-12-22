@@ -141,13 +141,17 @@ struct Block {
     kind: BlockKind,
     code: String,
     terminated: bool,
+    // Once an unconditional transfer has been registered, no later
+    // exit can pass through this block unchanged. Earlier paths still
+    // keep the loop edges they established before registration.
+    overrides_exit: bool,
 }
 
 impl Block {
     fn finish(self, value: Option<Branch>) -> Result<(BlockKind, Branch), String> {
         let tail = match (self.terminated, value) {
             (false, Some(tail)) => tail,
-            (true, None) => Branch {
+            (_, None) if self.terminated || self.overrides_exit => Branch {
                 ty: None,
                 text: String::new(),
             },
@@ -207,6 +211,7 @@ impl<'a> Frame<'a> {
                 kind,
                 code: String::new(),
                 terminated: false,
+                overrides_exit: false,
             })
         };
         frames.push(Self {
@@ -227,17 +232,22 @@ impl<'a> Frame<'a> {
         if matches!(op, Op::Break | Op::Continue) {
             // Only the nearest loop owns the jump. Its condition was
             // decoded before entering the loop body.
+            let mut overridden = false;
             let target = frames
                 .iter_mut()
                 .rev()
-                .find_map(|frame| match &mut frame.region {
-                    Region::Block(block) if !matches!(block.kind, BlockKind::Plain) => {
-                        Some(&mut block.kind)
+                .find_map(|frame| {
+                    let Region::Block(block) = &mut frame.region else {
+                        return None;
+                    };
+                    overridden |= block.overrides_exit;
+                    match &mut block.kind {
+                        BlockKind::Plain => None,
+                        other => Some(other),
                     }
-                    _ => None,
                 })
                 .ok_or("jump outside template loop")?;
-            if let (Op::Break, BlockKind::Loop { has_break }) = (&op, target) {
+            if !overridden && let (Op::Break, BlockKind::Loop { has_break }) = (&op, target) {
                 *has_break = true;
             }
         }
@@ -296,9 +306,28 @@ impl<'a> Frame<'a> {
         stack: &mut Stack,
         constraints: &Constraints<'_>,
     ) -> Result<(), String> {
-        let Region::Block(Block { code, .. }) = &mut self.region else {
+        let Region::Block(Block {
+            code,
+            overrides_exit,
+            ..
+        }) = &mut self.region
+        else {
             return Err("statement outside template block".into());
         };
+        if matches!(op, Op::Defer) {
+            let deferred = pop(stack, &mut self.depth)?.branch()?;
+            if !stack.is_empty()
+                || deferred
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| !matches!(ty, Shape::Tuple(fields) if fields.is_empty()))
+            {
+                return Err("expected one unit or diverging deferred expression".into());
+            }
+            *overrides_exit |= deferred.ty.is_none();
+            write!(code, "defer {}; ", deferred.text).unwrap();
+            return Ok(());
+        }
         let (rhs, value) = pop(stack, &mut self.depth)?.into_value()?;
         match op {
             Op::Assign | Op::CompoundAssign { .. } => {

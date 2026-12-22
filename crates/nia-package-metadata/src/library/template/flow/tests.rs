@@ -381,3 +381,75 @@ fn loop_bodies_share_the_depth_limit_with_their_parent() {
     assert!(render(nested(30)).is_ok());
     assert!(render(nested(31)).unwrap_err().contains("too deep"));
 }
+
+#[test]
+fn deferred_operands_are_effects_and_require_a_block() {
+    let unit = Op::Tuple { fields: 0 };
+    let valid = vec![Op::Block, unit.clone(), Op::Defer, arg(2), Op::EndBlock];
+    assert!(render(valid).unwrap().contains("defer ();"));
+    for bad in [
+        vec![unit.clone(), Op::Defer, arg(2)],
+        vec![Op::Block, arg(1), Op::Defer, arg(2), Op::EndBlock],
+        vec![Op::Block, arg(1), unit, Op::Defer, arg(2), Op::EndBlock],
+        vec![
+            Op::Block,
+            Op::Block,
+            arg(0),
+            Op::Return,
+            Op::EndBlock,
+            Op::Defer,
+            Op::EndBlock,
+        ],
+        vec![
+            Op::Block,
+            Op::Block,
+            Op::Continue,
+            Op::EndBlock,
+            Op::Defer,
+            Op::EndBlock,
+        ],
+    ] {
+        assert!(render(bad.clone()).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn first_registered_unconditional_exit_wins_but_cannot_hide_earlier_paths() {
+    let ret = vec![Op::Block, arg(2), Op::Return, Op::EndBlock, Op::Defer];
+    let brk = vec![Op::Block, Op::Break, Op::EndBlock, Op::Defer];
+    let check = |before: Vec<Op>, after: Vec<Op>, fallthrough: bool| {
+        let mut body = vec![Op::Block, Op::Loop];
+        body.extend(before);
+        body.extend(after);
+        body.extend([Op::Continue, Op::EndLoop]);
+        if fallthrough {
+            body.push(arg(1));
+        }
+        body.push(Op::EndBlock);
+        render(body)
+    };
+    for fallthrough in [true, false] {
+        assert_eq!(
+            check(ret.clone(), brk.clone(), fallthrough).is_ok(),
+            !fallthrough
+        );
+        assert_eq!(
+            check(brk.clone(), ret.clone(), fallthrough).is_ok(),
+            fallthrough
+        );
+        let earlier = vec![
+            arg(0),
+            Op::Block,
+            Op::Break,
+            Op::EndBlock,
+            Op::Tuple { fields: 0 },
+            Op::IfElse,
+            Op::Statement,
+        ];
+        assert_eq!(
+            check(earlier, ret.clone(), fallthrough).is_ok(),
+            fallthrough
+        );
+    }
+    assert!(render([vec![Op::Block], ret, vec![Op::EndBlock]].concat()).is_ok());
+}

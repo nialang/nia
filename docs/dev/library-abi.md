@@ -667,6 +667,20 @@ if a break targets it. Loops append a statement to the enclosing block
 and leave its operand stack empty. A diverging loop can end a function
 directly.
 
+A postfix `defer` consumes exactly one unit or diverging expression at a
+block statement boundary. It binds names using the current local prefix.
+Evaluation waits until the block exits, including evaluation of assignment
+indices and right operands. The writer wraps a deferred assignment or
+discard in a unit block. Each iteration registers only the actions it
+reaches. Those actions run in reverse order on normal completion, return
+and loop jumps. A transfer from a cleanup replaces the pending exit.
+Earlier actions still run for scopes that the new destination leaves.
+
+Registering an unconditional transfer leaves subsequent statements
+reachable. It can supply the only exit of a block. A later break through
+that registration cannot make an unconditional loop fall through. A
+break on an earlier path or inside a nearer loop keeps its own target.
+
 The reader tracks paths that transfer control separately from value
 operands. Branches that fall through must agree on one type. An `if`
 or exhaustive `match` with no such branch also transfers control.
@@ -720,8 +734,7 @@ and associated type projections. The encoder handles scalar literals,
 parameter reads, direct calls, trait dispatch, tuple and named struct
 construction and projection, enum operations above, indexing and supported
 arithmetic. Match arms require one pattern and an expression, block or
-direct control transfer. Nested payload patterns, iterator loops, deferred
-execution, closures, pointer indexing, writes through explicit pointer
+direct control transfer. Nested payload patterns, iterator loops, closures, pointer indexing, writes through explicit pointer
 dereferences or globals, bitwise assignments and shift assignments remain
 outside this subset. The closed native export classifier has a separate
 value-type contract.

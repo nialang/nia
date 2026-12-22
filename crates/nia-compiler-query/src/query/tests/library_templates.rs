@@ -1297,3 +1297,70 @@ pub fun choose[T](flag:bool,x:T) T {
         ]
     );
 }
+
+#[test]
+fn defer_captures_the_prefix_at_registration_before_shadowing() {
+    use nia_package_metadata::library::{Linkage, Selection, template::Op};
+    let provider = fixture::LoadedProgramFixture::new(
+        "provider.nia",
+        r#"
+pub fun choose[T](x:T,y:T) T {
+    let mut v=x;
+    {
+        let amount=y;
+        defer v=amount;
+        let amount=x;
+        v=amount;
+    }
+    v
+}
+"#,
+    );
+    let selection = Selection {
+        publisher: "example".into(),
+        name: "data".into(),
+        series: "stable".into(),
+        exports: vec![],
+        templates: vec!["choose".into()],
+        lifecycle: None,
+        linkage: Linkage::Interface,
+    };
+    let interface = provider
+        .database()
+        .library_interface(&selection)
+        .unwrap()
+        .unwrap();
+    let arg = |index| Op::Argument { index };
+    let ty = Op::Param { index: 0 };
+    assert_eq!(
+        interface.templates[0].body,
+        [
+            Op::Block,
+            ty.clone(),
+            arg(0),
+            Op::Let { mutable: true },
+            Op::Block,
+            ty.clone(),
+            arg(1),
+            Op::Let { mutable: false },
+            Op::Block,
+            arg(2),
+            arg(3),
+            Op::Assign,
+            Op::Tuple { fields: 0 },
+            Op::EndBlock,
+            Op::Defer,
+            ty,
+            arg(0),
+            Op::Let { mutable: false },
+            arg(2),
+            arg(4),
+            Op::Assign,
+            Op::Tuple { fields: 0 },
+            Op::EndBlock,
+            Op::Statement,
+            arg(2),
+            Op::EndBlock
+        ]
+    );
+}

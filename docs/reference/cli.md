@@ -408,8 +408,16 @@ Recursive calls are unsupported.
 Templates can use `while` and `loop` with a unit body or a body that
 transfers control. A `break` or `continue` targets the innermost loop.
 The guard is evaluated before every iteration. A `return` exits the
-current function or method. Iterator loops (`for`) and `defer` are
-unsupported.
+current function or method. Iterator loops (`for`) remain unsupported.
+
+A template can use `defer` with an expression that produces unit or
+transfers control. Names refer to the bindings visible at registration.
+The expression reads their values at block exit. For example, in
+`defer items[i] = value;` both `i` and `value` are read on exit.
+Each iteration runs its registered actions in reverse order, including
+on `break` and `continue`. A return or jump from a deferred action
+replaces the pending exit. Earlier actions still run when their scopes
+are left.
 
 ```nia ignore
 pub fun first[T,N:usize](xs:[T;N], skip:T, fallback:T) T where T:Sized + Eq[T] {

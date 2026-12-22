@@ -246,18 +246,18 @@ pub fun main(init:process::Init) process::ExitCode!() {
 }
 
 #[test]
-fn unsupported_deferred_exits_never_publish_an_index() {
+fn unsupported_deferred_dependencies_never_publish_an_index() {
     let _session = nia_test_support::acquire_test_resources(TestWorkload::Build);
     let root = nia_test_support::test_dir("template-deferred-exit");
     let out = publish(
         &root,
         "dist",
-        "pub fun read[T](flag:bool,x:T,y:T) T { defer { if flag { return x; } }; y }",
+        "pub fun read[T](flag:bool,x:T,y:T) T { defer { if flag { for i in 0..1 { _ = i; } } }; y }",
         "linkage='interface'\ntemplates=['read']",
     );
     let log = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && log.contains("defer in templates"),
+        !out.status.success() && log.contains("iterator loop in templates"),
         "{log}"
     );
     assert!(!root.join("dist").exists());

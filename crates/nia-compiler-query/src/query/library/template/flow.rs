@@ -137,23 +137,16 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                     });
                     locals.push(binding.local_id);
                 }
-                TypedStmtKind::Expr(expr) => match &expr.kind {
-                    TypedExprKind::Assign { place, op, rhs } => {
-                        stack.push(Input::Place(place));
-                        stack.push(Input::Expr(rhs));
-                        stack.push(Input::Emit(assignment(*op)?));
-                    }
-                    TypedExprKind::Discard(value) => {
-                        stack.push(Input::Expr(value));
-                        stack.push(Input::Emit(Op::Discard));
-                    }
-                    _ => {
-                        stack.push(Input::Expr(expr));
-                        if !terminal {
-                            stack.push(Input::Emit(Op::Statement));
-                        }
-                    }
-                },
+                TypedStmtKind::Expr(expr) => effect(
+                    expr,
+                    if terminal {
+                        Effect::Tail
+                    } else {
+                        Effect::Statement
+                    },
+                    stack,
+                )?,
+                TypedStmtKind::Defer(expr) => effect(expr, Effect::Deferred, stack)?,
                 TypedStmtKind::While(node) => {
                     stack.push(Input::Expr(&node.cond));
                     stack.push(Input::Body(&node.body, BodyKind::While));
@@ -164,7 +157,6 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
                 TypedStmtKind::Break | TypedStmtKind::Continue | TypedStmtKind::Return(_) => {
                     exit(&stmt.kind, stack)?
                 }
-                TypedStmtKind::Defer(_) => return Err("unsupported defer in templates".into()),
                 TypedStmtKind::ForIn(_) => {
                     return Err("unsupported iterator loop in templates".into());
                 }
@@ -267,6 +259,55 @@ impl<'ty, F: Fn(InternedTyId) -> Option<&'ty TyKind>> Encoder<'_, '_, F> {
         }
         Ok(())
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum Effect {
+    Statement,
+    Tail,
+    Deferred,
+}
+
+// Assignment and discard are statement records. Give them a unit block
+// when the whole effect must be delayed, including its place projections.
+fn effect<'a>(
+    expr: &'a TypedExpr,
+    effect: Effect,
+    stack: &mut Vec<Input<'a>>,
+) -> Result<(), EncodeError> {
+    let wrapped = effect == Effect::Deferred
+        && matches!(
+            expr.kind,
+            TypedExprKind::Assign { .. } | TypedExprKind::Discard(_)
+        );
+    if wrapped {
+        stack.push(Input::Emit(Op::Block));
+    }
+    match &expr.kind {
+        TypedExprKind::Assign { place, op, rhs } => {
+            stack.push(Input::Place(place));
+            stack.push(Input::Expr(rhs));
+            stack.push(Input::Emit(assignment(*op)?));
+        }
+        TypedExprKind::Discard(value) => {
+            stack.push(Input::Expr(value));
+            stack.push(Input::Emit(Op::Discard));
+        }
+        _ => {
+            stack.push(Input::Expr(expr));
+            if effect == Effect::Statement {
+                stack.push(Input::Emit(Op::Statement));
+            }
+        }
+    }
+    if wrapped {
+        stack.push(Input::Emit(Op::Tuple { fields: 0 }));
+        stack.push(Input::Emit(Op::EndBlock));
+    }
+    if effect == Effect::Deferred {
+        stack.push(Input::Emit(Op::Defer));
+    }
+    Ok(())
 }
 
 fn assignment(op: nia_ast::AssignOp) -> Result<Op, EncodeError> {

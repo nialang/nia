@@ -139,6 +139,7 @@ pub enum Op {
     },
     Statement,
     Discard,
+    Defer,
     EndBlock,
     While,
     Loop,
@@ -770,7 +771,11 @@ impl<'a> Scope<'a> {
                     flow::Frame::exit(&mut frames, op, result, &mut stack)?;
                     continue;
                 }
-                Op::Assign | Op::CompoundAssign { .. } | Op::Discard | Op::Statement => {
+                Op::Assign
+                | Op::CompoundAssign { .. }
+                | Op::Discard
+                | Op::Statement
+                | Op::Defer => {
                     let frame = frames
                         .last_mut()
                         .ok_or("statement outside template block")?;
